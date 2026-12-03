@@ -347,6 +347,15 @@ pub trait Render: Send + Sync {
         None
     }
 
+    /// 上一帧 `render_to_buffer` 的分相耗时（微秒）：`(raster, swizzle)`。
+    ///
+    /// 供上层把 `present.surface` 的合并计时拆成「CPU 光栅」与「像素重排」两栏，
+    /// 避免只看到一个 `raster_copy` 总数而无法判断该优化并行光栅还是提交。
+    /// 默认 `None`（渲染器未做分相计时），上报侧跳过这两栏，零回归。
+    fn last_render_phases_us(&self) -> Option<(f64, f64)> {
+        None
+    }
+
     /// GPU 呈现路径（wgpu 等）的 `render_to_buffer` 等价物：把缓冲图层图元光栅化进
     /// 内部像素缓冲，随后**整幅**预乘 RGBA8 像素（stride = width*4）拷入 `dst`，并完成与
     /// `render_to_buffer` 相同的脏区记账（末尾可用 [`take_present_damage`](Self::take_present_damage)

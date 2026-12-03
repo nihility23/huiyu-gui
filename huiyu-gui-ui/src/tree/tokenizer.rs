@@ -119,6 +119,45 @@ impl AttrValue {
     }
 }
 
+// ==================== GridView 真实件委托：注入单元的标记契约 ====================
+//
+// 这条契约天生横跨两个 crate：几何算式在 `huiyu-gui-core` 的 `GridView`（列数 / 间距 / 委托模板
+// 自报高 / 滚动偏移四者耦合，布局层看不到运行期控件），消费方却是本 crate 的 `locate`（只读
+// `&Component` 属性树）。于是把「属性名 + 编解码」与 `Component` 放在同一处当**唯一真源**：
+// core 侧烘、locate 侧读，两侧都不必再复制一份键名或分隔符口径。
+//
+// 键名一旦分叉，症状是静默的：注入节点被当成「无 marker 的模板母版」⇒ 网格建了件却一格不画。
+
+/// 注入单元的几何标记属性名：值 `"{x},{y},{w},{h}"`（像素，已由 `GridView::cell_rect` 算好）。
+pub const GRID_CELL_MARKER: &str = "grid-cell";
+/// 注入单元携带的**源数据下标**属性名（诊断与增量对账用；几何判据只看 [`GRID_CELL_MARKER`]）。
+pub const GRID_ITEM_INDEX_ATTR: &str = "grid-item";
+
+/// 把单元矩形烘成标记字符串（f32 的 `Display` 是最短往返表示，`parse::<f32>` 回来逐位相同）。
+pub fn bake_cell_marker(x: f32, y: f32, w: f32, h: f32) -> String {
+    format!("{x},{y},{w},{h}")
+}
+
+/// 解析标记字符串。任一字段缺位 / 非数、或多出字段 ⇒ `None`
+/// （宁可按「没有 marker」退回模板母版路径，也不拿半截几何摆位）。
+pub fn parse_cell_marker(raw: &str) -> Option<(f32, f32, f32, f32)> {
+    let mut it = raw.split(',');
+    let mut next = || it.next()?.trim().parse::<f32>().ok();
+    let (x, y, w, h) = (next()?, next()?, next()?, next()?);
+    if it.next().is_some() {
+        return None;
+    }
+    Some((x, y, w, h))
+}
+
+/// 读某节点上的注入几何；缺属性 = 委托模板母版 ⇒ `None`。
+pub fn cell_marker_of(node: &Component) -> Option<(f32, f32, f32, f32)> {
+    match node.attributes.get(GRID_CELL_MARKER) {
+        Some(AttrValue::String(raw)) => parse_cell_marker(raw),
+        _ => None,
+    }
+}
+
 // ======================== 2. 词法分析 (Logos Lexer) ========================
 
 #[derive(Debug, PartialEq, Clone)]

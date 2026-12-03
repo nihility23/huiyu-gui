@@ -253,6 +253,60 @@ pub fn visible_cell_range(w: &CellWindow) -> VisibleRange {
     }
 }
 
+/// **变高行**视口的全部输入：逐行可变高时的唯一算式入口。
+///
+/// `row_tops[i]` = 第 `i` 行的**内容系顶缘**（严格升序，含行间距在步进里），
+/// 长度恒为 `rows + 1`，`row_tops[rows]` = 内容总高（含末行后的间距，消费侧按
+/// [`content_extent`] 同款口径再减一次尾 gap）。与 [`RowWindow`] 的等距算式**平行**而非
+/// 替代：等距件（List / Tree / Table / 缺省 GridView）仍走 [`visible_range`]，只有显式
+/// 开了「行高按数据插值」的调用方（当前仅 GridView 的插值模板档）走本式——两式都收在
+/// 本模块，全仓「滚动偏移 → 该渲染哪几行」仍只有这一处出口。
+pub struct VarRowWindow<'a> {
+    pub row_tops: &'a [f32],
+    pub extent: f32,
+    pub offset: f32,
+    pub overscan: usize,
+}
+
+/// 由 [`VarRowWindow`] 算出可视**行**区间（左闭右开）。
+///
+/// 用顶缘表上的两次二分代替等距式的除法：
+/// - `first` = 包含 `offset` 的那一行（顶缘 ≤ offset 的最后一行；缝隙算上一行，与
+///   [`row_index_at`] 的缝隙语义一致）；
+/// - 末行 = 顶缘落在视口底 `[offset, offset+extent)` 之前的最后一行——顶缘 < 视口底的行
+///   必与视口相交（行高 ≥ 0），不需要等距式的「ceil + 露头 +1」补偿。
+///
+/// 回落：空表 / 顶缘表不足两格 ⇒ 空区间；非有限 `offset`/`extent` 折 0（与 [`visible_range`]
+/// 同一条尺）；`overscan` 与等距式同语义（上方向钳到 0，下方向钳到末行）。
+pub fn visible_row_range_var(w: &VarRowWindow<'_>) -> VisibleRange {
+    let rows = w.row_tops.len().saturating_sub(1);
+    if rows == 0 {
+        return VisibleRange::EMPTY;
+    }
+    let offset = if w.offset.is_finite() { w.offset.max(0.0) } else { 0.0 };
+    let extent = if w.extent.is_finite() { w.extent.max(0.0) } else { 0.0 };
+
+    let first = w.row_tops.partition_point(|&t| t <= offset).saturating_sub(1);
+    let end_raw = w.row_tops.partition_point(|&t| t < offset + extent).max(first + 1);
+    let start = first.min(rows).saturating_sub(w.overscan);
+    let end = end_raw.min(rows).saturating_add(w.overscan).min(rows).max(start);
+    VisibleRange { start, end }
+}
+
+/// 把内容系 y 折算为**命中的行号**（变高版，语义与 [`row_index_at`] 对齐：
+/// 缝隙算上一行、越界返 `None`）。绘制与命中必须同用顶缘表，否则「点这行、亮的是上一行」。
+pub fn row_index_at_var(row_tops: &[f32], rel: f32, count: usize) -> Option<usize> {
+    if count == 0 || row_tops.len() < count + 1 || !rel.is_finite() || rel < 0.0 {
+        return None;
+    }
+    let index = row_tops.partition_point(|&t| t <= rel).saturating_sub(1);
+    if index < count {
+        Some(index)
+    } else {
+        None
+    }
+}
+
 /// 虚拟化**结构读数**：`List` / `Tree` / `GridView` 三家对外的同一个只读回显口，
 /// 说的是「**本帧真正遍历了几行**」，不是「数据有几行」。
 ///
@@ -706,6 +760,82 @@ mod tests {
         // columns 未布局（0）⇒ 空区间，不出现除零。
         let none = CellWindow { cells: 50, columns: 0, row_pitch: 60.0, extent: 300.0, offset: 0.0, overscan_rows: 0 };
         assert_eq!(visible_cell_range(&none), VisibleRange::EMPTY);
+    }
+
+    /// 变高算式与等距算式的**一致金标**：顶缘表按等距生成时，`visible_row_range_var` 必须
+    /// 与 `visible_range` 同起点，且**不多画**——等距式的末行故意多补偿一行
+    /// （`ceil(extent/pitch) + 1` 是「宁多勿缺」的粗补偿），变高式按顶缘精确取相交集，
+    /// 所以正确关系是 `start 相同 && end ≤ uniform.end`（不是逐位相等）。
+    #[test]
+    fn var_range_matches_uniform_range_on_equal_pitch() {
+        for pitch in [24.0f32, 40.0, 101.0] {
+            for extent in [0.0f32, 100.0, 400.0] {
+                for offset in [0.0f32, 37.0, 400.0, 4_000.0] {
+                    for count in [1usize, 5, 40, 200] {
+                        let tops: Vec<f32> = (0..=count).map(|i| i as f32 * pitch).collect();
+                        let var = visible_row_range_var(&VarRowWindow { row_tops: &tops, extent, offset, overscan: 0 });
+                        let uni = visible_range(&RowWindow::new(count, pitch, extent, offset));
+                        assert_eq!(
+                            var.start, uni.start,
+                            "pitch={pitch} extent={extent} offset={offset} count={count}：起点分叉"
+                        );
+                        assert!(
+                            var.end <= uni.end,
+                            "pitch={pitch} extent={extent} offset={offset} count={count}：\
+                             变高式比等距式多画（{var:?} vs {uni:?}）"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 变高算式的独立判据：行高两档（20/40）交替时，视口只覆盖真正相交的行，
+    /// 滚到底仍能看到末行（与等距式的「滚到底含末行」金标同一性质）。
+    #[test]
+    fn var_range_covers_intersecting_rows_only_and_reaches_last_row() {
+        // 20 行，行高 20/40 交替，gap 计入步进（此处 gap=0，顶缘 = 前缀和）
+        let heights: Vec<f32> = (0..20).map(|r| if r % 2 == 0 { 20.0 } else { 40.0 }).collect();
+        let mut tops = vec![0.0f32];
+        for h in &heights {
+            tops.push(tops.last().unwrap() + h);
+        }
+        // offset=0：视口 100 应覆盖顶缘 < 100 的行 = 前 4 行（顶缘 0/20/60/80）
+        let r = visible_row_range_var(&VarRowWindow { row_tops: &tops, extent: 100.0, offset: 0.0, overscan: 0 });
+        assert_eq!((r.start, r.end), (0, 4), "顶缘 0/20/60/80 都 < 100 ⇒ 4 行");
+        // 滚到底（total=600，视口 100 ⇒ offset=500）：末行（顶缘 560，高 40）必须入区间
+        let r = visible_row_range_var(&VarRowWindow { row_tops: &tops, extent: 100.0, offset: 500.0, overscan: 0 });
+        assert_eq!(r.end, 20, "滚到底必须能看到末行");
+        assert!(r.start >= 15, "深滚时 start 应平移，而不是停在头部");
+        // 缓冲：overscan=1 只向两侧各扩一行
+        let r = visible_row_range_var(&VarRowWindow { row_tops: &tops, extent: 100.0, offset: 0.0, overscan: 1 });
+        assert_eq!((r.start, r.end), (0, 5));
+        // 非法输入回落：空表 / 单点表 / 非有限 offset 折 0
+        assert_eq!(visible_row_range_var(&VarRowWindow { row_tops: &[0.0], extent: 100.0, offset: 0.0, overscan: 0 }), VisibleRange::EMPTY);
+        assert_eq!(
+            visible_row_range_var(&VarRowWindow { row_tops: &tops, extent: 100.0, offset: f32::NAN, overscan: 0 }),
+            visible_row_range_var(&VarRowWindow { row_tops: &tops, extent: 100.0, offset: 0.0, overscan: 0 })
+        );
+    }
+
+    /// 变高命中与变高绘制互逆：每行的顶缘 + 半高命中必须回到该行；缝隙归上一行、
+    /// 越过末行返 None——与 [`row_index_at`] 的语义逐条对齐。
+    #[test]
+    fn var_hit_and_draw_are_inverse_of_each_other() {
+        let heights: Vec<f32> = (0..10).map(|r| if r % 3 == 0 { 30.0 } else { 50.0 }).collect();
+        let mut tops = vec![0.0f32];
+        for h in &heights {
+            tops.push(tops.last().unwrap() + h);
+        }
+        for r in 0..10usize {
+            let mid = tops[r] + heights[r] * 0.5;
+            assert_eq!(row_index_at_var(&tops, mid, 10), Some(r), "行 {r} 中点命中错位");
+            // 行顶缘本身（含缝隙语义）也归该行
+            assert_eq!(row_index_at_var(&tops, tops[r], 10), Some(r));
+        }
+        assert_eq!(row_index_at_var(&tops, -0.5, 10), None, "内容系负坐标不命中");
+        let past = tops[10] + 1.0;
+        assert_eq!(row_index_at_var(&tops, past, 10), None, "越过末行不命中");
     }
 
     #[test]

@@ -1112,6 +1112,20 @@ pub fn request_data_sync(view_id: ViewId) {
     WidgetFactory::request_data_sync(view_id)
 }
 
+/// 限定字段集的数据回灌（高频事件出口）。
+///
+/// 与 [`request_data_sync`] 的区别：后者整表全量回灌，本函数只回推 `fields` 点名的模型字段。
+/// 搜索框 `on_search` 这类逐字符高频回调应改调本函数，传实际改动的字段名（如 `&["words"]`），
+/// 避免每一次按键都重烘整张表。
+///
+/// 语义边界：
+/// - 非阻塞、任意线程可调用（内部只投递一条 UI 消息，不取视图锁）；
+/// - 空 `fields` 是空操作，**不会**退化成全量，传错字段名等同于本次不回灌；
+/// - 只回灌行数据模型的绑定字段；`{{}}` 属性 / 布局绑定的重放仍照常进行。
+pub fn request_data_sync_fields(view_id: ViewId, fields: &[&str]) {
+    WidgetFactory::request_data_sync_fields(view_id, fields)
+}
+
 /// **显式请某个视图跑一次 `on_update`**。
 ///
 /// 为什么需要这么个函数：`on_update` 的文档曾写着「当视图需要刷新数据或状态时调用」，

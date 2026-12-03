@@ -702,6 +702,16 @@ pub enum UiMessage {
         /// 目标视图 ID
         view_id: u64,
     },
+    /// 限定字段集的回灌（高频事件的增量出口）。
+    ///
+    /// 与 [`SyncViewData`](Self::SyncViewData) 同走 UI 消息循环（同样避开回调持有的视图锁），
+    /// 但只回推 `fields` 里点名的绑定字段，走 `sync_view_data_for` 的 `SyncPlan::Only` 口径。
+    /// 搜索框逐字符这类高频路径可据此只回灌 `words` 一列，不再被迫整表全量重烘。
+    /// 空 `fields` 语义为「没有要回灌的字段」→ 处理臂直接跳过，不退化成全量。
+    SyncViewDataFields {
+        view_id: u64,
+        fields: Vec<String>,
+    },
     /// -B 后台任务结果回投（出 UI 线程再回来的**唯一框架通道**）。
     ///
     /// 为什么要绕 UiMessage 而不是后台线程直接 await 视图锁：后台段跑在 `spawn_blocking`
@@ -787,6 +797,7 @@ impl UiMessage {
             UiMessage::ImeText { .. } => "ImeText",
             UiMessage::SetRenderScale(..) => "SetRenderScale",
             UiMessage::SyncViewData { .. } => "SyncViewData",
+            UiMessage::SyncViewDataFields { .. } => "SyncViewDataFields",
             UiMessage::TaskDone { .. } => "TaskDone",
             UiMessage::TaskCancelled { .. } => "TaskCancelled",
             UiMessage::LoaderLoaded { .. } => "LoaderLoaded",

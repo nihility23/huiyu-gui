@@ -165,11 +165,17 @@ webview = [
     "huiyu-gui-platform-android?/sys-webview",
 ]
 
-# macOS 构建**默认启用**行带并行光栅（Retina 软路径下 raster 是 present 的大头，
+# 三个桌面平台**默认启用**行带并行光栅（软渲路径下 raster 是 present 的大头，
 # 并行按核数切横带能实打实压低单帧光栅耗时；运行时仍可 `HYGUI_PAR_RASTER=0` 一键回退对照）。
-# 走 target 专属依赖而非塞进 `mac` feature：门面 `default` 同时含 windows/linux/mac，而 feature
-# 不随 target-cfg 短路——写进 `mac` 会让 Windows/Linux 构建也编译并行路径（非用户所愿、扰动其默认）。
-# target 块只在真正构建 macOS 时生效。经 core 的 `hy-par-raster` 弱透传（`?/hy-par-raster`）：
+# 走 target 专属依赖而非塞进 `windows`/`linux`/`mac` feature：门面 `default` 同时含三者，而 feature
+# 不随 target-cfg 短路——写进任一 feature 会让另外两端也编译并行路径，无法按平台分别控制。
+# target 块只在真正构建对应平台时生效。经 core 的 `hy-par-raster` 弱透传（`?/hy-par-raster`）：
 # 仅当 tiny-skia 底座已开时落到光栅 crate，纯 wgpu 构建下为无副作用空转发。
 [target.'cfg(target_os = "macos")'.dependencies]
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["hy-par-raster"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["hy-par-raster"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = ["hy-par-raster"] }

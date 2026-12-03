@@ -7,7 +7,7 @@ use tracing::{debug, warn};
 use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};
 use crate::style::gravity::Gravity;
-use crate::tree::tokenizer::{AttrValue, Component};
+use crate::tree::tokenizer::{cell_marker_of, AttrValue, Component};
 
 /// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
 fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
@@ -1595,6 +1595,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return (Vec::new(), 0.0);
     }
 
+    if parent.tag == "GridView" {
+        // GridView 的真实件档（`delegate-mode: widgets`）：工厂已把可视单元克隆注入**本节点**的
+        // children，每个注入节点带 `grid-cell: "x,y,w,h"` 字面量。这里只解读、不重算。
+        return calculate_grid_view_layout(parent, context, depth);
+    }
+
     if parent.tag == "Form" {
         return calculate_form_layout(parent, context, depth);
     }
@@ -2502,6 +2508,57 @@ fn grid_first_fit(
         }
     }
     None
+}
+
+/// GridView 真实件档的子件摆放：只认注入节点上的 `grid-cell` 字面量（见 [`GRID_CELL_MARKER`]）。
+///
+/// **为什么不在这里算行列**：`第 i 格在哪` 同时取决于列数（可能由 `min-cell-width` 反推）、单元宽
+/// （可能按列均分）、行步进（可能取委托模板自报高度）与滚动偏移，四者的唯一权威算式是
+/// `huiyu-gui-core::GridView::cell_rect`。布局层重抄一份就会在任何一个属性上分叉（全仓禁止的
+/// 「第四份会分叉的实现」），症状是「卡片背景与卡片内容错开一格」。故由工厂烘成字面量、这里当
+/// 哑放位器读——与 [`calculate_list_layout`] 只在 List 内摆模板母版的分量相当，不含任何网格算式。
+///
+/// 逐子件 1:1 产出（含模板母版），以保证工厂两条递归的 `zip` 对齐不破。
+fn calculate_grid_view_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
+    let mut results = Vec::with_capacity(parent.children.len());
+    for child in &parent.children {
+        let Some((cx, cy, cw, ch)) = cell_marker_of(child) else {
+            // 委托模板母版（或被外部改坏、丢了 marker 的节点）：零尺寸空占位。
+            // 不布局、不建件，只为保住与 `parent.children` 的逐位对齐（同 hidden 件的占位口径）。
+            results.push(LayoutResult {
+                id: child.id,
+                name: child.tag.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                children: Vec::new(),
+            });
+            continue;
+        };
+        // 单元矩形说了算：直接把 marker 当作本节点的落位，再以其为容器摆内部子件。
+        // 刻意不走 `locate_component`——那条路会用节点自身的 width/height 声明重算尺寸，
+        // 于是「模板里写了 height: 120px 而单元只有 110px」时两者各画一半（错位）。
+        let cell_context = LayoutContext {
+            parent_x: cx,
+            parent_y: cy,
+            parent_width: cw,
+            parent_height: ch,
+            parent_padding: get_padding(child),
+            slot_resolved: false,
+        };
+        let (kids, _) = calculate_children_layout(child, &cell_context, depth + 1);
+        results.push(LayoutResult {
+            id: child.id,
+            name: child.tag.clone(),
+            x: cx,
+            y: cy,
+            width: cw,
+            height: ch,
+            children: kids,
+        });
+    }
+    (results, context.parent_height)
 }
 
 fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: usize) -> (Vec<LayoutResult>, f32) {
@@ -3525,9 +3582,49 @@ fn count_tree_nodes(component: &Component) -> usize {
 mod tests {
     use super::*;
     use crate::tree::tokenizer::parse_layout;
+    // 只在测试里直接引用标记常量本体（运行侧一律走 [`cell_marker_of`]，不碰键名）：
+    // 放在顶层 import 会让非 test 构建报 unused。
+    use crate::tree::tokenizer::GRID_CELL_MARKER;
 
     fn approx_eq(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.5
+    }
+
+    /// 真实件档 GridView：注入单元的矩形**只来自 `grid-cell` 字面量**，模板母版让位为零尺寸占位。
+    /// 漏读 marker 的症状是「卡片建出来了却全叠在左上角」；在此重算行列则是「背景与内容错开一格」。
+    #[test]
+    fn grid_view_children_honour_the_baked_cell_marker() {
+        let master = Component::new("GridItemLayout".to_string());
+        let mut cell = Component::new("GridItemLayout".to_string());
+        cell.attributes.insert(GRID_CELL_MARKER.to_string(), AttrValue::String("10,20,100,90".to_string()));
+        let mut label = Component::new("Label".to_string());
+        label.attributes.insert("height".to_string(), AttrValue::Number(20.0, Some("px".to_string())));
+        cell.children.push(label);
+
+        let mut grid = Component::new("GridView".to_string());
+        grid.children.push(master);
+        grid.children.push(cell);
+        let mut window = Component::new("Window".to_string());
+        window.attributes.insert("width".to_string(), AttrValue::Number(800.0, None));
+        window.attributes.insert("height".to_string(), AttrValue::Number(600.0, None));
+        window.children.push(grid);
+
+        let layouts = locate(&vec![window]);
+        let grid_layout = &layouts[0].children[0];
+        assert_eq!(grid_layout.name, "GridView");
+        assert_eq!(grid_layout.children.len(), 2, "母版与注入件都要有落位，保持与 children 1:1");
+        assert_eq!(
+            (grid_layout.children[0].width, grid_layout.children[0].height),
+            (0.0, 0.0),
+            "模板母版不该占位"
+        );
+
+        let injected = &grid_layout.children[1];
+        assert!(approx_eq(injected.x, 10.0) && approx_eq(injected.y, 20.0), "注入单元未按 marker 落位: ({},{})", injected.x, injected.y);
+        assert!(approx_eq(injected.width, 100.0) && approx_eq(injected.height, 90.0), "注入单元未按 marker 取尺寸: ({},{})", injected.width, injected.height);
+        // 单元内部的子件以该矩形为容器继续摆位（真实件档要的就是这条链）
+        assert_eq!(injected.children.len(), 1, "单元内子件应照常布局");
+        assert!(approx_eq(injected.children[0].width, 100.0), "单元内子件应以单元宽为可用宽，got {}", injected.children[0].width);
     }
 
     /// 普通组件：width/height 百分比应以父（窗口）内容区为基准换算为像素。

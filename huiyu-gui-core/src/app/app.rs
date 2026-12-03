@@ -1210,6 +1210,30 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
                 }
             }
+            UiMessage::SyncViewDataFields { view_id, fields } => {
+                // 高频档的增量出口：与上面全量臂同走 UI 消息循环（避开回调持有的视图锁），
+                // 但只回推点名字段（sync_view_data_for → SyncPlan::Only）。空字段集直接跳过，
+                // **不**退化成全量——高频路径宁可少刷一次，也不能把逐字符输入变成整表重烘。
+                if !fields.is_empty() {
+                    WidgetFactory::sync_view_data_for(view_id, &fields).await;
+                    WidgetFactory::apply_attr_bindings(view_id).await;
+                    WidgetFactory::apply_layout_bindings(view_id).await;
+                    let window_id = {
+                        let mut found: Option<u64> = None;
+                        let windows_read = windows.read().await;
+                        for (id, win) in windows_read.iter() {
+                            if win.lock().unwrap().view_id == Some(view_id) {
+                                found = Some(*id);
+                                break;
+                            }
+                        }
+                        found
+                    };
+                    if let Some(window_id) = window_id {
+                        Self::render_dirty_window(windows, window_id).await;
+                    }
+                }
+            }
             UiMessage::TaskDone { view_id, widget_id, handler, token, skip_data_sync } => {
                 // -B 后台任务结果回投：本臂只做「交回该视图的回调 FIFO」，收尾三步
                 // （数据回灌 / 绑定重放 / 补投渲染）由回调事务自己完成
@@ -1483,6 +1507,9 @@ impl Application {
                         // 需要全量渲染
                         let t0 = crate::common::time_compat::Instant::now();
                         let mut win = window.lock().unwrap();
+                        // 等锁与 draw_tree 分列：此前 t0 在取锁之前，窗口锁被别的线程压住时
+                        // 几十毫秒会算进 draw_tree，日志里「渲染慢」与「渲染被压住」分不清。
+                        let t_lock = crate::common::time_compat::Instant::now();
                         win.render.clear_saved_background();
                         // 全量清空前同步主题底色，使未绘制区域（透明 padding 环/剩余区）
                         // 以主题背景色而非渲染器硬编码近黑深灰铺底（同 draw() 路径）。
@@ -1525,21 +1552,23 @@ impl Application {
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();
                         tracing::debug!(
-                            "[PERF] full: draw_tree={}us overlay={}us present={}us total={}us",
-                            (t1 - t0).as_micros(),
+                            "[PERF] full: lock_wait={}us draw_tree={}us overlay={}us present={}us total={}us",
+                            (t_lock - t0).as_micros(),
+                            (t1 - t_lock).as_micros(),
                             (t2 - t1).as_micros(),
                             (t3 - t2).as_micros(),
                             (t3 - t0).as_micros()
                         );
-                        // HYGUI_PERF 门控诊断：全量帧耗时 + 分段 + 脏占比（needs_full_render 与
-                        // 帧不可复用两类原因合并计数，占比高即说明增量渲染退化成全量）。
+                        // HYGUI_PERF 门控诊断：全量帧耗时 + 分段（等锁单列）+ 脏占比
+                        //（needs_full_render 与帧不可复用两类原因合并计数，占比高即说明增量渲染退化成全量）。
                         if crate::common::perf::enabled() {
                             crate::common::perf::mark(
                                 "render.full",
                                 (t3 - t0).as_micros(),
                                 &format!(
-                                    "draw_tree={}us,overlay={}us,present={}us,dirty={}/{},full_flag={}",
-                                    (t1 - t0).as_micros(),
+                                    "lock_wait={}us,draw_tree={}us,overlay={}us,present={}us,dirty={}/{},full_flag={}",
+                                    (t_lock - t0).as_micros(),
+                                    (t1 - t_lock).as_micros(),
                                     (t2 - t1).as_micros(),
                                     (t3 - t2).as_micros(),
                                     dirty_count,
@@ -1677,6 +1706,8 @@ impl Application {
                         let t0 = crate::common::time_compat::Instant::now();
                         let mut win = window.lock().unwrap();
                         let registry = widget_registry.lock().unwrap();
+                        // 与全量帧同口径：两把锁的等待单列，不计入 scroll_offset。
+                        let t_lock = crate::common::time_compat::Instant::now();
                         registry.update_scroll_offsets(win.render.as_mut());
                         let t1 = crate::common::time_compat::Instant::now();
                         registry.render_dirty_widgets(win.render.as_mut());
@@ -1698,20 +1729,22 @@ impl Application {
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();
                         tracing::debug!(
-                            "[PERF] incr: scroll_offset={}us draw={}us present={}us total={}us",
-                            (t1 - t0).as_micros(),
+                            "[PERF] incr: lock_wait={}us scroll_offset={}us draw={}us present={}us total={}us",
+                            (t_lock - t0).as_micros(),
+                            (t1 - t_lock).as_micros(),
                             (t2 - t1).as_micros(),
                             (t3 - t2).as_micros(),
                             (t3 - t0).as_micros()
                         );
-                        // HYGUI_PERF 门控诊断：增量帧耗时 + 分段 + 脏组件数占比。
+                        // HYGUI_PERF 门控诊断：增量帧耗时 + 分段（等锁单列）+ 脏组件数占比。
                         if crate::common::perf::enabled() {
                             crate::common::perf::mark(
                                 "render.incr",
                                 (t3 - t0).as_micros(),
                                 &format!(
-                                    "scroll_offset={}us,draw={}us,present={}us,dirty={}/{}",
-                                    (t1 - t0).as_micros(),
+                                    "lock_wait={}us,scroll_offset={}us,draw={}us,present={}us,dirty={}/{}",
+                                    (t_lock - t0).as_micros(),
+                                    (t1 - t_lock).as_micros(),
                                     (t2 - t1).as_micros(),
                                     (t3 - t2).as_micros(),
                                     dirty_count,
@@ -2887,6 +2920,9 @@ impl Application {
                             }
                         }
                     } else if let Some(view_id) = view_id {
+                        // 真实件档 GridView 的注入窗口同步（拖滚动条这条腿），声明在块外
+                        // 是为了让 `expand_grid_content` 落在 `win` / `registry` 两把锁都放开之后。
+                        let mut grid_rebake: Vec<u64> = Vec::new();
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
                             let mut win = window.lock().unwrap();
@@ -2912,7 +2948,16 @@ impl Application {
                                 win.set_cursor_shape(shape);
                                 cursor_applied = true;
                             }
+                            // 网格自带的滚动条滑块是在这条拖拽链上改 `scroll_offset` 的
+                            //（`GridView::handle_mouse_drag`），滚轮臂看不到，故同口径再同步一次。
+                            // 绝大多数页面没有真实件档网格：本调用只付一次注册表遍历，Idle 直接空表返回。
+                            grid_rebake = registry.sync_grid_cells();
                             drop(registry);
+                        }
+                        // 同滚轮臂的锁序口径：重建要取 VIEW_REGISTRY 写锁，必须等 `win`（window 锁）
+                        // 与 registry 都随上面的块结束而释放，且仍要在下面 `render_dirty_window` 之前。
+                        if !grid_rebake.is_empty() {
+                            WidgetFactory::expand_grid_content(view_id, &grid_rebake);
                         }
 
                         // 常驻层 move 双发：更新 rail 按钮 hover 态（active 优先级压过 hover，不破坏当前项高亮）。
@@ -3153,9 +3198,22 @@ impl Application {
                         // 穿透型/未命中照旧派发内容层（常驻层无滚轮链路，维持既有行为）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), x, y);
                         if blocking_hit.is_none() {
+                            // 真实件档 GridView 的注入窗口同步（滚动这条腿）。声明在块外：
+                            // `expand_grid_content` 要在两把锁都放开之后才调得动。
+                            let mut grid_rebake: Vec<u64> = Vec::new();
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                                // 判据与落地都在**同一把锁**内：滚轮刚改完 `scroll_offset`，此刻问
+                                // `sync_action` 才拿得到本帧真正的窗口边界；出锁再问就得重开一次竞争。
+                                grid_rebake = registry.sync_grid_cells();
+                            }
+                            // 重注（改树 + 整树重建）**必须**排在 `render_dirty_window` 之前：它取
+                            // VIEW_REGISTRY 写锁，而渲染路径持着同一张表的读锁（ABBA）。
+                            // 且上面那把 widget_registry 锁必须先释放——`expand_grid_content` 内部
+                            // 还要取它，std Mutex 非重入，持着进来就是自锁。
+                            if !grid_rebake.is_empty() {
+                                WidgetFactory::expand_grid_content(view_id, &grid_rebake);
                             }
                         }
                     }

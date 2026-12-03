@@ -12022,25 +12022,150 @@ impl WidgetRegistry {
         })
     }
 
+    // ==================== GridView 真实件档（`delegate-mode: widgets`）的注册表侧 ====================
+
+    /// 该 id 是否为**走真实件档的 GridView**。供 sync 腿决定要不要把它记进「本轮要重注注入窗口」
+    /// 的清单——自绘档不需要，白记一次就是一次无谓的整树重建。
+    ///
+    /// 顶层未命中时下钻容器内层件（`find_nested_widget`）：内层网格同样会被建出来、同样要参与
+    /// 档位判定，只是它注定拿不到注入服务（注入件进不了主表），由 [`GridView`] 自己的
+    /// `injected_window.is_some()` 门退回自绘档。这里若只认主表，内层网格就会连档位都读不到。
+    pub fn is_widget_delegate_grid(&self, widget_id: u64) -> bool {
+        let ptr = self
+            .widgets
+            .get(&widget_id)
+            .cloned()
+            .or_else(|| self.find_nested_widget(widget_id));
+        match ptr {
+            Some(p) => match p.lock() {
+                Ok(w) => w
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::grid_view::GridView>()
+                    .is_some_and(|g| g.is_widget_delegate()),
+                Err(_) => false,
+            },
+            None => false,
+        }
+    }
+
+    /// 真实件档网格的**每帧滚动同步**：由 app 层在滚轮 / 鼠标移动处理完之后各调一次。
+    ///
+    /// 两阶段是硬要求。阶段 1 只读地把每格的判据收成 `(id, GridSyncAction)`（`sync_action` 是
+    /// `&self`），阶段 2 才动注册表自身。混在一个循环里，就等于在一把 `widget_ptr.lock()` 还没放
+    /// 的时候去改 `self.dirty_widgets`——借用检查过不去；反过来先写脏表再读判据，又会读到已经改
+    /// 了一半的落位尺，表现为「同一格被平移两次」。
+    ///
+    /// 平移必须作用于注入件的**整棵子树**：`set_position` 只挪本件，卡片里的 Label / Button 各是
+    /// 独立 widget，只挪根件就成了「卡片背景动了、文字留在原地」。`widget_parents` 只有
+    /// child→parent 一条向，故先把整张表反转成 parent→children 再自根件 BFS（只在确有位移时建一次，
+    /// 且注入件总数是个位数到几十，不构成新的热点）。
+    ///
+    /// 返回**需要重注注入窗口**的网格 id 清单（跨行边界、或本实例还没烘过）。调用方是
+    /// `WidgetFactory::expand_grid_content`，它必须在 `render_dirty_window` **之前**被调用——本函数
+    /// 只挪位置不重建组件树，重建会取 VIEW_REGISTRY 写锁，而渲染路径持着读锁（ABBA）。
+    pub fn sync_grid_cells(&mut self) -> Vec<u64> {
+        use crate::component::widget::grid_view::GridSyncAction;
+
+        // ---- 阶段 1：只读收集判据 ----
+        let mut actions: Vec<(u64, GridSyncAction)> = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(grid) = w
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::grid_view::GridView>()
+                {
+                    match grid.sync_action() {
+                        GridSyncAction::Idle => {}
+                        other => actions.push((*id, other)),
+                    }
+                }
+            }
+        }
+        if actions.is_empty() {
+            return Vec::new();
+        }
+
+        // ---- 阶段 2：先备父链反查表，再落地位移 ----
+        let needs_map = actions.iter().any(|(_, a)| matches!(a, GridSyncAction::Translate(_)));
+        let kids: HashMap<u64, Vec<u64>> = if needs_map {
+            let mut m: HashMap<u64, Vec<u64>> = HashMap::new();
+            for (child, parent) in &self.widget_parents {
+                m.entry(*parent).or_default().push(*child);
+            }
+            m
+        } else {
+            HashMap::new()
+        };
+
+        let mut rebake = Vec::new();
+        let mut moved = false;
+        for (id, action) in actions {
+            match action {
+                GridSyncAction::Rebake => rebake.push(id),
+                GridSyncAction::Translate(delta) => {
+                    // 根件 = 本网格的全部直接子件（每个注入单元一个），再连它们的子树一起挪。
+                    let mut stack: Vec<u64> = kids.get(&id).map(|v| v.clone()).unwrap_or_default();
+                    let mut targets: Vec<u64> = Vec::new();
+                    while let Some(node) = stack.pop() {
+                        targets.push(node);
+                        if let Some(cs) = kids.get(&node) {
+                            stack.extend(cs.iter().copied());
+                        }
+                    }
+                    for cid in &targets {
+                        if let Some(ptr) = self.widgets.get(cid) {
+                            if let Ok(mut w) = ptr.lock() {
+                                let (x, y) = w.get_position();
+                                w.set_position(x, y + delta);
+                            }
+                        }
+                        self.dirty_widgets.insert(*cid);
+                    }
+                    // 记账：落位尺与注入件位置必须同帧对齐，否则下一帧又按同一个 delta 再挪一次。
+                    if let Some(ptr) = self.widgets.get(&id) {
+                        if let Ok(mut w) = ptr.lock() {
+                            if let Some(grid) = w
+                                .as_any_mut()
+                                .downcast_mut::<crate::component::widget::grid_view::GridView>()
+                            {
+                                grid.commit_translate();
+                            }
+                        }
+                    }
+                    moved = moved || !targets.is_empty();
+                }
+                GridSyncAction::Idle => {}
+            }
+        }
+
+        // 平移过的注入件要整帧重绘：增量帧只重画「脏件自己的矩形」，而卡片挪走后**腾出来的那块**
+        // 不在任何脏矩形里，旧帧的卡片会留在原地成残影（注入件彼此相邻，残影就叠在新卡片边上）。
+        if moved {
+            self.needs_full_render = true;
+        }
+        rebake
+    }
+
     /// 为 Repeater 组件设置数据（从 View 字段同步）。命中目标 widget 是 Repeater 才成功并返回 true。
     ///
     /// 与 List/Tree/Table 互斥：Repeater 在 [`Self::set_list_data_any`] 里 downcast 失败（它不是 List），
     /// 故 [`crate::ui::widget_factory::WidgetFactory::sync_view_data`] 的 any_vec 分支须**先**调用本方法，
     /// 命中即把展开重排记账、不再走 List/Cascader/Tree/Table 分支。
-    pub fn set_repeater_data(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
+    pub fn set_repeater_data(&mut self, widget_id: u64, items: &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(repeater) = w
                     .as_any_mut()
                     .downcast_mut::<crate::component::widget::repeater::Repeater>()
                 {
-                    repeater.set_items(items);
+                    repeater.set_items(items.to_vec());
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
             }
         }
         // 与 List/Tree/Table 同属 `data:` 族，容器内部（抽屉/对话框/Tab 页）同样可达
+        let items: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> = items.to_vec();
         self.with_inner_widget_mut(widget_id, move |w| {
             if let Some(repeater) = w
                 .as_any_mut()
@@ -18045,6 +18170,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 }
             }
 
+            // 渲染档位（`delegate-mode`）：只有显式写 `widgets` 才进真实件档，缺省与非法取值一律
+            // 留在自绘档——反向默认（写了别的东西就当 widgets）会让存量页面在无人改 DSL 的情况下
+            // 换一条渲染路径，那是不可接受的回归面。判据落在字段上而非各处重读属性字符串。
+            if get_attr_string(component, "delegate-mode")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+                == Some("widgets")
+            {
+                grid.set_delegate_mode(crate::component::widget::grid_view::DelegateMode::Widgets);
+            }
+
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 grid.background_color = Some(bg_color);
             }
@@ -23769,6 +23905,11 @@ mod inner_data_host_tests {
         (0..n).map(|i| Box::new(format!("第 {i} 行")) as Box<dyn ListItemData>).collect()
     }
 
+    /// `Repeater` 走 `Arc` 切片入参（不逐行 `clone_box`），测试侧对应造一份。
+    fn arc_rows(n: usize) -> Vec<std::sync::Arc<dyn ListItemData>> {
+        (0..n).map(|i| std::sync::Arc::new(format!("第 {i} 行")) as std::sync::Arc<dyn ListItemData>).collect()
+    }
+
     /// 主缺口：抽屉里的 `List` 必须能经 `set_list_data_any` 拿到行数据（改造前只有
     /// Tab/ScrollView/Splitter 三种宿主能穿，浮层静默失效）。
     #[test]
@@ -23864,7 +24005,7 @@ mod inner_data_host_tests {
         push_dialog_child(&mut dlg, label.clone(), 32, "Label");
         reg.insert(30, ptr(dlg));
 
-        assert!(reg.set_repeater_data(31, rows(4)), "对话框里的 Repeater 也应收到条目");
+        assert!(reg.set_repeater_data(31, &arc_rows(4)), "对话框里的 Repeater 也应收到条目");
         assert_eq!(read::<Repeater, _>(&repeater, |r| r.items.len()), 4, "条目须落到那个 Repeater 上");
 
         reg.needs_full_render = false;

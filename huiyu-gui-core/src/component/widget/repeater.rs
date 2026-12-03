@@ -38,7 +38,11 @@ pub struct Repeater {
     /// 数据源绑定的视图字段名（`model`/`data` 二者之一，取到哪个记哪个）。
     pub model_field: Option<String>,
     /// 最近一次同步的数据项（长度门控 + 反查用）。
-    pub items: Vec<Box<dyn ListItemData>>,
+    ///
+    /// 存 `Arc` 而非 `Box`：`sync_view_data` 手里已经有一份 `Vec<Arc<dyn ListItemData>>`，
+    /// 存 `Box` 就得为每一行 `clone_box` 深拷贝一遍（128 行即每轮 128 次行拷贝），
+    /// 而这里只用来取长度与按 index 反查字段。
+    pub items: Vec<std::sync::Arc<dyn ListItemData>>,
 }
 
 impl Repeater {
@@ -61,7 +65,7 @@ impl Repeater {
     }
 
     /// 设置数据项，返回**项数是否发生变化**（仿 List `set_data` 的长度门控：同长度不视为变更）。
-    pub fn set_items(&mut self, items: Vec<Box<dyn ListItemData>>) -> bool {
+    pub fn set_items(&mut self, items: Vec<std::sync::Arc<dyn ListItemData>>) -> bool {
         let changed = items.len() != self.items.len();
         self.items = items;
         changed
@@ -232,7 +236,9 @@ fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) 
 ///
 /// 处理三种承载形态：
 /// - [`AttrValue::Interpolation`]：整值即一个绑定。命中 `index` → 索引；命中项字段 → 字段值，
-///   转成 [`AttrValue::String`]（此后不再是绑定，避免被视图级属性绑定二次消费而清空）；
+///   转成字面值（**数字型布局属性还原为 `Number` / `Weight` / `MatchParent` / `WrapContent` /
+///   `Values`，其余仍为 `String`**，见 [`coerce_baked_layout_value`]；此后不再是绑定，
+///   避免被视图级属性绑定二次消费而清空）；
 ///   两者皆未命中则**原样保留** `Interpolation`，交视图字段绑定兜底（与自定义组件一致）。
 /// - [`AttrValue::Template`]：反引号模板，逐 `{{token}}` 文本替换；全部命中后无残留标记则转
 ///   [`AttrValue::String`]，否则保留 `Template`（残留标记继续交视图绑定）。
@@ -278,9 +284,9 @@ fn resolve_token(token: &str, item: &dyn ListItemData, index: usize) -> Option<S
 fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index: usize) {
     match v {
         AttrValue::Interpolation(name) => {
-            // 命中 index 或项字段则烘成字面串；未命中保留绑定形态交视图兜底。
+            // 命中 index 或项字段则烘成字面值；未命中保留绑定形态交视图兜底。
             if let Some(val) = resolve_token(name, item, index) {
-                *v = AttrValue::String(val);
+                *v = bake_as_literal(key, val);
             }
         }
         // 条件分支指令折叠出的 `hidden: {{表达式}}`（见 `WidgetFactory::transform_conditional_branches`）：
@@ -300,17 +306,118 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
                 *v = if replaced.contains("{{") {
                     AttrValue::Template(replaced)
                 } else {
-                    AttrValue::String(replaced)
+                    bake_as_literal(key, replaced)
                 };
             }
         }
         AttrValue::String(s) => {
             if s.contains("{{") {
-                *s = bake_text(s, item, index);
+                let replaced = bake_text(s, item, index);
+                *v = bake_as_literal(key, replaced);
             }
         }
         _ => {}
     }
+}
+
+/// 把行数据烘出的文本落回属性：数字型布局属性要先还原成类型化变体，否则布局求解只认
+/// `Number / Weight / MatchParent / WrapContent`、会把 `String` 当未写而静默采用默认值（§20）。
+fn bake_as_literal(key: &str, text: String) -> AttrValue {
+    if is_typed_layout_attr(key) {
+        if let Some(typed) = coerce_baked_layout_value(key, &text) {
+            return typed;
+        }
+    }
+    AttrValue::String(text)
+}
+
+/// 这些属性的值由布局求解器按**类型**消费（`locate.rs flow_child_size` / `get_attr_as_float` /
+/// `weight` 分配等），行数据烘成 `String` 会静默失效。`font-size` / `line-height` /
+/// `letter-spacing` 等文本度量属性也一并按数字还原，避免同类坑扩散。
+fn is_typed_layout_attr(key: &str) -> bool {
+    matches!(
+        key,
+        "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "x"
+            | "y"
+            | "offset-x"
+            | "offset-y"
+            | "weight"
+            | "space"
+            | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "spacing"
+            | "margin"
+            | "margin-left"
+            | "margin-right"
+            | "margin-top"
+            | "margin-bottom"
+            | "padding"
+            | "padding-left"
+            | "padding-right"
+            | "padding-top"
+            | "padding-bottom"
+            | "border-width"
+            | "border-left-width"
+            | "border-right-width"
+            | "border-top-width"
+            | "border-bottom-width"
+            | "border-radius"
+            | "radius"
+            | "font-size"
+            | "line-height"
+            | "letter-spacing"
+    )
+}
+
+/// 按目标属性把烘出的文本还原为类型化 `AttrValue`；无法识别则返回 `None`（调用方保持 `String`，
+/// 例如行字段给出 `match_parent` 之外的普通文本，或带 `{{}}` 残留未烘净）。
+///
+/// - `weight` 按整数解析为 [`AttrValue::Weight`]；
+/// - `match_parent` / `wrap_content`（含下划线与连字符写法）还原为对应哨兵变体，
+///   使行数据也能给出「铺满 / 自适应」这类布局值；
+/// - 空白分隔的多个值（`margin: "4px 8px"` 等简写）逐段还原为 [`AttrValue::Values`]；
+/// - 单值解析为 [`AttrValue::Number`]，保留 `px` / `dp` / `pt` / `%` 单位。
+fn coerce_baked_layout_value(key: &str, text: &str) -> Option<AttrValue> {
+    let s = text.trim();
+    if s.is_empty() || s.contains("{{") {
+        return None;
+    }
+    if s == "match_parent" || s == "match-parent" {
+        return Some(AttrValue::MatchParent);
+    }
+    if s == "wrap_content" || s == "wrap-content" {
+        return Some(AttrValue::WrapContent);
+    }
+    if key == "weight" {
+        return s.parse::<i32>().ok().map(AttrValue::Weight);
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() > 1 {
+        let mut values = Vec::with_capacity(parts.len());
+        for part in parts {
+            values.push(parse_layout_number(part)?);
+        }
+        return Some(AttrValue::Values(values));
+    }
+    parse_layout_number(s)
+}
+
+/// 纯数字串（可带 `px` / `dp` / `pt` / `%` 后缀）→ `AttrValue::Number`；其它文本返回 `None`。
+fn parse_layout_number(s: &str) -> Option<AttrValue> {
+    for unit in ["px", "dp", "pt", "%"] {
+        if let Some(num) = s.strip_suffix(unit) {
+            let v = num.trim().parse::<f32>().ok()?;
+            return Some(AttrValue::Number(v, Some(unit.to_string())));
+        }
+    }
+    s.parse::<f32>().ok().map(|v| AttrValue::Number(v, None))
 }
 
 /// 尝试把一行作用域内的 `hidden` 复合表达式按当前项数据求值烘成字面文本。
@@ -639,6 +746,109 @@ mod tests {
         assert!(fields.contains(&"done".to_string()), "hidden 表达式行字段应计入签名");
         assert!(fields.contains(&"count".to_string()), "hidden 表达式行字段应计入签名");
         assert!(!fields.contains(&"notwatched".to_string()), "非 hidden 表达式不应计入");
+    }
+
+    // ========== §20：行内数字型布局绑定烘成类型化值，不能被 String 静默吞掉 ==========
+
+    #[test]
+    fn bake_binding_into_width_becomes_number() {
+        // width: {{w}} + 行数据 w="24" ⇒ Number(24, None)，布局求解能直接消费。
+        let mut box_node = node("VLayout");
+        box_node
+            .attributes
+            .insert("width".into(), AttrValue::Interpolation("w".into()));
+        bake_component(&mut box_node, &item(&[("w", "24")]), 0);
+        assert!(
+            matches!(box_node.attributes.get("width"), Some(AttrValue::Number(v, None)) if (*v - 24.0).abs() < 1e-6),
+            "行内宽度应还原为 Number，实际 {:?}",
+            box_node.attributes.get("width")
+        );
+    }
+
+    #[test]
+    fn bake_binding_keeps_px_unit_and_supports_keywords() {
+        let mut b = node("VLayout");
+        b.attributes.insert("height".into(), AttrValue::Interpolation("h".into()));
+        bake_component(&mut b, &item(&[("h", "36px")]), 0);
+        assert!(
+            matches!(b.attributes.get("height"), Some(AttrValue::Number(v, Some(u))) if (*v - 36.0).abs() < 1e-6 && u == "px"),
+            "带 px 单位应保留，实际 {:?}",
+            b.attributes.get("height")
+        );
+
+        let mut m = node("VLayout");
+        m.attributes.insert("width".into(), AttrValue::Interpolation("w".into()));
+        bake_component(&mut m, &item(&[("w", "match_parent")]), 0);
+        assert!(matches!(m.attributes.get("width"), Some(AttrValue::MatchParent)));
+
+        let mut w = node("VLayout");
+        w.attributes.insert("height".into(), AttrValue::Interpolation("h".into()));
+        bake_component(&mut w, &item(&[("h", "wrap-content")]), 0);
+        assert!(matches!(w.attributes.get("height"), Some(AttrValue::WrapContent)));
+    }
+
+    #[test]
+    fn bake_binding_into_weight_is_weight_variant() {
+        // weight 必须还原为 Weight(i32)，否则布局层的 total_weight 统计会漏掉它。
+        let mut b = node("VLayout");
+        b.attributes.insert("weight".into(), AttrValue::Interpolation("wt".into()));
+        bake_component(&mut b, &item(&[("wt", "3")]), 0);
+        assert!(matches!(b.attributes.get("weight"), Some(AttrValue::Weight(3))));
+    }
+
+    #[test]
+    fn bake_binding_into_margin_shorthand_becomes_values() {
+        let mut b = node("VLayout");
+        b.attributes.insert("margin".into(), AttrValue::Interpolation("m".into()));
+        bake_component(&mut b, &item(&[("m", "4px 8px 12px 16px")]), 0);
+        match b.attributes.get("margin") {
+            Some(AttrValue::Values(vals)) => {
+                assert_eq!(vals.len(), 4);
+                assert!(matches!(&vals[0], AttrValue::Number(v, Some(u)) if (*v - 4.0).abs() < 1e-6 && u == "px"));
+                assert!(matches!(&vals[3], AttrValue::Number(v, Some(u)) if (*v - 16.0).abs() < 1e-6 && u == "px"));
+            }
+            other => panic!("margin 简写应还原为 Values，实际 {:?}", other),
+        }
+    }
+
+    #[test]
+    fn bake_template_and_quoted_string_into_layout_are_typed_too() {
+        // `width: `{{w}}px`` 与 `width: "{{w}}"` 两种承载形态同样要还原。
+        let mut t = node("VLayout");
+        t.attributes.insert("width".into(), AttrValue::Template("{{w}}px".into()));
+        bake_component(&mut t, &item(&[("w", "40")]), 0);
+        assert!(
+            matches!(t.attributes.get("width"), Some(AttrValue::Number(v, Some(u))) if (*v - 40.0).abs() < 1e-6 && u == "px"),
+            "模板烘值应还原，实际 {:?}",
+            t.attributes.get("width")
+        );
+
+        let mut s = node("VLayout");
+        s.attributes.insert("width".into(), AttrValue::String("{{w}}".into()));
+        bake_component(&mut s, &item(&[("w", "48")]), 0);
+        assert!(
+            matches!(s.attributes.get("width"), Some(AttrValue::Number(v, None)) if (*v - 48.0).abs() < 1e-6),
+            "双引号串烘值应还原，实际 {:?}",
+            s.attributes.get("width")
+        );
+    }
+
+    #[test]
+    fn bake_non_numeric_layout_value_falls_back_to_string() {
+        // 行字段给出非数字文本（如错误占位）⇒ 保持 String，不伪造数值、不吞值。
+        let mut b = node("VLayout");
+        b.attributes.insert("width".into(), AttrValue::Interpolation("w".into()));
+        bake_component(&mut b, &item(&[("w", "auto")]), 0);
+        assert!(matches!(b.attributes.get("width"), Some(AttrValue::String(s)) if s == "auto"));
+    }
+
+    #[test]
+    fn bake_text_binding_remains_string() {
+        // 非布局属性（text）上的数字串必须保持 String，避免改变文本渲染语义。
+        let mut l = node("Label");
+        l.attributes.insert("text".into(), AttrValue::Interpolation("n".into()));
+        bake_component(&mut l, &item(&[("n", "24")]), 0);
+        assert!(matches!(l.attributes.get("text"), Some(AttrValue::String(s)) if s == "24"));
     }
 }
 

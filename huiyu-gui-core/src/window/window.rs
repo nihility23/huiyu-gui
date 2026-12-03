@@ -212,14 +212,20 @@ impl PresentSurface for SoftbufferSurface {
         }
         if perf_on {
             let end = Instant::now();
+            // raster_copy 是 render_to_buffer 的整体耗时，里面混着 CPU 光栅与像素重排两件
+            // 成本不同的事。渲染器若做了分相计时，一并上报 raster= / swizzle= 两栏，
+            // 让业务方一眼看出该优化并行光栅还是提交；未做分相的渲染器报 0，不影响原有栏位。
+            let (raster_us, swizzle_us) = render.last_render_phases_us().unwrap_or((0.0, 0.0));
             crate::common::perf::mark(
                 "present.surface",
                 (end - wait_start).as_micros(),
                 &format!(
-                    "buffer_mut={}us,raster_copy={}us,submit={}us,buf={}x{}",
+                    "buffer_mut={}us,raster_copy={}us,submit={}us,raster={}us,swizzle={}us,buf={}x{}",
                     (t_bm - wait_start).as_micros(),
                     (t_rtc - t_bm).as_micros(),
                     (end - submit_start).as_micros(),
+                    raster_us as u64,
+                    swizzle_us as u64,
                     bw,
                     bh,
                 ),

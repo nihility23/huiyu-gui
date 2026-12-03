@@ -164,6 +164,15 @@ pub struct RepeaterRenderState {
     /// 最近一次展开的数据项快照（Arc 复用）。整树重建会清空 Repeater widget 实例的内部 items，
     /// 故事件回调反查「该项字段值」改读本快照，与 widget 生命周期解耦。
     pub items: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>,
+    /// 委托模板静态分析缓存：模板引用到的字段名（`index` 除外，字典序）。
+    ///
+    /// 模板来自静态 DSL，视图生命周期内不变；每轮 sync 重走一遍模板纯属白付
+    /// （128 卡场景下每轮都要重建 BTreeSet + 字符串）。故首次展开时算一次并记在这里。
+    pub fields: Vec<String>,
+    /// 模板是否含更内层 `Repeater`（含内层时外层签名覆盖不到内层数据，禁用快路径）。
+    pub nested: bool,
+    /// `fields` / `nested` 是否已分析（首次展开前为 `false`）。
+    pub template_scanned: bool,
 }
 
 /// Repeater 展开时的数据源上下文：顶层与嵌套内层走两套解析路径。
@@ -385,6 +394,18 @@ pub struct ViewInfo {
     /// 与 `repeater_item_index`/`repeater_enclosing` 同步重建（不跨轮累加、无泄漏）；
     /// 供 `repeater_item_field` 按就近 rid 反查内层项字段（顶层另有 `repeater_state.items` 可回退）。
     pub repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
+    /// GridView 真实件档（`delegate-mode: widgets`）注入单元的**数据下标**反查表：
+    /// `widget_id → (grid_id, 源数据下标)`。登记范围与 `repeater_item_index` 同口径——注入项的
+    /// 全部后代都进表，故点到卡片里的 Button 也能反查「这是第几项」。
+    /// 与 Repeater 那张表分开：两套注入可以同页共存，混在一张表里就只能靠 id 空间不重叠来赌。
+    pub grid_item_index: HashMap<u64, (u64, usize)>,
+    /// 每个真实件档网格「当前组件树里实际注入着什么」的账：`grid_id → (start, end, 数据签名)`。
+    ///
+    /// **必须记在 ViewInfo 上而不是记在 widget 里**：`build_widgets_for_view_sync` 每次都造一批全新
+    /// 控件实例，记在实例上的窗口/签名会随旧实例一起丢弃，于是「刚烘完的账」在下一帧读回来永远是
+    /// 空的 ⇒ `sync_action` 每帧都判成 `Rebake` ⇒ 每帧一次整树重建（比自绘档卡得多，且永不收敛）。
+    /// 本表跨重建存活；widget 侧的 `injected_window` 只用来回答「这份实例是否已被工厂接管」。
+    pub grid_baked: HashMap<u64, (usize, usize, String)>,
     ///  每个 Loader 的装载结论：`loader 组件 id → 已挂载/已失败的来源`。
     ///
     /// 记在视图上而不是记在 `Loader` 控件里，是因为控件实例会被每一次整树重建丢弃重造；
@@ -440,6 +461,8 @@ impl ViewInfo {
             repeater_item_index: HashMap::new(),
             repeater_enclosing: HashMap::new(),
             repeater_items: HashMap::new(),
+            grid_item_index: HashMap::new(),
+            grid_baked: HashMap::new(),
             loader_settled: HashMap::new(),
             loader_pending: HashMap::new(),
             first_render_done: false,
@@ -624,6 +647,8 @@ impl Clone for ViewInfo {
             repeater_item_index: self.repeater_item_index.clone(),
             repeater_enclosing: self.repeater_enclosing.clone(),
             repeater_items: self.repeater_items.clone(),
+            grid_item_index: self.grid_item_index.clone(),
+            grid_baked: self.grid_baked.clone(),
             loader_settled: self.loader_settled.clone(),
             loader_pending: self.loader_pending.clone(),
             first_render_done: self.first_render_done,
@@ -789,6 +814,17 @@ static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, String, String)>>> = Lazy::new(||
 thread_local! {
     static CURRENT_PROP_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// 一个真实件档网格本轮**该注入什么**：可视区间 `[start, end)` + 区间内每个单元的屏幕矩形 +
+/// 该网格当前的数据项快照。`rects.len()` 可以小于 `end - start`（项数比可视格数少时按项数截断），
+/// 但记账用的窗口一律取 `visible_cells()` 的原值——两者不一致会让 `GridView::sync_action` 每帧都
+/// 判成 `Rebake`（它比的是区间边界，不是注入条数）。
+type GridBakePlan = (
+    usize,
+    usize,
+    Vec<(f32, f32, f32, f32)>,
+    Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>,
+);
 
 type ViewFactory = fn() -> Box<dyn View>;
 
@@ -978,6 +1014,20 @@ impl WidgetFactory {
         child.or(routed).or(value_handler)
     }
 
+    /// `event.value` 能否当 handler 名参与第三档兜底——**只有 `Click`**。
+    ///
+    /// 背景：`value` 里塞 handler 名是 List / Tree / Table / Dialog / Drawer / Splitter / Tab
+    /// 等「子件点击冒泡」的专用约定（生产点全部是 `Event::new(EventType::Click, …)`）。
+    /// 而 `KeyDown` / `KeyUp` 的 `value` 是**按键名**、`Input` 是全文、`Change` 是新值……
+    /// 旧实现无条件取 `value` 当 handler ⇒ 打字时把 `s` / `Backspace` / 键入文本当 handler 名，
+    /// 逐键打「回调无人处理」并污染停摆快照键名（键按 `(handler, view_id)` 建，逐键变化）。
+    /// 全局快捷键走 `(合成 id, GlobalKeyDown)` 路由表直查，不依赖本兜底，收口不影响它。
+    ///
+    /// 抽成自由纯函数便于无头单测钉住白名单（`callback_route` 需真实 registry）。
+    fn value_is_handler_name(event_type: EventType) -> bool {
+        matches!(event_type, EventType::Click)
+    }
+
     fn callback_route(view_id: ViewId, event: &Event) -> Option<(String, ViewRef)> {
         let registry = VIEW_REGISTRY.read().unwrap();
         let view_info = registry.get(view_id)?;
@@ -986,12 +1036,18 @@ impl WidgetFactory {
         let routed = view_info
             .get_callback_handler(event.widget_id, event.event_type)
             .map(|s| s.clone());
-        // ③ 兜底：List 子组件点击时，handler 名存储在 event.value 中（Dialog 子件路由同理，不可省略）。
-        let value_handler = event
-            .value
-            .as_ref()
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        // ③ 兜底：仅 Click 的 value 才算 handler 名（List 子件点击 / Dialog 子件路由等）。
+        //    键盘 / 输入 / 变化等事件的 value 是按键名或数据，不得当 handler——逐键打
+        //    「回调无人处理」并污染停摆快照键名。收口判据见 `value_is_handler_name`。
+        let value_handler = if Self::value_is_handler_name(event.event_type) {
+            event
+                .value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
         let handler_name = Self::resolve_handler_name(
             event.child_handler.clone(),
             routed,
@@ -2880,6 +2936,10 @@ impl WidgetFactory {
         // Repeater 的展开记账：目标 widget 是 Repeater 时把数据推给它、收集 (widget_id, 项 Arc 列表)，
         // 待视图锁释放后统一克隆委托模板、按 index 增量烘值注入父容器并重排（不能在持锁期间做）。
         let mut repeater_updates: Vec<(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)> = Vec::new();
+        // GridView 真实件档（`delegate-mode: widgets`）本轮拿到新数据的网格 id：同样只能在视图锁释放后
+        // 改树重建，故与 Repeater 分账收集（网格与 List 共用 `set_list_data_any` 一条腿，不能靠
+        // repeater_updates 顺带带上）。
+        let mut grid_updates: Vec<u64> = Vec::new();
         if let Some(vr) = view_ref {
             // 归类：只读取值路径（D3）——model→widget 的行数据回推，调用点（注册 / 派发与回调收尾 /
             // UpdateRegion 重建）都会再次执行；拿不到锁即该视图正跑回调，让路一帧由回调收尾补投。
@@ -2908,11 +2968,10 @@ impl WidgetFactory {
 
                     // Repeater 优先：目标 widget 是 Repeater（非 List/Tree/Table）时把数据推给它，
                     // 记账展开、跳过后续 List/Cascader/Tree/Table 分支。展开重排在视图锁释放后统一进行。
+                    // 直接交 `Arc` 切片（内部只存引用计数），不再为每一行 `clone_box` 深拷贝一份。
                     {
-                        let repeater_items: Vec<Box<dyn crate::component::widget::list::ListItemData>> =
-                            cached_list.iter().map(|item| item.clone_box()).collect();
                         let mut reg = widget_registry.lock().unwrap();
-                        if reg.set_repeater_data(*widget_id, repeater_items) {
+                        if reg.set_repeater_data(*widget_id, &cached_list) {
                             repeater_updates.push((*widget_id, cached_list));
                             continue;
                         }
@@ -2924,6 +2983,10 @@ impl WidgetFactory {
                     // 先尝试 List
                     let mut reg = widget_registry.lock().unwrap();
                     let list_ok = reg.set_list_data_any(*widget_id, items_for_set);
+                    // GridView 与 List 共用上面这条腿，所以「本件是不是真实件档网格」必须在**同一把锁**
+                    // 里问：`items_for_set` 已被 `set_list_data_any` 消费、`cached_list` 紧接着要 move 进
+                    // 缓存，出锁之后再想知道就得重新寻址一遍注册表。
+                    let grid_needs_bake = list_ok && reg.is_widget_delegate_grid(*widget_id);
                     drop(reg);
 
                     if list_ok {
@@ -2933,6 +2996,11 @@ impl WidgetFactory {
                             let count = cached_list.len();
                             vi.list_data_cache.insert(*widget_id, cached_list);
                             tracing::debug!("SYNC: cached {} List items for widget={}", count, widget_id);
+                        }
+                        // 真实件档网格的注入窗口是按**可视区间**建的，项数或项值一变就必须重注
+                        //（自绘档不需要，故这里只收 widgets 档）。
+                        if grid_needs_bake {
+                            grid_updates.push(*widget_id);
                         }
                     } else {
                         // List 失败：先尝试 Cascader（目标 widget 是 Cascader 才成功，数据按 children 字段递归展开）
@@ -3101,6 +3169,11 @@ impl WidgetFactory {
         if !repeater_updates.is_empty() {
             Self::expand_repeater_content(view_id, &repeater_updates);
         }
+        // GridView 真实件档：数据变化引发的重注。滚动引发的重注走
+        // [`crate::component::widget::WidgetRegistry::sync_grid_cells`]（另一条腿，app 层每帧调）。
+        if !grid_updates.is_empty() {
+            Self::expand_grid_content(view_id, &grid_updates);
+        }
     }
 
     /// 请求把本视图**模型的数据绑定字段**回推到组件并刷新其窗口（非阻塞、线程安全）。
@@ -3129,6 +3202,22 @@ impl WidgetFactory {
     pub(crate) fn request_data_sync(view_id: ViewId) {
         if let Some(sender) = crate::app::app::Application::get_ui_sender() {
             let _ = sender.send(crate::event::UiMessage::SyncViewData { view_id });
+        }
+    }
+
+    /// 限定字段集的数据回灌投递口（高频事件的增量出口）。
+    ///
+    /// 与 [`request_data_sync`](Self::request_data_sync) 同为非阻塞、任意线程可调用，
+    /// 但处理臂走 `sync_view_data_for` 的 `SyncPlan::Only`，只重烘点名的绑定字段。
+    /// 搜索框逐字符这类高频路径应调本方法并只传实际改动的模型字段名，避免整表全量。
+    /// 空 `fields` 直接不投递（不退化成全量）。
+    pub(crate) fn request_data_sync_fields(view_id: ViewId, fields: &[&str]) {
+        if fields.is_empty() {
+            return;
+        }
+        if let Some(sender) = crate::app::app::Application::get_ui_sender() {
+            let fields: Vec<String> = fields.iter().map(|s| (*s).to_string()).collect();
+            let _ = sender.send(crate::event::UiMessage::SyncViewDataFields { view_id, fields });
         }
     }
 
@@ -6406,6 +6495,28 @@ impl WidgetFactory {
         view_id: ViewId,
         updates: &[(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
     ) {
+        // 快路径：先做「只读、不改树」的判据。没有任何 Repeater 需要重建时直接返回——
+        // 否则每轮 sync 都要先把整棵组件树（含上一轮注入的全部展开项）深拷贝一份，
+        // 再在拷贝上走完发现「无变化」后丢弃。
+        if !Self::repeater_expansion_needed(view_id, updates) {
+            Self::refresh_repeater_items(view_id, updates);
+            return;
+        }
+
+        // 「Repeater 不做虚拟化」硬约束的可执行提醒：行数一多就把整列卡片建成真实件，
+        // 布局 / 同步成本随行数线性上涨（词汇库 128 卡即实测的 layout=20ms / sync=22ms）。
+        // 每进程只提示一次，避免逐帧刷屏；迁移口径见 documents/zh/repeater.md「暂不支持」。
+        const REPEATER_NO_VIRTUALIZE_LIMIT: usize = 64;
+        static REPEATER_WARNED: std::sync::Once = std::sync::Once::new();
+        if updates.iter().any(|(_, items)| items.len() > REPEATER_NO_VIRTUALIZE_LIMIT) {
+            REPEATER_WARNED.call_once(|| {
+                tracing::warn!(
+                    "Repeater 展开 {} 行以上（无虚拟化）：大列表请改用 GridView / List，否则整列卡片都会成为真实件。迁移示例见 documents/zh/repeater.md。",
+                    REPEATER_NO_VIRTUALIZE_LIMIT
+                );
+            });
+        }
+
         let (mut components, win_w, win_h, mut repeater_state) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
@@ -6468,6 +6579,313 @@ impl WidgetFactory {
             vi.repeater_item_index = repeater_item_index;
             vi.repeater_enclosing = repeater_enclosing;
             vi.repeater_items = repeater_items;
+        }
+    }
+
+    // ==================== GridView 真实件档：注入窗口的重注内核 ====================
+
+    /// 为若干 `delegate-mode: widgets` 的网格**重注可视单元**：按 [`GridView::visible_cells`] 把委托
+    /// 模板克隆注入 `GridView` 节点自己的 `children`（紧随 `GridItemLayout` 母版之后），再重排重建。
+    ///
+    /// 与 [`Self::expand_repeater_content`] 的三点差异，正是「虚拟化」的落点：
+    /// - **注入落点是网格自身而不是父容器**：Repeater 是纯结构标签（不建 widget），展开项必须借父
+    ///   布局容器的位置；GridView 自己就是一个有矩形的件，注入件是它的直接子件 ⇒ 天然拿到
+    ///   `parent_id = 网格 id` 的父链（滚动平移整棵子树、事件冒泡都靠这条链）。
+    /// - **只注入可视区间**：Repeater 把 N 项全建出来（所以 128 卡就有 128 份真实件），网格只建
+    ///   `visible_cells()` 那十来格 ⇒ 判据 ①「只为可见下标建件」与 ②「滑出即回收」（旧注入件由下面
+    ///   的 `retain` 按 `grid-cell` 标记整批摘除）在这里成立。
+    /// - **几何来自烘进去的字面量**：`grid-cell: "x,y,w,h"` 由 `cell_rect` 算出，locate 只当哑放位器
+    ///   读（见 `calculate_grid_view_layout`），布局层不再抄一份行列算式。
+    ///
+    /// 锁序：`VIEW_REGISTRY(短读) → widget_registry(短锁) → 放开 → VIEW_REGISTRY(短写) →
+    /// widget_registry(短锁)`。`build_widgets_for_view_sync` 必须在**不持**任何 registry 锁时调用；
+    /// 回写 `injected_window` 的那把锁排在它之后（函数内部 `drop(view_registry)` 才返回）。
+    ///
+    /// 对 `pub(crate)` 开放：滚动引发的重注发生在 app 层的事件臂里（`sync_grid_cells` 的出口），
+    /// 数据变化引发的重注走本文件的 sync 腿，两条腿共用这一个内核。
+    pub(crate) fn expand_grid_content(view_id: ViewId, grid_ids: &[u64]) {
+        use crate::component::widget::grid_view::GridView;
+
+        if grid_ids.is_empty() {
+            return;
+        }
+
+        // ---- 1) 短读锁备齐判据（**不克隆组件树**）----
+        // 快路径只要「模板引用了哪些字段 + 行数据 + 上一轮记账」，三样都能借出来算。先克隆整棵树
+        // 再判「无事可做」，等于给每轮 sync 白付一次深拷贝（与 Repeater 那边同一条教训）。
+        let want: std::collections::HashSet<u64> = grid_ids.iter().copied().collect();
+        let (win_w, win_h, old_baked, item_cache, field_cache, widget_registry) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let Some(vi) = registry.get(view_id) else { return };
+            let mut field_cache: HashMap<u64, Vec<String>> = HashMap::new();
+            Self::collect_grid_fields(&vi.components, &want, &mut field_cache);
+            (
+                vi.window_width,
+                vi.window_height,
+                vi.grid_baked.clone(),
+                vi.list_data_cache
+                    .iter()
+                    .filter(|(gid, _)| want.contains(gid))
+                    .map(|(gid, its)| (*gid, its.clone()))
+                    .collect::<HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>>(),
+                field_cache,
+                vi.widget_registry.clone(),
+            )
+        };
+
+        // ---- 2) 逐网格算计划：可视区间 + 单元矩形 + 变更签名，顺带走「无事可做」快路径 ----
+        // 模板根先按**当前树**取出来（`create_widget` 那份 delegate 规则的第二遍读法）：签名字段集
+        // 依赖模板里引用了哪些 `{{字段}}`，而这是树上的信息，拿不到 widget 也能算。
+        let mut plans: HashMap<u64, GridBakePlan> = HashMap::new();
+        // 签名只算一次：第 5 步写回 `grid_baked` 要用同一个值，重算是白付（128 行 × 字段数的字符串拼接）。
+        let mut sigs: HashMap<u64, String> = HashMap::new();
+        {
+            let reg = widget_registry.lock().unwrap();
+            for gid in grid_ids {
+                let Some(fields) = field_cache.get(gid) else { continue };
+                // 没有绑定数据 = 只写了 `item-count` 的静态档位：模板无处烘值。这里**完全不碰**它，
+                // widget 侧的 `injected_window` 留在 `None` ⇒ `render` 自动走自绘档，存量写法零回归。
+                let Some(items) = item_cache.get(gid) else { continue };
+                let Some(ptr) = reg.get(*gid) else { continue };
+                let Ok(w) = ptr.lock() else { continue };
+                let Some(grid) = w.as_any().downcast_ref::<GridView>() else { continue };
+                if !grid.is_widget_delegate() {
+                    continue;
+                }
+                // 注入窗口取**缓冲窗**（可视区 ± `BAKE_BUFFER_ROWS` 行）：跨行滚动落在缓冲里由
+                // `GridSyncAction::Translate` 就地平移，不必每跨一行就整树重建一次。
+                let win = grid.bake_window();
+                let sig = Self::repeater_signature(items.len(), fields, items);
+                // 快路径：签名没变、且**已烘窗口覆盖当前可视区** ⇒ 注入件就是这一帧该显示的东西。
+                // 判「覆盖」而不是「相等」：烘的是缓冲窗（可视区 ± 2 行），滚进缓冲后窗口自然不再与
+                // 可视区同值，但件仍然够用；按相等判会把每次数据回灌都打成一次整树重建。
+                // 少了这条，每轮回调收尾的 sync 都要克隆整棵树 + 整树重建（≥5ms），
+                // 而其中绝大多数轮次数据与滚动都没动——那正是本次迁移要消灭的地板成本。
+                let vis = grid.visible_cells();
+                let already = old_baked.get(gid).map(|(_, _, old)| *old == sig).unwrap_or(false)
+                    && grid
+                        .injected_window()
+                        .map_or(false, |(s, e)| vis.start >= s && vis.end <= e);
+                if already {
+                    continue;
+                }
+                // 矩形逐格现算（`cell_rect` 已含 `scroll_offset`，与 marker 的口径一致）。
+                // 截断到 `items.len()`：可视区间按 `item_count` 算，缓存与它同一次写入，正常情况下
+                // 不会截到；真截到了（缓存滞后一轮）也只少画一格，比拿 `None` 项去烘出 `$name` 字面量好。
+                let rects = (win.start..win.end)
+                    .take(items.len())
+                    .map(|i| grid.cell_rect(i))
+                    .collect();
+                sigs.insert(*gid, sig);
+                plans.insert(*gid, (win.start, win.end, rects, items.clone()));
+            }
+        }
+        if plans.is_empty() {
+            return;
+        }
+
+        // ---- 2b) 短读锁克隆组件树：只有真需要重注的轮次才付这笔深拷贝 ----
+        let mut components = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let Some(vi) = registry.get(view_id) else { return };
+            vi.components.clone()
+        };
+
+        // ---- 3) 改树：摘旧注入件 → 克隆 + 换发 id + 烘值 + 写 marker → 紧随母版 splice ----
+        let mut changed = false;
+        let mut grid_item_index: HashMap<u64, (u64, usize)> = HashMap::new();
+        let mut landed: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        Self::expand_grids_in(
+            &mut components,
+            &plans,
+            &mut grid_item_index,
+            &mut landed,
+            &mut changed,
+        );
+
+        // 树里找不到某个网格节点（例如同名 id 被宿主内层件占用）：它每帧都会要重注，而这里每次都是
+        // 空转。就地把它退回自绘档并提示一次——**必须落档位**，否则「每帧一次整树克隆」静默常驻。
+        if landed.len() != plans.len() {
+            let missing: Vec<u64> = plans.keys().copied().filter(|id| !landed.contains(id)).collect();
+            static GRID_ORPHAN_WARNED: std::sync::Once = std::sync::Once::new();
+            GRID_ORPHAN_WARNED.call_once(|| {
+                tracing::warn!(
+                    "GridView 真实件档（delegate-mode: widgets）未能在组件树里定位到网格节点（view={view_id}）：\
+                     该网格已退回自绘档；请确认它没有嵌在 ScrollView / Dialog / Tab / Splitter 等宿主自持容器里。"
+                );
+            });
+            let reg = widget_registry.lock().unwrap();
+            for id in missing {
+                if let Some(ptr) = reg.get(id) {
+                    if let Ok(mut w) = ptr.lock() {
+                        if let Some(grid) = w.as_any_mut().downcast_mut::<GridView>() {
+                            grid.set_delegate_mode(crate::component::widget::grid_view::DelegateMode::Draw);
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+
+        // ---- 4) 重排 + 整树重建（口径与 expand_repeater_content 逐字相同：常驻锚点要内缩）----
+        let anchors = Self::persistent_anchors_for(None, view_id);
+        let new_layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
+        Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+
+        // ---- 5) 写注入账（`grid_baked` 跨重建存活，是快路径的唯一判据来源）----
+        {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            if let Some(vi) = registry.get_mut(view_id) {
+                for (gid, (start, end, _, _)) in &plans {
+                    // 签名沿用第 2 步算好的那份：同一批 items、同一份字段表，重算只会得到同一个串。
+                    let Some(sig) = sigs.get(gid) else { continue };
+                    vi.grid_baked.insert(*gid, (*start, *end, sig.clone()));
+                }
+                vi.grid_item_index = grid_item_index;
+            }
+        }
+
+        // ---- 6) 回写新实例的注入窗口 ----
+        // 排在 `build_widgets_for_view_sync` **之后**：那里面把 `injected_window` 随旧实例一起丢了，
+        // 且它内部已按第 3 步抓到的偏移 `restore_scroll_offsets` 过，此刻的 `scroll_offset` 才与
+        // marker 烘进去的落位同源（`set_baked_window` 会把区间与偏移一起记账）。
+        {
+            let reg = widget_registry.lock().unwrap();
+            for (gid, (start, end, _, _)) in &plans {
+                if let Some(ptr) = reg.get(*gid) {
+                    if let Ok(mut w) = ptr.lock() {
+                        if let Some(grid) = w.as_any_mut().downcast_mut::<GridView>() {
+                            grid.set_baked_window(*start, *end);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 为每个待注入网格取出它的**委托模板引用了哪些字段**：与 `create_widget("GridView")` 取 delegate
+    /// 逐字同规则（母版有子节点取第一个，否则取母版自身），语义与 [`Self::collect_grid_templates`]
+    /// 相同，但**只读不克隆**——快路径要在克隆整棵树之前先算出变更签名。
+    ///
+    /// 命中网格后**不下探**：网格的 children 里除了母版就是上一轮的注入件，下探只会把注入件里的
+    /// 同名标签误当成模板（表现为「卡片里再套一张卡片」）。
+    ///
+    /// 找不到 `GridItemLayout` 母版时**不登记**：与旧口径一致（没有母版就无从烘值），
+    /// 若登记成空字段表，网格会每轮都被判「签名变了」而反复重注。
+    fn collect_grid_fields(
+        nodes: &[Component],
+        want: &std::collections::HashSet<u64>,
+        out: &mut HashMap<u64, Vec<String>>,
+    ) {
+        use crate::component::widget::repeater as repeater_mod;
+
+        for node in nodes {
+            if node.tag == "GridView" {
+                if want.contains(&node.id) {
+                    if let Some(master) = node.children.iter().find(|c| c.tag == "GridItemLayout") {
+                        let tpl = master.children.first().unwrap_or(master);
+                        out.insert(node.id, repeater_mod::collect_template_fields(std::slice::from_ref(tpl)));
+                    }
+                }
+                continue;
+            }
+            if !node.children.is_empty() {
+                Self::collect_grid_fields(&node.children, want, out);
+            }
+        }
+    }
+
+    /// [`Self::expand_grid_content`] 的改树递归体。摘旧注入件的判据是**有没有 `grid-cell` 标记**，
+    /// 不看标签、不看 id：注入件的标签就是模板根的标签（可能任意），而 id 每轮都换发新的。
+    fn expand_grids_in(
+        nodes: &mut Vec<Component>,
+        plans: &HashMap<u64, GridBakePlan>,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+        landed: &mut std::collections::HashSet<u64>,
+        changed: &mut bool,
+    ) {
+        use crate::component::widget::repeater as repeater_mod;
+        use huiyu_gui_ui::tree::tokenizer::{
+            bake_cell_marker, cell_marker_of, GRID_CELL_MARKER, GRID_ITEM_INDEX_ATTR,
+        };
+
+        for node in nodes.iter_mut() {
+            if node.tag == "GridView" {
+                let Some((start, end, rects, items)) = plans.get(&node.id) else {
+                    continue;
+                };
+                landed.insert(node.id);
+                let gid = node.id;
+                let win_start = *start;
+
+                // 1. 摘掉上一轮的注入单元。母版没有 `grid-cell` ⇒ 必然留下，故无需先记下它再恢复。
+                node.children.retain(|c| cell_marker_of(c).is_none());
+                // 2. 本网格旧的反查登记整条作废：注入件已换发新 id，留着就是永不回收的堆积
+                //    （滚动一行就攒几十个死条目，且「点到已销毁的件」还能查出旧下标）。
+                index_map.retain(|_, v| v.0 != gid);
+
+                // 3. 取模板母版。没写 `GridItemLayout` ⇒ 没东西可克隆，上一步的摘除已生效，
+                //    本帧表现为空网格而不是残影。
+                let Some(master_pos) = node.children.iter().position(|c| c.tag == "GridItemLayout") else {
+                    *changed = true;
+                    continue;
+                };
+                let master = &node.children[master_pos];
+                let mut tpl = master.children.first().cloned().unwrap_or_else(|| master.clone());
+                // 母版本身就是模板根时（`GridItemLayout { }` 没写内层容器）**必须换标签**：
+                // `GridItemLayout` 是纯结构标签——`create_widget` 没有它的分支、两条主递归各有它的
+                // 跳过臂。照原样注入就成了「有 layout、无 widget」，渲染侧落 `render_default`
+                // 画出含标签名的深灰幽灵块（与当年 TabTemplate 那次真机缺陷同形）。
+                // 换成中性的 `VLayout`：会建 widget、会画自身背景，与 draw 档「空母版本来就啥也不画」
+                // 相比只会更符合预期。
+                if tpl.tag == "GridItemLayout" {
+                    tpl.tag = "VLayout".to_string();
+                }
+
+                // 4. 逐单元 clone + 换发新 id + 烘当前项值 + 写几何标记。
+                //    `assign_new_ids` 是硬要求：`widget id == Component.id == LayoutResult.id` 是同一把
+                //    尺，同页 N 份克隆共用一个 id 会互相顶掉注册表条目（只有最后一份能命中）。
+                let mut injected = Vec::with_capacity(rects.len());
+                for (slot, (cx, cy, cw, ch)) in rects.iter().enumerate() {
+                    let i = win_start + slot;
+                    let Some(item) = items.get(i) else { break };
+                    let mut cell = tpl.clone();
+                    cell.assign_new_ids();
+                    repeater_mod::bake_component(&mut cell, item.as_ref(), i);
+                    cell.attributes.insert(
+                        GRID_CELL_MARKER.to_string(),
+                        AttrValue::String(bake_cell_marker(*cx, *cy, *cw, *ch)),
+                    );
+                    cell.attributes.insert(
+                        GRID_ITEM_INDEX_ATTR.to_string(),
+                        AttrValue::Number(i as f32, None),
+                    );
+                    Self::collect_ids_into(&cell, gid, i, index_map);
+                    injected.push(cell);
+                }
+
+                // 5. 紧随母版一次性 splice（逐条 `insert` 是 O(格数²) 的连续搬移，同 Repeater 的教训）。
+                let at = (master_pos + 1).min(node.children.len());
+                let count = injected.len();
+                node.children.splice(at..at, injected);
+                debug_assert!(win_start + count <= *end, "注入条数不该越过可视区间");
+                *changed = true;
+                // 注入件内部不再下探（同 collect_grid_templates 的口径）。
+                continue;
+            }
+            if !node.children.is_empty() {
+                Self::expand_grids_in(&mut node.children, plans, index_map, landed, changed);
+            }
         }
     }
 
@@ -7083,23 +7501,24 @@ impl WidgetFactory {
                     items_log.insert(rid, items.clone());
                     let templates: Vec<Component> = children[idx].children.clone();
                     let new_count = items.len();
-                    let nested = repeater_mod::has_nested_repeater(&templates);
 
-                    let fields = repeater_mod::collect_template_fields(&templates);
-                    let sig = Self::repeater_signature(new_count, &fields, &items);
-
-                    // 顶层：已有骨架（供按 index 保号复用）与 already_built 快路径（仅无嵌套时）。
-                    let old_slots: Vec<Vec<Component>> = if is_top {
-                        repeater_state.get(&rid).map(|st| st.slots.clone()).unwrap_or_default()
-                    } else {
-                        Vec::new()
+                    // 模板静态分析（引用字段表 / 是否含内层 Repeater）在视图生命周期内不变：
+                    // 顶层首次展开时算一次后记进 state，后续每轮直接复用，不再逐轮重走模板。
+                    let (fields, nested) = match repeater_state.get(&rid).filter(|st| st.template_scanned) {
+                        Some(st) => (st.fields.clone(), st.nested),
+                        None => (
+                            repeater_mod::collect_template_fields(&templates),
+                            repeater_mod::has_nested_repeater(&templates),
+                        ),
                     };
+
+                    let sig = Self::repeater_signature(new_count, &fields, &items);
 
                     let already_built = is_top
                         && !nested
                         && repeater_state
                             .get(&rid)
-                            .map_or(false, |st| st.signature == sig && st.slots.len() == new_count);
+                            .is_some_and(|st| st.signature == sig && st.slots.len() == new_count);
 
                     if already_built {
                         // 注入兄弟已在树里（上次构建后随 components 持久化），无需重建，仅需登记反查索引。
@@ -7123,17 +7542,26 @@ impl WidgetFactory {
                         }
                     }
 
-                    // 1. 旧注入兄弟的顶层 id（仅顶层 state 记账时存在，供移除）。
+                    // 1. 旧记账**整体移动**出来（而非 clone）：重建时只需 id 集合与按 index 复用旧骨架，
+                    //    深拷贝一遍全部骨架纯属白付——代价随「行数 × 模板规模」线性上涨。
+                    let mut old_slots: Vec<Vec<Component>> = if is_top {
+                        repeater_state
+                            .remove(&rid)
+                            .map(|mut st| std::mem::take(&mut st.slots))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     let old_top_ids: std::collections::HashSet<u64> = old_slots
                         .iter()
                         .flat_map(|slot| slot.iter().map(|n| n.id))
                         .collect();
 
-                    // 2. 构造新骨架：顶层按 index 复用旧骨架保号、尾部换发新 id；内层全部换发新 id。
+                    // 2. 构造新骨架：顶层按 index **移动**复用旧骨架（保号），尾部换发新 id；内层全部换发新 id。
                     let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(new_count);
                     for i in 0..new_count {
                         if is_top && i < old_slots.len() {
-                            new_slots.push(old_slots[i].clone());
+                            new_slots.push(std::mem::take(&mut old_slots[i]));
                         } else {
                             let mut skeleton: Vec<Component> = Vec::with_capacity(templates.len());
                             for t in &templates {
@@ -7155,8 +7583,11 @@ impl WidgetFactory {
                             injected.push(baked);
                         }
                     }
+                    let injected_count = new_slots.iter().map(|s| s.len()).sum::<usize>();
 
-                    // 4. 移除旧注入兄弟，重新定位 Repeater 下标，紧随其后 splice 注入节点。
+                    // 4. 移除旧注入兄弟，重新定位 Repeater 下标，紧随其后**一次性 splice** 注入节点。
+                    //    逐条 `Vec::insert` 是 O(行数²) 的连续搬移（每插一条都把其后所有节点后挪，
+                    //    每个 `Component` 还带 5 张属性表），128 卡即上万次 memmove。
                     if !old_top_ids.is_empty() {
                         children.retain(|c| !old_top_ids.contains(&c.id));
                     }
@@ -7164,15 +7595,16 @@ impl WidgetFactory {
                         .iter()
                         .position(|c| c.id == rid && c.tag == "Repeater")
                         .unwrap_or(idx);
-                    for (k, node) in injected.into_iter().enumerate() {
-                        children.insert(rp + 1 + k, node);
-                    }
+                    // 锚点理论上必在（retain 只删它后面的注入兄弟）；万一树被外部改坏，
+                    // 也夹到末尾而不是让 splice 越界 panic 掉整个 UI 线程。
+                    let rp = (rp + 1).min(children.len());
+                    children.splice(rp..rp, injected);
 
                     // 5. 逐注入顶层节点：先登记本层注入子树 id → (rid, i)（在内层展开注入新节点
                     //    之前，避免其被内层新 id 的宽登记覆盖），含嵌套时再以 [`ItemSource::Outer`]、
                     //    enclosing=(rid, i)、depth+1 下探其子树展开内层 Repeater（其产物随后登记为 (innerRid, j)）。
                     {
-                        let mut pos = rp + 1;
+                        let mut pos = rp;
                         for (i, slot) in new_slots.iter().enumerate() {
                             for _node in slot {
                                 if pos >= children.len() {
@@ -7199,18 +7631,20 @@ impl WidgetFactory {
                         }
                     }
 
-                    // 6. 顶层写回记账（内层不进 state）。
+                    // 6. 顶层写回记账（内层不进 state）：骨架**移动**进 state，不再整批 clone。
                     if is_top {
                         let st = RepeaterRenderState {
-                            slots: new_slots.clone(),
+                            slots: new_slots,
                             signature: sig,
                             items: items.clone(),
+                            fields,
+                            nested,
+                            template_scanned: true,
                         };
                         repeater_state.insert(rid, st);
                     }
                     *changed = true;
 
-                    let injected_count = new_slots.iter().map(|s| s.len()).sum::<usize>();
                     idx += 1 + injected_count;
                     continue;
                 }
@@ -7263,6 +7697,82 @@ impl WidgetFactory {
         index_map.insert(node.id, (repeater_id, item_index));
         for child in &node.children {
             Self::collect_ids_into(child, repeater_id, item_index, index_map);
+        }
+    }
+
+    /// 快路径判据：本轮是否**确实**有 Repeater 需要重建（项数变化、模板引用字段值变化，或含内层 Repeater）。
+    ///
+    /// 只读遍历、不改树。判出「无需重建」时，[`Self::expand_repeater_content`] 可整段跳过——
+    /// 省下「深拷贝整棵组件树（含上一轮注入的全部展开项）→ 在拷贝上发现无变化 → 丢弃」这条冤枉路。
+    fn repeater_expansion_needed(
+        view_id: ViewId,
+        updates: &[(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
+    ) -> bool {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let Some(vi) = registry.get(view_id) else { return false };
+        let update_map: HashMap<u64, &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]> =
+            updates.iter().map(|(id, items)| (*id, items.as_slice())).collect();
+        let mut seen = std::collections::HashSet::new();
+        let need = Self::scan_repeaters_need_rebuild(&vi.components, &update_map, &vi.repeater_state, &mut seen);
+        // 有更新却一个都没在树里找到（例如挂在 Loader 子树内）：保守走完整展开，交原逻辑处置。
+        need || seen.len() < update_map.len()
+    }
+
+    /// [`Self::repeater_expansion_needed`] 的递归体：命中更新名单的 Repeater 逐个比签名。
+    fn scan_repeaters_need_rebuild(
+        nodes: &[Component],
+        update_map: &HashMap<u64, &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]>,
+        state: &HashMap<u64, RepeaterRenderState>,
+        seen: &mut std::collections::HashSet<u64>,
+    ) -> bool {
+        use crate::component::widget::repeater as repeater_mod;
+        for node in nodes {
+            if node.tag == "Repeater" {
+                if let Some(items) = update_map.get(&node.id) {
+                    seen.insert(node.id);
+                    // 首次展开（无记账）必须走完整展开。
+                    let Some(st) = state.get(&node.id) else { return true };
+                    // 含内层 Repeater：外层签名覆盖不到内层数据 ⇒ 保守重建（与原逻辑口径一致）。
+                    if st.nested || st.slots.len() != items.len() {
+                        return true;
+                    }
+                    let computed;
+                    let fields: &[String] = if st.template_scanned {
+                        &st.fields
+                    } else {
+                        computed = repeater_mod::collect_template_fields(&node.children);
+                        &computed
+                    };
+                    if st.signature != Self::repeater_signature(items.len(), fields, items) {
+                        return true;
+                    }
+                }
+            }
+            if Self::scan_repeaters_need_rebuild(&node.children, update_map, state, seen) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 无重建时只刷新反查快照：展开结构可留用，但快照要换成最新 `Arc`。
+    ///
+    /// 业务可能反查模板**没引用到**的字段（例如点击回调取 `id`），这些字段不进签名；
+    /// 若留着上一轮快照，点到的是旧值。只覆盖顶层 Repeater（内层 id 不在 `repeater_state` 里）。
+    fn refresh_repeater_items(
+        view_id: ViewId,
+        updates: &[(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
+    ) {
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        let Some(vi) = registry.get_mut(view_id) else { return };
+        for (rid, items) in updates {
+            if !vi.repeater_state.contains_key(rid) {
+                continue;
+            }
+            vi.repeater_items.insert(*rid, items.clone());
+            if let Some(st) = vi.repeater_state.get_mut(rid) {
+                st.items = items.clone();
+            }
         }
     }
 
@@ -7319,7 +7829,15 @@ impl WidgetFactory {
     /// 供事件回调 handler 回答「点的是第几项」。传注入项本身或其任意后代 id 均可命中。
     pub fn repeater_context(view_id: ViewId, widget_id: u64) -> Option<(u64, usize)> {
         let registry = VIEW_REGISTRY.read().unwrap();
-        registry.get(view_id).and_then(|vi| vi.repeater_item_index.get(&widget_id).copied())
+        registry.get(view_id).and_then(|vi| {
+            // Repeater 与 GridView 真实件档共用这同一个反查出口（网格查不到时回落 `grid_item_index`）：
+            // 业务侧 `global_api::repeater_item_field(widget_id, "key")` 因此对两种写法零改动——
+            // 卡片模板里的 `@click` 回调拿到的都是自己那一行的数据，不必知道自己是 Repeater 还是网格。
+            vi.repeater_item_index
+                .get(&widget_id)
+                .copied()
+                .or_else(|| vi.grid_item_index.get(&widget_id).copied())
+        })
     }
 
     /// 反查注入子件**就近**（最内层）Repeater 当前项的指定字段值。
@@ -7335,7 +7853,10 @@ impl WidgetFactory {
             .repeater_items
             .get(&repeater_id)
             .and_then(|its| its.get(index))
-            .or_else(|| vi.repeater_state.get(&repeater_id).and_then(|st| st.items.get(index)))?
+            .or_else(|| vi.repeater_state.get(&repeater_id).and_then(|st| st.items.get(index)))
+            // 网格档回落：`repeater_context` 可能给出的是 grid_id，其项数据在 `list_data_cache` 里
+            //（`set_list_data_any` 命中 List/GridView 时同步写入，跨重建存活）。
+            .or_else(|| vi.list_data_cache.get(&repeater_id).and_then(|its| its.get(index)))?
             .clone();
         item.get_value(field)
     }
@@ -7382,6 +7903,7 @@ impl WidgetFactory {
                 .get(rid)
                 .and_then(|its| its.get(*index))
                 .or_else(|| vi.repeater_state.get(rid).and_then(|st| st.items.get(*index)))
+                .or_else(|| vi.list_data_cache.get(rid).and_then(|its| its.get(*index)))
                 .and_then(|item| item.get_value(field));
             if value.is_some() {
                 return value;
@@ -8665,11 +9187,24 @@ impl WidgetFactory {
             }
             render.push_alpha(crate::component::widget::widget_trait::widget_alpha_own(layout.id));
 
+            // 真实件档 GridView 的两条专用渲染判据（见下面注入子树的裁剪分支）。默认 `false` ⇒
+            // 自绘档与所有存量页面逐位照旧。在这里判定而不是在下面 `else if` 里再锁一次 widget：
+            // 本迭代已经持着这把锁，多取一次锁等于给每个网格多开一个竞争窗口。
+            let mut grid_injected = false;
             if let Some(widget_ptr) = widget_ptr {
                 if let Ok(mut widget) = widget_ptr.lock() {
                     // 滚动条"外挂"窗口最右边缘：主渲染循环渲染前把视口宽度告知 ScrollView
                     if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                         scroll.viewport_width = registry.window_width;
+                    }
+                    // `injected_window.is_some()` 与 `GridView::render` 的早退条件逐字相同：两侧一旦
+                    // 分叉，就会出现「本件铺了底却没人画卡片」或「自绘格与真实卡片叠成双层」。
+                    if widget
+                        .as_any()
+                        .downcast_ref::<crate::component::widget::grid_view::GridView>()
+                        .is_some_and(|g| g.is_widget_delegate() && g.injected_window().is_some())
+                    {
+                        grid_injected = true;
                     }
                     widget.render(render);
                     // 主树徽标登记：供整页末尾统一合成重放标记（见 WidgetRegistry::render_badge_marks）。
@@ -8703,6 +9238,33 @@ impl WidgetFactory {
                 // 创建并内部持有（同 Dialog/ScrollView，见 build_widgets_recursive 的 Splitter 分支），
                 // 不进主 registry。若在此递归主渲染，子件会因 registry.get 落空而走 render_default
                 // 被画成含标签名文字的深灰占位块，覆盖在 Splitter 自绘的真实内容之上。
+            } else if grid_injected {
+                // 真实件档 GridView：单元是主注册表里的注入件，画在这里而不是 `GridView::render` 里。
+                // 两条理由决定它不能直接落到下面的通用递归臂：
+                // ① **必须裁剪**。主渲染递归全程不做 clip（`render_widgets_recursive` 头注），而注入
+                //    窗口带一行 overscan、末行还常被视口切一半——不裁就画到网格矩形外面，压住下方
+                //    兄弟组件；自绘档是靠自己的 `push_clip` 兜住的，这条链上没人兜。
+                // ② **外框与滚动条必须压在卡片之上**。`GridView::render` 已在真实件档里只铺底，
+                //    滚动条若跟着底一起画就会被卡片盖住（拖动时看不见滑块）。故子递归之后补一次
+                //    `draw_top_chrome`，顺序与自绘档（铺底 → 画格 → 描边 → 滑块）等价。
+                render.push_clip(
+                    layout.x as i32,
+                    layout.y as i32,
+                    layout.width.max(0.0) as u32,
+                    layout.height.max(0.0) as u32,
+                );
+                Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
+                render.pop_clip();
+                if let Some(ptr) = registry.get(layout.id) {
+                    if let Ok(w) = ptr.lock() {
+                        if let Some(grid) = w
+                            .as_any()
+                            .downcast_ref::<crate::component::widget::grid_view::GridView>()
+                        {
+                            grid.draw_top_chrome(render);
+                        }
+                    }
+                }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
@@ -8778,7 +9340,9 @@ impl WidgetFactory {
         render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
     }
 
-    fn parse_border(component: &Component) -> Option<(f32, Color)> {
+    /// 解析 `border` 简写（`1px solid #xxx`，也兼容 `AttrValue::Border` 与
+    /// `border-color` + `border-width` 分写）。GridView 自绘档单元描边共用同一解析口径。
+    pub(crate) fn parse_border(component: &Component) -> Option<(f32, Color)> {
         match component.attributes.get("border") {
             Some(AttrValue::Border(width_val, _style_val, color_val)) => {
                 let width = match width_val.as_ref() {
@@ -9093,6 +9657,19 @@ mod callback_route_child_tests {
     #[test]
     fn none_when_all_absent() {
         assert_eq!(WidgetFactory::resolve_handler_name(None, None, None), None);
+    }
+
+    /// value 兜底白名单：只有 Click 的 value 才是 handler 名。
+    #[test]
+    fn value_handler_only_for_click() {
+        assert!(WidgetFactory::value_is_handler_name(EventType::Click));
+        // 键盘三兄弟的 value 是按键名 / 全文，绝不能当 handler 名。
+        assert!(!WidgetFactory::value_is_handler_name(EventType::KeyDown));
+        assert!(!WidgetFactory::value_is_handler_name(EventType::KeyUp));
+        assert!(!WidgetFactory::value_is_handler_name(EventType::Input));
+        // 全局快捷键走 (合成 id, GlobalKeyDown) 路由表直查，不经 value 兜底。
+        assert!(!WidgetFactory::value_is_handler_name(EventType::GlobalKeyDown));
+        assert!(!WidgetFactory::value_is_handler_name(EventType::GlobalKeyUp));
     }
 }
 
@@ -11941,6 +12518,124 @@ mod repeater_expand_tests {
             assert_eq!(index_map.get(&row.children[0].id), Some(&(50u64, i)), "外层标题反查 (50,i)");
         }
     }
+
+    /// 快路径判据：签名相等 ⇒ 判「无需重建」；任一被模板引用的行值变化 ⇒ 判需要重建。
+    #[test]
+    fn scan_decides_by_signature_without_touching_tree() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+        let len_before = children.len();
+
+        let same = items(&["A", "B"]);
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, same.as_slice())].into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            !WidgetFactory::scan_repeaters_need_rebuild(&children, &map, &state, &mut seen),
+            "同数据应判为无需重建"
+        );
+        assert_eq!(seen.len(), 1, "命中的 Repeater 应登记进 seen");
+        assert_eq!(children.len(), len_before, "判据只读，不得改树");
+
+        let changed = items(&["A", "Z"]);
+        let map2: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, changed.as_slice())].into_iter().collect();
+        let mut seen2 = std::collections::HashSet::new();
+        assert!(
+            WidgetFactory::scan_repeaters_need_rebuild(&children, &map2, &state, &mut seen2),
+            "行值变化必须判为需要重建"
+        );
+    }
+
+    /// 无记账（首次同步）或项数变化 ⇒ 必须重建。
+    #[test]
+    fn scan_requires_rebuild_without_state_or_count_change() {
+        let children = repeater_children();
+        let one = items(&["A"]);
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, one.as_slice())].into_iter().collect();
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            WidgetFactory::scan_repeaters_need_rebuild(&children, &map, &HashMap::new(), &mut seen),
+            "无记账必须重建"
+        );
+
+        // 有记账但项数不同。
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+        let three = items(&["A", "B", "C"]);
+        let map3: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, three.as_slice())].into_iter().collect();
+        let mut seen3 = std::collections::HashSet::new();
+        assert!(
+            WidgetFactory::scan_repeaters_need_rebuild(&children, &map3, &state, &mut seen3),
+            "项数变化必须重建"
+        );
+    }
+
+    /// 含内层 Repeater：外层值与项数都没变，也必须判为需要重建（外层签名覆盖不到内层数据）。
+    #[test]
+    fn scan_forces_rebuild_for_nested_repeater() {
+        let mut inner_label = Component::new("Label".to_string());
+        inner_label.attributes.insert("text".to_string(), AttrValue::String("{{name}}".to_string()));
+        let mut inner_rep = Component::new("Repeater".to_string());
+        inner_rep.id = 80;
+        inner_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("rows".to_string()));
+        inner_rep.children.push(inner_label);
+        let mut title = Component::new("Label".to_string());
+        title.attributes.insert("text".to_string(), AttrValue::Interpolation("title".to_string()));
+        let mut row_tmpl = Component::new("VLayout".to_string());
+        row_tmpl.children.push(title);
+        row_tmpl.children.push(inner_rep);
+        let mut outer = Component::new("Repeater".to_string());
+        outer.id = 50;
+        outer.attributes.insert("model".to_string(), AttrValue::Interpolation("groups".to_string()));
+        outer.children.push(row_tmpl);
+        let mut children = vec![outer];
+
+        let groups: Vec<Arc<dyn ListItemData>> = vec![Arc::new(TGroup {
+            title: "G1".into(),
+            rows: vec![TItem { name: "a".into() }],
+        }) as Arc<dyn ListItemData>];
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, groups.as_slice())].into_iter().collect();
+        let source = ItemSource::View(&map);
+        let mut state = HashMap::new();
+        let mut changed = false;
+        let mut index_map = HashMap::new();
+        let mut enclosing_map = HashMap::new();
+        let mut items_log = HashMap::new();
+        WidgetFactory::expand_repeaters_in(
+            &mut children, &source, &mut state, None, 0, None, &mut changed,
+            &mut index_map, &mut enclosing_map, &mut items_log,
+        );
+        assert!(state.get(&50).unwrap().nested, "记账应记下 nested=true");
+
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            WidgetFactory::scan_repeaters_need_rebuild(&children, &map, &state, &mut seen),
+            "含内层 Repeater 必须每次重建"
+        );
+    }
+
+    /// 同数量、仅一行值变化：必须走重建（不能命中 `already_built` 快路径），且新值已烘进注入节点。
+    ///
+    /// 这条路径此前没有覆盖：既有用例只测「同数据跳过」与「项数增减」，同数量改值一旦被快路径
+    /// 误判，整页就会停在旧值上。
+    #[test]
+    fn same_count_value_change_rebuilds_and_rebakes() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+
+        let changed = run(&mut children, &items(&["A", "X"]), &mut state, &mut index_map);
+        assert!(changed, "同数量但行值变化必须重建");
+        assert_eq!(children.len(), 3, "Repeater + 2 注入项");
+        match children[2].children[0].attributes.get("text") {
+            Some(AttrValue::String(s)) => assert_eq!(s, "X", "第二项应烘成新值"),
+            other => panic!("期望字面 String，实为 {other:?}"),
+        }
+    }
 }
 
 // update_region 拆除含 Scene3D 的插槽子树时，须失效 present 侧 3D 视口缓存（切页残影修复）。
@@ -14382,4 +15077,577 @@ mod select_keep_selection_repro_tests {
         );
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
+}
+
+/// GridView 真实件档的**端到端**判据 + 与 Repeater 的同源 A/B。
+///
+/// 与 `grid_view.rs` 里那批单测的分工：那边钉的是「判据算式」（可视区间、跨行才重烘、标记
+/// 往返），这里钉的是「一次滚动 / 换数据**实际**改变了什么」——件数是否被视口封顶、滑出的旧件
+/// 是否真的从注册表摘走、模板里的 Button 是否活成了真件。前一组全绿而这一组红，就是「算式对、
+/// 落地错」。
+///
+/// A/B 两侧走的是生产代码本尊：`expand_repeater_content` 与 `expand_grid_content` 同层、同以
+/// `build_widgets_for_view_sync` 收尾，页面骨架与卡片模板逐字相同，只有「全量烘 / 只烘可视窗」
+/// 一处差异 ⇒ 读数差就是虚拟化的净收益。⚠ 这**不是**在跑应用读数：不含视图锁竞争、`sync_view_data`
+/// 回灌与渲染，不得与 advice.md 里 run5 的毫秒数直接相减。
+#[cfg(test)]
+mod grid_delegate_e2e_tests {
+    use super::*;
+    use crate::component::widget::grid_view::GridView;
+    use crate::component::widget::list::{FieldGettable, ListItemData};
+    use huiyu_gui_ui::tree::tokenizer::cell_marker_of;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    /// 词卡模型：字段集与 `student-client/src/view/row.rs` 的 WordCard 对齐（含派生的 `text_h`）。
+    /// `seed` 只用于让每轮的烘值签名都不同——否则快路径会直接跳过，测的就成了「无事可做」。
+    #[derive(Clone)]
+    struct Word {
+        title: String,
+        sub: String,
+        text: String,
+        badge: String,
+        button: String,
+    }
+    impl FieldGettable for Word {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            use huiyu_gui_common::Value::String as S;
+            Some(match name {
+                "title" => S(self.title.clone()),
+                "sub" => S(self.sub.clone()),
+                "text" => S(self.text.clone()),
+                "badge" => S(self.badge.clone()),
+                "button" => S(self.button.clone()),
+                // 卡片正文的显式高：真机由 Rust 侧按字数算，这里取定值（本测试不比行数）
+                "text_h" => S("20px".to_string()),
+                _ => return None,
+            })
+        }
+    }
+
+    fn words(n: usize, seed: usize) -> Vec<Arc<dyn ListItemData>> {
+        (0..n)
+            .map(|i| {
+                Arc::new(Word {
+                    title: format!("词{i}_{seed}"),
+                    sub: format!("wi_{i}"),
+                    text: format!("第 {i} 条释义，长度足够撑满一行以贴近真机"),
+                    badge: "写景".to_string(),
+                    button: "收藏".to_string(),
+                }) as Arc<dyn ListItemData>
+            })
+            .collect()
+    }
+
+    /// 卡片外壳：模板根是 `VLayout`，内含 HLayout / Label×3 / Button——「模板内任意 tag」的靶子。
+    const CARD: &str = r#"VLayout { width: match_parent height: 137px space: 5px padding: 16px background-color: #faf3e6 border: 1px solid #f1e3d2 border-radius: 14px
+    HLayout { width: match_parent height: 26px space: 8px v-align: center background-color: transparent
+        Label { text: {{title}} font-size: 18px width: wrap_content height: 26px background-color: transparent }
+        Label { text: {{sub}} font-size: 11px width: 0 weight: 1 height: 20px background-color: transparent }
+    }
+    Label { text: {{text}} font-size: 13px width: match_parent height: {{text_h}} multiline: true background-color: transparent }
+    HLayout { width: match_parent height: 24px space: 6px v-align: center background-color: transparent
+        Label { text: {{badge}} font-size: 11px width: wrap_content height: 20px background-color: #f7e9da border-radius: 10px }
+        Button { text: {{button}} width: 0 height: 24px weight: 1 font-size: 11px background-color: transparent border: 1px solid #efe2d1 border-radius: 12px @click: "collect" }
+    }
+}"#;
+
+    /// 迁移后的页面骨架：网格直接坐在页面 VLayout 里（**不嵌** ScrollView，嵌了就拿不到注入）。
+    /// 用占位符而不是 `format!` 拼模板：DSL 里满是 `{{}}`，会撞上 format 的花括号转义。
+    const GRID_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 18px padding: 26px background-color: #f1e9db
+    Label { text: "词汇库" font-size: 22px width: match_parent height: 30px }
+    GridView { width: match_parent height: 0 weight: 1 columns: 3 cell-gap: 14px cell-height: 137px delegate-mode: widgets border: false background-color: #fdf9f0 data: {{words}}
+        GridItemLayout { @CARD@ }
+    }
+}"#;
+
+    /// 迁移前的页面骨架：同一张卡片交给 Repeater 全量烘行（外层滚动由页面自管，此处从简）。
+    const REPEATER_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 18px padding: 26px background-color: #f1e9db
+    Label { text: "词汇库" font-size: 22px width: match_parent height: 30px }
+    Repeater { model: {{words}} @CARD@ }
+}"#;
+
+    fn page(dsl: &str) -> String {
+        dsl.replace("@CARD@", CARD)
+    }
+
+    struct GridPage;
+    impl View for GridPage {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "ui/__test_grid_delegate"
+        }
+    }
+    #[async_trait::async_trait]
+    impl CallbackHandler for GridPage {}
+
+    /// 深度优先找第一个指定 tag 的节点 id。
+    fn find_tag(nodes: &[Component], tag: &str) -> Option<u64> {
+        for n in nodes {
+            if n.tag == tag {
+                return Some(n.id);
+            }
+            if let Some(h) = find_tag(&n.children, tag) {
+                return Some(h);
+            }
+        }
+        None
+    }
+
+    /// 按 tag 收集子树里的节点 id（含自身），用于「注入件是否真的建出了 widget」。
+    fn collect_tag(nodes: &[Component], tag: &str, out: &mut Vec<u64>) {
+        for n in nodes {
+            if n.tag == tag {
+                out.push(n.id);
+            }
+            collect_tag(&n.children, tag, out);
+        }
+    }
+
+    /// 取某个网格当前挂在树上的注入单元（判据是 `grid-cell` 标记，与生产代码同一条）。
+    fn injected_of(nodes: &[Component], gid: u64) -> Vec<Component> {
+        for n in nodes {
+            if n.tag == "GridView" && n.id == gid {
+                return n.children.iter().filter(|c| cell_marker_of(c).is_some()).cloned().collect();
+            }
+            let got = injected_of(&n.children, gid);
+            if !got.is_empty() {
+                return got;
+            }
+        }
+        Vec::new()
+    }
+
+    /// 递归找残留的未烘 `{{`（与 `repeater_expand_tests::has_residual` 同口径）。
+    fn has_residual(node: &Component) -> bool {
+        let hit = |m: &HashMap<String, AttrValue>| {
+            m.values().any(|v| match v {
+                AttrValue::Interpolation(_) => true,
+                AttrValue::Template(s) | AttrValue::String(s) => s.contains("{{"),
+                _ => false,
+            })
+        };
+        hit(&node.attributes) || node.children.iter().any(has_residual)
+    }
+
+    /// 建页并登记：返回 `(view_id, 委托件 id)`。画布 1200×900，与 run5 的 2400×1600 同量级的一半。
+    fn stage(dsl: &str, items: Vec<Arc<dyn ListItemData>>) -> (ViewId, u64) {
+        let comps = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&comps, 1200, 900);
+        let host_id = find_tag(&comps, "GridView")
+            .or_else(|| find_tag(&comps, "Repeater"))
+            .expect("页里应有委托件节点");
+
+        let mut registry = WidgetRegistry::new();
+        let mut handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut fields: HashMap<String, u64> = HashMap::new();
+        let mut reverse: HashMap<u64, String> = HashMap::new();
+        let mut options: Vec<(String, u64)> = Vec::new();
+        let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, &layouts, &mut registry, &mut handlers, &mut fields, &mut reverse,
+            &mut options, &mut attr, &mut layout, 1.0, &HashMap::new(), None,
+        );
+
+        let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(Box::new(GridPage) as Box<dyn View>));
+        let view_id = next_test_view_id();
+        let mut info = ViewInfo::new(
+            view_id,
+            "GridPage".to_string(),
+            "ui/__test_grid_delegate".to_string(),
+            comps,
+            layouts,
+            Arc::new(std::sync::Mutex::new(registry)),
+        )
+        .with_view_data(Some(view_ref), handlers, fields, options, attr);
+        info.window_width = 1200;
+        info.window_height = 900;
+        info.list_data_cache.insert(host_id, items);
+        VIEW_REGISTRY.write().unwrap().register(info);
+        (view_id, host_id)
+    }
+
+    fn tree_of(view_id: ViewId) -> Vec<Component> {
+        VIEW_REGISTRY.read().unwrap().get(view_id).map(|vi| vi.components.clone()).unwrap_or_default()
+    }
+    fn index_of(view_id: ViewId) -> HashMap<u64, (u64, usize)> {
+        VIEW_REGISTRY.read().unwrap().get(view_id).map(|vi| vi.grid_item_index.clone()).unwrap_or_default()
+    }
+    fn widget_count(view_id: ViewId) -> usize {
+        VIEW_REGISTRY.read().unwrap().get(view_id).map(|vi| vi.widget_registry.lock().unwrap().len()).unwrap_or(0)
+    }
+    /// 取网格件的 Arc。`WidgetRegistry::get` 返回的是**自有** `WidgetPtr`（不是引用），
+    /// 所以外层那把 `MutexGuard<WidgetRegistry>` 在本语句末析构也不影响返回值。
+    fn grid_ptr(view_id: ViewId, gid: u64) -> crate::component::widget::widget_trait::WidgetPtr {
+        let reg = VIEW_REGISTRY.read().unwrap().get(view_id).expect("视图应在").widget_registry.clone();
+        reg.lock().unwrap().get(gid).expect("网格件应在主注册表里（否则本页根本进不了真实件档）")
+    }
+
+    /// 把行数据喂给网格件本体。真机由 `sync_view_data` 的 `set_list_data_any` 完成；本测试不跑那条腿，
+    /// 就得手工补一次——否则 `item_count` 恒为 0 ⇒ `visible_cells()` 算不出格，注入必然为空。
+    fn fill_grid(view_id: ViewId, gid: u64, items: &[Arc<dyn ListItemData>]) {
+        let reg = VIEW_REGISTRY.read().unwrap().get(view_id).expect("视图应在").widget_registry.clone();
+        let boxed: Vec<Box<dyn ListItemData>> = items.iter().map(|i| i.clone_box()).collect();
+        reg.lock().unwrap().set_list_data_any(gid, boxed);
+    }
+
+    /// 把某网格的滚动偏移设成 `off`（等价于滚轮臂里 `handle_mouse_wheel` 改完 `scroll_offset`）。
+    fn set_scroll(view_id: ViewId, gid: u64, off: f32) {
+        let ptr = grid_ptr(view_id, gid);
+        let mut w = ptr.lock().unwrap();
+        if let Some(g) = w.as_any_mut().downcast_mut::<GridView>() {
+            g.scroll_offset = off;
+        }
+    }
+    fn visible_window(view_id: ViewId, gid: u64) -> (usize, usize) {
+        let ptr = grid_ptr(view_id, gid);
+        let w = ptr.lock().unwrap();
+        let g = w.as_any().downcast_ref::<GridView>().expect("应为 GridView");
+        let r = g.visible_cells();
+        (r.start, r.end)
+    }
+
+    /// 该网格**该注入**的窗口（可视区 ± 缓冲行）。注入件数与反查表都按这个窗口对齐，
+    /// 因为工厂注入的是缓冲窗而不是可视窗（`GridView::bake_window`）。
+    fn bake_window(view_id: ViewId, gid: u64) -> (usize, usize) {
+        let ptr = grid_ptr(view_id, gid);
+        let w = ptr.lock().unwrap();
+        let g = w.as_any().downcast_ref::<GridView>().expect("应为 GridView");
+        let r = g.bake_window();
+        (r.start, r.end)
+    }
+
+    /// 滚轮臂的体内两步（`sync_grid_cells` → `expand_grid_content`），与 app.rs 逐字同序。
+    fn wheel_tick(view_id: ViewId) -> Vec<u64> {
+        let reg = VIEW_REGISTRY.read().unwrap().get(view_id).expect("视图应在").widget_registry.clone();
+        let rebake = reg.lock().unwrap().sync_grid_cells();
+        if !rebake.is_empty() {
+            WidgetFactory::expand_grid_content(view_id, &rebake);
+        }
+        rebake
+    }
+
+    /// 反复 tick 直到「不再要求重注」，返回多付的帧数。
+    ///
+    /// 为什么需要：首帧注入用的是**烘那一刻**的网格几何，而 `expand_grid_content` 末尾的整树重建
+    /// 会按当期内容区重算网格高度（画布变化、常驻层内缩都会改它，实测 800 → 600）⇒ 件与窗口会
+    /// 对不齐一帧。几何相关断言必须先收敛，否则测的是「一帧滞后」而不是判据本身——任何漏下全局
+    /// 常驻层的测试都会把它打成随机红。
+    /// 顺带钉住另一件事：**收敛必须有限**，超过上限还在要求重注就是每帧整树重建的慢性病。
+    fn settle(view_id: ViewId) -> usize {
+        let mut rounds = 0;
+        while !wheel_tick(view_id).is_empty() {
+            rounds += 1;
+            assert!(rounds < 6, "网格窗口连续 {rounds} 帧仍在要求重注 ⇒ 收敛失守（每帧一次整树重建）");
+        }
+        rounds
+    }
+
+    /// 判据 ①③：注入件数由**视口**封顶（不是 128），且模板里的 Button 建成了真件。
+    #[tokio::test]
+    async fn injects_only_the_visible_window_and_keeps_arbitrary_tags() {
+        let (view_id, gid) = stage(&page(GRID_PAGE), words(128, 0));
+        fill_grid(view_id, gid, &words(128, 0));
+        // 首帧：新实例没烘过 ⇒ sync_grid_cells 必判 Rebake
+        assert_eq!(wheel_tick(view_id), vec![gid], "首帧必须注入");
+        let lag = settle(view_id);
+        let (start, end) = visible_window(view_id, gid);
+        let (bs, be) = bake_window(view_id, gid);
+        let cells = injected_of(&tree_of(view_id), gid);
+        println!(
+            "[grid-diag] 几何收敛多付 {lag} 帧，可视窗 = {start}..{end}，烘窗 = {bs}..{be}，注入 {} 格",
+            cells.len()
+        );
+        assert_eq!(start, 0);
+        // 注入的是**缓冲窗**（可视区上下各多烘 2 行）：跨行滚动靠这段余量做平移，才不必每跨一行重建。
+        assert!(be > end, "烘窗必须比可视窗宽（否则缓冲没生效）：{bs}..{be} vs {start}..{end}");
+        // 覆盖 + 上限：收敛末帧若网格变矮（常驻层内缩会改网格高），烘窗会缩小而注入件还是上一帧那批
+        // ⇒ 允许多出最多 2 行（既有「过注入一帧、下一 tick 收敛」口径），但绝不与数据量同阶。
+        assert!(
+            cells.len() >= (be - bs).min(128),
+            "注入件 {} 格盖不住烘窗 {bs}..{be} ⇒ 滚动会漏格",
+            cells.len()
+        );
+        assert!(
+            cells.len() <= (be - bs).min(128) + 6,
+            "注入件 {} 格比烘窗 {bs}..{be} 多出两行以上 ⇒ 缓冲/几何滞后失控",
+            cells.len()
+        );
+        assert!((end as usize) <= 40, "1200×900 下三列 137px 的行窗不该超过 40 格，实得 {end}");
+        assert!(cells.len() * 4 < 128, "判据 ① 破产：注入了 {} 件，与数据量同阶 ⇒ 视口封顶没生效", cells.len());
+
+        // 判据 ③：模板根是 VLayout，其内 Button 必须活成真件（不再是「只认 Label 的自绘字符串」）
+        // 行号一律走反查表取（注入件起点可能早于可视起点：缓冲行会在可视区之上）。
+        let idx = index_of(view_id);
+        for (slot, cell) in cells.iter().enumerate() {
+            let i = idx
+                .get(&cell.id)
+                .unwrap_or_else(|| panic!("第 {slot} 格不在反查表里"))
+                .1;
+            assert_eq!(cell.tag, "VLayout", "第 {slot} 格的模板根标签被改写成了 {}", cell.tag);
+            assert!(!has_residual(cell), "第 {slot} 格残留未烘的双花括号");
+            let title = cell
+                .children
+                .iter()
+                .find(|c| c.tag == "HLayout")
+                .and_then(|h| h.children.first())
+                .and_then(|l| match l.attributes.get("text") {
+                    Some(AttrValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                })
+                .expect("卡片首行标题应在");
+            assert_eq!(title, format!("词{i}_0"), "第 {slot} 格烘到的不是第 {i} 项的数据");
+            // 几何来自 marker，locate 只是哑读：拿回来的高必须与 `cell_rect` 同源（= 行步进 - 间距）
+            // `cell_marker_of` 已经把字面量解析成四元组了，别再走一遍 `parse_cell_marker`。
+            let (x, y, w, h) = cell_marker_of(cell).expect("注入件该有可解析的 grid-cell 标记");
+            assert_eq!(h, 137.0, "单元高 = 行步进(151) - cell_gap(14)，实得 {h}");
+            assert!(w > 100.0 && x.is_finite() && y.is_finite(), "第 {slot} 格几何退化: {x},{y},{w},{h}");
+        }
+        let mut buttons = Vec::new();
+        collect_tag(&cells, "Button", &mut buttons);
+        assert_eq!(buttons.len(), cells.len(), "每格都该有一张卡片里的 Button 节点");
+        let reg = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().widget_registry.clone();
+        for b in &buttons {
+            assert!(idx.contains_key(b), "卡片 Button 未进反查表 ⇒ @click 查不到行号");
+            assert!(reg.lock().unwrap().get(*b).is_some(), "卡片 Button 没建成真实件 ⇒ 判据 ③ 破了");
+        }
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 判据 ②：滚过行边界后，上一批注入件的 id 必须**既不在树上也不在注册表里**。
+    #[tokio::test]
+    async fn slides_out_cells_are_recycled_not_piled_up() {
+        let (view_id, gid) = stage(&page(GRID_PAGE), words(128, 0));
+        fill_grid(view_id, gid, &words(128, 0));
+        wheel_tick(view_id);
+        settle(view_id);
+        let first = injected_of(&tree_of(view_id), gid);
+        let first_ids: Vec<u64> = first.iter().map(|c| c.id).collect();
+        let first_widgets = widget_count(view_id);
+
+        // 滚 5 行（行步进 151px）：必然跨出首屏窗口
+        set_scroll(view_id, gid, 5.0 * 151.0);
+        assert_eq!(wheel_tick(view_id), vec![gid], "跨行边界必须重注");
+        settle(view_id);
+
+        let (start, _) = visible_window(view_id, gid);
+        assert!(start >= 12, "滚 5 行后窗口起点应已推进到第 5 行，实得 {start}");
+        // 窗口宽度不恒定是**正常**的：首屏从第 0 行起只吃 1 行 overscan，滚到行间要多吃第 2 行
+        // （实测 21 → 24）。真正的不变量是「与视口同阶、与数据量无关」，钉这个才防得住堆积。
+        let after = injected_of(&tree_of(view_id), gid);
+        assert!(
+            after.len() >= 12 && after.len() <= 40,
+            "滚后的注入件数 {} 应仍与视口同阶（首屏 {}），而不是跟着 128 条数据走",
+            after.len(),
+            first.len()
+        );
+
+        let after_ids: std::collections::HashSet<u64> = after.iter().map(|c| c.id).collect();
+        let reused = first_ids.iter().filter(|id| after_ids.contains(id)).count();
+        assert!(reused < first_ids.len(), "上一批注入件整批还在 ⇒ 只增不减的堆积");
+
+        let reg = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().widget_registry.clone();
+        let alive = first_ids.iter().filter(|id| reg.lock().unwrap().get(**id).is_some()).count();
+        assert!(alive < first_ids.len(), "旧注入件的 widget 全部存活 ⇒ 注册表在长个儿");
+        // 「一次滚动后的件数差」当判据是**选错了指标**：窗口本身会从 21 格涨到 24 格
+        // （首屏从第 0 行起只吃 1 行 overscan，滚到行间要吃 2 行），每格约 8 个 widget
+        // ⇒ 净增 24 件是正常值。真正防堆积的不变量是「窗口饱和后继续滚动，注册表不再增长」。
+        let after_widgets = widget_count(view_id);
+        println!(
+            "[grid-recycle] 首屏 {} 格 / {} 件  →  滚 5 行 {} 格 / {} 件",
+            first.len(),
+            first_widgets,
+            after.len(),
+            after_widgets
+        );
+        // 反查表同样整条换新：旧 id 若留着就是「点到已销毁的件还能查出旧下标」。
+        // 口径按**烘窗**起算（可视区上下各有缓冲行，注入件本就可以早于可视起点）。
+        let (bs, _) = bake_window(view_id, gid);
+        let idx = index_of(view_id);
+        for c in &after {
+            let i = idx.get(&c.id).expect("新注入件该在反查表里").1;
+            assert!(i >= bs, "反查到第 {i} 项，但烘窗已从 {bs} 起 ⇒ 账没跟着换");
+        }
+
+        // 再滚 5 行：窗口此时已饱和（行数不再变），注册表必须**持平**；若还在涨就是滑出件没摘走。
+        set_scroll(view_id, gid, 10.0 * 151.0);
+        assert_eq!(wheel_tick(view_id), vec![gid], "第二次跨行边界同样必须重注");
+        settle(view_id);
+        let third = injected_of(&tree_of(view_id), gid);
+        let third_widgets = widget_count(view_id);
+        println!(
+            "[grid-recycle]  再滚 5 行 {} 格 / {} 件（同页 Repeater 全烘 128 行 = 1027 件）",
+            third.len(),
+            third_widgets
+        );
+        assert!(
+            third_widgets <= after_widgets + 1,
+            "窗口已饱和后继续滚动，注册表仍从 {after_widgets} 涨到 {third_widgets} ⇒ 滑出件没摘走"
+        );
+        assert!(
+            third.len() <= 40 && third_widgets < 500,
+            "滚到第 10 行仍有 {} 格 / {} 件 ⇒ 件数在跟 128 条数据走，而不是跟视口走",
+            third.len(),
+            third_widgets
+        );
+        // 两屏之后，首屏那批 id 必须一个不剩（上面只要求「不是整批存活」，太松）
+        let fresh_idx = index_of(view_id);
+        let still_alive = first_ids.iter().filter(|id| reg.lock().unwrap().get(**id).is_some()).count();
+        assert_eq!(still_alive, 0, "滚过两屏后首屏注入件仍有 {still_alive} 个存活 ⇒ 回收有漏网");
+        let stale_index = first_ids.iter().filter(|id| fresh_idx.contains_key(*id)).count();
+        assert_eq!(stale_index, 0, "滚过两屏后反查表仍留着 {stale_index} 个首屏 id ⇒ 点到销毁件还能查出旧行号");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 快路径：窗口与数据都没动时，滚轮 tick 必须**零重注、零翻新**（失守即每帧一次整树重建）。
+    #[tokio::test]
+    async fn idle_scroll_does_not_rebake() {
+        let (view_id, gid) = stage(&page(GRID_PAGE), words(128, 0));
+        fill_grid(view_id, gid, &words(128, 0));
+        wheel_tick(view_id);
+        // 先把几何滞后收敛掉再验快路径：不 settle 的话「首帧 800 → 终态 600」的高度落差会在
+        // 下一次 tick 被判成「窗口变了 ⇒ 重注」，测的就不是亚行平移短路边了。
+        settle(view_id);
+        let settled_ids: Vec<u64> = injected_of(&tree_of(view_id), gid).iter().map(|c| c.id).collect();
+
+        // 亚行位移：滚 20px，不足一行
+        set_scroll(view_id, gid, 20.0);
+        let rebake = wheel_tick(view_id);
+        assert!(rebake.is_empty(), "未跨行边界不该要求重注，实得 {rebake:?}");
+        let after_ids: Vec<u64> = injected_of(&tree_of(view_id), gid).iter().map(|c| c.id).collect();
+        assert_eq!(after_ids, settled_ids, "亚行位移把注入件翻新了 ⇒ 走成了整树重建");
+
+        // 跨行但仍在缓冲窗内：同样只平移（`sync_action` 判「覆盖」而不是「相等」）。
+        set_scroll(view_id, gid, 151.0);
+        let rebake = wheel_tick(view_id);
+        assert!(rebake.is_empty(), "缓冲窗内的跨行不该重注，实得 {rebake:?}");
+
+        // 数据回灌腿（显式 expand）也要命中快路径：签名没变 + 已烘窗口覆盖可视区 ⇒ 一件不换。
+        // 按「窗口相等」判这里会失守——滚进缓冲后烘窗与可视窗本来就不同值，等于每次回灌都重建。
+        let before = injected_of(&tree_of(view_id), gid).iter().map(|c| c.id).collect::<Vec<_>>();
+        WidgetFactory::expand_grid_content(view_id, &[gid]);
+        let after = injected_of(&tree_of(view_id), gid).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(after, before, "缓冲内的一次数据回灌把注入件翻新了 ⇒ 快路径的覆盖判据失守");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 同源 A/B：同页同卡片、128 条数据，各测 12 轮**换数据**的刷新（每轮签名都变，快路径必失，
+    /// 等价于真机一次筛选 / 换分类）。读数即虚拟化的净收益。
+    #[tokio::test]
+    async fn ab_grid_versus_repeater_128_rows() {
+        const ROUNDS: usize = 12;
+        const N: usize = 128;
+
+        // ---- Repeater 侧（迁移前）：每轮把新数据交给 sync 腿的展开内核 ----
+        let (rid_view, rid) = stage(&page(REPEATER_PAGE), words(N, 0));
+        let mut rep_ms = Vec::new();
+        for round in 0..ROUNDS {
+            let items = words(N, round);
+            VIEW_REGISTRY.write().unwrap().get_mut(rid_view).unwrap().list_data_cache.insert(rid, items.clone());
+            let t0 = Instant::now();
+            WidgetFactory::expand_repeater_content(rid_view, &[(rid, items)]);
+            rep_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let rep_rows = tree_of(rid_view)
+            .iter()
+            .flat_map(|c| c.children.clone())
+            .filter(|c| c.tag == "VLayout")
+            .count();
+        let rep_widgets = widget_count(rid_view);
+        assert_eq!(rep_rows, N, "Repeater 侧必须真的烘出了 {N} 行，否则 A/B 是空的");
+
+        // ---- GridView 侧（迁移后）：同样每轮换数据，走可视窗注入 ----
+        let (gid_view, gid) = stage(&page(GRID_PAGE), words(N, 0));
+        fill_grid(gid_view, gid, &words(N, 0));
+        let mut grid_ms = Vec::new();
+        for round in 0..ROUNDS {
+            let items = words(N, round + 1);
+            VIEW_REGISTRY.write().unwrap().get_mut(gid_view).unwrap().list_data_cache.insert(gid, items);
+            let t0 = Instant::now();
+            WidgetFactory::expand_grid_content(gid_view, &[gid]);
+            grid_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let grid_cells = injected_of(&tree_of(gid_view), gid).len();
+        let grid_widgets = widget_count(gid_view);
+        assert!(grid_cells >= 6, "GridView 侧只烘出 {grid_cells} 格，可视窗判据大概没生效");
+
+        let mut r = rep_ms.clone();
+        r.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut g = grid_ms.clone();
+        g.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "[grid-ab] N={N} rounds={ROUNDS} repeater: median={:.2}ms max={:.2}ms rows={rep_rows} widgets={rep_widgets}",
+            r[r.len() / 2],
+            r[r.len() - 1]
+        );
+        println!(
+            "[grid-ab] N={N} rounds={ROUNDS} grid:     median={:.2}ms max={:.2}ms cells={grid_cells} widgets={grid_widgets}",
+            g[g.len() / 2],
+            g[g.len() - 1]
+        );
+        assert!(grid_widgets < rep_widgets, "注册表件数 grid={grid_widgets} 应少于 repeater={rep_widgets}");
+        assert!(
+            g[g.len() / 2] < r[r.len() / 2],
+            "一次换数据的中位耗时 grid={:.2}ms 应低于 repeater={:.2}ms",
+            g[g.len() / 2],
+            r[r.len() / 2]
+        );
+
+        // ---- 滚动成本：缓冲窗内只平移，滚出缓冲才整树重建 ----
+        // 逐行滚 10 行：可视区上下各留 2 行缓冲 ⇒ 大约每 3 行才付一次重建，其余行只做平移。
+        let mut row_ms = Vec::new();
+        // 只有真重建的那几行耗时（平移行几十微秒，混在一起会把中位拉到平移档，比不出代价）
+        let mut rebuild_ms: Vec<f64> = Vec::new();
+        let mut rebakes = 0;
+        for row in 1..=10 {
+            set_scroll(gid_view, gid, row as f32 * 151.0);
+            let t0 = Instant::now();
+            let rebake = wheel_tick(gid_view);
+            row_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            if !rebake.is_empty() {
+                rebakes += 1;
+                rebuild_ms.push(row_ms[row_ms.len() - 1]);
+                settle(gid_view);
+            }
+        }
+        assert!(rebakes >= 1, "滚 10 行一次都没重建 ⇒ 烘窗没跟着推移，画面必然漏格");
+        assert!(
+            rebakes <= 5,
+            "10 行滚了 {rebakes} 次重注 ⇒ 缓冲窗没生效（仍按可视区间精确重烘）"
+        );
+        let mut sub_ms = Vec::new();
+        for step in 1..=10 {
+            set_scroll(gid_view, gid, 1512.0 + step as f32 * 2.0);
+            let t0 = Instant::now();
+            let rebake = wheel_tick(gid_view);
+            sub_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            assert!(rebake.is_empty(), "亚行位移不该重注，实得 {rebake:?}");
+        }
+        let mut x = row_ms.clone();
+        x.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut s = sub_ms.clone();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "[grid-ab] scroll: 逐行(含平移) median={:.2}ms max={:.2}ms 重建 {rebakes}/10 行 | 亚行 median={:.2}ms max={:.2}ms",
+            x[x.len() / 2],
+            x[x.len() - 1],
+            s[s.len() / 2],
+            s[s.len() - 1]
+        );
+        let mut rb = rebuild_ms.clone();
+        rb.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(
+            s[s.len() / 2] < rb[rb.len() / 2],
+            "亚行位移（平移）应比真重建便宜，实得 {:.3} vs {:.2}ms",
+            s[s.len() / 2],
+            rb[rb.len() / 2]
+        );
+
+        VIEW_REGISTRY.write().unwrap().unregister(rid_view);
+        VIEW_REGISTRY.write().unwrap().unregister(gid_view);
+    }
+
 }

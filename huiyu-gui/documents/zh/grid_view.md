@@ -72,6 +72,7 @@ GridView {
 | cell-width | 单格宽度。不写 = 把可用宽度按列数均分（不会超出组件宽度） | number (px) | — | 均分 |
 | cell-height | 单格高度。`GridItemLayout` 模板自报 `height` 时以模板为准 | number (px) | — | 90px |
 | cell-gap | 单元间距（横纵同值）：相邻单元之间额外留白，行末与列末不补 gap | number (px) | — | 0 |
+| delegate-mode | 单元渲染档：`draw` = 宿主自绘（只认 `Label` / `Image` / 一层布局）；`widgets` = 注入**真实件**（任意 tag、事件、伪类都生效，见下节） | enum | `draw` / `widgets` | `draw` |
 | background-color | 容器底色（未写时用列表底色；也是 `cell-gap` 缝隙露出的颜色） | string | 颜色值 / 渐变 | 主题色 |
 | cell-background-color | 单元底纹（悬停/选中色优先级更高，见下） | string | 颜色值 / 渐变 | 主题色 |
 | border | 外框总开关，也可写 `1px solid #ccc` 简写；`false` 只关外框 | bool / 简写 | `true` / `false` | 画主题边框 |
@@ -150,17 +151,25 @@ GridView {
 
 支持的模板形状：
 
-- `Label` / `Text`：单元内一行文本，支持 `$字段` / `{{字段}}` / `$index`、`font-size`、`color`（可写渐变）、
-  `h-align`（缺省**居中**）。**不做超宽省略**——本件没有 `elide`，文本比单元宽会被裁剪在单元外，
-  需要截断请缩短文案或加宽 `min-cell-width`；
+- `Label` / `Text`：单元内文本，支持 `$字段` / `{{字段}}` / `$index`、`font-size`、`color`（可写渐变）、
+  `h-align`（缺省**居中**）。写 `multiline: true` 时按单元宽软换行（行高 = `line-height` 或 `font-size + 4`，
+  与 Label::render_multiline 贴顶同口径），可配 `max-lines` 截断行数、`elide: start/middle/end` 补省略号；
+  不写 `multiline` 则单行居中，不做超宽省略——需要截断请缩短文案或加宽 `min-cell-width`；
 - `Image`：`src` 里的 `$字段` 会先插值再取图，按单元框**等比居中缩放**，位图按路径缓存（一万格同图只解码一次）；
 - **一层** `VLayout` / `HLayout` / `BoxLayout` / `GridLayout` / `FrameLayout`：图上文下、图左文右两种主流形状。
   主轴分布复用与 List 行模板**同一套** `layout_util` 口径（`space` / `padding-*` / `justify-content` / `weight`），
-  交叉轴复用 `layout_util::v_shift` / `h_shift`。
+  交叉轴复用 `layout_util::v_shift` / `h_shift`；容器支持 `background-color` 铺底，以及
+  `border` 简写（`1px solid #xxx`，或 `border-color` + `border-width` 分写）+ `border-radius` 描边
+  （解析与工厂 `WidgetFactory::parse_border` 同一口径；有圆角走圆角描边，直角走四矩形描边）。
 
 ::: warning 模板高度决定行步进
 `GridItemLayout` 自身或其首个子节点写了 `height` ⇒ 该值**优先于** `cell-height` 成为行步进。
 两者不一致时表现为「单元之间的缝隙比想象的大/小」，请只写一处（推荐写在模板上，改模板即改行高）。
+
+模板高度写**数据插值**（如 `height: {{text_h}}`）时进入**逐行可变高**档：每行步进取该行各单元
+插值结果的最大值（矮卡不裁、高卡不叠；插值权威，`cell-height` 不设下限，全部解析失败才落回
+`cell-height`）。可视区间 / 单元矩形 / 命中 / 内容总高 / 滚动条全部走同一张顶缘前缀表
+（基座 `virtual_view::visible_row_range_var`，与等距算式同模块唯一出口），数据或模板变化即重算。
 :::
 
 ## GridView Events
@@ -208,6 +217,33 @@ GridView {
 
 金标 `virtual_stats_mirror_the_single_visible_range_formula`：与 `visible_cells()` 逐字段同源；
 消费侧现场见示例 `ui/ac/m93_perf_probe` 的 2000 项定列段。
+
+## 真实件委托档（`delegate-mode: widgets`）
+
+单元默认由本件**自绘**（`draw` 档），只认 `Label` / `Image` 与一层容器。写 `delegate-mode: widgets`
+后改为**真实件**：工厂把 `GridItemLayout` 模板克隆注入组件树，单元里的 `Button`、`:hover`、
+任意 tag、`@click` 全部生效——代价是每个可视格一份真实件，不再是全网格共享一份模板。
+
+注入由 `WidgetFactory::expand_grid_content` 统一完成，**只注入视口附近那一窗**：
+
+| 概念 | 取值 | 说明 |
+|------|------|------|
+| 可视区间 | `visible_cells()` | 虚拟化基座算出，带 1 行 overscan |
+| 注入窗口（烘窗） | `bake_window()` = 可视区间 **上下各多 2 行** | 多烘的格被网格矩形裁掉（主渲染递归的 GridView 分支自带 `push_clip`），肉眼不可见 |
+| 滚动判据 | `sync_action()` | 可视区间仍被烘窗**包含** ⇒ `Translate`（只挪位置）；越出 ⇒ `Rebake`（一次整树重建） |
+| 数据变更 | 签名（项数 + 模板引用字段的值） | 签名不变且烘窗仍覆盖可视区 ⇒ 一件不换 |
+
+::: tip 为什么是「多烘两行」而不是「画多少烘多少」
+注入件的代价不在件数，而在**整树重建**（一次 `locate` + 全量 `build_widgets_for_view_sync`）。
+按可视区间精确烘时，滚轮每跨一行就重建一次；留两行缓冲后，跨行滚动落在缓冲里只做平移，
+约每 3 行才付一次重建。缓冲行数取 2 是「重建频率降到 1/3」与「多常驻约 40% 件」的折中。
+:::
+
+::: warning 本档要求网格是**主注册表件**
+不能嵌在 ScrollView / Dialog / Tab / Badge / Splitter 等「宿主自持子件」的容器里：那些容器里的件
+既不进主注册表、也不走主渲染递归，注入件拿不到 widget。工厂定位不到网格节点时会把该网格**降级回
+自绘档**并 WARN 一次（功能完整，只是丢掉「模板内任意 tag」这一项）。
+:::
 
 ## 索引口径（重要）
 
@@ -271,6 +307,8 @@ GridView {
 | `delegate_cells_render_interpolated_text` | 委托模板画的是插值结果，不是 `$name` 字面量 |
 | `host_registers_grid_in_mouse_paths` | registry 的 hover 白名单与 ScrollView 的交互白名单都登记了本件（漏一处即静默失效） |
 | `factory_skips_delegate_template_tag` | `GridItemLayout` 已进 widget_factory 的**五条**模板跳过臂（漏一条即把模板建成真实件 / 画出幽灵块） |
+| `widget_delegate_rebakes_when_visible_leaves_baked_window` | 判据三档：烘窗与可视区重合时跨出即重烘、未跨出只平移、自绘档永远 Idle |
+| `widget_delegate_translates_inside_bake_buffer` | 缓冲窗口径：跨行但仍在缓冲里只平移；越出必重烘；末尾按 `item-count` 钳住不越界 |
 
 ## 相关组件
 

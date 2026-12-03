@@ -28,7 +28,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::component::virtual_view::{content_extent, visible_cell_range, CellWindow, VirtualStats, VisibleRange};
+use crate::component::virtual_view::{
+    content_extent, row_index_at_var, visible_cell_range, visible_row_range_var, CellWindow, VarRowWindow,
+    VirtualStats, VisibleRange,
+};
 use crate::component::widget::layout_util;
 use crate::component::widget::list::{ListItemData, List};
 use crate::component::widget::widget_trait::{Clickable, Widget, ClickCallback};
@@ -36,6 +39,49 @@ use crate::operation::hoverable::Hoverable;
 
 /// 单元默认尺寸（DSL 未写 `cell-width` / `cell-height` 时）。
 const DEFAULT_CELL_HEIGHT: f32 = 90.0;
+
+/// 真实件档的**注入缓冲行数**：可视区上下各多烘这么多行。
+///
+/// 注入件的成本在「整树重建」而不是在件数（见 [`GridView::bake_window`]）：按可视区间精确烘，
+/// 滚轮每跨一行就重建一次（实测 1.6–2ms）；多烘 2 行后跨行滚动落在缓冲里只做平移（几十微秒），
+/// 代价是常驻件数多 4 行。取 2 是「重建频率降到 1/3」与「多常驻 ~40% 件」的折中。
+const BAKE_BUFFER_ROWS: usize = 2;
+
+// 注入单元的标记契约（属性名 + 编解码）与 `Component` 同放在 `huiyu-gui-ui::tree::tokenizer`：
+// 烘的一侧在 core、读的一侧在 locate（布局层不能反向依赖 core），故真源只能落在共同的下游 crate，
+// 这里 `pub use` 出来供本模块与工厂侧按 `grid_view::GRID_CELL_MARKER` 一条路径取用。
+pub use huiyu_gui_ui::tree::tokenizer::{
+    bake_cell_marker, cell_marker_of, parse_cell_marker, GRID_CELL_MARKER, GRID_ITEM_INDEX_ATTR,
+};
+
+/// 委托单元的渲染档位（DSL `delegate-mode`）。
+///
+/// - [`DelegateMode::Draw`]（缺省）：单元由宿主**自绘**——[`GridView::render_delegate`] 按 tag 白名单
+///   画 Label / Image / 一层容器。一万个单元也只有一份 `Component` 树，快且省内存；代价是白名单外
+///   的标签不会落屏（会提示一次），且单元内不能有交互件与伪类。
+/// - [`DelegateMode::Widgets`]：单元是**真实件**——工厂按 [`GridView::visible_cells`] 的窗口把委托模板
+///   克隆注入组件树（复用 Repeater 的注入内核），走标准 `build_widgets_recursive` /
+///   `render_widgets_recursive` 链路，滑出窗口即随下一次整树重建回收。模板内任意 tag 均可用、可绑
+///   事件；代价是跨行边界一次整树重建，且本件必须是**主注册表件**（不能嵌在 ScrollView / Tab /
+///   Dialog / Badge / Splitter 等「宿主自持子件」的容器里，否则注入件既不进主表也不走主递归）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegateMode {
+    Draw,
+    Widgets,
+}
+
+/// [`GridView::sync_action`] 的三档结论：这一帧的注入窗口该怎么动。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GridSyncAction {
+    /// 区间边界与落位都没动 ⇒ 什么都不做（停在同一行内，或页面压根没滚）。
+    Idle,
+    /// 区间边界不变、只有亚行位移 ⇒ 把已注入件整体平移给定增量，**不**做整树重建。
+    Translate(f32),
+    /// 可视区间跨了行边界（或这份实例还没烘过）⇒ 请工厂重注注入窗口。
+    Rebake,
+}
+
+
 
 /// 网格视图组件。
 ///
@@ -94,7 +140,23 @@ pub struct GridView {
     pub cell_bg_color: Option<String>,
 
     /// 委托模板内 `Image` 的位图缓存（路径 → 解码结果），避免每帧每格重复解码。
+    /// 单元渲染档位（DSL `delegate-mode`，缺省 [`DelegateMode::Draw`]）。
+    /// 建件 / 渲染 / 同步三侧共用这一个判据，不再各自解析属性字符串。
+    delegate_mode: DelegateMode,
+    /// widgets 档：上一次烘注入件时所用的 `scroll_offset`。它与当下值的差就是「已注入件还差多少
+    /// 位移」——平移快路径的唯一尺（不记它则每次重烘后都按 offset=0 落位，表现为整屏跳回顶部）。
+    baked_offset: f32,
+    /// widgets 档：当前组件树里**实际存在**的注入单元区间 `[start, end)`。
+    /// `None` = 这份实例还没烘过（首帧、或整树重建换了新实例）⇒ 下一次判据必为 `Rebake`。
+    injected_window: Option<(usize, usize)>,
+
+    /// 委托模板内 `Image` 的位图缓存（路径 → 解码结果），避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
+
+    /// 变高行顶缘缓存（§25 建议 4「单元高度按数据插值」）：`Some` = 模板高度是数据插值
+    /// （如 `height: {{text_h}}`），行步进逐行可变，顶缘前缀表按 (列数, 宽度, 单元数) 记账，
+    /// 数据 / 模板 / 几何任一变化即失效重建；`None` = 等距档（走基座原式，零回归）。
+    row_tops_cache: RefCell<Option<(usize, f32, usize, Arc<Vec<f32>>)>>,
 }
 
 impl GridView {
@@ -126,7 +188,11 @@ impl GridView {
             border_radius: 0.0,
             show_border: None,
             cell_bg_color: None,
+            delegate_mode: DelegateMode::Draw,
+            baked_offset: 0.0,
+            injected_window: None,
             icon_cache: RefCell::new(HashMap::new()),
+            row_tops_cache: RefCell::new(None),
         }
     }
 
@@ -136,6 +202,7 @@ impl GridView {
     pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
         self.item_count = items.len();
         self.data = items;
+        self.invalidate_row_tops();
         self.clamp_after_row_change();
     }
 
@@ -153,6 +220,7 @@ impl GridView {
             return;
         }
         self.item_count = count;
+        self.invalidate_row_tops();
         self.clamp_after_row_change();
     }
 
@@ -177,6 +245,120 @@ impl GridView {
 
     pub fn set_delegate_template(&mut self, template: Component) {
         self.delegate = Some(template);
+        self.invalidate_row_tops();
+    }
+
+    // ============================ 真实件委托档（delegate-mode: widgets） ============================
+
+    /// 设定渲染档位（`create_widget` 读完 DSL `delegate-mode` 后调用）。
+    pub fn set_delegate_mode(&mut self, mode: DelegateMode) {
+        self.delegate_mode = mode;
+    }
+
+    /// 当前档位。
+    pub fn delegate_mode(&self) -> DelegateMode {
+        self.delegate_mode
+    }
+
+    /// 本网格是否走「真实件」档（见 [`DelegateMode`]）。建件 / 渲染 / 同步三侧的唯一判据出口。
+    pub fn is_widget_delegate(&self) -> bool {
+        self.delegate_mode == DelegateMode::Widgets
+    }
+
+    /// 当前已注入的单元窗口 `[start, end)`，`None` = 尚无注入件。
+    pub fn injected_window(&self) -> Option<(usize, usize)> {
+        self.injected_window
+    }
+
+    /// 本次该注入的单元窗口 = 可视区间**上下各多烘 [`BAKE_BUFFER_ROWS`] 行**。
+    ///
+    /// 为什么不是“可视区间要多少烘多少”：注入件的代价不在数量，而在**整树重建**（一次 `locate` +
+    /// 全量 `build_widgets_for_view_sync`，实测约 1.6–2ms）。按可视区间精确烘，滚轮每跨一行就重建
+    /// 一次；多烘几行后，跨行滚动落在缓冲里，只需把已有件整体平移（`sync_action` 的 `Translate`，
+    /// 几十微秒），只有滚到缓冲边缘才付一次重建。注入件本来就被网格矩形裁掉（`render_widgets_recursive`
+    /// 的 GridView 分支自己 `push_clip`），多烘的行不会画到框外。
+    pub fn bake_window(&self) -> VisibleRange {
+        let vis = self.visible_cells();
+        if vis.is_empty() {
+            return vis;
+        }
+        let cols = self.column_count();
+        if cols == 0 {
+            return vis;
+        }
+        let cells = self.effective_cell_count();
+        let rows = cells.div_ceil(cols);
+        // `vis.end` 是「末个应绘下标的后一位」，换成行要**向上取整**；两端都钳到 [0, rows]。
+        let first_row = vis.start / cols;
+        let last_row = vis.end.div_ceil(cols);
+        let s = first_row.saturating_sub(BAKE_BUFFER_ROWS);
+        let e = (last_row + BAKE_BUFFER_ROWS).min(rows);
+        VisibleRange {
+            start: (s * cols).min(cells),
+            end: (e * cols).min(cells),
+        }
+    }
+
+    /// 这一帧注入窗口该动什么。**只管滚动**这一件事：数据 / 模板内容变化引发的重烘走
+    /// [`crate::ui::WidgetFactory`] 的 sync 腿（那里才有项数据可比），两条腿各自收敛、互不重复计数。
+    ///
+    /// 判据只有两条：**可视区间是否仍被已烘窗口包住**、**亚行位移**够不够半像素。分开记账的理由——
+    /// 滚轮一格通常不足一行（`row_pitch` 普遍大于增量），若每格都重烘就把一次 ≥5ms 的整树重建摊进
+    /// 每一帧滚动，比自绘档还卡；而可视区间没越出已烘窗口时，已注入的件只需整体平移
+    /// `baked_offset - scroll_offset`，成本是线性几次 `set_position`。
+    pub fn sync_action(&self) -> GridSyncAction {
+        if !self.is_widget_delegate() {
+            return GridSyncAction::Idle;
+        }
+        let cur = self.visible_cells();
+        match self.injected_window {
+            None => GridSyncAction::Rebake,
+            Some((start, end)) => {
+                // 越出已烘窗口（含列表变短、可视区间整体挪出）⇒ 只能重烘。
+                // 判「包含」而不是「相等」：`bake_window` 会多烘缓冲行，跨行滚动仍落在缓冲内。
+                if cur.start < start || cur.end > end {
+                    return GridSyncAction::Rebake;
+                }
+                // 位置一致 ⇒ 只剩亚行位移。不足半像素按「没动」处理：浮点抖动不该触发整树重排。
+                let delta = self.baked_offset - self.scroll_offset;
+                if delta.abs() < 0.5 {
+                    GridSyncAction::Idle
+                } else {
+                    GridSyncAction::Translate(delta)
+                }
+            }
+        }
+    }
+
+    /// 平移落地后回写落位尺（registry 挪完注入件后代时调用）。
+    pub fn commit_translate(&mut self) {
+        self.baked_offset = self.scroll_offset;
+    }
+
+    /// 工厂重注一个窗口后回写账。区间与落位**一起写**：分开写就会出现「窗口已更新、落位还是旧的」
+    /// 这种半更新态，下一帧判据会把它当成位移再平移一次，表现为卡片整体偏移一格。
+    pub fn set_baked_window(&mut self, start: usize, end: usize) {
+        self.injected_window = Some((start, end));
+        self.baked_offset = self.scroll_offset;
+    }
+
+    /// 真实件档：单元不由本件自绘，故 [`GridView::render`] 只铺底；外框与滚动条挪到注入件**之上**
+    /// 由 [`GridView::draw_top_chrome`] 画。自绘档不存在这个问题（它本来就是先铺底再逐格画）。
+    pub fn draw_delegate_backdrop(&self, render: &mut dyn Render) {
+        let theme = crate::theme::get_theme();
+        let base = self
+            .background_color
+            .clone()
+            .unwrap_or_else(|| ColorStyle::Color(theme.list_item_bg_normal));
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+        Self::fill(render, self.x, self.y, self.width, self.height, base);
+        render.pop_clip();
+    }
+
+    /// 真实件档的顶层装饰（外框 + 滚动条），由主渲染递归在裁剪过的注入子树之后调用。
+    pub fn draw_top_chrome(&self, render: &mut dyn Render) {
+        self.draw_border(render);
+        self.draw_scrollbar(render);
     }
 
     pub fn get_selected_index(&self) -> Option<usize> {
@@ -258,6 +440,109 @@ impl GridView {
         layout_util::attr_px(t, "height").or_else(|| t.children.first().and_then(|c| layout_util::attr_px(c, "height")))
     }
 
+    // ============================ 变高行（§25 建议 4：单元高度按数据插值） ============================
+
+    /// 模板高度是否为**数据插值**（`height: {{text_h}}` / `height: $text_h`）。
+    /// 是 ⇒ 行步进逐行可变，走基座 [`visible_row_range_var`]；否则等距档走 [`visible_cell_range`]。
+    /// 注意 tokenizer 把 `{{h}}` 存成**无花括号**的 `Interpolation("h")`（纯字段名档），
+    /// 故此处把字段名补回花括号形态，交给 [`Self::resolve_cell_text`] 统一解析。
+    fn var_height_text(&self) -> Option<String> {
+        let t = self.delegate.as_ref()?;
+        for node in std::iter::once(t).chain(t.children.first()) {
+            match node.attributes.get("height") {
+                Some(AttrValue::Interpolation(s)) => {
+                    // 无花括号字段名补回 `{{…}}` 形态（显式拼接，format! 的花括号转义太易错）
+                    let mut out = String::with_capacity(s.len() + 4);
+                    out.push_str("{{");
+                    out.push_str(s.trim());
+                    out.push_str("}}");
+                    return Some(out);
+                }
+                Some(AttrValue::String(s)) if s.contains("{{") || s.contains('$') => return Some(s.clone()),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// 是否处于变高档。
+    fn var_height_enabled(&self) -> bool {
+        self.var_height_text().is_some()
+    }
+
+    /// 等距档的行高基线（模板静态高度 > `cell-height`），变高档里作为插值失败与取整的兜底。
+    fn base_cell_height(&self) -> f32 {
+        if self.delegate.is_some() {
+            self.delegate_height().unwrap_or(self.cell_height)
+        } else {
+            self.cell_height
+        }
+    }
+
+    /// 第 `row` 行的行高：取**该行各单元**插值结果的最大值（同行的矮卡不裁、高卡不叠）。
+    /// 插值权威：只要行内有任一单元解析出正有限值就以它为准（缺省 `cell-height` 不设下限，
+    /// 否则 `{{h}}` 的 20/40 小档会被缺省大高顶掉）；全部解析失败 / 非有限 / 非正才落回基线。
+    fn row_height_of(&self, row: usize, cols: usize, base: f32) -> f32 {
+        let text = match self.var_height_text() {
+            Some(t) => t,
+            None => return base,
+        };
+        let mut best: Option<f32> = None;
+        for c in 0..cols {
+            let idx = row * cols + c;
+            if idx >= self.effective_cell_count() {
+                break;
+            }
+            let resolved = self.resolve_cell_text(&text, idx);
+            if let Ok(v) = resolved.trim().trim_end_matches("px").trim().parse::<f32>() {
+                if v.is_finite() && v > 0.0 {
+                    best = Some(best.map_or(v, |b: f32| b.max(v)));
+                }
+            }
+        }
+        best.unwrap_or(base).max(0.0)
+    }
+
+    /// 顶缘前缀表缓存键：列数 / 宽度 / 单元数任一变化都重建（列数随宽度反推，宽度由布局写入）。
+    fn row_tops_arc(&self) -> Arc<Vec<f32>> {
+        let cols = self.column_count();
+        let cells = self.effective_cell_count();
+        if let Some((c, w, n, tops)) = self.row_tops_cache.borrow().as_ref() {
+            if *c == cols && *w == self.width && *n == cells {
+                return Arc::clone(tops);
+            }
+        }
+        let rows = cells.div_ceil(cols);
+        let gap = self.cell_gap.max(0.0);
+        let base = self.base_cell_height().max(0.0);
+        let mut tops = Vec::with_capacity(rows + 1);
+        tops.push(0.0);
+        let mut acc = 0.0f32;
+        for r in 0..rows {
+            acc += self.row_height_of(r, cols, base) + gap;
+            tops.push(acc);
+        }
+        let arc = Arc::new(tops);
+        *self.row_tops_cache.borrow_mut() = Some((cols, self.width, cells, Arc::clone(&arc)));
+        arc
+    }
+
+    /// 顶缘缓存失效（数据 / 模板变化时调用；宽度变化由缓存键兜住，不必挂进 set_size）。
+    fn invalidate_row_tops(&mut self) {
+        self.row_tops_cache.borrow_mut().take();
+    }
+
+    /// 第 `row` 行的顶缘（内容系）与行高（不含 gap）；等距档返回 `None` 走原算式。
+    fn var_row_band(&self, row: usize) -> Option<(f32, f32)> {
+        if !self.var_height_enabled() {
+            return None;
+        }
+        let tops = self.row_tops_arc();
+        let top = *tops.get(row)?;
+        let next = *tops.get(row + 1)?;
+        Some((top, (next - top - self.cell_gap.max(0.0)).max(0.0)))
+    }
+
     /// 逻辑行数（基座按行做区间裁剪，网格的行 = `columns` 个单元）。
     pub fn row_count(&self) -> usize {
         self.effective_cell_count().div_ceil(self.column_count())
@@ -265,7 +550,13 @@ impl GridView {
 
     /// 内容总高 = 行数 × 行步进 - 间距（末行之后不留 gap）。走基座 [`content_extent`]，
     /// 与滚动条滑块长度、可滚上限、绘制区间共用一条算式 ⇒ 三者不会分叉。
+    /// 变高档走顶缘前缀表（同一尾 gap 口径：总高减末行之后的那个间距）。
     pub fn content_height(&self) -> f32 {
+        if self.var_height_enabled() {
+            let tops = self.row_tops_arc();
+            let gap = self.cell_gap.max(0.0);
+            return tops.last().map(|t| (t - gap).max(0.0)).unwrap_or(0.0);
+        }
         content_extent(self.row_count(), self.row_pitch(), self.cell_gap)
     }
 
@@ -279,7 +570,23 @@ impl GridView {
     }
 
     /// 本帧**真正要遍历的单元下标区间**（判据 1 的可测形态）。缓冲 1 行，与 List 同档。
+    /// 变高档走基座 [`visible_row_range_var`]（同一模块的唯一算式出口），区间同样钳到整行。
     pub fn visible_cells(&self) -> VisibleRange {
+        if self.var_height_enabled() {
+            let tops = self.row_tops_arc();
+            let cols = self.column_count();
+            let cells = self.effective_cell_count();
+            let r = visible_row_range_var(&VarRowWindow {
+                row_tops: &tops,
+                extent: self.height,
+                offset: self.scroll_offset,
+                overscan: 1,
+            });
+            return VisibleRange {
+                start: (r.start.saturating_mul(cols)).min(cells),
+                end: (r.end.saturating_mul(cols)).min(cells),
+            };
+        }
         visible_cell_range(&CellWindow {
             cells: self.effective_cell_count(),
             columns: self.column_count(),
@@ -300,15 +607,20 @@ impl GridView {
     }
 
     /// 第 `index` 个单元的屏幕矩形 `(x, y, w, h)`（绘制与命中共用，杜绝各算各的）。
+    /// 变高档：行顶缘与行高都取自前缀表，同行的矮卡不裁、高卡不叠。
     pub fn cell_rect(&self, index: usize) -> (f32, f32, f32, f32) {
         let cols = self.column_count();
         let gap = self.cell_gap.max(0.0);
         let cw = self.cell_w();
-        let pitch = self.row_pitch();
-        let cell_h = pitch - gap;
         let row = index / cols;
         let col = index % cols;
         let cx = self.x + col as f32 * (cw + gap);
+        if let Some((top, h)) = self.var_row_band(row) {
+            let cy = self.y + top - self.scroll_offset;
+            return (cx, cy, cw, h);
+        }
+        let pitch = self.row_pitch();
+        let cell_h = pitch - gap;
         let cy = self.y + row as f32 * pitch - self.scroll_offset;
         (cx, cy, cw, cell_h)
     }
@@ -320,13 +632,26 @@ impl GridView {
             return None;
         }
         let cols = self.column_count();
-        let pitch = self.row_pitch();
         let cw = self.cell_w();
         let gap = self.cell_gap.max(0.0);
-        if pitch <= 0.0 || cw <= 0.0 {
+        if cw <= 0.0 {
             return None;
         }
-        let row = ((my - self.y + self.scroll_offset) / pitch).floor();
+        let row = if self.var_height_enabled() {
+            let tops = self.row_tops_arc();
+            let rows = tops.len().saturating_sub(1);
+            let rel = my - self.y + self.scroll_offset;
+            match row_index_at_var(&tops, rel, rows) {
+                Some(r) => r as f32,
+                None => return None,
+            }
+        } else {
+            let pitch = self.row_pitch();
+            if pitch <= 0.0 {
+                return None;
+            }
+            ((my - self.y + self.scroll_offset) / pitch).floor()
+        };
         let col = ((mx - self.x) / (cw + gap)).floor();
         if row < 0.0 || col < 0.0 {
             return None;
@@ -530,6 +855,20 @@ impl GridView {
     }
 
     fn render(&self, render: &mut dyn Render) {
+        // 真实件档：单元是主渲染递归接下来画进裁剪区的注入件（见 `WidgetFactory::render_widgets_recursive`
+        // 的 GridView 分支），本件只铺底，外框/滚动条留到注入件之上再画。缺了这道早退，自绘循环会在
+        // 真实卡片底下再画一层 `$name` 字面量格，滚动时叠成双层残影。
+        // 追加 `injected_window.is_some()` 是给「本件压根没被工厂接管」留的活路：真实件档要求网格
+        // 是主注册表件（注入件才进得了主表、走得了主递归）。若它嵌在 ScrollView / Dialog / Tab /
+        // Splitter 等宿主自持容器里，工厂永远看不见它 ⇒ `injected_window` 恒为 `None` ⇒ 此刻退回
+        // 自绘档，页面表现为「delegate-mode 没生效」而不是「整块网格一片空白」。降级发生在档位
+        // 判定处而非别处，是因为别处（工厂 / registry）都得先拿到 widget 才有发言权，而空白已经
+        // 是这一帧的事。
+        if self.is_widget_delegate() && self.injected_window.is_some() {
+            self.draw_delegate_backdrop(render);
+            return;
+        }
+
         let theme = crate::theme::get_theme();
         self.draw_border(render);
 
@@ -600,6 +939,31 @@ impl GridView {
                     })
                 {
                     Self::fill(render, x, y, w, h, bg);
+                }
+                // 容器描边：`border` / `border-color`+`border-width` / `border-radius`，
+                // 与工厂 `WidgetFactory::parse_border` 同一解析口径——补齐自绘档
+                // 此前「只铺底、直角、无描边」的缺角（词卡 `border: 1px solid #f1e3d2`
+                // + `border-radius: 14px` 此前会被静默吃掉）。
+                let radius = layout_util::attr_px(node, "border-radius")
+                    .unwrap_or(0.0)
+                    .min(w.min(h) / 2.0)
+                    .max(0.0);
+                if let Some((bw, bc)) = crate::ui::widget_factory::WidgetFactory::parse_border(node) {
+                    let bw = bw.max(1.0);
+                    let bstyle = ColorStyle::Color(bc);
+                    if radius > 0.0 {
+                        let r = Radius::new_with_same(Unit::Px(radius as i32));
+                        let rect = Rectangle::new_with_radius(x as i32, y as i32, w as i32, h as i32, r);
+                        let attr = DrawAttr::new()
+                            .stroke_attr(StrokeAttr::new().line_width(bw as u32).color_style(bstyle));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+                    } else {
+                        // 纯色四矩形描边（与外框 `draw_border` 同一口径，规避 stroke 截断毛边）
+                        Self::fill(render, x, y, w, bw, bstyle.clone());
+                        Self::fill(render, x, y + h - bw, w, bw, bstyle.clone());
+                        Self::fill(render, x, y, bw, h, bstyle.clone());
+                        Self::fill(render, x + w - bw, y, bw, h, bstyle);
+                    }
                 }
                 let kids = layout_util::visible_children(node);
                 if kids.is_empty() {
@@ -687,7 +1051,20 @@ impl GridView {
                     }
                 }
             }
-            _ => {}
+            other => {
+                // 自绘档的 tag 白名单到此为止：模板里写 Button / Input / RichText 等既不报错也不落屏，
+                // 这正是「静默丢弃」最难排查的形态（页面看上去只是少了一块内容）。真实件档
+                // （`delegate-mode: widgets`）把模板交给标准建件链路，任意 tag 都能上屏并可绑事件，
+                // 是这里的唯一出路。每进程提示一次，避免逐帧刷屏。
+                static GRID_DRAW_WARNED: std::sync::Once = std::sync::Once::new();
+                GRID_DRAW_WARNED.call_once(|| {
+                    tracing::warn!(
+                        "GridView 自绘档不支持 GridItemLayout 内的 <{}>（已跳过绘制）：\
+                         需要任意标签 / 交互件请写 `delegate-mode: widgets`，详见 documents/zh/grid_view.md",
+                        other
+                    );
+                });
+            }
         }
     }
 
@@ -704,6 +1081,7 @@ impl GridView {
             .unwrap_or_default();
         let text = self.resolve_cell_text(&raw, index);
         let font_size = layout_util::attr_px(node, "font-size").unwrap_or(14.0);
+        let h_align = layout_util::self_h_align(node, "center");
         // 颜色走 `parse_color_style`（与工厂臂同一出口）：支持 `#rrggbb` 与 `linear-gradient(...)`，
         // 不必在此再写一份「先试十六进制、再试渐变」的分支。
         let color = node
@@ -714,8 +1092,39 @@ impl GridView {
                 _ => None,
             })
             .unwrap_or_else(|| ColorStyle::Color(theme.on_surface_color));
+        // `multiline: true`：按单元宽度软换行，可选 `max-lines` 截断 + `elide` 省略号，
+        // 与 Label::render_multiline 同一套共享实现（`text_overflow::wrap_and_elide`）。
+        // 此前自绘档只画一行 Shape::Text，`multiline` 的释义/标签行会被截成一行。
+        if matches!(node.attributes.get("multiline"), Some(AttrValue::Bool(true))) {
+            use crate::component::widget::text_overflow::{self, Elide};
+            let max_lines = layout_util::attr_px(node, "max-lines")
+                .map(|v| v as usize)
+                .filter(|v| *v > 0);
+            let mode = node
+                .attributes
+                .get("elide")
+                .and_then(|v| match v {
+                    AttrValue::String(s) | AttrValue::Interpolation(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .map(Elide::from_str)
+                .unwrap_or(Elide::None);
+            let lines = text_overflow::wrap_and_elide(render, &text, font_size, w, max_lines, mode);
+            // 行高与 Label::effective_line_height 同源：显式 `line-height` 优先，否则 font_size + 4。
+            let line_height = layout_util::attr_px(node, "line-height").unwrap_or(font_size + 4.0);
+            for (i, line) in lines.iter().enumerate() {
+                let tw = widget_trait_row_text_width(render, line, font_size);
+                let tx = widget_trait_row_label_text_x(tw, x, w, Some(h_align.as_str()));
+                // 多行块贴顶起排（与 Label::render_multiline 同口径，段落自上而下生长）
+                let ty = y + (i as f32) * line_height;
+                let text_obj =
+                    Text::new(tx as i32, ty as i32, line.clone()).with_font(Font::new(theme.font_family.clone(), font_size));
+                let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(color.clone()));
+                render.draw_shape(Shape::Text(ShapeAttr(text_obj, attr)));
+            }
+            return;
+        }
         let tw = widget_trait_row_text_width(render, &text, font_size);
-        let h_align = layout_util::self_h_align(node, "center");
         let tx = widget_trait_row_label_text_x(tw, x, w, Some(h_align.as_str()));
         let ty = y + ((h - font_size) / 2.0).max(0.0);
         let text_obj = Text::new(tx as i32, ty as i32, text).with_font(Font::new(theme.font_family.clone(), font_size));
@@ -1138,6 +1547,183 @@ mod tests {
         assert!(!painted.iter().any(|t| t.contains("$name")), "模板字面量泄漏到界面");
     }
 
+    /// 自绘档容器描边（§25 建议 3）：`border` + `border-radius` 必须真的画出来，
+    /// 而不是被「只铺底」的旧臂静默吃掉（词卡 `border: 1px solid #f1e3d2` 同款）。
+    #[test]
+    fn self_draw_container_paints_border_and_radius() {
+        fn card(radius: Option<f32>) -> Component {
+            let mut row = Component::new("VLayout".to_string());
+            row.attributes
+                .insert("background-color".to_string(), AttrValue::String("#faf3e6".to_string()));
+            row.attributes
+                .insert("border".to_string(), AttrValue::String("1px solid #f1e3d2".to_string()));
+            if let Some(r) = radius {
+                row.attributes.insert("border-radius".to_string(), AttrValue::Number(r, Some("px".to_string())));
+            }
+            row
+        }
+
+        // 直角：四条 1px 描边矩形（与外框 draw_border 同一口径）
+        let mut g = grid();
+        g.set_delegate_template(card(None));
+        let mut probe = CellProbe::new();
+        g.render(&mut probe);
+        assert!(probe.has_rect(0, 0, 100, 1), "上边框缺失");
+        assert!(probe.has_rect(0, 49, 100, 1), "下边框缺失");
+        assert!(probe.has_rect(0, 0, 1, 50), "左边框缺失");
+        assert!(probe.has_rect(99, 0, 1, 50), "右边框缺失");
+
+        // 圆角：铺底 + 圆角描边各一笔，同一单元矩形至少出现两次
+        let mut g = grid();
+        g.set_delegate_template(card(Some(14.0)));
+        let mut probe = CellProbe::new();
+        g.render(&mut probe);
+        let count = probe.rects.iter().filter(|r| **r == (0, 0, 100, 50)).count();
+        assert!(count >= 2, "圆角描边未落屏（同格矩形仅 {count} 笔）");
+    }
+
+    /// 自绘档 Label 多行（§25 建议 3）：`multiline: true` 按单元宽软换行、`max-lines` 截断
+    /// 且末行带省略号——此前只画一行 Shape::Text，释义行会被截成一行。
+    #[test]
+    fn self_draw_label_multiline_wraps_and_elides() {
+        fn label(text: &str, max_lines: Option<usize>, elide: Option<&str>) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+            c.attributes.insert("font-size".to_string(), AttrValue::Number(14.0, Some("px".to_string())));
+            if let Some(n) = max_lines {
+                c.attributes.insert("max-lines".to_string(), AttrValue::Number(n as f32, None));
+            }
+            if let Some(e) = elide {
+                c.attributes.insert("elide".to_string(), AttrValue::String(e.to_string()));
+            }
+            c
+        }
+
+        // CellProbe.get_text_width = 8px/字 ⇒ 100px 单元每行 12 字；24 字文本折 2 行。
+        // 12 个单元都在画同一模板 ⇒ 先按单元 0（x<100、y<40）过滤再断言。
+        let text = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
+        let mut g = grid();
+        g.set_delegate_template(label(text, None, None));
+        let mut probe = CellProbe::new();
+        g.render(&mut probe);
+        let cell0: Vec<(i32, i32, String)> = probe
+            .texts
+            .iter()
+            .filter(|(x, y, _)| *x < 100 && *y < 40)
+            .cloned()
+            .collect();
+        assert_eq!(cell0.len(), 2, "24 字应软换行成 2 行，实际 {}", cell0.len());
+        // 贴顶起排：行高 = 14 + 4 = 18
+        assert_eq!(cell0[0].1, 0, "首行贴单元顶");
+        assert_eq!(cell0[1].1, 18, "第二行按行高推进");
+
+        // max-lines: 1 ⇒ 截成 1 行且带省略号
+        let mut g = grid();
+        g.set_delegate_template(label(text, Some(1), Some("end")));
+        let mut probe = CellProbe::new();
+        g.render(&mut probe);
+        let cell0: Vec<(i32, i32, String)> = probe
+            .texts
+            .iter()
+            .filter(|(x, y, _)| *x < 100 && *y < 40)
+            .cloned()
+            .collect();
+        assert_eq!(cell0.len(), 1, "max-lines=1 应只画一行");
+        assert!(cell0[0].2.ends_with('…'), "截断行应带省略号: {}", cell0[0].2);
+    }
+
+    /// 变高档（§25 建议 4）：模板高度 `{{h}}` 按行插值——两档行高（20/40）时可视区间、
+    /// 单元矩形、命中、内容总高全部跟着顶缘前缀表走；同行的矮卡不裁（矩形高取行高）。
+    #[test]
+    fn variable_row_heights_drive_range_rect_and_hit() {
+        struct HItem {
+            h: f32,
+            name: String,
+        }
+        impl crate::component::widget::list::ListItemData for HItem {
+            fn get_value(&self, field: &str) -> Option<String> {
+                match field {
+                    "h" => Some(self.h.to_string()),
+                    "name" => Some(self.name.clone()),
+                    _ => None,
+                }
+            }
+            fn display_value(&self) -> String {
+                self.name.clone()
+            }
+            fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+                Box::new(HItem { h: self.h, name: self.name.clone() })
+            }
+            fn clone_box(&self) -> Box<dyn crate::component::widget::list::ListItemData> {
+                Box::new(HItem { h: self.h, name: self.name.clone() })
+            }
+        }
+
+        fn make_label() -> Component {
+            let mut label = Component::new("Label".to_string());
+            label.attributes.insert("text".to_string(), AttrValue::String("$name".to_string()));
+            label
+        }
+
+        let mut card = Component::new("VLayout".to_string());
+        // 与真实 tokenizer 同形态：`{{h}}` 存成无花括号的 Interpolation("h")
+        card.attributes.insert("height".to_string(), AttrValue::Interpolation("h".to_string()));
+        card.children.push(make_label());
+
+        // 3 列 × 4 行：行高 20/40 交替（同行三格同值），gap 4 ⇒ 行步进 24/44
+        let mut g = GridView::new(0.0, 0.0, 300.0, 100.0);
+        g.columns = 3;
+        g.cell_gap = 4.0;
+        let data: Vec<HItem> = (0..12)
+            .map(|i| HItem {
+                h: if (i / 3) % 2 == 0 { 20.0 } else { 40.0 },
+                name: format!("it{i}"),
+            })
+            .collect();
+        g.set_data(data);
+        g.set_delegate_template(card);
+
+        assert!(g.var_height_enabled(), "插值模板必须进变高档");
+        // 内容总高 = (20+4) + (40+4) + (20+4) + (40+4) - 尾 gap 4 = 132
+        assert!((g.content_height() - 132.0).abs() < 1e-4, "内容总高 {}", g.content_height());
+
+        // 视口 100：顶缘 0/24/68/92，第 3 行顶 92 高 40 露头到 132 ⇒ 4 行全入区间（12 格）
+        let cells = g.visible_cells();
+        assert_eq!((cells.start, cells.end), (0, 12), "可视区间 {}", cells.len());
+
+        // 单元矩形：第 1 行（顶 24，高 40）第 0 格 y = 24、高 = 40（矮卡不裁：行高取行内最大）
+        let (x, y, w, h) = g.cell_rect(3);
+        assert_eq!((x, y), (0.0, 24.0), "第一格 {:?}", (x, y, w, h));
+        assert!((h - 40.0).abs() < 1e-4, "行高应取行内最大 40，实际 {h}");
+
+        // 命中：内容系 y=70 落在第 2 行（顶缘 68，步进 24/44 交替）——屏幕 y = 70 - offset
+        g.scroll_offset = 0.0;
+        assert_eq!(g.cell_index_at(10.0, 70.0), Some(6), "y=70 应命中第 2 行第 0 格");
+        // 深滚后命中随顶缘表平移：offset=68 ⇒ 屏幕 y=2 对应内容 70 ⇒ 仍是第 2 行
+        g.scroll_offset = 68.0;
+        assert_eq!(g.cell_index_at(10.0, 2.0), Some(6), "滚动后命中应随顶缘表平移");
+
+        // 数据换掉 ⇒ 缓存失效重算（全 40 高）
+        g.set_data((0..12).map(|i| HItem { h: 40.0, name: format!("n{i}") }).collect::<Vec<_>>());
+        let total = g.content_height();
+        assert!((total - (44.0 * 4.0 - 4.0)).abs() < 1e-4, "换数据后总高应重算，实际 {total}");
+
+        // 等距档零回归：模板高度是字面量 ⇒ 走原算式
+        let mut card2 = Component::new("VLayout".to_string());
+        card2.attributes.insert("height".to_string(), AttrValue::Number(30.0, Some("px".to_string())));
+        card2.children.push(make_label());
+        let mut g2 = GridView::new(0.0, 0.0, 300.0, 100.0);
+        g2.columns = 3;
+        g2.cell_gap = 4.0;
+        g2.set_item_count(12);
+        g2.set_delegate_template(card2);
+        assert!(!g2.var_height_enabled());
+        assert!((g2.content_height() - content_extent(4, 34.0, 4.0)).abs() < 1e-4);
+        // 视口 100 / 步进 34 ⇒ ceil(100/34)+1 = 4 行 × 3 列 = 12 格
+        assert_eq!(g2.visible_cells().len(), 12);
+    }
+
     /// 登记面守卫：本件的悬停与内嵌交互**全靠宿主按类型把它放进待处理集合**——
     /// registry 的 `mouse_handled_ids` 少这条腿，本文件的 hover 臂就永远走不到（该列表是
     /// `handle_mouse_move` 的唯一遍历入口，而 `is_interactive()` 默认 false 也接不住）；
@@ -1189,6 +1775,144 @@ mod tests {
                 "{sig} 的模板跳过臂漏了 GridItemLayout ⇒ 单元模板会被建成真实件 / 画出幽灵块"
             );
         }
+    }
+
+    /// 真实件档的判据面：烘窗与可视窗重合时，跨出可视区才重烘、未跨出只做亚行平移、自绘档永远 Idle。
+    /// 这三档是「滑出回收」的全部触发条件，写错一档就表现为「滚不动」或「每帧都在重建」。
+    #[test]
+    fn widget_delegate_rebakes_when_visible_leaves_baked_window() {
+        // 400 格 / 100 行：视口 100 只放得下 2 行（+1 缓冲），才有「跨行」可言
+        let mut g = GridView::new(0.0, 0.0, 400.0, 100.0);
+        g.columns = 4;
+        g.cell_height = 50.0;
+        g.set_item_count(400);
+        assert_eq!(g.sync_action(), GridSyncAction::Idle, "自绘档不参与注入判据");
+        g.set_delegate_mode(DelegateMode::Widgets);
+        assert_eq!(g.sync_action(), GridSyncAction::Rebake, "新实例没有注入件，必须重烘");
+
+        let win = g.visible_cells();
+        assert_eq!((win.start, win.end), (0, 12), "先钉住样本几何（3 行 12 格），再谈三档判据");
+        g.set_baked_window(win.start, win.end);
+        assert_eq!(g.sync_action(), GridSyncAction::Idle, "刚落位且窗口一致 ⇒ 无事可做");
+
+        // 亚行位移：滚 20px（不足一行），窗口边界不变 ⇒ 只平移，绝不整树重建
+        g.scroll_offset = 20.0;
+        assert!(g.visible_cells().same_as(&win), "20px 不该把区间推出行边界");
+        assert_eq!(g.sync_action(), GridSyncAction::Translate(-20.0), "增量 = 旧落位 - 新落位");
+        g.commit_translate();
+        assert_eq!(g.sync_action(), GridSyncAction::Idle, "平移记账后应回到静默");
+
+        // 跨行：滚过一行，可视区间终点推进一格 ⇒ 重烘
+        g.scroll_offset = 60.0;
+        assert_ne!(g.visible_cells().end, win.end, "基座应已把区间推进一行");
+        assert_eq!(g.sync_action(), GridSyncAction::Rebake);
+    }
+
+    /// 缓冲窗：可视区上下各多烘 2 行 ⇒ 跨行滚动只要还在缓冲里就只平移，越出才重烘。
+    ///
+    /// 这一条是「滚动不再每跨一行重建一次」的唯一判据来源：判据写成相等（而不是包含）就会
+    /// 退化成每行一次整树重建，写成无边界又会永远平移、把新行画成空白。
+    #[test]
+    fn widget_delegate_translates_inside_bake_buffer() {
+        let mut g = GridView::new(0.0, 0.0, 400.0, 100.0);
+        g.columns = 4;
+        g.cell_height = 50.0;
+        g.set_item_count(400);
+        g.set_delegate_mode(DelegateMode::Widgets);
+
+        let vis = g.visible_cells();
+        let bake = g.bake_window();
+        assert!(bake.start <= vis.start && bake.end >= vis.end, "烘窗必须覆盖可视窗");
+        assert!(
+            bake.len() > vis.len(),
+            "烘窗必须比可视窗宽（上下各 2 行）：{bake:?} vs {vis:?}"
+        );
+        g.set_baked_window(bake.start, bake.end);
+        assert_eq!(g.sync_action(), GridSyncAction::Idle, "刚烘完、位置未动 ⇒ 静默");
+
+        // 跨一行：可视区间已变，但仍在烘窗内 ⇒ 只平移
+        g.scroll_offset = 60.0;
+        // 起点带 1 行 overscan，跨一行后起点仍是 0 ⇒ 用**终点**判「区间确实动了」。
+        assert_ne!(g.visible_cells().end, vis.end, "60px 应已跨过一行");
+        assert!(
+            matches!(g.sync_action(), GridSyncAction::Translate(_)),
+            "缓冲内的跨行只该平移，不该整树重建"
+        );
+        g.commit_translate();
+
+        // 滚出烘窗 ⇒ 必须重烘（否则可视区会漏格）
+        g.scroll_offset = 900.0;
+        assert_eq!(g.sync_action(), GridSyncAction::Rebake);
+
+        // 末尾：烘窗被 item_count 钳住，不得给出越界单元
+        g.set_baked_window(396, 400);
+        g.scroll_offset = g.get_max_scroll_offset();
+        let b = g.bake_window();
+        assert!(b.start <= 400 && b.end <= 400, "烘窗越过 item_count: {b:?}");
+    }
+
+    /// 真实件档**被工厂接管之后**不画单元：一帧里既没有格底纹也没有单元文本，只有铺底一块。
+    /// 漏了这道早退就表现为「卡片底下透出 `$name` 字面量」的双层叠画。
+    ///
+    /// 早退条件带 `injected_window.is_some()` 是刻意的：**没被接管就继续自绘**。嵌在 ScrollView /
+    /// Dialog / Tab 等宿主自持容器里的网格永远拿不到注入（注入件进不了主注册表），只看档位的早退
+    /// 会让它画成一片空白——比它本该暴露的「delegate-mode 没生效」难查得多。降级后功能完整，
+    /// 只是丢掉「模板内任意 tag」这一项能力。
+    #[test]
+    fn widget_delegate_render_paints_no_cells() {
+        let mut label = Component::new("Label".to_string());
+        label.attributes.insert("text".to_string(), AttrValue::String("$name".to_string()));
+        let mut g = grid();
+        g.set_delegate_template(label);
+
+        let mut draw = CellProbe::new();
+        g.render(&mut draw);
+        assert!(!draw.texts.is_empty(), "自绘档应把单元画上屏");
+
+        g.set_delegate_mode(DelegateMode::Widgets);
+        // 档位已切、还没人注入（首帧，或本件压根进不了主表）⇒ 退回自绘，绝不留白。
+        let mut pending = CellProbe::new();
+        g.render(&mut pending);
+        assert!(
+            !pending.texts.is_empty(),
+            "尚未注入单元时必须退回自绘档，不能画成空白: {:?}",
+            pending.texts
+        );
+
+        g.set_baked_window(0, 12);
+        let mut widgets = CellProbe::new();
+        g.render(&mut widgets);
+        assert!(widgets.texts.is_empty(), "真实件档不该自绘单元文本: {:?}", widgets.texts);
+        assert_eq!(widgets.rects.len(), 1, "真实件档只铺一块底，实得 {} 个矩形", widgets.rects.len());
+        assert!(widgets.has_rect(0, 0, 400, 100), "铺底仍需铺满视口");
+    }
+
+    /// 注入标记往返：几何由 `cell_rect` 说了算，marker 只是它的字面量外壳（locate 不得重算）。
+    #[test]
+    fn cell_marker_round_trips_cell_rect() {
+        let mut g = grid();
+        g.cell_gap = 10.0;
+        for index in [0usize, 1, 4, 7, 11] {
+            let (x, y, w, h) = g.cell_rect(index);
+            let raw = bake_cell_marker(x, y, w, h);
+            assert_eq!(parse_cell_marker(&raw), Some((x, y, w, h)), "{index} 号单元标记没走回来");
+        }
+        // 缺字段 / 多字段 / 非数一律不认（宁可退回母版路径，也不猜半截几何）
+        assert_eq!(parse_cell_marker("1,2,3"), None);
+        assert_eq!(parse_cell_marker("1,2,3,4,5"), None);
+        assert_eq!(parse_cell_marker("1,2,3,abc"), None);
+    }
+
+    /// DSL 端到端：`delegate-mode: widgets` 真经工厂臂落到档位字段（缺省仍是自绘档 ⇒ 零回归）。
+    #[test]
+    fn dsl_delegate_mode_reaches_field() {
+        let g = grid_from_dsl("GridView { width: 400px height: 200px columns: 4 }");
+        assert_eq!(g.delegate_mode(), DelegateMode::Draw, "缺省必须留在自绘档");
+        let g = grid_from_dsl("GridView { width: 400px height: 200px columns: 4 delegate-mode: widgets }");
+        assert_eq!(g.delegate_mode(), DelegateMode::Widgets);
+        // 非法取值退回自绘档：不 panic，也不许反向理解成 widgets
+        let g = grid_from_dsl("GridView { width: 400px height: 200px delegate-mode: whatever }");
+        assert_eq!(g.delegate_mode(), DelegateMode::Draw);
     }
 
     /// 走完整链路（DSL → 工厂臂 → 实例），验证 `GridView` tag 可构造。

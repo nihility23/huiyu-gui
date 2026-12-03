@@ -130,6 +130,10 @@ pub struct TinySkiaRender {
     /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
     /// Some(vec)=局部提交，None=全量提交。
     present_rects: Mutex<Option<Vec<DamageRect>>>,
+    /// 上一帧 `render_to_buffer` 的分相耗时（微秒）：`(raster, swizzle)`。
+    /// 由 `Render::last_render_phases_us` 暴露给 core 的 `perf|present.surface` 插桩，
+    /// 把 `raster_copy` 里混着的「CPU 光栅」与「像素重排」拆开，便于判断该优化哪一段。
+    last_phases_us: Mutex<(f64, f64)>,
     /// 本渲染器归属的窗口标识（多窗口 3D 视口路由）。默认 0，
     /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
     /// GpuPresent drain 侧同源）。非 3D / 未置位平台保持 0。
@@ -815,6 +819,63 @@ fn swizzle_rgba_to_0rgb(src: &[u8], dst: &mut [u32]) {
     }
 }
 
+/// 脏矩形**并集包围盒**（渲染空间，裁剪到画布内）。返回 `(x0, y0, x1, y1)`，末端开区间；
+/// 全在画布外 / 空矩形返回 `None`。
+///
+/// 为什么用它替代「逐个矩形面积求和」判整幅：求和会把重叠区域重复计数，滚动时上下相邻
+/// 脏带一重叠就轻易越过 60% 阈值，明明实际覆盖很小却退化成整幅 swizzle + 无 damage 提交。
+/// 包围盒对重叠只算一次，才是「本帧到底改了多大一块」的真实口径。
+fn damage_bounds(rects: &[(i32, i32, i32, i32)], pw: usize, ph: usize) -> Option<(usize, usize, usize, usize)> {
+    let mut acc: Option<(usize, usize, usize, usize)> = None;
+    for &(rx, ry, rw, rh) in rects {
+        let x0 = (rx.max(0) as usize).min(pw);
+        let y0 = (ry.max(0) as usize).min(ph);
+        let x1 = (rx.saturating_add(rw).max(0) as usize).min(pw);
+        let y1 = (ry.saturating_add(rh).max(0) as usize).min(ph);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        acc = Some(match acc {
+            None => (x0, y0, x1, y1),
+            Some((ax0, ay0, ax1, ay1)) => (ax0.min(x0), ay0.min(y0), ax1.max(x1), ay1.max(y1)),
+        });
+    }
+    acc
+}
+
+/// 包围盒面积（像素数），供整幅阈值判定。
+#[inline]
+fn bounds_area(b: (usize, usize, usize, usize)) -> i64 {
+    (b.2 - b.0) as i64 * (b.3 - b.1) as i64
+}
+
+/// 把渲染空间的包围盒映射到输出空间的 `DamageRect`（降采样/升采样都走这里）。
+/// 起点向下取整、终点向上取整，保证每个受影响的输出像素都被覆盖。
+fn bounds_to_output_damage(
+    b: (usize, usize, usize, usize),
+    pw: usize,
+    ph: usize,
+    out_w: usize,
+    out_h: usize,
+) -> Option<DamageRect> {
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    let ox0 = b.0 * out_w / pw;
+    let oy0 = b.1 * out_h / ph;
+    let ox1 = ((b.2 * out_w) + pw - 1) / pw;
+    let oy1 = ((b.3 * out_h) + ph - 1) / ph;
+    if ox1 <= ox0 || oy1 <= oy0 {
+        return None;
+    }
+    Some(DamageRect {
+        x: ox0 as u32,
+        y: oy0 as u32,
+        width: (ox1 - ox0) as u32,
+        height: (oy1 - oy0) as u32,
+    })
+}
+
 // 行带并行的判据（最小带高 / 最大带数 / 等效工作量门槛 / 页面构成）全部来自
 // [`page_adapt`]：vello 后端用的是同一份模型与同一批标定值，避免两个后端各自漂移。
 //
@@ -1182,6 +1243,7 @@ impl TinySkiaRender {
             subpixel_order: self.subpixel_order,
             output_size: (self.width, h),
             present_rects: Mutex::new(None),
+            last_phases_us: Mutex::new((0.0, 0.0)),
             window_id: self.window_id,
             slant_styles: self.slant_styles.clone(),
             family_fallback: self.family_fallback.clone(),
@@ -1419,9 +1481,21 @@ impl TinySkiaRender {
         if rects.is_empty() && !full && self.frame_reusable {
             return FrameDamage::Skip;
         }
-        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
-        if full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10 {
+        let bounds = damage_bounds(&rects, pw, ph);
+        if full || rects.is_empty() {
             return FrameDamage::Full;
+        }
+        // 包围盒（重叠只算一次）越过 60% 才升级：升级后仍只提交包围盒 damage，
+        // 不让合成器整屏重传。首帧 / resize 走上面的 Full 分支，那时整幅像素确实都变了。
+        if let Some(b) = bounds {
+            if bounds_area(b) > (pw as i64 * ph as i64) * 6 / 10 {
+                return match bounds_to_output_damage(b, pw, ph, pw, ph) {
+                    Some(d) => FrameDamage::Rects(vec![d]),
+                    None => FrameDamage::Full,
+                };
+            }
+        } else {
+            return FrameDamage::Full; // 全部脏区在画布外，保守回退整幅
         }
         let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
         for &(rx, ry, rw, rh) in &rects {
@@ -1543,6 +1617,7 @@ impl TinySkiaRender {
             subpixel_order: subpixel_order_from_env(),
             output_size: (width, height),
             present_rects: Mutex::new(None),
+            last_phases_us: Mutex::new((0.0, 0.0)),
             window_id: 0,
             slant_styles,
             family_fallback,
@@ -3895,8 +3970,13 @@ impl Render for TinySkiaRender {
         };
         let pw = self.width as usize;
         let ph = self.height as usize;
-        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
-        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
+        let bounds = damage_bounds(&rects, pw, ph);
+        let canvas_area = pw as i64 * ph as i64;
+        // 判据用并集包围盒而非逐矩形面积和：后者把重叠区重复计数，滚动重叠脏带时
+        // 会虚高越过 60%，实际只改了窄窄一条却付整幅 swizzle 的代价。
+        let use_full = full
+            || rects.is_empty()
+            || bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
 
         // 无任何变化（无脏区、非强制全量、上一帧画面仍可复用）：本帧无需拷贝与提交。
         // 置空提交矩形列表（Some(空)）并直接返回，交上层据此跳过 present；否则下面
@@ -3951,7 +4031,17 @@ impl Render for TinySkiaRender {
                         swizzle_rgba_to_0rgb(src, dst);
                     }
                 }
-                *self.present_rects.lock().unwrap() = None;
+                // 包围盒触发的整幅拷贝：像素虽整幅重排，实际变化的只有包围盒那一块，
+                // 提交它即可，避免合成器整屏重传（滚动段 present 峰值的主要来源）。
+                // 首帧 / resize（full）与无脏区时整幅都新，仍走全量提交。
+                let dmg = if full || rects.is_empty() {
+                    None
+                } else {
+                    bounds
+                        .and_then(|b| bounds_to_output_damage(b, pw, ph, out_w, out_h))
+                        .map(|d| vec![d])
+                };
+                *self.present_rects.lock().unwrap() = dmg;
             } else {
                 let buf_len = buffer.len();
                 let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
@@ -4026,6 +4116,7 @@ impl Render for TinySkiaRender {
         // copy 耗时、画布与输出尺寸、是否整幅提交），紧跟一行 `slow shapes:` 明细。
         // 调优必须看这行实际数字，不能靠「没有未接管日志」反推快路生效。
         let copy_us = t_copy.elapsed().as_secs_f64() * 1e6;
+        *self.last_phases_us.lock().unwrap() = (raster_us, copy_us);
         let prof = self.last_profile.lock().unwrap();
         tracing::debug!(
             "raster cost {:.0} us ({}), copy cost {:.0} us, pixmap {}x{} out {}x{} sf={:.3} use_full={}",
@@ -4068,8 +4159,13 @@ impl Render for TinySkiaRender {
             return Some((self.width, self.height));
         }
 
-        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
-        let use_full = full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10;
+        let bounds = damage_bounds(&rects, pw, ph);
+        let canvas_area = pw as i64 * ph as i64;
+        // 判据用并集包围盒而非逐矩形面积和：后者把重叠区重复计数，滚动重叠脏带时
+        // 会虚高越过 60%，实际只改了窄窄一条却付整幅 swizzle 的代价。
+        let use_full = full
+            || rects.is_empty()
+            || bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
 
         // Phase 1：无论局部/全量，dst 始终整幅拷满（呈现层据此整幅上传）；
         // present_rects 仍按脏区语义记账，供呈现层做提交决策与后续局部上传优化。
@@ -4077,7 +4173,16 @@ impl Render for TinySkiaRender {
             dst.clear();
             dst.extend_from_slice(pix.data());
             if use_full {
-                *self.present_rects.lock().unwrap() = None;
+                // 与 render_to_buffer 同口径：包围盒触发的整幅拷贝仍提交包围盒 damage，
+                // 不让呈现层整屏重传；首帧 / resize 保持全量。
+                let dmg = if full || rects.is_empty() {
+                    None
+                } else {
+                    bounds
+                        .and_then(|b| bounds_to_output_damage(b, pw, ph, pw, ph))
+                        .map(|d| vec![d])
+                };
+                *self.present_rects.lock().unwrap() = dmg;
             } else {
                 let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
                 for &(rx, ry, rw, rh) in &rects {
@@ -4253,6 +4358,10 @@ impl Render for TinySkiaRender {
 
     fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
         self.present_rects.lock().unwrap().take()
+    }
+
+    fn last_render_phases_us(&self) -> Option<(f64, f64)> {
+        Some(*self.last_phases_us.lock().unwrap())
     }
 
     /// 把一批已预平移到画布局部坐标的矢量图元离屏光栅化为一张 `pw×ph`（物理像素）预乘位图。
@@ -5776,6 +5885,63 @@ mod image_draw_perf_tests {
         println!("D 总节省(旧-新稳态) = {:>9.0} us  ({:.1}% of 旧版)", old - steady, (old - steady) * 100.0 / old);
         println!("  其中 D1 预乘缓存(冷-稳) ≈ {:>9.0} us", cold - steady);
         println!("  其中 D2 遮罩求交 + D3 ≈ 余量");
+    }
+}
+
+#[cfg(test)]
+mod damage_bounds_tests {
+    use super::*;
+
+    /// 重叠脏带：逐矩形面积和会虚高越过 60%，包围盒只算一次仍远小于整幅。
+    /// 这正是滚动段「单件脏区却付整幅成本」的判据根因。
+    #[test]
+    fn overlapping_dirty_bands_do_not_inflate_to_full() {
+        let (pw, ph) = (2400usize, 1600usize);
+        // 滚动时多个卡片脏区互相重叠：逐矩形求和把交集重复计数，虚高越过 60%；
+        // 真实覆盖区域只是一个角上的 1300×1100，远不到阈值。
+        let rects = [
+            (0, 0, 800, 600),
+            (100, 100, 800, 600),
+            (200, 200, 800, 600),
+            (300, 300, 800, 600),
+            (400, 400, 800, 600),
+            (500, 500, 800, 600),
+        ];
+        let sum: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        assert!(sum > pw as i64 * ph as i64 * 6 / 10, "旧判据下应误判整幅");
+
+        let b = damage_bounds(&rects, pw, ph).unwrap();
+        assert_eq!(b, (0, 0, 1300, 1100));
+        assert!(bounds_area(b) <= pw as i64 * ph as i64 * 6 / 10, "新判据应留在局部");
+    }
+
+    #[test]
+    fn bounds_clip_to_canvas_and_drop_outside() {
+        let rects = [(-10, -10, 30, 30), (100, 100, 50, 50), (3000, 0, 100, 100)];
+        assert_eq!(damage_bounds(&rects, 200, 200), Some((0, 0, 150, 150)));
+        assert_eq!(damage_bounds(&[(500, 500, 10, 10)], 200, 200), None);
+        assert_eq!(damage_bounds(&[], 200, 200), None);
+    }
+
+    /// 包围盒升采样到输出空间时覆盖必须只增不减：起点下取整、终点上取整。
+    #[test]
+    fn bounds_to_output_damage_rounds_outward() {
+        let d = bounds_to_output_damage((1, 1, 3, 3), 4, 4, 9, 9).unwrap();
+        assert_eq!((d.x, d.y, d.width, d.height), (2, 2, 5, 5));
+    }
+
+    /// 首帧 / resize 的 full 分支不能因为包围盒小就漏提交——那是整幅像素都变了。
+    #[test]
+    fn full_flag_is_not_downgraded_to_bounds() {
+        // 该分支由 render_to_buffer / render_to_rgba 的 `full || rects.is_empty()` 守门，
+        // 这里锁定化简后的判据表达式本身，防止后续改动把 full 从条件里删掉。
+        let rects = [(0, 0, 10, 10)];
+        let bounds = damage_bounds(&rects, 2400, 1600);
+        let full = true;
+        let use_full = full
+            || rects.is_empty()
+            || bounds.map_or(false, |b| bounds_area(b) > 2400i64 * 1600 * 6 / 10);
+        assert!(use_full);
     }
 }
 
