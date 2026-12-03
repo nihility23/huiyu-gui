@@ -1073,9 +1073,118 @@ pub fn parse_layout(input: &str) -> Vec<Component> {
     parser.parse_program()
 }
 
+// ======================== 4b. 结构校验（编译期门禁用） ========================
+
+/// 对 `.ui` 原文做**纯结构**校验：花括号配平 + `{{...}}` 插值闭合。
+///
+/// 设计要点：
+/// - 用与运行期**同一个** logos 词法器（[`tokenize`] 的 RawToken）取 token 流，
+///   字符串字面量、反引号模板、`{{...}}` 整段插值、注释都已整体成 token 或被跳过，
+///   因此其中的 `{` / `}` 不会被误计——这正是对原文数括号做不到的。
+/// - 只校语法结构，**不碰语义**（tag 拼错、属性名拼错仍会解成未知组件，属另一类问题）。
+/// - 返回 `Result<(), String>`，错误串带行号与成因，供 `#[view]` 在宏展开期拼进
+///   `compile_error!`，把「运行期静默白屏」提前为「编译期红编」。
+pub fn validate_layout_structure(input: &str) -> Result<(), String> {
+    let mut lex = RawToken::lexer(input);
+    let mut depth: i32 = 0;
+    let mut interp_open = false;
+
+    while let Some(result) = lex.next() {
+        let span = lex.span();
+        let line = input[..span.start].bytes().filter(|&b| b == b'\n').count() + 1;
+        let raw = match result {
+            Ok(r) => r,
+            Err(_) => {
+                // 未闭合 `{{name` 这类畸形在 logos 层直接出 Err（无闭合 `}}` ⇒ InterpRaw 最长匹配失败，
+                // `{{` 单独又与后续标识符粘连失败）。运行期 tokenize 选择跳过，但编译期门禁必须拦下——
+                // 这正是「语法错能绿编、运行期白屏」的典型形态。
+                let bad = lex.slice();
+                if bad.contains("{{") {
+                    return Err(format!("第 {} 行：未闭合的 '{{{{' 插值（词法器无法解析 '{}'）", line, bad));
+                }
+                continue; // 其余畸形字符与 tokenize 同口径跳过
+            }
+        };
+        match raw {
+            RawToken::LBrace => depth += 1,
+            RawToken::RBrace => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!("第 {} 行：多余的 '}}'（组件收尾多于开始）", line));
+                }
+            }
+            RawToken::InterpolationStart => {
+                if interp_open {
+                    return Err(format!("第 {} 行：嵌套的 '{{{{'（表达式内不得再开插值）", line));
+                }
+                interp_open = true;
+            }
+            RawToken::InterpolationEnd => {
+                if !interp_open {
+                    return Err(format!("第 {} 行：多余的 '}}}}'", line));
+                }
+                interp_open = false;
+            }
+            _ => {}
+        }
+    }
+    if interp_open {
+        return Err("文件结尾：存在未闭合的 '{{' 插值".to_string());
+    }
+    if depth > 0 {
+        return Err(format!("文件结尾：缺少 {} 个 '}}'（组件未闭合）", depth));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- validate_layout_structure：编译期结构门禁 ----
+
+    #[test]
+    fn validate_structure_accepts_balanced_ui() {
+        let ok = r#"Window {
+            VLayout {
+                Button { text: "hi" }
+                Label { text: {{name}} }
+            }
+        }"#;
+        assert!(validate_layout_structure(ok).is_ok(), "{:?}", validate_layout_structure(ok));
+    }
+
+    #[test]
+    fn validate_structure_rejects_missing_brace() {
+        let bad = r#"Window { VLayout { Button { text: "hi" } }"#;
+        let err = validate_layout_structure(bad).unwrap_err();
+        assert!(err.contains("缺少"), "err={}", err);
+    }
+
+    #[test]
+    fn validate_structure_rejects_extra_brace_with_line() {
+        let bad = "Window { Button { text: \"hi\" }\n} }";
+        let err = validate_layout_structure(bad).unwrap_err();
+        assert!(err.contains("多余") && err.contains("第 2 行"), "err={}", err);
+    }
+
+    #[test]
+    fn validate_structure_ignores_braces_in_literals_and_interp() {
+        let ok = r#"Window {
+            Label { text: "literal { braces }" }
+            Label { text: `templ { braces } {{name}}` }
+            Button { text: {{a + b}} }
+        }"#;
+        assert!(validate_layout_structure(ok).is_ok(), "{:?}", validate_layout_structure(ok));
+    }
+
+    #[test]
+    fn validate_structure_rejects_unclosed_interpolation() {
+        // 插值开滚筒但全文无 `}}`：词法器出 InterpolationStart 后不再有闭合，走到尾部检查。
+        let bad = r#"Window { Label { text: {{name"#;
+        let err = validate_layout_structure(bad).unwrap_err();
+        assert!(err.contains("插值") || err.contains("{{"), "err={}", err);
+    }
 
     fn attrs_of(input: &str) -> HashMap<String, AttrValue> {
         let comps = parse_layout(input);
@@ -1526,3 +1635,4 @@ mod tests {
         assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))), "相邻属性需完好");
     }
 }
+

@@ -775,6 +775,29 @@ impl Widget for Select {
             }
             return;
         }
+        // 声明式 value 回显：DSL 写 `value: {{field}}` 时，绑定重放把字段值打到此处。
+        // 单选按选项值定位；多选按逗号拆成多个值（与 get_selected_value_string 的拼接口径互逆）。
+        // 与 Input 的 `value`（内容键）同语义；反向 widget→model 回写由
+        // WidgetRegistry::get_input_bindings 把 Select 纳入白名单完成。
+        if attr_name == "value" {
+            if self.is_multiple {
+                let indices: Vec<usize> = value
+                    .split(',')
+                    .filter_map(|v| {
+                        let v = v.trim();
+                        if v.is_empty() {
+                            None
+                        } else {
+                            self.options.iter().position(|o| o.value == v)
+                        }
+                    })
+                    .collect();
+                self.set_selected_indices(indices);
+            } else {
+                self.select_by_value(value);
+            }
+            return;
+        }
         // 其余可解析字段（placeholder/color/border-color/filterable/searchable/filter-method 等）
         // 交由派生宏统一绑定。
         if self.set_bound_attr(attr_name, value) {
@@ -1389,6 +1412,39 @@ impl Select {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 声明式 value 回显（§28 双向绑定的模型→控件腿） ----
+
+    #[test]
+    fn set_attr_value_selects_single_by_value() {
+        let mut s = Select::new(0.0, 0.0, 100.0, 30.0);
+        s.set_options(vec![
+            SelectOption::new("语文", "chinese"),
+            SelectOption::new("数学", "math"),
+        ]);
+        s.set_attr("value", "math");
+        assert_eq!(s.selected_index, 1, "value 应按选项值定位到第二项");
+        assert_eq!(s.get_selected_value_string(), "math");
+        // 不存在的 value 不改变既有选中态（回灌空值不得把已选项清成未知）
+        s.set_attr("value", "not-exist");
+        assert_eq!(s.get_selected_value_string(), "math");
+    }
+
+    #[test]
+    fn set_attr_value_selects_multiple_by_comma_values() {
+        let mut s = Select::new(0.0, 0.0, 100.0, 30.0);
+        s.set_options(vec![
+            SelectOption::new("A", "a"),
+            SelectOption::new("B", "b"),
+            SelectOption::new("C", "c"),
+        ]);
+        s.set_attr("multiple", "true");
+        s.set_attr("value", "a,c");
+        assert_eq!(s.get_selected_value_string(), "a,c", "多选 value 按逗号拆分，与回写互逆");
+        // 空串清空（编辑态重置场景）
+        s.set_attr("value", "");
+        assert_eq!(s.get_selected_value_string(), "");
+    }
 
     /// 空操作渲染器：只关心 chip 几何与线条数量。
     /// `get_text_width` 按每字符 8px 返回，使 chip 宽度可预期。

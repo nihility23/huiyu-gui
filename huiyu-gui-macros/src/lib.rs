@@ -672,6 +672,11 @@ fn read_ui_file(ui_file_name: &str) -> Result<(String, String, Vec<std::path::Pa
     let base_dir = ui_path.parent().unwrap_or(Path::new("."));
     let mut deps = Vec::new();
     let expanded = huiyu_gui_ui::tree::include::expand_includes_with_deps(&content, base_dir, &mut deps)?;
+    // 结构门禁：把「运行期静默白屏」提前为「编译期红编」。走与运行期同一个 tokenizer 词法器，
+    // 只校花括号配平与 `{{}}` 闭合，字符串/模板/插值内的花括号不误计（见 validate_layout_structure）。
+    if let Err(e) = huiyu_gui_ui::tree::tokenizer::validate_layout_structure(&expanded) {
+        return Err(format!("UI 结构校验失败（{}）：{}", resolved, e));
+    }
     Ok((expanded, resolved, deps))
 }
 

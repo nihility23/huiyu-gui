@@ -11833,6 +11833,16 @@ impl WidgetRegistry {
                     if let Some(field_name) = self.reverse_bindings.get(id) {
                         result.push((field_name.clone(), textarea.text.clone()));
                     }
+                } else if let Some(select) = w
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::select::Select>()
+                {
+                    // Select 纳入双向绑定模型侧回写（与 Input/TextArea 同口径）：
+                    // 选中项变更后把值写回 `value: {{field}}` 绑定的模型字段。
+                    // 单选回写选中项值；多选回写逗号拼接（与 set_attr 的 value 拆分互逆）。
+                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                        result.push((field_name.clone(), select.get_selected_value_string()));
+                    }
                 }
             }
         }
@@ -11855,6 +11865,8 @@ impl WidgetRegistry {
                                 result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
                             } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
                                 result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sel) = c.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                result.push((field_name, sel.get_selected_value_string()));
                             }
                         }
                     }
@@ -11875,6 +11887,8 @@ impl WidgetRegistry {
                                 result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
                             } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
                                 result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sel) = c.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                result.push((field_name, sel.get_selected_value_string()));
                             }
                         }
                     }
@@ -11895,6 +11909,8 @@ impl WidgetRegistry {
                                 result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
                             } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
                                 result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sel) = c.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                result.push((field_name, sel.get_selected_value_string()));
                             }
                         }
                     }
@@ -11915,6 +11931,8 @@ impl WidgetRegistry {
                                 result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
                             } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
                                 result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sel) = c.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                                result.push((field_name, sel.get_selected_value_string()));
                             }
                         }
                     }
@@ -25602,6 +25620,64 @@ mod tab_scrollview_inner_channel_tests {
         assert!(
             !reg.set_inner_attr_penetrating(9999, "text", "x"),
             "不存在的 id 必须回 false（不得误报成功）"
+        );
+    }
+}
+
+/// §28：Select 纳入 `get_input_bindings` 的 widget→model 回写白名单。
+/// 改前 Select 被 downcast 链漏掉，模型字段（如 `value: {{qtype}}`）永远停在旧值。
+#[cfg(test)]
+mod select_binding_tests {
+    use super::*;
+    use crate::component::widget::select::{Select, SelectOption};
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    #[test]
+    fn select_selected_value_writes_back_to_bound_field() {
+        let mut reg = WidgetRegistry::new();
+        let mut sel = Select::new(0.0, 0.0, 120.0, 32.0);
+        sel.set_options(vec![
+            SelectOption::new("语文", "chinese"),
+            SelectOption::new("数学", "math"),
+        ]);
+        sel.select_by_value("math");
+        reg.widgets.insert(9001, ptr(sel));
+        let mut rev = std::collections::HashMap::new();
+        rev.insert(9001u64, "qtype".to_string());
+        reg.set_reverse_bindings(rev);
+
+        let bindings = reg.get_input_bindings();
+        assert!(
+            bindings.iter().any(|(f, v)| f == "qtype" && v == "math"),
+            "Select 选中值应回写到 value: {{{{qtype}}}} 字段，实际={:?}",
+            bindings
+        );
+    }
+
+    #[test]
+    fn select_multiple_value_writes_back_comma_joined() {
+        let mut reg = WidgetRegistry::new();
+        let mut sel = Select::new(0.0, 0.0, 120.0, 32.0);
+        sel.set_options(vec![
+            SelectOption::new("A", "a"),
+            SelectOption::new("B", "b"),
+            SelectOption::new("C", "c"),
+        ]);
+        sel.set_attr("multiple", "true");
+        sel.set_attr("value", "a,c");
+        reg.widgets.insert(9002, ptr(sel));
+        let mut rev = std::collections::HashMap::new();
+        rev.insert(9002u64, "tags".to_string());
+        reg.set_reverse_bindings(rev);
+
+        let bindings = reg.get_input_bindings();
+        assert!(
+            bindings.iter().any(|(f, v)| f == "tags" && v == "a,c"),
+            "多选 Select 应回写逗号拼接值，实际={:?}",
+            bindings
         );
     }
 }
