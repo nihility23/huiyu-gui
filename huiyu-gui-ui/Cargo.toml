@@ -14,6 +14,11 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+# §29 建议 2：目录级 .ui 结构体检工具（CI 一行调用）
+[[bin]]
+name = "hyui-ui-lint"
+path = "src/bin/hyui_ui_lint.rs"
+
 [dependencies]
 lombok = { workspace = true }
 logos = { workspace = true }

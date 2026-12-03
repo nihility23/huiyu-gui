@@ -1067,7 +1067,34 @@ impl Parser {
 
 // ======================== 4. 一个辅助函数：从字符串解析出 Tree ========================
 
+/// 运行期解析入口（兼容签名）：结构错时经 `tracing::error!` 回报（§29 建议 3），
+/// 返回截断解析结果——与既有行为完全一致，不改任何调用方。
+///
+/// 新代码建议改用 [`try_parse_layout`] 拿到 `Result`；编译期门禁由
+/// `validate_layout_structure` + `#[view]` 宏承担，本条覆盖「绕过宏、运行期动态解析」的路径。
 pub fn parse_layout(input: &str) -> Vec<Component> {
+    match try_parse_layout(input) {
+        Ok(comps) => comps,
+        Err(e) => {
+            tracing::error!(
+                "parse_layout: .ui 结构校验失败，已返回截断解析结果（可能表现为组件缺失/白屏）。\
+                 错误详情: {}；新代码请改用 try_parse_layout 获取 Result。",
+                e
+            );
+            parse_layout_unchecked(input)
+        }
+    }
+}
+
+/// 运行期解析入口（Result 版，§29 建议 3）：先过结构校验，失败返回带行号的错误串，
+/// 成功才交给解析器构树。
+pub fn try_parse_layout(input: &str) -> Result<Vec<Component>, String> {
+    validate_layout_structure(input)?;
+    Ok(parse_layout_unchecked(input))
+}
+
+/// 只构树、不校验（parse_layout / try_parse_layout 的公共实现）。
+fn parse_layout_unchecked(input: &str) -> Vec<Component> {
     let tokens = tokenize(input);
     let mut parser = Parser::new(tokens);
     parser.parse_program()
@@ -1184,6 +1211,28 @@ mod tests {
         let bad = r#"Window { Label { text: {{name"#;
         let err = validate_layout_structure(bad).unwrap_err();
         assert!(err.contains("插值") || err.contains("{{"), "err={}", err);
+    }
+
+    #[test]
+    fn try_parse_layout_returns_err_on_structure_fault() {
+        let bad = r#"Window { Label { text: "hi" }"#;
+        let err = try_parse_layout(bad).unwrap_err();
+        assert!(err.contains("}") , "err={}", err);
+    }
+
+    #[test]
+    fn try_parse_layout_ok_path_matches_parse_layout() {
+        let ok = r#"Window { Label { text: "hi" } }"#;
+        let via_try = try_parse_layout(ok).unwrap();
+        let via_plain = parse_layout(ok);
+        assert_eq!(via_try.len(), via_plain.len(), "两条入口构树结果必须一致");
+    }
+
+    #[test]
+    fn parse_layout_still_returns_components_on_fault() {
+        // 兼容口径：结构错不 panic、不返回空，仍给出截断解析结果（错误经 tracing::error! 回报）。
+        let comps = parse_layout(r#"Window { Label { text: "hi" }"#);
+        assert!(!comps.is_empty(), "截断解析仍应产出已配平的前缀组件");
     }
 
     fn attrs_of(input: &str) -> HashMap<String, AttrValue> {

@@ -43,7 +43,7 @@ pub fn make_option(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn make_options(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as syn::Expr);
-    
+
     let expanded = quote! {
         {
             let __items = #input;
@@ -59,6 +59,36 @@ pub fn make_options(input: TokenStream) -> TokenStream {
     };
     
     expanded.into()
+}
+
+/// 编译期 `.ui` 体检宏（§29 建议 2）：只校验、**不生成任何件代码**，展开结果恒为 `()`。
+///
+/// 寻径与 `#[view]` 完全同约定（相对 `assets/`，先找工作区根 `../assets/`、再找本 crate
+/// `assets/`），校验内容也与 `#[view]` 同口径：`@include` 展开 + 花括号配平 + `{{…}}` 闭合
+/// （`validate_layout_structure`，走运行期同一个 logos 词法器）。任一环节失败即 `compile_error!`，
+/// 错误信息带文件绝对路径与行号。
+///
+/// 典型 CI 用法——在任意测试里集中列出全部界面文件，`cargo test` 一行完成体检：
+///
+/// ```ignore
+/// #[test]
+/// fn ui_files_are_well_formed() {
+///     huiyu_gui_macros::check_ui!("ui/launcher.ui");
+///     huiyu_gui_macros::check_ui!("ui/ac/button.ui");
+/// }
+/// ```
+///
+/// 大批量文件建议改用 `hyui-ui-lint` 二进制（目录级遍历，免逐个列路径）。
+#[proc_macro]
+pub fn check_ui(input: TokenStream) -> TokenStream {
+    let lit = parse_macro_input!(input as syn::LitStr);
+    match read_ui_file(&lit.value()) {
+        Ok(_) => quote! { () }.into(),
+        Err(e) => {
+            let msg = format!("check_ui! 校验失败（{}）：{}", lit.value(), e);
+            quote! { compile_error!(#msg) }.into()
+        }
+    }
 }
 
 #[proc_macro_derive(SelectOption, attributes(label, value, disabled))]
