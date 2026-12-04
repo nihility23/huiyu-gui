@@ -90,6 +90,16 @@ HYGUI_BAND_CULL=1 HYGUI_DAMAGE_SPLIT=1 python scripts/huiyu_ab_driver_v4.py ...
 python scripts/parse_perf_v4.py   # 按 ANGLE 分段输出 n/p50/p95/fps
 ```
 
+**三种跑法与报告里的三组对应**：
+
+| 跑法 | 对应报告组名 | 生效优化项 |
+|---|---|---|
+| BASE 二进制 + 默认 | **① BASE·优化前** | 无（优化代码不存在） |
+| HEAD 二进制 + 不设环境变量 | **② HEAD·优化开（默认档）** | C2′/C3/C4/C5/C6 开；C1/C2 关（默认档） |
+| HEAD 二进制 + `knobsoff` | **③ HEAD·优化关（全关）** | 全部关 ≈ 行为等同 ① |
+
+> 判读规则：**② − ③ = 同一二进制内优化旋钮净效应**（最干净）；② − ① 含跨二进制噪声只能看方向；① ≈ ③ 证明基线慢不是编译差异。真机帧时被 present 主导（滚动帧 96%），三组端到端差异落在噪声内**属预期**，判读看 `draw=`/`present=` 分相与目视验收。
+
 **读数解读**（`perf\|render.incr\|us\|draw=X,present=Y,dirty=A/B`）：
 
 | 字段 | 含义 | M101 后的合理读数 |
