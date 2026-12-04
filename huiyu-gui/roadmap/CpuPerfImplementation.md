@@ -95,14 +95,21 @@
 4. 复用 `clip_mask_hits/misses`（`tiny_skia_render.rs:93`）作为「遮罩访问下降」判据；每类新图元都要 `assert_bytes_equal`。
 5. **验收**：clip mask 访问计数下降、逐位一致、视口切边页慢图元榜清空。
 
-## 6. C3 · 控件内脏区下沉 — 状态：**已实现（限定场景：Table/Tree hover 行裁剪）**；通用 `dirty_region_hint` 钩子未做
+## 6. C3 · 控件内脏区下沉 — 状态：**已交付（限定场景 + 通用钩子双轨）**
 
 > **2026-12-04 落地记录**：按评估结论走「控件内部自裁剪」切口，不给 Widget trait 加通用钩子。
 > - `table.rs` / `tree.rs`：记录 hover 行/列前值；`handle_mouse_move_changed` 计算新旧差异并登记 `hover_damage`；`render()` 入口一次性消费剪裁。
 > - `render_hover_rows_only`：清背景矩形 → `push_clip` → 只画新旧 hover 行 → `pop_clip`（Tree 按 `VisibleRange` 只遍历目标区间）。
 > - **准入护栏**（`hover_damage_rect`）：合并单元格、距离 >30% 行高或 >2 行 pitch、跨 header、嵌套滚动、带 `cell_tooltip` 帧 → 一律回退整绘。
 > - A/B：`c3_rows_frame` 8 行夹具，hover 前后**逐字节一致**；p50 **4 164→1 188µs（−71.5%）**、p95 −66.5%，band 60/328→0/0（只画 2 行）、swizzle 整幅→0。
-> - 原 1–6 步的通用钩子方案保留如下，供未来扩展（Code/ScrollView 行脏）参考：
+>
+> **通用钩子补齐（同日第二批）**：原方案 1–5 步已按轻量版落地——
+> - Widget trait 新增 `dirty_region_hint() -> Option<Vec<(f32,f32,f32,f32)>>`（默认 `None`，绝对逻辑坐标行区间）；
+> - Render trait 新增 `add_damage_hint`（默认 no-op；tiny-skia 与当前裁剪窗求交后并入脏区列表，不支持的后端零回归）；
+> - `render_dirty_widgets` / `render_dirty_widgets_only` **收口到共用 `render_dirty_widget_one`**：透明度 + 增量标记 + ScrollView 视口注入 + hint 兜底 clip/局部脏区四件事单点维护（根治「两条腿口径漂移」）；
+> - Table/Tree 实现该钩子（与 `hover_damage` 同源同回退条件），注册表层 `HYGUI_WIDGET_ROW_DIRTY=0` 一键回退；
+> - 单测：Table/Tree hint 同源回退 2 条 + 注册表 clip/damage 登记 2 条；全量回归 core 1283/0、tiny-skia 55/0。
+> - Code / ScrollView 的行区间 hint 待其具备脏行状态后接入（钩子机制已就位，只需覆写 `dirty_region_hint`）。
 
 1. 现有基础：`Canvas::set_damage_rect/add_damage_rect/effective_clip`（`canvas.rs:189-215`）已能做画布内子区裁剪；`ScrollView::render_template_content(render, dirty: Option<(top,bottom)>)`（`scrollview.rs:6537`）已有滚动条带补绘；缺的是「控件把脏行区间告诉注册表」。
 2. 给 `Widget` trait 增加默认实现 `fn dirty_region_hint(&self) -> Option<Vec<[f32;4]>> { None }`；在 `Table`（`table.rs:1597` `row_pitch`、`visible_range`）、`Tree`（`tree.rs:1875` `visible_row_range`）、`ScrollView`（模板布局 `positions`）、`Code`（行号 × 行高）各自返回受影响行区间（绝对逻辑坐标）。

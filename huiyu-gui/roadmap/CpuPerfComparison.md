@@ -130,7 +130,7 @@ CARGO_INCREMENTAL=0 cargo test --release -p huiyu-gui-core \
 |---|---|---|---|
 | **C2 应用级静态底** | 技术可行、收益窗口窄 | **否**（降为条件项） | `rasterize_static_bitmap` + Canvas/ScrollView 控件级缓存已存在；触发全量帧的场景本身会让静态底失效；C2「假全量拆分」已吃掉主要形态 |
 | **C2′ 浮层背景快照局部化** | **已实现并实测**（p50 −79.3%） | 已交付 | overlay hover 帧原本每次整幅 clone + 整幅回写 + `full_damage=true`；`get_overlay_bounds()` 已给出可恢复区域 |
-| **C3 行区间脏** | **已实现（限定场景）并实测**（p50 −71.5%） | 已交付（仅 Table/Tree hover） | 隐藏行已虚拟化（M90 `walked=4~9`）；真实收益只在「一行 hover 触发整控件可见行重画」，按限定切口落地 |
+| **C3 行区间脏** | **已实现（限定场景 + 通用钩子）并实测**（p50 −71.5%） | 已交付 | 隐藏行已虚拟化（M90 `walked=4~9`）；真实收益只在「一行 hover 触发整控件可见行重画」，限定切口 + `dirty_region_hint` 通用钩子双轨落地 |
 | **C6 Windows 提交面** | **已完成** | **否** | `window.rs` 已用 `present_with_damage`，`buffer.age()!=1` 才 `force_full_damage` |
 | **C6 mac alpha 补齐** | **已实现并实测**（微基准 −98.3%） | 已交付 | `cpu_buf` alpha 补齐从整幅扫描改为按 damage 矩形；IOSurface 双缓冲仍属独立平台里程碑 |
 
@@ -165,9 +165,9 @@ CARGO_INCREMENTAL=0 cargo test --release -p huiyu-gui-core \
 
 **预估**：overlay hover 帧 **1.3~2×**（浮层越小收益越大；绝对收益约 1~3ms/帧，取决于分辨率）。这是三项里唯一「有明确高频帧、有现成区域 API、切口在后端内部」的优化。
 
-### 8.4 C3：限定到 hover 行，不做通用钩子（已按此切口实现）
+### 8.4 C3：限定到 hover 行 + 通用钩子（均已实现）
 
-> **状态更新（2026-12-04）**：已按下面的「最小切口」实现 Table/Tree hover 行裁剪，实测见 §3.2（p50 −71.5%）。通用钩子（Widget trait 级 `dirty_region_hint`）仍未做，保持原判断。
+> **状态更新（2026-12-04）**：① 「最小切口」已实现 Table/Tree hover 行裁剪，实测见 §3.2（p50 −71.5%）；② Widget trait 通用钩子 `dirty_region_hint` 已补齐——注册表两条脏路径收口共用 `render_dirty_widget_one`（透明度/增量标记/ScrollView 注入/hint 兜底 clip + 局部脏区单点维护），Table/Tree hint 与 `hover_damage` 同源，`HYGUI_WIDGET_ROW_DIRTY=0` 回退；Code/ScrollView 待其具备脏行状态后覆写接入。
 
 **证据链**
 

@@ -3124,6 +3124,18 @@ impl Widget for Tree {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
+    // =====  C3 通用钩子 =====
+
+    /// 返回 hover 行区间（与 `render()` 将消费的 `hover_damage` 同源）。仅增量脏帧且已
+    /// 登记行裁剪时返回；否则回退 `None` 整控件重画。注册表据此做兜底 clip + 局部脏区登记。
+    fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        if self.incremental_render.get() {
+            self.hover_damage.get().map(|r| vec![r])
+        } else {
+            None
+        }
+    }
+
     // =====  A3 拖拽行级能力：Tree 是行级拖拽源 + 行级落点（扁平行索引）=====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
@@ -3680,6 +3692,25 @@ mod tests {
         tree.handle_mouse_move(10.0, 95.0);
         assert_eq!(tree.hovered_row_index, Some(3));
         assert!(tree.hover_damage.get().is_none(), "远距离跳行必须回退整控件");
+    }
+
+    /// C3 通用钩子：hint 与 `render()` 将消费的 hover 裁剪同源——增量帧 + 有裁剪才返回
+    /// 同一矩形；非增量帧 / 无裁剪回退 None（整控件重画）。
+    #[test]
+    fn c3_dirty_region_hint_matches_hover_clip_consumption() {
+        let mut tree = sample_tree();
+        // 非增量帧：hint 必须为 None，整树帧不得被上一帧遗留区间裁掉。
+        tree.hover_damage.set(Some((0.0, 0.0, 200.0, 62.0)));
+        assert!(tree.dirty_region_hint().is_none());
+
+        // 增量帧 + 有裁剪：返回与 hover_damage 相同的矩形。
+        tree.set_render_incremental(true);
+        let hint = tree.dirty_region_hint().expect("增量帧 + 已登记裁剪应有 hint");
+        assert_eq!(hint, vec![(0.0, 0.0, 200.0, 62.0)]);
+
+        // 增量帧但无裁剪：整控件重画。
+        tree.hover_damage.set(None);
+        assert!(tree.dirty_region_hint().is_none());
     }
 
     #[test]

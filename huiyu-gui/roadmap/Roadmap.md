@@ -127,6 +127,28 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M102 · C6 mac 提交面 IOSurface 双缓冲（P2，2026-12-04 立项，待排期）
+
+> **触发来源**：M101 · C6 落地后的遗留项——mac `MetalSurface` v1 仍是「常驻 `cpu_buf` + 整幅 `replaceRegion`」，submit ~25ms 地板（M19 `present.surface` 读数）只能靠它解决。C6 的 alpha 补齐已局部化（352→5.8µs，−98.3%），但那只是提交前的整幅前处理；drawable 内容未定义，**真脏矩形上传必须自建驻留缓冲**，故单独立里程碑，不混入 CPU 链路批次。
+
+**目标**：mac 提交段 `submit` 不再随窗口面积线性增长，2160×1440 copy/submit 段 3~12.6ms / ~25ms → **<1~3ms**。
+
+**方案要点**（承接 [CpuPerfImplementation.md](CpuPerfImplementation.md) §7）：
+1. 自建持久 `MTLTexture`（`MTLStorageModeManaged/Private`，推荐 IOSurface 包装以进 CABuffer 生命周期）承载上一帧内容，双缓冲轮换；
+2. Render 侧脏矩形列表 → `MTLRegion` 局部 `replaceRegion`，`nextDrawable` 后 blit 到 drawable（drawable 本身仍不做局部更新）；
+3. `presentsWithTransaction=false` 下局部上传的**撕裂 / 闪烁 / vsync 对齐**是真机验收核心，本 Windows 开发机**无法取证** ⇒ 全部验收项必须真机执行；
+4. alpha 补齐沿用已落地的 `force_opaque_in_damage`（只补 damage 矩形），双缓冲后「上一帧内容驻留」使局部上传语义成立。
+
+**验收判据**：
+- [ ] `perf|present.surface` 的 `submit` 不随窗口面积线性增长（2160×1440 拖拽缩放 + 常态小脏帧各留读数）；
+- [ ] 真机目视：拖拽窗口 / 快速 hover / 浮层开合三场景无撕裂、无闪烁、无残影；
+- [ ] 像素一致：与旧路径（`HYGUI_METAL_XACT=1` 旧同步模式）同交互序列截图对照；
+- [ ] 回退：任何一档出问题一键回退常驻 `cpu_buf` 整幅上传。
+
+**风险**：IOSurface 大小随窗口 resize 的重建抖动；多窗口 / display 链接（ProMotion）帧调度；Metal API 误用导致的层内容校验崩溃。均需真机，预估改动集中在 `mac_surface.rs` 单文件 + Render 脏矩形透传，不动 core 渲染管线。
+
+---
+
 ## M101 · CPU / GPU 双链路性能瓶颈评估与优化路线（P1，2026-12-04 立项，待排期）
 
 > **触发来源**：用户诉求（2026-12-04「通读代码，综合评定 CPU 目前的性能瓶颈、GPU 情况下的性能瓶颈、是否有优化空间、能大概提升多少，两个链路，最后分别给一个优化方案，放到 roadmap.md」）。
@@ -175,7 +197,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - [ ] **C2 · 静态底 / 背景缓存层（P0）**：把整窗背景、固定装饰等不随交互变化的图元栅格化为独立持久层，小脏帧直接复用；对 `damage_bounds` 超 60% 的「包围盒假全量」再拆成多矩形提交，而不是整幅 swizzle。预期：overlay 开关、rail hover 等「全量帧」**−30~50%**，稳态 17~25ms → 10~17ms。验收：同一交互序列 `perf|render.full` 次数下降、`present.surface.swizzle` 不再每帧出现整幅值。
 - [x] **C2′ · 浮层背景快照局部化（P0，2026-12-04 同日交付）**：Render 新增 `save_background_regions`，tiny-skia 按 `get_overlay_bounds()` 只快照/恢复浮层区域并登记局部 damage（不再置 `full_damage`）；六处调用点收口 `WidgetRegistry::save_background_smart`，通知存在或浮层覆盖 >80% 自动回退整幅。`HYGUI_OVERLAY_PARTIAL_BG=0` 一键回退。实测浮层帧整周期 p50 **5 770→1 193µs（−79.3%）**、p95 −67.3%，逐位一致 OK（含浮层位移 6px）。**待办**：真机目视四态确认无残影；三后端矩阵不回退。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §3/§4。
 
-- [x] **C3 · 控件内脏区下沉（P1，2026-12-04 限定场景交付）**：按评估结论走「控件内部自裁剪」切口——Table/Tree 记录 hover 行前值，hover 变化帧只重画新旧 2 行（`render_hover_rows_only` + `push_clip`），登记局部 damage；合并单元格、跨行跳变、跨 header、嵌套滚动、带 tooltip 帧一律**自动回退整绘**；Widget trait 通用 `dirty_region_hint` 钩子**不做**（Code/ScrollView 行脏留待未来）。实测 hover 变化帧 p50 **4 164→1 188µs（−71.5%）**、p95 −66.5%，band 60/328→0/0、swizzle 整幅→0，8 行夹具逐字节一致。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §3/§4/§8.4。
+- [x] **C3 · 控件内脏区下沉（P1，2026-12-04 限定场景 + 通用钩子双轨交付）**：① 限定切口——Table/Tree 记录 hover 行前值，hover 变化帧只重画新旧 2 行（`render_hover_rows_only` + `push_clip`），登记局部 damage；合并单元格、跨行跳变、跨 header、嵌套滚动、带 tooltip 帧一律**自动回退整绘**。② 通用钩子——Widget trait `dirty_region_hint`（默认 None）+ Render trait `add_damage_hint`（默认 no-op，tiny-skia 求交登记脏区），两条脏渲染路径收口共用 `render_dirty_widget_one`（透明度/增量标记/ScrollView 注入/hint 单点维护），`HYGUI_WIDGET_ROW_DIRTY=0` 一键回退；Code/ScrollView 待具备脏行状态后覆写接入。实测 hover 变化帧 p50 **4 164→1 188µs（−71.5%）**、p95 −66.5%，band 60/328→0/0、swizzle 整幅→0，8 行夹具逐字节一致；钩子单测 4 条 + 回归 core 1283/0、tiny-skia 55/0。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §3/§4/§8.4。
 - [ ] **C4 · 文本两级缓存 + 容量闸（P1）**：在整段位图缓存之前加 `(family,size,weight,style,sf,flags,max_width)` 的 shaping/布局缓存，动态内容变更只重排受影响行；`text_bitmap_cache` 加 LRU 上限（建议 512 条，超限淘汰最久未用）与命中日志。预期：动态文本桶 15~25ms → **2~4ms（5~10×）**，文本密集页整帧 10~20%。验收：输入/时钟夹具页连续 60 帧 `text miss` 为 0 或仅新字符首次出现一次。**2026-12-04 阻断已解除**：整表清空改为帧代际 LRU 后，700 条夹具 p50 4 655→5 013µs（噪声区）、p95 −1.6%，命中率保持 700/700；新增 shaping 缓存（颜色逐帧变化页 −18.0% p50，shape hit 40/40）。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §1/§3。
 - [ ] **C5 · 免遮罩判定泛化（P1）**：把「包围盒完整落在 clip ∩ canvas 内 ⇒ clip=None」从圆角矩形扩到 stroke 路径、图像、`blit_cached_text` 的边界裁剪；被视口边缘切到的几何继续走既有「裁几何」路线。预期：`raster` 再 **−10~20%**，视口切边页慢图元榜清空。验收：clip mask 访问计数下降、像素逐位一致。
 - [x] **C6 · 提交面减负（P2，2026-12-04 alpha 补齐局部化交付；IOSurface 双缓冲另立里程碑）**：mac `MetalSurface` 的 `cpu_buf` 强制不透明从**整幅扫描**改为只补 `take_present_damage` 矩形（`force_opaque_in_damage`，越界自动裁剪，附逐像素单测）；微基准 1920×1080 **352.0→5.8µs（−98.3%）**。Windows softbuffer 侧已用 `present_with_damage`（本轮无需再改）。**未做**：IOSurface/持久纹理双缓冲（drawable 内容未定义，须自建驻留缓冲解决 submit ~25ms 地板；当前 Windows 机无法真机验证撕裂/闪烁，单独立项）。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §8.5。

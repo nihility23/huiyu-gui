@@ -5611,6 +5611,19 @@ impl Table {
 }
 
 impl Widget for Table {
+    // =====  C3 通用钩子 =====
+
+    /// 返回 hover 行区间（与 `render()` 将消费的 `hover_damage` 同源），三条件缺一即回退
+    /// `None`（整控件重画）：增量脏帧未就绪 / 已有 cell tooltip（tooltip 残影要整绘清除）/
+    /// 本帧没有登记行裁剪。注册表用它做兜底 clip + 局部脏区登记，像素与内部裁剪一致。
+    fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        if self.incremental_render.get() && self.cell_tooltip.borrow().is_none() {
+            self.hover_damage.get().map(|r| vec![r])
+        } else {
+            None
+        }
+    }
+
     // =====  运行期态自述 =====
 
     fn runtime_state_snapshot(
@@ -6378,6 +6391,30 @@ mod tests {
         t.hover_damage.set(Some((0.0, 20.0, 400.0, 52.0)));
         t.set_render_incremental(false);
         assert!(t.hover_damage.get().is_none());
+    }
+
+    /// C3 通用钩子：hint 与 `render()` 将消费的 hover 裁剪同源——增量帧 + 有裁剪 + 无
+    /// tooltip 时返回同一矩形；三个回退条件（非增量帧 / 无裁剪 / 带 tooltip）各自回退 None。
+    #[test]
+    fn c3_dirty_region_hint_matches_hover_clip_consumption() {
+        let mut t = group_fixture();
+        // 非增量帧：hint 必须为 None，整树帧不得被上一帧遗留区间裁掉。
+        t.hover_damage.set(Some((0.0, 20.0, 400.0, 52.0)));
+        assert!(t.dirty_region_hint().is_none());
+
+        // 增量帧 + 有裁剪：返回与 hover_damage 相同的矩形。
+        t.set_render_incremental(true);
+        let hint = t.dirty_region_hint().expect("增量帧 + 已登记裁剪应有 hint");
+        assert_eq!(hint, vec![(0.0, 20.0, 400.0, 52.0)]);
+
+        // 带 cell tooltip：整控件重绘清除 tooltip 覆盖，回退 None。
+        *t.cell_tooltip.borrow_mut() = Some(CellTooltip { text: "x".into(), x: 0.0, y: 0.0, w: 10.0, h: 10.0 });
+        assert!(t.dirty_region_hint().is_none());
+
+        // 增量帧但无裁剪（如首次 hover 进入）：整控件重画。
+        *t.cell_tooltip.borrow_mut() = None;
+        t.hover_damage.set(None);
+        assert!(t.dirty_region_hint().is_none());
     }
 
     #[test]

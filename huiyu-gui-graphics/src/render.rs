@@ -366,6 +366,15 @@ pub trait Render: Send + Sync {
         None
     }
 
+    /// **C3 通用钩子**：登记一个「本帧会重画」的**逻辑像素**脏矩形（行区间裁剪的
+    /// 注册表侧入口，见 [`Widget` 脏渲染路径]）。
+    ///
+    /// 支持脏矩形的后端把它按 `scale_factor` 折算成物理像素并向外取整（含 1px AA 余量），
+    /// 与当前裁剪窗求交后并入本帧脏区列表（供 [`take_present_damage`](Self::take_present_damage)
+    /// 局部提交）；不支持的保持 no-op，呈现退化为全量提交，零回归。
+    /// 与绘制期逐图元的自动登记可叠加（并集），重复登记无害。
+    fn add_damage_hint(&mut self, _x: f32, _y: f32, _w: f32, _h: f32) {}
+
     /// GPU 呈现路径（wgpu 等）的 `render_to_buffer` 等价物：把缓冲图层图元光栅化进
     /// 内部像素缓冲，随后**整幅**预乘 RGBA8 像素（stride = width*4）拷入 `dst`，并完成与
     /// `render_to_buffer` 相同的脏区记账（末尾可用 [`take_present_damage`](Self::take_present_damage)

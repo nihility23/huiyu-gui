@@ -239,6 +239,8 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> TextLru<K, V> {
     /// 两处调用：单测检查代际淘汰后的工作集；带并行光栅化 `shape_device_y_span`
     /// 需在第二趟查询第一趟已入缓存的位图行区间（查不到就退回「一律绘制」，
     /// 与关闭裁剪逐位一致）——绝不能刷新 tick，否则会打乱 LRU 时序。
+    /// 默认 feature 下这两条路径都不编译，故容忍 dead_code。
+    #[allow(dead_code)]
     fn peek(&self, key: &K) -> Option<&V> {
         self.entries.get(key).map(|(v, _, _)| v)
     }
@@ -4973,6 +4975,12 @@ impl Render for TinySkiaRender {
 
     fn take_present_damage(&mut self) -> Option<Vec<DamageRect>> {
         self.present_rects.lock().unwrap().take()
+    }
+
+    /// **C3 通用钩子**：注册表侧行区间脏区登记——与当前裁剪窗求交后折算物理像素并入脏区列表。
+    fn add_damage_hint(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let clip = self.clip_intersection();
+        self.add_damage_logical(x, y, w, h, clip);
     }
 
     fn last_render_phases_us(&self) -> Option<(f64, f64)> {

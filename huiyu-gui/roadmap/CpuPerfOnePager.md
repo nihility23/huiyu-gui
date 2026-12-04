@@ -22,17 +22,17 @@
 | C5 文本 blit 外提 | −16.1%（本轮；上轮 −5.2%，波动大） | 稳定正收益，幅度受机器状态影响 |
 | C4 容量闸（原阻断） | +3.8%（噪声区） | **+6748% 灾难已消除**，命中率保持 |
 | **C2′ 浮层背景快照局部化（本轮新增）** | **5770 → 1193µs（−79.3%）**，p95 −67.3% | 逐位一致 OK；swizzle 2 073 600px→0，全量提交→局部 |
-| **C3 Table/Tree hover 行裁剪（本轮新增，限定场景）** | **4164 → 1188µs（−71.5%）**，p95 −66.5% | hover 帧 8 行全绘→只画新旧 2 行；合并单元格/跨行/tooltip 自动回退整绘；逐位一致 OK |
+| **C3 Table/Tree hover 行裁剪（本轮新增，限定场景 + 通用钩子）** | **4164 → 1188µs（−71.5%）**，p95 −66.5% | hover 帧 8 行全绘→只画新旧 2 行；合并单元格/跨行/tooltip 自动回退整绘；Widget trait `dirty_region_hint` 通用钩子已补齐（Code/ScrollView 待接入）；逐位一致 OK |
 | **C6 alpha 补齐局部化（本轮新增，mac 路径）** | **352.0 → 5.8µs（−98.3%）**（1920×1080 微基准） | `cpu_buf` 强制不透明从整幅扫描→只补 damage 矩形；Windows 本就 `present_with_damage` |
 
-**未落地**：C2 应用级静态底、C6 mac IOSurface 双缓冲。**门禁已解除**：`cargo check --workspace --all-targets` EXIT=0；lib 单测全绿（两个遗留失败已修：并行圆弧 AA 改为有界容差 ≤16px/≤16 色阶、带数断言改为受最小带高约束；旋钮默认档已开）。
+**未落地**：C2 应用级静态底、C6 mac IOSurface 双缓冲（已立项 [Roadmap · M102](Roadmap.md)，真机验收项）。**门禁已解除**：`cargo check --workspace --all-targets` EXIT=0；lib 单测全绿（两个遗留失败已修：并行圆弧 AA 改为有界容差 ≤16px/≤16 色阶、带数断言改为受最小带高约束；旋钮默认档已开）。三后端矩阵已过：core 1279/0、vello-cpu 19/0、tiny-skia/vello-cpu/wgpu 三 feature check 全 EXIT=0。
 
 ## 3. 剩余三项：可行性、收益与决策
 
 | 项 | 判断 | 每帧收益 | 决策 |
 |---|---|---:|---|
 | **C2′ 浮层背景快照局部化** | **已实现**：Render trait 区域快照接口 + tiny-skia 局部回写 + 六处调用点收口 `save_background_smart` | **实测 −79.3%**（放大夹具，见 §2） | **已交付，默认开，可一键回退** |
-| **C3 Table/Tree hover 行裁剪** | **已实现（限定场景）**：只做顶层 Table/Tree 相邻行 hover；合并单元格/跨行跳变/嵌套滚动/tooltip 全回退整绘；不做 Widget trait 通用钩子 | **实测 −71.5%**（hover 帧，8 行夹具） | **已交付**；真机验收大表格 hover 无残影 |
+| **C3 Table/Tree hover 行裁剪** | **已实现（限定场景 + 通用钩子）**：只做顶层 Table/Tree 相邻行 hover；合并单元格/跨行跳变/嵌套滚动/tooltip 全回退整绘；Widget trait `dirty_region_hint` 通用钩子已补齐（Code/ScrollView 待其具备脏行状态后接入） | **实测 −71.5%**（hover 帧，8 行夹具） | **已交付**；真机验收大表格 hover 无残影 |
 | C2 应用级静态底 | 技术可行但收益窗口窄：触发全量帧的场景本身让底图失效，C2 拆分已吃掉主形态 | 方差极大，不给区间 | 不做 |
 | **C6 Windows 提交面** | **已完成**：`present_with_damage` + `age()!=1 force_full` | 0 | 关闭 |
 | **C6 mac alpha 补齐** | **已实现**：`cpu_buf` 强制不透明从整幅扫描→按 `take_present_damage` 矩形补齐，附逐像素单测 | **实测 −98.3%**（微基准 352.0→5.8µs） | **已交付** |

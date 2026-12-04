@@ -310,6 +310,17 @@ pub trait Widget: Send {
     /// 遗留的 hover 脏区把整树绘制裁成一行。嵌套容器子件未经脏入口直渲，默认 false，
     /// 因而天然回退整控件重绘，不改变宿主坐标空间。
     fn set_render_incremental(&mut self, _incremental: bool) {}
+    /// **C3 通用钩子**：脏渲染路径渲染本控件前，控件自述「本帧只重画这些行区间」
+    /// （**绝对逻辑坐标**矩形列表）。注册表据此把整帧渲染夹进区间并集并登记局部脏区
+    /// （见 [`WidgetRegistry::render_dirty_widget_one`]）；返回 `None` = 整控件重画（默认）。
+    ///
+    /// 两条硬约束：
+    /// 1. hint 必须与 `render()` 实际消费的剪裁**同源**——Table/Tree 直接返回
+    ///    `hover_damage`（一次性行裁剪），注册表外层 clip 只是兜底，像素结果一致；
+    /// 2. 只在「本帧确实会走行区间渲染」时返回（`set_render_incremental(true)` 已到、
+    ///    无 tooltip 等回退条件），否则整树帧会被上一帧遗留的区间裁成一条。
+    ///    声明了却画超出区间的像素会被剪掉，宁可保守回退 `None`。
+    fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> { None }
     fn set_position(&mut self, x: f32, y: f32);
     fn set_size(&mut self, width: f32, height: f32);
     fn get_position(&self) -> (f32, f32);
@@ -4714,24 +4725,67 @@ impl WidgetRegistry {
         }
     }
 
+    /// C3 通用钩子开关（`HYGUI_WIDGET_ROW_DIRTY`，默认开；显式置 `0` 回退整控件重画）。
+    ///
+    /// core 不依赖后端 perf 模块，环境变量经 `OnceLock` 进程内一次性缓存——只在首个
+    /// 脏帧读一次，测试与生产同一口径。
+    fn c3_row_dirty_hook_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var("HYGUI_WIDGET_ROW_DIRTY").map(|v| v != "0").unwrap_or(true)
+        })
+    }
+
+    /// 单个脏 widget 的统一渲染：[`Self::render_dirty_widgets`] 与
+    /// [`Self::render_dirty_widgets_only`] **必须**共用本函数——透明度、增量标记、
+    /// ScrollView 视口注入与 C3 行区间裁剪四件事只要一条腿漏做，就会出现
+    /// 「走哪条脏路径画面不同」（M101 C3 的同口径要求）。
+    fn render_dirty_widget_one(&self, id: u64, widget: &mut dyn Widget, render: &mut dyn Render) {
+        // 滚动条"外挂"窗口最右边缘：渲染前把视口宽度告知 ScrollView
+        if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+            scroll.viewport_width = self.window_width;
+            scroll.viewport_height = self.window_height;
+        }
+        // 增量帧必须吃同一份 `opacity`，否则「整树帧半透明、脏帧不透明」的
+        // 漂移会在鼠标划过后被肉眼看见。本路径手里只有 id、没有组件树 ⇒
+        // 系数取自全局唯一真源 + 父链现算（值与上一次整树渲染逐位相等）。
+        let alpha = self.widget_alpha_effective(id);
+        render.push_alpha(alpha);
+        widget.set_render_incremental(true);
+        // C3 通用钩子：控件自述行区间 → 整帧夹进区间并集（兜底裁剪，防控件画出去）
+        // 并登记局部脏区（后端支持脏矩形时呈现走局部提交）。`HYGUI_WIDGET_ROW_DIRTY=0`
+        // 或控件返回 None 时整控件重画，行为与引入钩子前逐位一致。
+        let hint = if Self::c3_row_dirty_hook_enabled() {
+            widget.dirty_region_hint().filter(|r| !r.is_empty())
+        } else {
+            None
+        };
+        if let Some(rects) = hint {
+            // 并集作为兜底裁剪窗（多矩形时取包围盒；后端还会与既有 clip 栈求交）。
+            let mut u = rects[0];
+            for &(x, y, w, h) in &rects[1..] {
+                let x2 = u.0 + u.2;
+                let y2 = u.1 + u.3;
+                u = (u.0.min(x), u.1.min(y), x2.max(x + w) - u.0.min(x), y2.max(y + h) - u.1.min(y));
+            }
+            render.push_clip_f32(u.0, u.1, u.2, u.3);
+            for &(x, y, w, h) in &rects {
+                render.add_damage_hint(x, y, w, h);
+            }
+            widget.render(render);
+            render.pop_clip();
+        } else {
+            widget.render(render);
+        }
+        render.pop_alpha();
+    }
+
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
         // 渲染脏 widgets（不渲染 overlay，由调用方负责）
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
                 if let Ok(mut widget) = widget_ptr.lock() {
-                    // 滚动条"外挂"窗口最右边缘：渲染前把视口宽度告知 ScrollView
-                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                        scroll.viewport_width = self.window_width;
-                        scroll.viewport_height = self.window_height;
-                    }
-                    // 增量帧必须吃同一份 `opacity`，否则「整树帧半透明、脏帧不透明」的
-                    // 漂移会在鼠标划过后被肉眼看见（与  判据 6 的残影同族）。本路径手里只有 id、
-                    // 没有组件树 ⇒ 系数取自全局唯一真源 + 父链现算（值与上一次整树渲染逐位相等）。
-                    let alpha = self.widget_alpha_effective(*id);
-                    render.push_alpha(alpha);
-                    widget.set_render_incremental(true);
-                    widget.render(render);
-                    render.pop_alpha();
+                    self.render_dirty_widget_one(*id, &mut **widget, render);
                 }
             }
         }
@@ -4742,17 +4796,7 @@ impl WidgetRegistry {
         for id in &self.dirty_widgets {
             if let Some(widget_ptr) = self.widgets.get(id) {
                 if let Ok(mut widget) = widget_ptr.lock() {
-                    if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                        scroll.viewport_width = self.window_width;
-                        scroll.viewport_height = self.window_height;
-                    }
-                    // 与 [`Self::render_dirty_widgets`] 同一口径（见那里的说明），两条腿
-                    // 绝不能一条接透明度、一条不接——否则「走哪条脏路径」会改变画面。
-                    let alpha = self.widget_alpha_effective(*id);
-                    render.push_alpha(alpha);
-                    widget.set_render_incremental(true);
-                    widget.render(render);
-                    render.pop_alpha();
+                    self.render_dirty_widget_one(*id, &mut **widget, render);
                 }
             }
         }
@@ -25710,5 +25754,118 @@ mod select_binding_tests {
             "多选 Select 应回写逗号拼接值，实际={:?}",
             bindings
         );
+    }
+}
+
+/// C3 通用钩子的注册表层单测：hint 存在 ⇒ `render_dirty_widgets` 夹 clip 并登记脏区；
+/// hint 缺席 ⇒ 行为与引入钩子前逐位一致（不 push clip、不登记）。
+#[cfg(test)]
+mod c3_hook_tests {
+    use super::*;
+
+    /// 自述行区间的探针控件：`incremental` 标记为真时返回固定矩形，否则 None。
+    struct HintProbe {
+        rect: (f32, f32, f32, f32),
+        incremental: std::cell::Cell<bool>,
+        /// hint 总开关：模拟「本帧走了回退条件（如带 tooltip）」的控件。
+        hint_enabled: std::cell::Cell<bool>,
+        rendered: std::cell::Cell<bool>,
+    }
+
+    impl Widget for HintProbe {
+        fn render(&self, _render: &mut dyn Render) {
+            self.rendered.set(true);
+        }
+        fn set_position(&mut self, _x: f32, _y: f32) {}
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) { (0.0, 0.0) }
+        fn get_size(&self) -> (f32, f32) { (100.0, 50.0) }
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn set_render_incremental(&mut self, incremental: bool) {
+            self.incremental.set(incremental);
+        }
+        fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+            if self.incremental.get() && self.hint_enabled.get() { Some(vec![self.rect]) } else { None }
+        }
+    }
+
+    /// 记录 clip/damage 调用的 mock 渲染器（其余全 no-op）。
+    struct ClipRecordingRender {
+        clips: Vec<(f32, f32, f32, f32)>,
+        damages: Vec<(f32, f32, f32, f32)>,
+    }
+
+    impl ClipRecordingRender {
+        fn new() -> Self { ClipRecordingRender { clips: Vec::new(), damages: Vec::new() } }
+    }
+
+    impl Render for ClipRecordingRender {
+        fn draw_shape(&mut self, _shape: huiyu_gui_graphics::shape::Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn push_clip_f32(&mut self, x: f32, y: f32, width: f32, height: f32) {
+            self.clips.push((x, y, width, height));
+        }
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (800.0, 600.0) }
+        fn add_damage_hint(&mut self, x: f32, y: f32, w: f32, h: f32) {
+            self.damages.push((x, y, w, h));
+        }
+    }
+
+    fn probe_registry() -> (WidgetRegistry, std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>>) {
+        let mut registry = WidgetRegistry::new();
+        let probe: std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>> = std::sync::Arc::new(
+            std::sync::Mutex::new(Box::new(HintProbe {
+                rect: (0.0, 20.0, 400.0, 52.0),
+                incremental: std::cell::Cell::new(false),
+                hint_enabled: std::cell::Cell::new(true),
+                rendered: std::cell::Cell::new(false),
+            })),
+        );
+        registry.widgets.insert(1, probe.clone());
+        registry.mark_dirty(1);
+        (registry, probe)
+    }
+
+    #[test]
+    fn registry_pushes_clip_and_damage_when_hint_present() {
+        let (registry, probe) = probe_registry();
+        let mut render = ClipRecordingRender::new();
+        registry.render_dirty_widgets(&mut render);
+        assert!(probe.lock().unwrap().as_any().downcast_ref::<HintProbe>().unwrap().rendered.get());
+        assert_eq!(render.clips, vec![(0.0, 20.0, 400.0, 52.0)], "hint 矩形应作为兜底裁剪窗压栈");
+        assert_eq!(render.damages, vec![(0.0, 20.0, 400.0, 52.0)], "hint 矩形应登记局部脏区");
+        // render_dirty_widgets_only 与主路径同口径：同样夹 clip。
+        let (registry2, _probe2) = probe_registry();
+        let mut render2 = ClipRecordingRender::new();
+        registry2.render_dirty_widgets_only(&mut render2);
+        assert_eq!(render2.clips, vec![(0.0, 20.0, 400.0, 52.0)]);
+    }
+
+    #[test]
+    fn registry_keeps_legacy_behavior_when_hint_absent() {
+        let (registry, probe) = probe_registry();
+        // hint 总开关关闭（模拟控件本帧的回退条件）：回退 None ⇒ 不夹 clip、不登记脏区，仍照常渲染。
+        probe.lock().unwrap().as_any().downcast_ref::<HintProbe>().unwrap().hint_enabled.set(false);
+        let mut render = ClipRecordingRender::new();
+        registry.render_dirty_widgets(&mut render);
+        assert!(render.clips.is_empty());
+        assert!(render.damages.is_empty());
+        assert!(probe.lock().unwrap().as_any().downcast_ref::<HintProbe>().unwrap().rendered.get());
     }
 }
