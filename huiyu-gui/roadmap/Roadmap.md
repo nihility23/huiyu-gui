@@ -190,7 +190,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >
 > **汇报一页纸**：[CpuPerfOnePager.md](CpuPerfOnePager.md)（结论、实测收益、剩余项决策一页汇总）。
 >
-> **真机对比报告**：[CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md)（example 实测，BASE(522e832) vs HEAD：端到端被 present 段主导——滚动帧光栅仅 3.7%、提交 ~96%，光栅侧优化的整帧收益被掩盖；真机实证「下一个杠杆在提交面」，见 M102 / GPU 链路）。
+> **真机对比报告（多角度完整版）**：[CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md)（example 实测，BASE(522e832) vs HEAD，8 角度：启动/点击/五段滚动/空闲/hover三区/滚轮/resize/CPU——端到端被 present 段主导——滚动帧光栅仅 3.7%、提交 ~96%；空闲零重绘、小脏区增量帧 53µs@63fps、全场景零回退；真机实证「下一个杠杆在提交面」，见 M102 / GPU 链路）。
 >
 > **落地与实测（2026-12-04）**：逐项派工步骤见 [CpuPerfImplementation.md](CpuPerfImplementation.md)；同进程交叉 A/B 读数与历史基线对比见 [CpuPerfComparison.md](CpuPerfComparison.md)。已落地旋钮实测（最终轮）：C1 −86.9%、C2（假全量形态）−96.8%、C5 −16.1%、C4 shaping 缓存 −17.6%（均逐位一致）；**C4 阻断已解除**（帧代际 LRU）；**C2′ 浮层背景快照局部化实测 p50 −79.3% / p95 −67.3%，逐位一致、默认开、可一键回退**；**C3 Table/Tree hover 行裁剪（限定场景）实测 p50 −71.5%，逐位一致**；**C6 alpha 补齐局部化（mac 路径）微基准 352.0→5.8µs（−98.3%），附逐像素单测**。遗留两个失败单测已修（单测全绿）。C2 应用级静态底 / C6 mac IOSurface 双缓冲仍未实现；准入判断见 [CpuPerfComparison.md](CpuPerfComparison.md) §8（C6 Windows 侧已完成）。微基准与放大夹具读数不得直接当产品帧率，未落地项仍是估算。
 

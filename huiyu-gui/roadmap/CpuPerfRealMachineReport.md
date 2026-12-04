@@ -1,6 +1,6 @@
-# M101 · 真机性能对比报告（2026-12-04，example 实测）
+# M101 · 真机性能对比报告（2026-12-04，example 实测，多角度完整版）
 
-> **一句话结论**：真机（本机 Windows，2800×1960 物理 / 2× DPI）端到端帧时被 **present 提交段主导**——滚动增量帧里 CPU 光栅只占 **3~4%**，present 占 ~96%；hover 全量帧里整树重绘 3.9ms、present ~37ms（~88%）。因此 **BASE(522e832) vs HEAD 的端到端帧时差异在噪声内（±2~4%）**——不是 M101 优化无效，而是它们优化的段（光栅）在真机整帧里只占零头。真机数据**反向证实了瓶颈评估**：下一个性能杠杆在提交面（M102 / GPU 直出），不在光栅面。
+> **一句话结论**：真机（本机 Windows，2800×1960 物理 / 2× DPI）端到端帧时被 **present 提交段主导**——滚动增量帧里 CPU 光栅只占 **3~4%**，present 占 ~96%；hover 全量帧里整树重绘 3.9ms、present ~37ms（~88%）。**8 个角度全部测完后**，BASE(522e832) vs HEAD 的端到端差异（帧时与全程 CPU 占用）均落在轮间噪声内（±5~12%）——不是 M101 优化无效，而是它们优化的段（光栅）在真机整帧里只占零头。真机数据**反向证实了瓶颈评估**：下一个性能杠杆在提交面（M102 / GPU 直出），不在光栅面。
 >
 > 微基准证据（同进程 A/B，隔离光栅段）不因此失效：C1 −89%、C2 −97%、C2′ −79.3%、C3 −71.5%、C6 −98.3%（见 [CpuPerfComparison.md](CpuPerfComparison.md) §3）。
 
@@ -47,7 +47,24 @@
 
 - core 单测 1279/0（提交前）→ 1283/0（钩子后）；vello-cpu 19/0；tiny-skia 55/0；tiny-skia/vello-cpu/wgpu 三 feature `cargo check` 全 EXIT=0。
 
-## 3. 与微基准 A/B 的合并结论
+## 3. 多角度矩阵（第二轮，`huiyu_ab_driver_v4.py`，三组各完整跑一轮）
+
+在首轮「滚动 + hover」两角度之外，扩展到 8 个角度（同进程三组，串行执行）：
+
+| 角度 | 场景 | BASE p50 | HEAD 全开 | HEAD 全关 | 判读 |
+|---|---|---:|---:|---:|---|
+| **A0 启动→首帧** | 进程 spawn → 第 1 条 render.full | **13ms** | 12ms | 12ms | 三组一致；首帧不是问题 |
+| **A1 点击响应** | 点击「复位滚动」按钮后的增量帧（n=4~5） | 2 447µs | 1 382µs | 1 386µs | BASE 略高但 n 太小，且 HEAD 全关与全开相同 ⇒ 差异源于二进制布局噪声，**不算收益** |
+| **A2 五段滚动** | 自动滚动增量帧（n=199） | 13 698µs | 13 956µs | 13 907µs | 与首轮一致：draw= 0.5ms (3.7%)、present= 13.2ms (96%) |
+| **A3 空闲静置 8s** | 无任何输入 | **0 帧渲染** | **0 帧** | **0 帧** | 三组一致：只有 LoadingTick 心跳（243 次/8s），**空闲零重绘，无空转** |
+| **A4 hover 全量帧** | List/Tree/GridView 三区扫掠（n=249/432/522） | 33~42ms | 33~42ms | 42ms | 全部走 window.draw 全量（补偿路径主导，见 §4.2）；组间差异非单调，属环境方差 |
+| **A5 滚轮深滚** | WM_MOUSEWHEEL 万行 List / GridView（n≈377） | **53µs / 63fps** | 53µs / 63fps | 51µs / 63fps | 小脏区滚动走完整增量链路：draw= 16µs + present= 28µs，三组一致 |
+| **A6 窗口 resize** | 两次 SetWindowPos 改尺寸（n=4） | 3 686µs | 4 183µs | 3 138~7 102µs | 全量帧 3~7ms，三组区间重叠，无差异 |
+| **CPU 全程** | GetProcessTimes，两轮复测 | 13.59 / **14.20s** | 11.48 / **14.70s** | 12.16s | 第一轮看似 −15%，第二轮反转；均值 13.9 vs 13.1s、轮间方差 >10% ⇒ **不能宣称 CPU 收益** |
+
+**多角度汇总**：8 个角度里，端到端可测的（A0/A2/A4/A5/A6/CPU）三组全部落在噪声内；两个「结构性事实」三组完全一致——空闲零重绘（A3）与小脏区增量帧 53µs@63fps（A5）。**没有任何一个角度显示 BASE 与 HEAD 存在超出噪声的差异，也没有任何一个角度显示 HEAD 存在回退**——这是比「有提升」更重要的安全结论：M101 的八项优化在真机全场景下零回退，其收益只存在于光栅段（微基准已证），而光栅段在真机整帧里占比 3~4%。
+
+### 3.1 与微基准 A/B 的合并结论
 
 | 层面 | 证据 | 结论 |
 |---|---|---|
@@ -72,8 +89,12 @@ cargo build --release -p huiyu-gui-example --features hy-par-raster          # h
 cd ../huiyu-gui-base && CARGO_TARGET_DIR=<主仓>/target cargo build --release -p huiyu-gui-example --features hy-par-raster  # base.exe
 
 # 真机 A/B（消息注入驱动 + perf 解析）
+#   首轮（滚动 + hover 两角度）：
 python scripts/huiyu_ab_driver.py <exe> <stdout.log> <tag>
 python scripts/parse_perf.py <stdout.log>
+#   多角度（启动/点击/空闲/hover三区/滚轮/resize/CPU 八角度）：
+python scripts/huiyu_ab_driver_v4.py <exe> <stdout.log> <tag> [knobsoff]
+python scripts/parse_perf_v4.py
 ```
 
 > **口径提醒**（延续 M90）：页侧节拍是 `LoadingTick`（≈33ms）非 vsync；本报告所有毫秒数是**单帧渲染成本分相**，不得换算 FPS。`pump.stall`（~900 次/轮）是宿主最小化窗口期间的心跳堆积，与渲染路径无关。
