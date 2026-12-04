@@ -9206,6 +9206,9 @@ impl WidgetFactory {
                     {
                         grid_injected = true;
                     }
+                    // 全量/整树渲染必须清掉 Table/Tree 上一次性 hover 行裁剪，不能继承
+                    // 上一次增量帧的局部绘制意图（否则只画一行，其余画面保留旧像素）。
+                    widget.set_render_incremental(false);
                     widget.render(render);
                     // 主树徽标登记：供整页末尾统一合成重放标记（见 WidgetRegistry::render_badge_marks）。
                     // 仅主递归命中的 Badge 入表；ScrollView/Splitter/Tab/Dialog 自渲染子树内的徽标

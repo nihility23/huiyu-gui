@@ -723,6 +723,10 @@ pub struct Tree {
     pub is_focused: bool,
     /// 当前悬停的行索引（扁平化后的可见行号）
     hovered_row_index: Option<usize>,
+    /// C3：下一次增量渲染的一次性 hover 行裁剪（逻辑坐标 x/y/w/h）。
+    hover_damage: std::cell::Cell<Option<(f32, f32, f32, f32)>>,
+    /// 是否处于注册表脏渲染入口；全量帧必须为 false。
+    incremental_render: std::cell::Cell<bool>,
     /// 拖放悬停当前落在「放入节点内部」档的行号（仅 `drop-into` 开启时登记）：
     /// 整行亮色表达 Into，期间抑制插入线（线表达的是同级插入，与 Into 语义相反）。
     drop_into_preview: Option<usize>,
@@ -792,6 +796,8 @@ impl Tree {
             scroll_offset: 0.0,
             is_focused: false,
             hovered_row_index: None,
+            hover_damage: std::cell::Cell::new(None),
+            incremental_render: std::cell::Cell::new(false),
             drop_into_preview: None,
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
@@ -849,6 +855,29 @@ impl Tree {
 
     pub fn clear_hover(&mut self) {
         self.hovered_row_index = None;
+        self.hover_damage.set(None);
+    }
+
+    /// C3：旧/新 hover 行并集；仅相邻行且并集不超过控件高度 30% 时启用。
+    fn hover_damage_rect(&self, old_row: Option<usize>) -> Option<(f32, f32, f32, f32)> {
+        let (lo, hi) = match (old_row, self.hovered_row_index) {
+            (Some(a), Some(b)) => (a.min(b), a.max(b)),
+            (Some(a), None) | (None, Some(a)) => (a, a),
+            (None, None) => return None,
+        };
+        if hi - lo > 1 {
+            return None;
+        }
+        let y0 = self.y + lo as f32 * self.row_height - self.scroll_offset - 1.0;
+        let y1 = self.y + (hi + 1) as f32 * self.row_height - self.scroll_offset + 1.0;
+        let rect = (self.x, y0, self.width, y1 - y0);
+        if rect.3 > (self.height * 0.30).max(self.row_height * 2.0)
+            || rect.1 <= self.y + 2.0
+            || rect.1 + rect.3 >= self.y + self.height - 2.0
+        {
+            return None;
+        }
+        Some(rect)
     }
 
     /// 从 Box<dyn Any> 列表设置树的数据（用于 set_tree_data_any 内部调用）
@@ -3058,6 +3087,39 @@ impl Tree {
 
 // ======================== 6. Widget trait 实现 ========================
 
+impl Tree {
+    /// C3 专用：只遍历并绘制旧/新 hover 行区间，边框、滚动条等不变图元不收集。
+    fn render_hover_rows_only(&self, render: &mut dyn Render, clip: (f32, f32, f32, f32)) {
+        let (x, y, w, h) = clip;
+        let theme = crate::theme::get_theme();
+        let bg_style = if let Some(ref color) = self.background_color {
+            color.clone()
+        } else {
+            ColorStyle::Color(theme.surface_color)
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(x as i32, y as i32, w as i32, h as i32),
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)),
+        )));
+        render.push_clip_f32(x, y, w, h);
+        let count = self.visible_count();
+        let pitch = self.row_height.max(f32::EPSILON);
+        let start = ((y - self.y + self.scroll_offset) / pitch).floor().max(0.0) as usize;
+        let end = (((y + h - self.y + self.scroll_offset) / pitch).ceil() as usize).min(count);
+        let range = crate::component::virtual_view::VisibleRange { start, end };
+        let mut y_offset = self.y - self.scroll_offset;
+        let mut row_counter = 0usize;
+        let mut path: Vec<usize> = Vec::new();
+        if let Some(template) = self.item_layout_template.as_ref() {
+            let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+            self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path, &range);
+        } else {
+            self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path, &range);
+        }
+        render.pop_clip();
+    }
+}
+
 impl Widget for Tree {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
@@ -3199,6 +3261,13 @@ impl Widget for Tree {
         DndAuto::Ignored
     }
     fn render(&self, render: &mut dyn Render) {
+        // C3：一次性消费 hover 行裁剪；全量帧丢弃，避免整树绘制被裁成一行。
+        let incremental = self.incremental_render.replace(false);
+        let hover_clip = self.hover_damage.take().filter(|_| incremental);
+        if let Some(clip) = hover_clip {
+            self.render_hover_rows_only(render, clip);
+            return;
+        }
         let has_data = !self.roots.is_empty();
         let has_template = self.item_layout_template.is_some();
 
@@ -3252,6 +3321,13 @@ impl Widget for Tree {
         // 恢复裁剪区域
         if clip_w > 0 && clip_h > 0 {
             render.pop_clip();
+        }
+    }
+
+    fn set_render_incremental(&mut self, incremental: bool) {
+        self.incremental_render.set(incremental);
+        if !incremental {
+            self.hover_damage.set(None);
         }
     }
 
@@ -3502,19 +3578,23 @@ impl Clickable for Tree {
 
 impl Hoverable for Tree {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        let old_row = self.hovered_row_index;
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             self.hovered_row_index = None;
-            return;
-        }
-
-        let relative_y = my - self.y + self.scroll_offset;
-        let row_index = (relative_y / self.row_height).floor() as usize;
-        let visible_count = self.visible_count();
-
-        if row_index < visible_count {
-            self.hovered_row_index = Some(row_index);
         } else {
-            self.hovered_row_index = None;
+            let relative_y = my - self.y + self.scroll_offset;
+            let row_index = (relative_y / self.row_height.max(f32::EPSILON)).floor() as usize;
+            let visible_count = self.visible_count();
+            self.hovered_row_index = if row_index < visible_count { Some(row_index) } else { None };
+        }
+        if old_row != self.hovered_row_index {
+            self.hover_damage.set(None);
+            if crate::component::widget::widget_trait::c3_hover_clip_enabled()
+                && !self.is_dragging_scrollbar
+                && !self.scroll_anim_active()
+            {
+                self.hover_damage.set(self.hover_damage_rect(old_row));
+            }
         }
     }
 
@@ -3584,6 +3664,30 @@ mod tests {
         tree.find_node_by_path(path)
             .map(|n| n.children.iter().map(|c| c.data.key()).collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn c3_hover_clip_only_for_adjacent_rows() {
+        let mut tree = sample_tree();
+        tree.handle_mouse_move(10.0, 65.0);
+        assert_eq!(tree.hovered_row_index, Some(2));
+        tree.handle_mouse_move(10.0, 95.0);
+        assert_eq!(tree.hovered_row_index, Some(3));
+        let clip = tree.hover_damage.get().expect("相邻行 hover 应生成一次性裁剪");
+        assert!((clip.3 - (tree.row_height * 2.0 + 2.0)).abs() < 0.01);
+
+        tree.hovered_row_index = Some(0);
+        tree.handle_mouse_move(10.0, 95.0);
+        assert_eq!(tree.hovered_row_index, Some(3));
+        assert!(tree.hover_damage.get().is_none(), "远距离跳行必须回退整控件");
+    }
+
+    #[test]
+    fn c3_full_render_discards_pending_hover_clip() {
+        let mut tree = sample_tree();
+        tree.hover_damage.set(Some((0.0, 0.0, 200.0, 62.0)));
+        tree.set_render_incremental(false);
+        assert!(tree.hover_damage.get().is_none());
     }
 
     #[test]

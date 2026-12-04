@@ -233,16 +233,24 @@ impl PresentSurface for MacSurface {
         let t1 = Instant::now();
 
         // 本帧无变化 → 跳过 present（不占用 drawable、不产生撕裂/闪烁）。
-        if let Some(rects) = render.take_present_damage() {
-            if rects.is_empty() {
-                return;
-            }
+        let damage = render.take_present_damage();
+        if matches!(damage, Some(ref rects) if rects.is_empty()) {
+            return;
         }
 
         // u32 缓冲的 alpha 字节为 0（软渲产出 XRGB），BGRA8Unorm 会把 alpha=0 合成成全透明
-        // 黑屏，故上传前把每个像素的高位字节（alpha）强制为 0xFF（不透明）。
-        for px in self.cpu_buf.iter_mut() {
-            *px |= 0xFF00_0000;
+        // 黑屏，故上传前把本帧实际写入像素的高位字节强制为 0xFF（不透明）。
+        // C6：旧实现每帧扫全幅 cpu_buf；未脏区像素上一帧已经补过 alpha，且本帧不会重写，
+        // 因此只需扫 damage 矩形。首帧/resize 的 full damage 仍覆盖全幅，语义不变。
+        match damage {
+            Some(rects) => {
+                crate::window::window::force_opaque_in_damage(&mut self.cpu_buf, w, h, &rects);
+            }
+            None => {
+                for px in self.cpu_buf.iter_mut() {
+                    *px |= 0xFF00_0000;
+                }
+            }
         }
 
         let layer = &self.layer.0;

@@ -7,6 +7,14 @@ use huiyu_gui_ui::tree::locate::{effective_h_align, effective_v_align, LayoutRes
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
+/// C3 总开关：默认开；`HYGUI_C3_HOVER_CLIP=0` 可一键回退整控件 hover 重绘。
+pub(crate) fn c3_hover_clip_enabled() -> bool {
+    static ENABLED: once_cell::sync::Lazy<bool> = once_cell::sync::Lazy::new(|| {
+        std::env::var("HYGUI_C3_HOVER_CLIP").map(|v| v != "0").unwrap_or(true)
+    });
+    *ENABLED
+}
+
 pub type ClickCallback = Box<dyn FnMut() + Send>;
 
 /// Overlay 层渲染回调类型
@@ -295,6 +303,13 @@ pub trait Widget: Send {
     /// 「条带重绘」场景下对 ScrollView 子组件改用完整内容区裁剪，避免内层只重绘条带
     /// 而沿用父平移的旧像素导致错位。默认 false。
     fn is_scroll_view(&self) -> bool { false }
+    /// 本次渲染是否由注册表脏渲染入口驱动。
+    ///
+    /// C3 限定 Table/Tree 的相邻行 hover 用它区分「增量脏帧」与「整树/全量帧」：
+    /// 只有脏帧才允许消费一次性行区间裁剪；全量帧必须忽略并清掉该裁剪，避免上一帧
+    /// 遗留的 hover 脏区把整树绘制裁成一行。嵌套容器子件未经脏入口直渲，默认 false，
+    /// 因而天然回退整控件重绘，不改变宿主坐标空间。
+    fn set_render_incremental(&mut self, _incremental: bool) {}
     fn set_position(&mut self, x: f32, y: f32);
     fn set_size(&mut self, width: f32, height: f32);
     fn get_position(&self) -> (f32, f32);
@@ -4714,6 +4729,7 @@ impl WidgetRegistry {
                     // 没有组件树 ⇒ 系数取自全局唯一真源 + 父链现算（值与上一次整树渲染逐位相等）。
                     let alpha = self.widget_alpha_effective(*id);
                     render.push_alpha(alpha);
+                    widget.set_render_incremental(true);
                     widget.render(render);
                     render.pop_alpha();
                 }
@@ -4734,6 +4750,7 @@ impl WidgetRegistry {
                     // 绝不能一条接透明度、一条不接——否则「走哪条脏路径」会改变画面。
                     let alpha = self.widget_alpha_effective(*id);
                     render.push_alpha(alpha);
+                    widget.set_render_incremental(true);
                     widget.render(render);
                     render.pop_alpha();
                 }

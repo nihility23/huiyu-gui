@@ -790,6 +790,12 @@ pub struct Table {
     /// 互斥，专供表头标题被省略号截断时的悬停 tooltip（见 `render_header_level`）。
     hovered_header_col: Option<usize>,
 
+    /// C3：下一次增量渲染的一次性行区间裁剪（逻辑坐标 x/y/w/h）。
+    /// 仅相邻数据行 hover 且无合并单元格时写入；其余变化保持 None = 整控件重绘。
+    hover_damage: std::cell::Cell<Option<(f32, f32, f32, f32)>>,
+    /// 是否处于注册表脏渲染入口；全量帧必须为 false。
+    incremental_render: std::cell::Cell<bool>,
+
     /// 表格控件是否获得焦点
     pub is_focused: bool,
     /// 是否处于按下状态
@@ -1006,6 +1012,8 @@ impl Table {
             hovered_row: None,
             hovered_col: None,
             hovered_header_col: None,
+            hover_damage: std::cell::Cell::new(None),
+            incremental_render: std::cell::Cell::new(false),
             is_focused: false,
             is_pressed: false,
             is_dragging_scrollbar_y: false,
@@ -4267,9 +4275,50 @@ impl Table {
         let old_col = self.hovered_col;
         let old_header = self.hovered_header_col;
         self.handle_mouse_move(mx, my);
-        old_row != self.hovered_row
+        let changed = old_row != self.hovered_row
             || old_col != self.hovered_col
-            || old_header != self.hovered_header_col
+            || old_header != self.hovered_header_col;
+        self.hover_damage.set(None);
+        if changed && self.can_clip_hover(old_header) {
+            self.hover_damage.set(self.hover_damage_rect(old_row));
+        }
+        changed
+    }
+
+    /// C3 限定准入：表头 hover、合并单元格、滚动/拖拽状态都不做行裁剪。
+    fn can_clip_hover(&self, old_header: Option<usize>) -> bool {
+        crate::component::widget::widget_trait::c3_hover_clip_enabled()
+            && old_header.is_none()
+            && self.hovered_header_col.is_none()
+            && self.span_method.is_none()
+            && !self.is_scrollbar_dragging()
+            && !self.scroll_anim_active()
+    }
+
+    /// 计算旧/新 hover 行的并集。只接受相邻两个槽位；远距离跳行或并集过大时回退整控件。
+    fn hover_damage_rect(&self, old_row: Option<usize>) -> Option<(f32, f32, f32, f32)> {
+        let slot_of = |row: usize| self.row_slots.iter().position(|s| matches!(s, RowSlot::Data(di) if *di == row));
+        let old_slot = old_row.and_then(slot_of);
+        let new_slot = self.hovered_row.and_then(slot_of);
+        let (lo, hi) = match (old_slot, new_slot) {
+            (Some(a), Some(b)) => (a.min(b), a.max(b)),
+            (Some(a), None) | (None, Some(a)) => (a, a),
+            (None, None) => return None,
+        };
+        if hi - lo > 1 {
+            return None;
+        }
+        let y0 = self.slot_y(lo) - 1.0;
+        let y1 = self.slot_y(hi) + self.row_height + 1.0;
+        let rect = (self.x, y0, self.width, y1 - y0);
+        // 并集超过表格 30% 时，局部裁剪省不下多少像素，直接走整控件更简单。
+        if rect.3 > (self.height * 0.30).max(self.row_pitch() * 2.0)
+            || rect.1 <= self.y + 2.0
+            || rect.1 + rect.3 >= self.y + self.height - 2.0
+        {
+            return None;
+        }
+        Some(rect)
     }
 
     /// 处理滚动条拖拽 / 列宽拖拽；返回视觉是否真的变了（调用方据此标脏重绘）
@@ -5517,6 +5566,50 @@ impl TableRuntimeState {
     }
 }
 
+impl Table {
+    /// C3 专用：只重绘旧/新 hover 行，连行以外的图元收集工作也一起省掉。
+    /// 普通渲染路径保持原样；合并单元格已在准入阶段排除，故这里不需要 span grid。
+    fn render_hover_rows_only(&self, render: &mut dyn Render, clip: (f32, f32, f32, f32)) {
+        let (x, y, w, h) = clip;
+        *self.cell_tooltip.borrow_mut() = None;
+        let theme = crate::theme::get_theme();
+        let bg_style = if let Some(ref color) = self.background_color {
+            color.clone()
+        } else {
+            ColorStyle::Color(theme.surface_color)
+        };
+        render.draw_shape(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(x as i32, y as i32, w as i32, h as i32),
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)),
+        )));
+        render.push_clip_f32(x, y, w, h);
+        if !self.data.is_empty() {
+            let available_height = self.height - self.header_height;
+            let visible_rows = (available_height / self.row_pitch()).ceil() as usize + 1;
+            let start_row = (self.scroll_offset_y / self.row_pitch()).floor().max(0.0) as usize;
+            for slot in start_row..(start_row + visible_rows).min(self.slot_count()) {
+                let row_y = self.slot_y(slot);
+                if row_y + self.row_height < y || row_y > y + h {
+                    continue;
+                }
+                match self.row_slots[slot] {
+                    RowSlot::Group(gi) => self.render_group_band(render, gi, row_y),
+                    RowSlot::Data(di) => {
+                        if let Some(ref template) = self.row_layout_template {
+                            self.render_row_with_template(render, template, di, row_y);
+                        } else {
+                            self.render_row_default(render, di, row_y, None);
+                        }
+                    }
+                }
+                self.draw_row_line_at(render, row_y + self.row_height);
+            }
+        }
+        render.pop_clip();
+        self.draw_cell_tooltip(render);
+    }
+}
+
 impl Widget for Table {
     // =====  运行期态自述 =====
 
@@ -5818,6 +5911,15 @@ impl Widget for Table {
     }
 
     fn render(&self, render: &mut dyn Render) {
+        // C3：一次性消费 hover 行裁剪。非增量帧直接丢弃，防止全量渲染被上一帧裁成一行。
+        // 上一帧有单元格 tooltip 时必须整控件重绘，否则 tooltip 原来覆盖的其它行不会被清掉。
+        let had_cell_tooltip = self.cell_tooltip.borrow().is_some();
+        let incremental = self.incremental_render.replace(false);
+        let hover_clip = self.hover_damage.take().filter(|_| incremental && !had_cell_tooltip);
+        if let Some(clip) = hover_clip {
+            self.render_hover_rows_only(render, clip);
+            return;
+        }
         let has_data = !self.data.is_empty();
         let has_template = self.row_layout_template.is_some();
         // 每轮重绘重集：本轮渲染到哪一格被截断悬停，就在表体画完后为它画浮层
@@ -5968,6 +6070,10 @@ impl Widget for Table {
         // 表现为四条边时有时无。挪到内容之后画，保证有框就有完整一圈、无框则一条都不画。
         self.draw_border(render);
 
+        // 悬浮提示可越出 hover 行，必须先退出 C3 行裁剪再画。
+        if hover_clip.is_some() {
+            render.pop_clip();
+        }
         // 悬浮提示浮层（最后画，盖在行/滚动条之上）
         self.draw_cell_tooltip(render);
 
@@ -6018,6 +6124,13 @@ impl Widget for Table {
                 self.elide = value.trim().to_string();
             }
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+
+    fn set_render_incremental(&mut self, incremental: bool) {
+        self.incremental_render.set(incremental);
+        if !incremental {
+            self.hover_damage.set(None);
         }
     }
 
@@ -6235,6 +6348,36 @@ mod tests {
         t.add_column_fixed("other", "O", 200.0, false, FixedColumn::None, vec![]);
         t.set_data(vec!["b".to_string(), "a".to_string(), "b".to_string()]);
         t
+    }
+
+    #[test]
+    fn c3_hover_clip_only_for_adjacent_data_rows() {
+        let mut t = group_fixture();
+        t.handle_mouse_move(10.0, t.y + t.header_height + 5.0);
+        assert_eq!(t.hovered_row, Some(0));
+        assert!(t.handle_mouse_move_changed(10.0, t.y + t.header_height + t.row_height + 5.0));
+        let clip = t.hover_damage.get().expect("相邻行 hover 应生成一次性裁剪");
+        assert_eq!(clip.0, t.x);
+        assert!((clip.3 - (t.row_height * 2.0 + 2.0)).abs() < 0.01);
+
+        // 远距离跳行回退整控件，避免并集区过大。
+        t.hovered_row = Some(0);
+        assert!(t.handle_mouse_move_changed(10.0, t.y + t.header_height + t.row_height * 2.0 + 5.0));
+        assert!(t.hover_damage.get().is_none());
+
+        // 表头 hover 不适用行裁剪。
+        t.hovered_row = Some(1);
+        assert!(t.handle_mouse_move_changed(10.0, t.y + 5.0));
+        assert!(t.hover_damage.get().is_none());
+    }
+
+    #[test]
+    fn c3_full_render_discards_pending_hover_clip() {
+        let mut t = group_fixture();
+        t.hovered_row = Some(0);
+        t.hover_damage.set(Some((0.0, 20.0, 400.0, 52.0)));
+        t.set_render_incremental(false);
+        assert!(t.hover_damage.get().is_none());
     }
 
     #[test]

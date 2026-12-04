@@ -234,7 +234,11 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> TextLru<K, V> {
         self.generation = generation;
     }
 
-    /// 只读查询（不刷新 LRU 时间）。行区间计算走这里，避免「只为算 bbox」污染命中序。
+    /// 只读查询（不刷新 LRU 时间）。
+    ///
+    /// 两处调用：单测检查代际淘汰后的工作集；带并行光栅化 `shape_device_y_span`
+    /// 需在第二趟查询第一趟已入缓存的位图行区间（查不到就退回「一律绘制」，
+    /// 与关闭裁剪逐位一致）——绝不能刷新 tick，否则会打乱 LRU 时序。
     fn peek(&self, key: &K) -> Option<&V> {
         self.entries.get(key).map(|(v, _, _)| v)
     }
@@ -7123,7 +7127,139 @@ mod m101_ab {
         println!("{label} 逐位一致 OK");
     }
 
-    /// M101 · C1/C2/C4/C5 的同页 A/B 与逐位一致校验（`#[ignore]`，只在 `--release` 跑）。
+    // —— C3 Table/Tree hover 行区间裁剪专用夹具 ——
+
+    /// 8 个可见行，每行 4 段文本 + 背景 + 分隔线；hover 旧/新相邻两行 = 25% 控件面积。
+    fn c3_rows_frame(render: &TinySkiaRender) {
+        let mut layers = render.layers.write().unwrap();
+        let shapes = &mut layers[0].shapes;
+        shapes.push(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(20, 20, (BW - 40) as i32, (BH - 40) as i32),
+            solid(36, 40, 48),
+        )));
+        let row_h = ((BH - 40) / 8) as i32;
+        for row in 0..8 {
+            let y = 20 + row * row_h;
+            shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new(20, y, (BW - 40) as i32, row_h),
+                solid(48 + row as u8 * 2, 52, 60),
+            )));
+            for col in 0..4 {
+                shapes.push(Shape::Text(ShapeAttr(
+                    Text::new(40 + col * 430, y + 18, format!("行 {row} 列 {col}：表格悬停局部重绘样本")),
+                    solid(220, 226, 232),
+                )));
+            }
+        }
+    }
+
+    const C3_HOVER_CLIP: [(f32, f32, f32, f32); 1] =
+        [(20.0, 20.0 + 3.0 * 130.0, (BW - 40) as f32, 260.0)];
+
+    /// 对应 Table/Tree 的 C3 专用路径：只收集 hover 行区间内的图元。
+    fn c3_rows_frame_filtered(render: &TinySkiaRender) {
+        let (x, y, w, h) = C3_HOVER_CLIP[0];
+        let mut layers = render.layers.write().unwrap();
+        let shapes = &mut layers[0].shapes;
+        shapes.push(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(x as i32, y as i32, w as i32, h as i32),
+            solid(36, 40, 48),
+        )));
+        let row_h = ((BH - 40) / 8) as i32;
+        for row in 0..8 {
+            let ry = 20 + row * row_h;
+            if ((ry + row_h) as f32) < y || (ry as f32) > y + h {
+                continue;
+            }
+            shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new(20, ry, (BW - 40) as i32, row_h),
+                solid(48 + row as u8 * 2, 52, 60),
+            )));
+            for col in 0..4 {
+                shapes.push(Shape::Text(ShapeAttr(
+                    Text::new(40 + col * 430, ry + 18, format!("行 {row} 列 {col}：表格悬停局部重绘样本")),
+                    solid(220, 226, 232),
+                )));
+            }
+        }
+    }
+
+    fn sample_c3(frames: usize, clip: bool, buffer: &mut [u32]) -> (Vec<f64>, perf::Burden) {
+        let mut r = canvas();
+        // 两档都从同一张完整预热页出发，保证逐位比较有意义。
+        c3_rows_frame(&r);
+        r.render_to_buffer(buffer);
+        let mut times = Vec::with_capacity(frames);
+        let mut last = perf::Burden::default();
+        for _ in 0..frames {
+            r.clear_layers_only();
+            if clip {
+                c3_rows_frame_filtered(&r);
+                let (x, y, w, h) = C3_HOVER_CLIP[0];
+                r.push_clip_f32(x, y, w, h);
+            } else {
+                c3_rows_frame(&r);
+            }
+            let t = Instant::now();
+            r.render_to_buffer(buffer);
+            times.push(t.elapsed().as_secs_f64() * 1e6);
+            if clip {
+                r.pop_clip();
+            }
+            last = perf::Burden::snapshot();
+        }
+        (times, last)
+    }
+
+    fn ab_c3(buffer: &mut [u32]) {
+        let mut offs = Vec::new();
+        let mut ons = Vec::new();
+        for round in 0..4 {
+            for clip in [false, true] {
+                let (t, b) = sample_c3(40, clip, buffer);
+                report(&format!("C3 hover_clip(8 行) r{round}"), clip, &t, &b);
+                let pair = (pct(t.clone(), 0.50), pct(t, 0.95));
+                if clip { ons.push(pair); } else { offs.push(pair); }
+            }
+        }
+        let med = |v: &[(f64, f64)], first: bool| {
+            let mut c: Vec<f64> = v.iter().map(|x| if first { x.0 } else { x.1 }).collect();
+            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            c[c.len() / 2]
+        };
+        let (off_p50, on_p50) = (med(&offs, true), med(&ons, true));
+        let (off_p95, on_p95) = (med(&offs, false), med(&ons, false));
+        println!(
+            "==> C3 hover_clip(8 行): p50 {off_p50:.0} -> {on_p50:.0} us ({:+.1}%) | p95 {off_p95:.0} -> {on_p95:.0} us ({:+.1}%)",
+            (on_p50 - off_p50) * 100.0 / off_p50.max(1.0),
+            (on_p95 - off_p95) * 100.0 / off_p95.max(1.0),
+        );
+    }
+
+    fn c3_bytes_equal() {
+        let mut outs = [Vec::new(), Vec::new()];
+        for (i, clip) in [(0usize, false), (1, true)] {
+            let mut buf = vec![0u32; (BW * BH) as usize];
+            let mut r = canvas();
+            c3_rows_frame(&r);
+            r.render_to_buffer(&mut buf);
+            r.clear_layers_only();
+            if clip {
+                c3_rows_frame_filtered(&r);
+                let (x, y, w, h) = C3_HOVER_CLIP[0];
+                r.push_clip_f32(x, y, w, h);
+            } else {
+                c3_rows_frame(&r);
+            }
+            r.render_to_buffer(&mut buf);
+            if clip { r.pop_clip(); }
+            outs[i] = r.pixmap.read().unwrap().data().to_vec();
+        }
+        assert_eq!(outs[0], outs[1], "C3 行裁剪前后像素必须逐字节一致");
+        println!("[C3 hover_clip] 逐位一致 OK");
+    }
+
+    /// M101 · C1/C2/C3/C4/C5/C2′ 的同页 A/B 与逐位一致校验（`#[ignore]`，只在 `--release` 跑）。
     ///
     /// 运行：
     /// `cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench`
@@ -7163,6 +7299,10 @@ mod m101_ab {
         ab("C4 text_cache_cap(动态文本)", &perf::K_TEXT_CACHE_CAP, 40, |r| text_frame(r, 700), &mut buf);
         assert_bytes_equal(&perf::K_TEXT_SHAPE_CACHE, |r| text_color_frame(r, 40), "C4 shape_cache");
         ab("C4 shape_cache(颜色逐帧变化)", &perf::K_TEXT_SHAPE_CACHE, 40, |r| text_varying_color_frame(r, 40), &mut buf);
+
+        // C3：Table/Tree 相邻 hover 行裁剪（8 行中重画 2 行 + 逐位一致）
+        c3_bytes_equal();
+        ab_c3(&mut buf);
 
         // C2′：浮层背景快照局部化（整周期计时 + 逐位一致）
         c2p_bytes_equal(&perf::K_OVERLAY_PARTIAL_BG, "C2' overlay_partial_bg");
