@@ -4564,6 +4564,20 @@ impl WidgetRegistry {
         self.overlay_entries.iter().map(|e| e.bounds).collect()
     }
 
+    /// **C2′**：保存浮层背景的唯一口径。五处 `app.rs` 调用点全部走这里，避免
+    /// 「一处局部、一处整幅」的口径漂移（M101 同族教训：两处脏渲染路径必须同口径）。
+    ///
+    /// - 有通知时回退整幅：通知没有统一的 bounds API，局部快照会在通知区域留下残影；
+    /// - 无浮层时回退整幅（调用点本应在 `has_overlay()` 分支内，这里是防御）；
+    /// - 其余把 overlay 区域交给后端做局部快照，后端不支持时自动回退整幅。
+    pub fn save_background_smart(&self, render: &mut dyn Render) {
+        if self.has_notifications() || !self.has_overlay() {
+            render.save_background();
+            return;
+        }
+        render.save_background_regions(&self.get_overlay_bounds());
+    }
+
     pub fn has_expanded_select(&self) -> bool {
         for widget_ptr in self.widgets.values() {
             if let Ok(widget) = widget_ptr.lock() {

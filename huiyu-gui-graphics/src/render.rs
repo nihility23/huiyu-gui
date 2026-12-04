@@ -299,6 +299,16 @@ pub trait Render: Send + Sync {
     /// 保存当前像素缓冲区为背景（用于 Overlay 渲染优化）
     fn save_background(&mut self);
 
+    /// **C2′**：只保存指定**逻辑像素**矩形覆盖的背景（浮层即将覆盖的区域）。
+    ///
+    /// 默认回退到整幅 [`save_background`](Self::save_background)，因此不支持局部快照的
+    /// 后端（wgpu / vello / Web）行为逐字不变。支持者须保证后续的
+    /// [`restore_background`](Self::restore_background) 只回写这些区域，并登记对应的
+    /// **局部**脏区（不得置全量 damage），否则局部化没有意义。
+    fn save_background_regions(&mut self, _regions: &[(f32, f32, f32, f32)]) {
+        self.save_background();
+    }
+
     /// 恢复之前保存的背景像素缓冲区
     fn restore_background(&mut self);
 

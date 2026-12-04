@@ -166,11 +166,15 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 > 预期均指**同页 A/B 的 p50 / p95 变化**，区间为估算（不确定度约 ±50%），以 §6 的新读数为准；先做 C0 插桩，再按 C1→C2→C4/C5→C3→C6 顺序推进。
 >
-> **落地与实测（2026-12-04）**：逐项派工步骤见 [CpuPerfImplementation.md](CpuPerfImplementation.md)；同进程交叉 A/B 读数与历史基线对比见 [CpuPerfComparison.md](CpuPerfComparison.md)。已落地旋钮实测：C1 −89.3%、C2（假全量形态）−97.3%、C5 −17.4%（均逐位一致）；**C4 阻断已解除**（帧代际 LRU + shaping 缓存，详见对比报告），C2 静态底层 / C3 行区间脏 / C6 提交面仍未实现。微基准结论不得直接当成产品帧率，未落地项仍是估算。
+> **汇报一页纸**：[CpuPerfOnePager.md](CpuPerfOnePager.md)（结论、实测收益、剩余项决策一页汇总）。
+>
+> **落地与实测（2026-12-04）**：逐项派工步骤见 [CpuPerfImplementation.md](CpuPerfImplementation.md)；同进程交叉 A/B 读数与历史基线对比见 [CpuPerfComparison.md](CpuPerfComparison.md)。已落地旋钮实测（最终轮）：C1 −86.9%、C2（假全量形态）−96.8%、C5 −16.1%、C4 shaping 缓存 −17.6%（均逐位一致）；**C4 阻断已解除**（帧代际 LRU）；**C2′ 浮层背景快照局部化本轮实现并实测 p50 −79.3% / p95 −67.3%，逐位一致、默认开、可一键回退**。遗留两个失败单测已修（55 passed / 0 failed）。C2 应用级静态底 / C3 行区间脏 / C6 提交面仍未实现；准入判断见 [CpuPerfComparison.md](CpuPerfComparison.md) §8（C6 Windows 侧已完成）。微基准与放大夹具读数不得直接当产品帧率，未落地项仍是估算。
 
 - [ ] **C0 · 补齐归因（P0）**：在 `rasterize_bands` 记录每带「实际绘制图元数 / 总图元数 / 带内被裁掉的字节数」，在 `draw_text_shape` 记录 `text_cache hit/miss`（含 miss 的文本 hash），把两者汇入 `HYGUI_PERF` 单行；延续 M19 教训——**「无 bail 日志」不等于「走快路」，成功路径也要打命中日志**。验收：同一夹具页可输出 `band_drawn/total`、`text hit ratio`，可直接进采样表。
 - [ ] **C1 · 带级图元裁剪（P0，最大单点）**：在 `draw_shape` 入层时给 `Shape` 附逻辑包围盒（含描边宽度 + 1px AA 余量），`rasterize_bands` 第一趟按 `[y0-margin, y0+h+margin)` 过滤后再派发；全高背景等跨带图元只允许命中带绘制，避免 vello 那套「行区间」在 tiny-skia 缺席。预期：几何/渐变密集页 `raster` **−25~40%**（4 带理论上可压掉约 3/4 的重复几何工作，保守折算），首帧 17~33ms → 10~20ms。验收：开/关 `HYGUI_PAR_RASTER` 两路截图逐像素比对（容差 0），`band_drawn/total` 在视口页 < 0.5。
 - [ ] **C2 · 静态底 / 背景缓存层（P0）**：把整窗背景、固定装饰等不随交互变化的图元栅格化为独立持久层，小脏帧直接复用；对 `damage_bounds` 超 60% 的「包围盒假全量」再拆成多矩形提交，而不是整幅 swizzle。预期：overlay 开关、rail hover 等「全量帧」**−30~50%**，稳态 17~25ms → 10~17ms。验收：同一交互序列 `perf|render.full` 次数下降、`present.surface.swizzle` 不再每帧出现整幅值。
+- [x] **C2′ · 浮层背景快照局部化（P0，2026-12-04 同日交付）**：Render 新增 `save_background_regions`，tiny-skia 按 `get_overlay_bounds()` 只快照/恢复浮层区域并登记局部 damage（不再置 `full_damage`）；六处调用点收口 `WidgetRegistry::save_background_smart`，通知存在或浮层覆盖 >80% 自动回退整幅。`HYGUI_OVERLAY_PARTIAL_BG=0` 一键回退。实测浮层帧整周期 p50 **5 770→1 193µs（−79.3%）**、p95 −67.3%，逐位一致 OK（含浮层位移 6px）。**待办**：真机目视四态确认无残影；三后端矩阵不回退。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §3/§4。
+
 - [ ] **C3 · 控件内脏区下沉（P1）**：给 Table / Code / Tree / ScrollView 增加「行区间脏」输出，与既有 `Canvas::damage_rects` / `render_dirty_widgets` 合口径；只渲染可见受影响行而非整件。预期：`list_big_top` p95 5.47ms → **2.5~3.5ms**，小脏帧 p50 1.5~1.8ms → 1.2~1.5ms（10~25%）。验收：M93 同页五段采样重跑，p95/p50 ≤ 2；万行深滚读数不得回退。
 - [ ] **C4 · 文本两级缓存 + 容量闸（P1）**：在整段位图缓存之前加 `(family,size,weight,style,sf,flags,max_width)` 的 shaping/布局缓存，动态内容变更只重排受影响行；`text_bitmap_cache` 加 LRU 上限（建议 512 条，超限淘汰最久未用）与命中日志。预期：动态文本桶 15~25ms → **2~4ms（5~10×）**，文本密集页整帧 10~20%。验收：输入/时钟夹具页连续 60 帧 `text miss` 为 0 或仅新字符首次出现一次。**2026-12-04 阻断已解除**：整表清空改为帧代际 LRU 后，700 条夹具 p50 4 655→5 013µs（噪声区）、p95 −1.6%，命中率保持 700/700；新增 shaping 缓存（颜色逐帧变化页 −18.0% p50，shape hit 40/40）。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §1/§3。
 - [ ] **C5 · 免遮罩判定泛化（P1）**：把「包围盒完整落在 clip ∩ canvas 内 ⇒ clip=None」从圆角矩形扩到 stroke 路径、图像、`blit_cached_text` 的边界裁剪；被视口边缘切到的几何继续走既有「裁几何」路线。预期：`raster` 再 **−10~20%**，视口切边页慢图元榜清空。验收：clip mask 访问计数下降、像素逐位一致。

@@ -635,7 +635,7 @@ impl Application {
                             registry.render_badge_marks(render);
                             if registry.has_overlay() {
                                 render.flush_shapes();
-                                render.save_background();
+                                registry.save_background_smart(render);
                                 registry.render_overlays(render);
                             }
                             if registry.has_notifications() {
@@ -1113,7 +1113,7 @@ impl Application {
                                             registry.render_badge_marks(win.render.as_mut());
                                             if registry.has_overlay() {
                                                 win.render.flush_shapes();
-                                                win.render.save_background();
+                                                registry.save_background_smart(win.render.as_mut());
                                                 registry.render_overlays(win.render.as_mut());
                                             }
                                         }
@@ -1540,7 +1540,7 @@ impl Application {
                             // 分支的 restore_background 会把这层黑底盖回画面 → 表现为「弹出菜单/浮层能显示、
                             // 其下整页变黑」。与 overlay_just_changed / has_overlay 分支保持一致：先 flush 再存。
                             win.render.flush_shapes();
-                            win.render.save_background();
+                            registry.save_background_smart(win.render.as_mut());
                             registry.render_overlays(win.render.as_mut());
                         }
                         // 渲染通知（在 overlay 之上）
@@ -1650,7 +1650,7 @@ impl Application {
                         // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
                         registry.render_badge_marks(win.render.as_mut());
                         win.render.flush_shapes();
-                        win.render.save_background();
+                        registry.save_background_smart(win.render.as_mut());
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
@@ -1691,7 +1691,7 @@ impl Application {
                         // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
                         registry.render_badge_marks(win.render.as_mut());
                         win.render.flush_shapes();
-                        win.render.save_background();
+                        registry.save_background_smart(win.render.as_mut());
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());

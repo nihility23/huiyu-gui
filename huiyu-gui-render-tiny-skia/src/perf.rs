@@ -63,6 +63,10 @@ pub static K_TEXT_CACHE_CAP: TriKnob = TriKnob::with_default("HYGUI_TEXT_CACHE_C
 pub static K_TEXT_SHAPE_CACHE: TriKnob = TriKnob::with_default("HYGUI_TEXT_SHAPE_CACHE", true);
 /// **C5** 文本 blit 的裁剪判定外提：把逐像素 `clip` 比较换成行/列区间。默认开（逐位等价）。
 pub static K_BLIT_CLIP_HOIST: TriKnob = TriKnob::with_default("HYGUI_BLIT_CLIP_HOIST", true);
+/// **C2′** 浮层背景快照局部化：只保存/恢复 overlay 覆盖区域的像素，而不是整幅 clone +
+/// 整幅回写 + `full_damage`。同页 A/B 实测 p50 −80.4%、逐位一致 OK 后默认开；
+/// `HYGUI_OVERLAY_PARTIAL_BG=0` 或旋钮强制关可一键回到整幅路径。
+pub static K_OVERLAY_PARTIAL_BG: TriKnob = TriKnob::with_default("HYGUI_OVERLAY_PARTIAL_BG", true);
 
 /// 基准/单测在进程内强制开插桩。
 ///

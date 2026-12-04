@@ -763,7 +763,7 @@ impl Window {
             registry.render_badge_marks(self.render.as_mut());
             if registry.has_overlay() {
                 self.render.flush_shapes();
-                self.render.save_background();
+                registry.save_background_smart(self.render.as_mut());
                 registry.render_overlays(self.render.as_mut());
             }
             if registry.has_notifications() {
