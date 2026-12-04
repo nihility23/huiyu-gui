@@ -188,7 +188,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 > 预期均指**同页 A/B 的 p50 / p95 变化**，区间为估算（不确定度约 ±50%），以 §6 的新读数为准；先做 C0 插桩，再按 C1→C2→C4/C5→C3→C6 顺序推进。
 >
-> **汇报一页纸**：[CpuPerfOnePager.md](CpuPerfOnePager.md)（结论、实测收益、剩余项决策一页汇总）。
+> **汇报一页纸**：[CpuPerfOnePager.md](CpuPerfOnePager.md)（结论、实测收益、剩余项决策一页汇总）。**完整方案与真机验证手册**：[M101PlanAndValidation.md](M101PlanAndValidation.md)（C0–C6 方案本体、全量旋钮表与默认档、三层验证操作手册与判据、目视验收 V1–V10 清单、逐项回退预案）。
 >
 > **真机对比报告（多角度完整版）**：[CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md)（example 实测，BASE(522e832) vs HEAD，8 角度：启动/点击/五段滚动/空闲/hover三区/滚轮/resize/CPU——端到端被 present 段主导——滚动帧光栅仅 3.7%、提交 ~96%；空闲零重绘、小脏区增量帧 53µs@63fps、全场景零回退；真机实证「下一个杠杆在提交面」，见 M102 / GPU 链路）。
 >
