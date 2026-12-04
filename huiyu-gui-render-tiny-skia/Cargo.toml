@@ -14,6 +14,10 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+# M101 的 A/B 采样夹具不另建 bin：它必须复用 `par_raster_tests` 里那批直接写
+# 私有 `layers`/`pixmap` 字段的帧构造器（bin 是外部 crate 视角，拿不到私有字段）。
+# 故夹具做成 `#[ignore]` 的测试，见 tiny_skia_render.rs 的 `ab_m101_bench`。
+
 [dependencies]
 tiny-skia = { workspace = true }
 kurbo = { workspace = true }

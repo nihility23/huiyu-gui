@@ -25,9 +25,12 @@ use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, LinearGradient, Paint, Path, PathBuilder, Point, Pixmap, Rect, Shader, SpreadMode, Transform};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Mutex};
+use std::collections::HashMap;
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
 use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
+// M101 归因插桩与 A/B 旋钮（本 crate 不能依赖 core，故复刻 perf 的日志格式，见 perf.rs 头注释）。
+use crate::perf;
 
 // wasm32 的 std 没有时钟实现——`Instant::now()` 在 Web 上直接 panic（`time not implemented
 // on this platform`）。而「Web + 软渲」是受支持的组合（`cargo build --features "web tiny-skia"`），
@@ -101,6 +104,10 @@ pub struct TinySkiaRender {
     /// 值是 `Arc`：行带并行时各带要拿同一份位图（只读），若存裸结构体会被 `Mutex` 独占，
     /// 每个带都得先整份拷贝一份字节。
     text_bitmap_cache: Arc<Mutex<TextBitmapCache>>,
+    /// **C4** shaping/布局缓存（第一级）：与位图缓存分开，按样式 + max_width 复用。
+    /// 动态文本只改内容时，若样式与宽度不变，可跳过 cosmic-text 的 set_text + shaping。
+    /// 同样 `Arc` 共享给各带；只在串行预热趟写入。
+    text_layout_cache: Arc<Mutex<TextLayoutCache>>,
     /// 本帧的文本只读快照（两趟法的产物）。
     ///
     /// `None` 表示走单线程路径：`draw_text_shape` 直接查 [`text_bitmap_cache`](Self::text_bitmap_cache)。
@@ -200,10 +207,114 @@ struct CachedTextBitmap {
 /// [`TinySkiaRender::warm_text_snapshot`]、[`TextSnapshot`] 三处反复出现，
 /// 裸写七元组会让「漏掉字重/样式」这类错误在编译期毫无提示。
 type TextCacheKey = (String, String, u32, u32, u32, u32, u32);
+/// **C4** 两级文本缓存的 LRU 容器。
+///
+/// 旧实现「超限整表清空」在动态文本集合大于 cap 时会一帧内反复 clear，实测 700 条
+/// 动态文本下 p50 4.4ms → 303ms（+6748%）。改为逐条淘汰最久未用：同帧内重复访问
+/// 只刷新时间戳，不会把整表清掉；`cap=usize::MAX` 用于旋钮关掉闸门时恢复无界行为。
+struct TextLru<K: Eq + std::hash::Hash + Clone, V: Clone> {
+    /// 值 + 最近使用的帧代际 + LRU 时间戳。
+    entries: HashMap<K, (V, u64, u64)>,
+    tick: u64,
+    /// 当前帧代际（由 `begin_generation` 设置）。
+    generation: u64,
+    cap: usize,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V: Clone> TextLru<K, V> {
+    fn new(cap: usize) -> Self {
+        TextLru { entries: HashMap::new(), tick: 0, generation: 0, cap }
+    }
+
+    /// 帧首调用：更新「当前代际」。
+    fn begin_generation(&mut self, generation: u64) {
+        self.generation = generation;
+    }
+
+    /// 只读查询（不刷新 LRU 时间）。行区间计算走这里，避免「只为算 bbox」污染命中序。
+    fn peek(&self, key: &K) -> Option<&V> {
+        self.entries.get(key).map(|(v, _, _)| v)
+    }
+
+    /// 命中查询并刷新「代际 + 时间戳」；返回克隆的 `Arc`（只增引用计数，不拷贝位图）。
+    fn get(&mut self, key: &K) -> Option<V> {
+        let hit = self.entries.get_mut(key)?;
+        hit.1 = self.generation;
+        hit.2 = self.tick;
+        self.tick = self.tick.wrapping_add(1);
+        Some(hit.0.clone())
+    }
+
+    fn set_cap(&mut self, cap: usize) {
+        self.cap = cap;
+    }
+
+    /// 插入并按代际淘汰，返回被淘汰条数。
+    ///
+    /// 关键不变量：**本帧和上一帧用过的条目一律不淘汰**。动态文本页每帧可能同时出现
+    /// 700 个键而 cap=512；纯 tick-LRU 会在帧尾留下 512 个键，下一帧开头那 188 个已被
+    /// 淘汰的键又全部 miss，仍要付 188 次 shaping（实测 300ms/帧）。按代际保护后，
+    /// 工作集可临时超过 cap；只有连续两帧未使用的条目才被淘汰。另设 `cap*4` 硬上限，
+    /// 防止「每帧全是全新文本」的无界增长。
+    fn insert(&mut self, key: K, value: V) -> u64 {
+        if self.cap == 0 {
+            return 0;
+        }
+        let mut evicted = 0;
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
+            let stale_before = self.generation.saturating_sub(1);
+            let stale = self.entries.iter()
+                .filter(|(_, (_, entry_gen, _))| *entry_gen < stale_before)
+                .min_by_key(|(_, (_, _, tick))| *tick)
+                .map(|(k, _)| k.clone());
+            let oldest = stale.or_else(|| {
+                if self.entries.len() >= self.cap.saturating_mul(4) {
+                    self.entries.iter().min_by_key(|(_, (_, _, tick))| *tick)
+                        .map(|(k, _)| k.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+                evicted = 1;
+            }
+        }
+        self.entries.insert(key, (value, self.generation, self.tick));
+        self.tick = self.tick.wrapping_add(1);
+        evicted
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[allow(dead_code)] // 供 C4 容量闸单测断言使用
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// 文本位图缓存表（值用 `Arc` 共享给并行的各带）
-type TextBitmapCache = std::collections::HashMap<TextCacheKey, Arc<CachedTextBitmap>>;
+type TextBitmapCache = TextLru<TextCacheKey, Arc<CachedTextBitmap>>;
 /// 文本宽度缓存表：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
 type TextWidthCache = std::collections::HashMap<(String, u32, bool, bool, Option<String>), f32>;
+
+/// shaping/布局缓存的键：(文本, 字体族, 字号 bits, 字重, 样式, 缩放 bits, max_width bits, 模式/flags)。
+///
+/// 不含颜色：布局与颜色无关，颜色只影响最后的光栅化；位图缓存仍按含颜色的 key 存。
+/// 模式区分灰度超采样路径与 ClearType 子像素路径（两者的坐标系与字号不同）。
+type TextLayoutKey = (String, String, u32, u32, u32, u32, u32, u32);
+
+/// 可复用的 shaping 结果：字形任务 + 实测行宽/块高。
+/// `jobs` 的坐标口径与 `Buffer::draw` 完全一致（x = physical_glyph.x，y = line_y + physical_glyph.y）。
+struct TextLayout {
+    jobs: Arc<Vec<GlyphJob>>,
+    line_w: f32,
+    block_h: f32,
+}
+
+type TextLayoutCache = TextLru<TextLayoutKey, Arc<TextLayout>>;
 
 /// 一帧的文本只读快照（两趟法的第一趟产物）。
 ///
@@ -220,6 +331,7 @@ struct TextSnapshot {
 
 /// 子像素光栅化期间收集的单字形任务：从 buffer 布局阶段提取，用于在释放 font_system
 /// 可变借用后，再以 swash 逐字形光栅化（get_font 需要 &mut font_system，与 buffer 借用冲突）。
+#[derive(Clone)]
 struct GlyphJob {
     cache_key: CacheKey,
     /// 字形整数放置原点 X（物理像素，含行内偏移，未加 padding）
@@ -355,6 +467,9 @@ struct RasterProfile {
     slow: Vec<ShapeSample>,
     /// 本帧图元总数（行带并行时各带重复计数，故单独记）
     shape_n: usize,
+    /// **C0/C1**：行带并行下本带**实际派发绘制**的图元数（候选是 `shape_n`）。
+    /// 顺序路径不填（恒 0），`detail()` 只在 `par` 为 `Some` 时读它。
+    band_drawn: usize,
     /// 行带并行的汇总：`(带数, 带高, 最慢带耗时 us, 各带耗时合计 us)`；`None` = 顺序路径
     par: Option<(usize, u32, f64, f64)>,
 }
@@ -417,12 +532,16 @@ impl RasterProfile {
     /// 顺序路径的 `raster cost` 括注部分。
     fn detail(&self) -> String {
         match self.par {
-            Some((bands, band_h, max_band, sum_band)) => format!(
-                "par {} 带 × {}px 最慢带 {:.0} us 各带合计 {:.0} us (text {:.0}/{}, image {:.0}/{}, vector {:.0}/{})",
-                bands, band_h, max_band, sum_band,
-                self.text_us, self.text_n, self.image_us, self.image_n,
-                self.vector_us, self.vector_n
-            ),
+            Some((bands, band_h, max_band, sum_band)) => {
+                // **C1** 读数：`drawn/cand` 就是带级裁剪率（关掉裁剪时两者相等）。
+                let cand = self.shape_n.saturating_mul(bands);
+                format!(
+                    "par {} 带 × {}px 最慢带 {:.0} us 各带合计 {:.0} us drawn={}/{} (text {:.0}/{}, image {:.0}/{}, vector {:.0}/{})",
+                    bands, band_h, max_band, sum_band, self.band_drawn, cand,
+                    self.text_us, self.text_n, self.image_us, self.image_n,
+                    self.vector_us, self.vector_n
+                )
+            }
             None => format!(
                 "text {:.0} us/{} shapes, image {:.0} us/{}, vector {:.0} us/{}, max {:.0} us, slow>1ms {}",
                 self.text_us, self.text_n, self.image_us, self.image_n,
@@ -540,6 +659,12 @@ fn raster_profile_enabled() -> bool {
 /// 避免最后一个字或字符边缘被裁切。光栅化与 blit 必须共用同一值（blit 时目标坐标减 PAD）。
 const TEXT_CACHE_PAD: i32 = 8;
 
+/// **C4** 文本位图缓存的条目上限。Roadmap §3·C4 建议值 512。
+///
+/// 键含整段文本内容 ⇒ 动态文本（时钟 / 计数 / 输入中的字）每帧产生新键，无上限即无界增长。
+/// 超限的处理见 [`TinySkiaRender::cache_text_insert`]。
+const TEXT_CACHE_CAP: usize = 512;
+
 /// 文字光栅化的超采样倍率。以 `TEXT_SUPERSAMPLE×` 物理分辨率先光栅化字形，再盒式降采样
 /// 回物理尺寸缓存。
 /// 实测结论：在 100% 屏上 2× 与 1× 视觉几乎无差（灰度 AA 发虚的根因是笔画落在像素之间被摊薄，
@@ -625,6 +750,26 @@ fn map_style(s: FontStyle) -> Style {
         FontStyle::Normal => Style::Normal,
         FontStyle::Italic => Style::Italic,
         FontStyle::Oblique => Style::Oblique,
+    }
+}
+
+/// **C5** 文本 blit 的可见区间外提：返回位图下标 `i` 中满足
+/// 「`origin + i ∈ [0, canvas_hi)` 且（有 clip 时）`∈ [clip_lo, clip_hi)`」的连续区间 `[lo, hi)`。
+///
+/// 与原先写在最内层循环里的逐像素判定逐字等价 —— 那两条边都是轴对齐、与像素值无关的常量，
+/// 逐像素重复比较纯属浪费（每个可见像素 4 次比较 + 2 次不可预测分支）。取出的区间还能让
+/// 编译器对行内循环做向量化。
+fn blit_axis_range(origin: i32, len: i32, canvas_hi: i32, clip: Option<(i32, i32)>) -> (i32, i32) {
+    let mut lo = (-origin).max(0);
+    let mut hi = (canvas_hi - origin).min(len);
+    if let Some((c_lo, c_hi)) = clip {
+        lo = lo.max(c_lo - origin);
+        hi = hi.min(c_hi - origin);
+    }
+    if hi < lo {
+        (lo, lo)
+    } else {
+        (lo.max(0), hi.min(len).max(0))
     }
 }
 
@@ -875,6 +1020,74 @@ fn bounds_to_output_damage(
         height: (oy1 - oy0) as u32,
     })
 }
+
+/// **C2** 脏区**真实并集**面积（重叠只算一次），矩形已 clamp 到画布。
+///
+/// 为什么不能只看并集的包围盒：两个相距很远的窄脏条（典型场景 = 左右两栏各自一条滚动脏带、
+/// 或 tooltip 在左上 + 光标在右下）包围盒覆盖大半个窗口，旧策略据此判定「不如整幅」，
+/// 于是把 12MB pixmap 全量 swizzle 一遍 —— 而实际改变的像素可能只有 5%。
+/// 包围盒适合决定「提交给合成器的区域」，决定「要不要重排全幅」必须用并集面积。
+///
+/// 算法是坐标压缩扫描线：取所有不同 y 边界切成若干水平带，每带内求被覆盖 x 区间的并。
+/// 脏矩形数量典型 ≤ 64（逐控件登记），O(n²) 完全可忽略；写这里是为了让阈值判定可信。
+fn union_area(rects: &[(i32, i32, i32, i32)], pw: usize, ph: usize) -> i64 {
+    // 先 clamp + 丢弃空矩形，避免下面反复写同样的边界处理。
+    let clipped: Vec<(i64, i64, i64, i64)> = rects
+        .iter()
+        .filter_map(|&(rx, ry, rw, rh)| {
+            let x0 = (rx.max(0)) as i64;
+            let y0 = (ry.max(0)) as i64;
+            let x1 = (rx.saturating_add(rw)).min(pw as i32) as i64;
+            let y1 = (ry.saturating_add(rh)).min(ph as i32) as i64;
+            (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+        })
+        .collect();
+    if clipped.is_empty() {
+        return 0;
+    }
+    let mut ys: Vec<i64> = Vec::with_capacity(clipped.len() * 2);
+    for r in &clipped {
+        ys.push(r.1);
+        ys.push(r.3);
+    }
+    ys.sort_unstable();
+    ys.dedup();
+    let mut total = 0i64;
+    for band in ys.windows(2) {
+        let (y0, y1) = (band[0], band[1]);
+        if y1 <= y0 {
+            continue;
+        }
+        // 该水平带内与带相交的矩形，把它们的 x 区间求并。
+        let mut xs: Vec<(i64, i64)> = clipped
+            .iter()
+            .filter(|r| r.1 <= y0 && r.3 >= y1)
+            .map(|r| (r.0, r.2))
+            .collect();
+        if xs.is_empty() {
+            continue;
+        }
+        xs.sort_unstable();
+        let mut covered = 0i64;
+        let (mut cs, mut ce) = xs[0];
+        for &(s, e) in xs.iter().skip(1) {
+            if s > ce {
+                covered += ce - cs;
+                cs = s;
+                ce = e;
+            } else if e > ce {
+                ce = e;
+            }
+        }
+        covered += ce - cs;
+        total += covered * (y1 - y0);
+    }
+    total
+}
+
+/// **C2** 「包围盒假全量」拆多矩形提交的比例闸：脏区真实并集 ≤ 画布该百分比时，
+/// 认定包围盒越 60% 是假全量，改按矩形逐个重排 + 逐个提交。
+const DAMAGE_SPLIT_MAX_PERMILLE: i64 = 600;
 
 // 行带并行的判据（最小带高 / 最大带数 / 等效工作量门槛 / 页面构成）全部来自
 // [`page_adapt`]：vello 后端用的是同一份模型与同一批标定值，避免两个后端各自漂移。
@@ -1235,6 +1448,7 @@ impl TinySkiaRender {
             paint_registry: Arc::clone(&self.paint_registry),
             text_width_cache: Arc::clone(&self.text_width_cache),
             text_bitmap_cache: Arc::clone(&self.text_bitmap_cache),
+            text_layout_cache: Arc::clone(&self.text_layout_cache),
             text_snapshot: Some(snapshot),
             frame_reusable: false,
             damage: Mutex::new(Vec::new()),
@@ -1284,8 +1498,11 @@ impl TinySkiaRender {
             return false;
         };
 
-        // 第一趟（串行）：把本帧所有文本预热进缓存并取只读快照。
-        let snapshot = self.warm_text_snapshot(lr);
+        // 第一趟（串行）：把本帧所有文本预热进缓存并取只读快照，顺带产出带级裁剪的行区间表。
+        let (snapshot, spans) = self.warm_text_snapshot(lr);
+        // 区间表与图元序必须一一对应；对不上（例如裁剪旋钮在第一趟之后被别的线程改档）
+        // 就退回全画，绝不拿错位的区间去剔图元。
+        let cull = spans.len() == shape_count;
 
         // 取带画布：优先复用池里同 (y0, h) 的那块，避免每帧重建若干个与画布同宽的 Pixmap
         // （新建会零初始化，3MB 级 memset × n）。
@@ -1311,6 +1528,9 @@ impl TinySkiaRender {
         drop(pooled);
 
         let stride = self.width as usize * 4;
+        // 带级裁剪的行区间表按引用共享给各带（只读，`(i32,i32)` 天然 Sync）。
+        let spans = spans.as_slice();
+        let perf_on = perf::perf_enabled();
         let mut guard = match self.pixmap.write() {
             Ok(g) => g,
             Err(_) => return false,
@@ -1333,8 +1553,25 @@ impl TinySkiaRender {
                         let t_band = std::time::Instant::now();
                         let mut band_prof = RasterProfile::default();
                         let profiling = raster_profile_enabled();
+                        // **C1** 带级图元裁剪：本带覆盖整幅坐标下的行区间 `[b0, b1)`。
+                        let b0 = y0;
+                        let b1 = y0.saturating_add(h as i32);
+                        let mut drawn = 0usize;
+                        let mut gidx = 0usize;
                         for layer in lr.iter() {
                             for shape in layer.shapes.iter() {
+                                if cull {
+                                    // 包围盒完全落在带外 ⇒ 该图元不可能写到本带的任何一行。
+                                    // 剔除只减像素写入，不改被保留图元的绘制参数，故与全画逐位一致。
+                                    let (lo, hi) = spans[gidx];
+                                    gidx += 1;
+                                    if hi <= b0 || lo >= b1 {
+                                        continue;
+                                    }
+                                } else {
+                                    gidx += 1;
+                                }
+                                drawn += 1;
                                 if profiling {
                                     let t = Instant::now();
                                     band.draw_one(shape);
@@ -1344,8 +1581,15 @@ impl TinySkiaRender {
                                 }
                             }
                         }
+                        // **C0** burden 读数：`band_drawn/total` 是 C1 唯一与后端无关的判据。
+                        // 只在开插桩时累加：否则未取走的计数会跨帧无界增长，读数失去意义。
+                        if perf_on {
+                            perf::BAND_DRAWN.fetch_add(drawn as u64, Ordering::Relaxed);
+                            perf::BAND_TOTAL.fetch_add(shape_count as u64, Ordering::Relaxed);
+                        }
                         let band_us = t_band.elapsed().as_secs_f64() * 1e6;
                         band_prof.par = Some((bands, band_h, band_us, band_us));
+                        band_prof.band_drawn = drawn;
                         *band.last_profile.lock().unwrap() = band_prof;
                         let pm = band.pixmap.read().unwrap();
                         chunk.copy_from_slice(pm.data());
@@ -1360,8 +1604,9 @@ impl TinySkiaRender {
 
         // 汇总带级计时写进插桩：墙钟取最慢带（并行临界路径），合计用于估并行加速比。
         // 分桶也逐带累加：同一图元在每条带都会被画一次，故计数是 n 倍，读作「总计算量」。
+        // `max_band` 提到块外：C0 的 `perf|raster.bands` 也要用它作节点耗时。
+        let mut max_band = 0.0f64;
         {
-            let mut max_band = 0.0f64;
             let mut sum_band = 0.0f64;
             let mut merged = RasterProfile::default();
             for band in &bands_done {
@@ -1376,6 +1621,7 @@ impl TinySkiaRender {
                 merged.image_n += band_prof.image_n;
                 merged.vector_us += band_prof.vector_us;
                 merged.vector_n += band_prof.vector_n;
+                merged.band_drawn += band_prof.band_drawn;
             }
             merged.shape_n = shape_count;
             merged.par = Some((bands, band_h, max_band, sum_band));
@@ -1412,6 +1658,32 @@ impl TinySkiaRender {
             }
         }
 
+        // **C0** 归因单行：Roadmap §3·C0 要求「同一夹具页可直接输出 `band_drawn/total` 与
+        // `text hit ratio`」，并且**成功路径也要打命中日志**（M19 教训：无日志不等于走快路）。
+        // 计数器由帧首 `perf::begin_frame()` 归零，故这里 `peek` 即为「本帧」值，
+        // 基准也能在同一帧结束后再读一遍同样的数（不互相吞掉）。
+        if perf::perf_enabled() {
+            let b = perf::Burden::snapshot();
+            let total = b.band_total.max(1);
+            perf::mark(
+                "raster.bands",
+                max_band as u128,
+                &format!(
+                    "bands={} band_h={} drawn={}/{} ratio={:.3} text_hit={}/{} dirty_bands={} sf={:.3} canvas={}x{}",
+                    bands,
+                    band_h,
+                    b.band_drawn,
+                    total,
+                    b.band_drawn as f64 / total as f64,
+                    b.text_hit,
+                    b.text_hit + b.text_miss,
+                    dirty_bands,
+                    self.scale_factor,
+                    self.width,
+                    self.full_h
+                ),
+            );
+        }
         tracing::debug!(
             "行带并行光栅化：{} 带 × {}px（脏带 {}，图元 {}，构成 vector {}/text {}/image {}，等效工作量 {}，几何份额 {}‰）",
             bands,
@@ -1479,16 +1751,25 @@ impl TinySkiaRender {
         // 下面 use_full 会因 rects.is_empty() 成立而对未变化的画面做整幅拷贝 + 全屏上传，
         // 白白耗时数毫秒（表现为界面空闲时 present 仍高）。
         if rects.is_empty() && !full && self.frame_reusable {
+            perf::bump(&perf::DAMAGE_SKIP);
             return FrameDamage::Skip;
         }
+        perf::bump_by(&perf::DAMAGE_TOTAL_RECTS, rects.len() as u64);
         let bounds = damage_bounds(&rects, pw, ph);
         if full || rects.is_empty() {
+            perf::bump(&perf::DAMAGE_FULL);
             return FrameDamage::Full;
         }
         // 包围盒（重叠只算一次）越过 60% 才升级：升级后仍只提交包围盒 damage，
         // 不让合成器整屏重传。首帧 / resize 走上面的 Full 分支，那时整幅像素确实都变了。
         if let Some(b) = bounds {
-            if bounds_area(b) > (pw as i64 * ph as i64) * 6 / 10 {
+            let canvas_area = pw as i64 * ph as i64;
+            // **C2**（Web/GPU 呈现路径）：包围盒假全量拆多矩形。此处只决定**提交矩形列表**，
+            // 不参与像素重排范围，故拆分不改变任何像素值，只改变局部拷贝/上传的区域。
+            let split = bounds_area(b) > canvas_area * 6 / 10
+                && perf::K_DAMAGE_SPLIT.get()
+                && union_area(&rects, pw, ph) * 1000 <= canvas_area * DAMAGE_SPLIT_MAX_PERMILLE;
+            if !split && bounds_area(b) > canvas_area * 6 / 10 {
                 return match bounds_to_output_damage(b, pw, ph, pw, ph) {
                     Some(d) => FrameDamage::Rects(vec![d]),
                     None => FrameDamage::Full,
@@ -1608,7 +1889,8 @@ impl TinySkiaRender {
             clip_registry: Arc::new(Mutex::new(SharedClipRegistry::default())),
             paint_registry: Arc::new(Mutex::new(SharedPaintRegistry::default())),
             text_width_cache: Arc::new(Mutex::new(TextWidthCache::new())),
-            text_bitmap_cache: Arc::new(Mutex::new(TextBitmapCache::new())),
+            text_bitmap_cache: Arc::new(Mutex::new(TextBitmapCache::new(TEXT_CACHE_CAP))),
+            text_layout_cache: Arc::new(Mutex::new(TextLayoutCache::new(TEXT_CACHE_CAP))),
             text_snapshot: None,
             frame_reusable: false,
             damage: Mutex::new(Vec::new()),
@@ -2505,6 +2787,48 @@ impl TinySkiaRender {
         )
     }
 
+    /// shaping/布局缓存的键：与位图 key 的差别是**不含颜色**、含 max_width 与路径模式。
+    ///
+    /// `mode=0` 灰度超采样路径（字体按 render 空间字号布局），`mode=1` 子像素路径（物理字号）。
+    /// `style_attrs` 的 flags（如 FAKE_ITALIC 合成斜体）必须进键，否则直体/伪斜体会互相冒用。
+    fn text_layout_key(&self, text: &Text, mode: u32) -> TextLayoutKey {
+        let (_, flags) = self.style_attrs(text.font.style);
+        (
+            text.content.clone(),
+            text.font.family.clone(),
+            text.font.size.to_bits(),
+            text.font.weight as u32,
+            text.font.style as u32,
+            self.scale_factor.to_bits(),
+            text.max_width.map(|w| (w as f32).to_bits()).unwrap_or(u32::MAX),
+            ((flags.bits() as u32) << 4) | mode,
+        )
+    }
+
+    /// 帧首同步两张文本缓存的代际：代际 LRU 靠它区分「最近两帧还在用」与「陈旧条目」。
+    fn begin_text_generation(&self) {
+        let generation = perf::frame_id();
+        self.text_bitmap_cache.lock().unwrap().begin_generation(generation);
+        self.text_layout_cache.lock().unwrap().begin_generation(generation);
+    }
+
+    /// 查 shaping 缓存；未命中时由调用方自己跑 `set_text + shape_until_scroll` 并回填。
+    fn cached_text_layout(&self, key: &TextLayoutKey) -> Option<Arc<TextLayout>> {
+        if !perf::K_TEXT_SHAPE_CACHE.get() {
+            return None;
+        }
+        let hit = self.text_layout_cache.lock().unwrap().get(key);
+        perf::bump(if hit.is_some() { &perf::SHAPE_HIT } else { &perf::SHAPE_MISS });
+        hit
+    }
+
+    fn store_text_layout(&self, key: TextLayoutKey, layout: Arc<TextLayout>) {
+        if !perf::K_TEXT_SHAPE_CACHE.get() {
+            return;
+        }
+        self.text_layout_cache.lock().unwrap().insert(key, layout);
+    }
+
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         let (color, color_bits) = Self::text_color_of(draw_attr);
 
@@ -2530,9 +2854,15 @@ impl TinySkiaRender {
         // 行带并行的第二趟优先查只读快照（见 [`TextSnapshot`]），此时连缓存表的锁都不必抢。
         let hit = match &self.text_snapshot {
             Some(snap) => snap.bitmaps.get(&cache_key).cloned(),
-            None => self.text_bitmap_cache.lock().unwrap().get(&cache_key).cloned(),
+            None => self.text_bitmap_cache.lock().unwrap().get(&cache_key),
         };
         if let Some(cached) = hit {
+            // **C0** 文本命中率只在「真正决定是否付 shaping 成本」的那一趟计：带模式下是
+            // 第一趟预热（见 [`TinySkiaRender::warm_text_snapshot`]），这里只计顺序路径。
+            // 若在带模式下也计，同一段文本会被 n 条带各计一次，ratio 失真。
+            if self.text_snapshot.is_none() {
+                perf::bump(&perf::TEXT_HIT);
+            }
             self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
             return;
         }
@@ -2541,11 +2871,13 @@ impl TinySkiaRender {
         // 图层，理论上不会发生），记一条日志以便定位两趟法收集范围与绘制范围不一致的问题。
         if self.text_snapshot.is_some() {
             tracing::debug!("行带并行光栅化时文本缓存未命中（预热漏项）: {:?}", text.content);
+        } else {
+            perf::bump(&perf::TEXT_MISS);
         }
         let cached = Arc::new(self.rasterize_text_bitmap(text, color));
         // 先 blit 到目标（带 clip），再存入缓存供后续复用
         self.blit_cached_text(&cached, physical_x, physical_y, &clip_rect);
-        self.text_bitmap_cache.lock().unwrap().insert(cache_key, cached);
+        Self::cache_text_insert(&mut self.text_bitmap_cache.lock().unwrap(), cache_key, cached);
     }
 
     /// 单行文本的实际光栅化（从 `draw_text_shape` 抽出的「需独占字体状态」段）。
@@ -2571,45 +2903,66 @@ impl TinySkiaRender {
         let render_line_height = render_font_size * 1.2;
         let metrics = Metrics::new(render_font_size, render_line_height);
 
-        let mut font_system = self.font_system.lock().unwrap();
-        let mut buffer = Buffer::new(&mut font_system, metrics);
+        // **C4 第一级**：先查 shaping/布局缓存。命中就完全跳过最贵的
+        // `Buffer::new + set_text + shape_until_scroll`，只重放缓存的字形任务。
+        // 字形坐标口径与 cosmic-text 的 `Buffer::draw` 完全一致，见 [`TextLayout`]。
+        let layout_key = self.text_layout_key(text, 0);
+        let (jobs, text_line_w, text_block_h) = match self.cached_text_layout(&layout_key) {
+            Some(layout) => (Arc::clone(&layout.jobs), layout.line_w, layout.block_h),
+            None => {
+                let (jobs, text_line_w, text_block_h) = {
+                    let mut font_system = self.font_system.lock().unwrap();
+                    let mut buffer = Buffer::new(&mut font_system, metrics);
+                    let mut buffer = buffer.borrow_with(&mut font_system);
 
-        let mut buffer = buffer.borrow_with(&mut font_system);
+                    // max_width 转为物理像素后再按超采样倍率放大（render 空间）
+                    let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
+                    buffer.set_size(max_width, None);
 
-        // max_width 转为物理像素后再按超采样倍率放大（render 空间）
-        let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
-        buffer.set_size(max_width, None);
+                    // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
+                    let (style, flags) = self.style_attrs(text.font.style);
+                    let attrs = Attrs::new()
+                        .family(self.family_for(&text.font.family))
+                        .weight(map_weight(text.font.weight))
+                        .style(style)
+                        .cache_key_flags(flags);
+                    buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+                    buffer.shape_until_scroll(true);
 
-        // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
-        let (style, flags) = self.style_attrs(text.font.style);
-        let attrs = Attrs::new()
-            .family(self.family_for(&text.font.family))
-            .weight(map_weight(text.font.weight))
-            .style(style)
-            .cache_key_flags(flags);
-        buffer.set_text(&text.content, &attrs, Shaping::Advanced);
-        buffer.shape_until_scroll(true);
-
-        // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确行宽（render 空间），
-        // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
-        // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
-        //
-        // 同样在这里量出**文本块高**。旧实现把位图高恒取一行
-        // （`render_line_height`），于是含 `\n` 的文本或按 `max_width` 软换行的文本只有首行
-        // 进了位图，后续行全部落在位图外被裁掉——“多行画不出来”的根因在渲染层，与组件
-        // 是否折行无关。取末行的 `line_top + line_height`（而不是「行数 × 一行高」）：
-        // 行距由字体度量决定，按实测量才不会被 1.2 倍的经验值带偏；单行时两者相等，零回归。
-        let mut text_line_w = 0.0f32;
-        let mut text_block_h = render_line_height;
-        for run in buffer.layout_runs() {
-            if run.line_w > text_line_w {
-                text_line_w = run.line_w;
+                    // 与实际光栅化同一布局量行宽/块高：字体族不同、多行、max_width 软换行
+                    // 都由此得到正确位图尺寸（旧实现只画一行会裁掉后续行）。
+                    let mut text_line_w = 0.0f32;
+                    let mut text_block_h = render_line_height;
+                    let mut jobs: Vec<GlyphJob> = Vec::new();
+                    for run in buffer.layout_runs() {
+                        if run.line_w > text_line_w {
+                            text_line_w = run.line_w;
+                        }
+                        let bottom = run.line_top + run.line_height;
+                        if bottom > text_block_h {
+                            text_block_h = bottom;
+                        }
+                        let line_y = run.line_y as i32;
+                        for glyph in run.glyphs.iter() {
+                            let pg = glyph.physical((0., 0.), 1.0);
+                            jobs.push(GlyphJob {
+                                cache_key: pg.cache_key,
+                                x: pg.x,
+                                y: line_y + pg.y,
+                            });
+                        }
+                    }
+                    (jobs, text_line_w, text_block_h)
+                };
+                let jobs = Arc::new(jobs);
+                self.store_text_layout(layout_key, Arc::new(TextLayout {
+                    jobs: Arc::clone(&jobs),
+                    line_w: text_line_w,
+                    block_h: text_block_h,
+                }));
+                (jobs, text_line_w, text_block_h)
             }
-            let bottom = run.line_top + run.line_height;
-            if bottom > text_block_h {
-                text_block_h = bottom;
-            }
-        }
+        };
 
         // 高分辨率临时位图（render 空间）：尺寸 = render 文本尺寸 + 两侧各 PAD×ss 余量
         let pad_r = TEXT_CACHE_PAD * TEXT_SUPERSAMPLE as i32;
@@ -2617,37 +2970,45 @@ impl TinySkiaRender {
         let rh = ((text_block_h.ceil() as i32) + pad_r * 2).max(1) as u32;
         let mut rdata = vec![0u8; (rw * rh * 4) as usize];
 
+        // 重放缓存的字形任务：与 `Buffer::draw` 逐像素等价——
+        // `with_pixels` 回调给的是相对字形原点的 (dx, dy, color)，
+        // 而 GlyphJob 存的正是 cosmic-text 的 (physical_glyph.x, line_y + physical_glyph.y)。
+        let mut font_system = self.font_system.lock().unwrap();
         let mut swash_cache = self.swash_cache.lock().unwrap();
-
-        // 光栅化到 rdata（相对原点 (PAD×ss, PAD×ss)），而非直接写 pixmap。
-        buffer.draw(&mut swash_cache, color, |x, y, w, h, color| {
-            let (cr, cg, cb, ca) = color.as_rgba_tuple();
-            if ca == 0 {
-                return;
-            }
-            let bx = x + pad_r;
-            let by = y + pad_r;
-            let inv_a = 255u16.saturating_sub(ca as u16);
-            for row in 0..h as i32 {
-                let py = by + row;
-                if py < 0 || py as u32 >= rh {
-                    continue;
+        for job in jobs.iter() {
+            swash_cache.with_pixels(&mut font_system, job.cache_key, color, |dx, dy, px_color| {
+                let x = job.x + dx;
+                let y = job.y + dy;
+                let (w, h) = (1i32, 1i32);
+                let (cr, cg, cb, ca) = px_color.as_rgba_tuple();
+                if ca == 0 {
+                    return;
                 }
-                let row_start = (py as usize) * (rw as usize);
-                for col in 0..w as i32 {
-                    let px = bx + col;
-                    if px < 0 || px as u32 >= rw {
+                let bx = x + pad_r;
+                let by = y + pad_r;
+                let inv_a = 255u16.saturating_sub(ca as u16);
+                for row in 0..h {
+                    let py = by + row;
+                    if py < 0 || py as u32 >= rh {
                         continue;
                     }
-                    let dst_idx = (row_start + px as usize) * 4;
-                    rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
-                    rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
-                    rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
-                    rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                    let row_start = (py as usize) * (rw as usize);
+                    for col in 0..w {
+                        let px = bx + col;
+                        if px < 0 || px as u32 >= rw {
+                            continue;
+                        }
+                        let dst_idx = (row_start + px as usize) * 4;
+                        rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                        rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                        rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                        rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                    }
                 }
-            }
-        });
+            });
+        }
         drop(swash_cache);
+        drop(font_system);
 
         // 盒式降采样：render 空间 rw×rh → 物理空间 fw×fh（每 ss×ss 块求平均），保持位图与 blit 契约不变
         let fw = (rw / TEXT_SUPERSAMPLE as u32).max(1);
@@ -2679,23 +3040,36 @@ impl TinySkiaRender {
         CachedTextBitmap { w: fw, h: fh, data: bmp_data, subpixel: false, text_rgb: [0, 0, 0] }
     }
 
-    /// 两趟法的第一趟：串行把所有待绘文本预热进位图缓存，并取出本帧的只读快照。
+    /// 两趟法的第一趟：串行把所有待绘文本预热进位图缓存，取出本帧的只读快照，
+    /// 并**顺带**产出每个图元的设备 y 区间（C1 带级裁剪的依据）。
     ///
-    /// 为什么必须分两趟：shaping（`Buffer::shape_until_scroll`）与字形栅格化（`Buffer::draw`
+    /// 为什么分两趟：shaping（`Buffer::shape_until_scroll`）与字形栅格化（`Buffer::draw`
     /// 经 swash）都要独占 `&mut FontSystem` / `&mut SwashCache`。若让 n 个带线程在绘制途中
     /// 各自抢锁，它们会在同一把锁上排队，白付调度与竞争开销后比串行还慢；若各带自己做字形
     /// 缓存，同一段文本又会被光栅化 n 次。故：串行预热一遍（每段文本只算一次）→ 各带只查表。
     ///
+    /// 为什么区间也在这一趟算：`Shape::bounding_box()` 对文本一律返回 `None`（未测宽高），
+    /// 而本趟恰好已经把文本位图算/查出来了 —— 位图高 `h` 加上 `physical_y - TEXT_CACHE_PAD`
+    /// 就是文本**实际 blit** 的行区间，逐位精确、零额外成本。分开算要么多解一次 key（含
+    /// `String` 克隆），要么退化为「永不剔除」而丢掉文本这一大块收益。
+    ///
     /// 缓存整趟只加一次锁：逐条 `lock()` 在文本多时是 O(n) 次 futex 往返，本函数按帧调用，
     /// 这点开销不能忽略。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-    fn warm_text_snapshot(&self, layers: &[Layer]) -> Arc<TextSnapshot> {
+    fn warm_text_snapshot(&self, layers: &[Layer]) -> (Arc<TextSnapshot>, Vec<(i32, i32)>) {
         let mut snap = TextSnapshot {
             bitmaps: std::collections::HashMap::new(),
         };
+        // 与 `rasterize_bands` 的绘制循环同一遍历序（逐层 → 层内逐图元），下标即图元序号。
+        let mut spans: Vec<(i32, i32)> = Vec::new();
+        let cull = perf::K_BAND_CULL.get();
+        let sf = self.scale_factor;
         let mut cache = self.text_bitmap_cache.lock().unwrap();
         for layer in layers {
             for shape in layer.shapes.iter() {
+                if cull {
+                    spans.push(self.shape_device_y_span(shape, &cache, sf));
+                }
                 let Shape::Text(shape_attr) = shape else { continue };
                 let (text, draw_attr) = (&shape_attr.0, &shape_attr.1);
                 let (color, color_bits) = Self::text_color_of(draw_attr);
@@ -2704,17 +3078,73 @@ impl TinySkiaRender {
                     continue; // 同一帧内同段文本重复出现（列表同名列），只算一次
                 }
                 let bmp = match cache.get(&key) {
-                    Some(hit) => hit.clone(),
+                    Some(hit) => {
+                        perf::bump(&perf::TEXT_HIT);
+                        hit.clone()
+                    }
                     None => {
+                        perf::bump(&perf::TEXT_MISS);
                         let fresh = Arc::new(self.rasterize_text_bitmap(text, color));
-                        cache.insert(key.clone(), fresh.clone());
+                        Self::cache_text_insert(&mut cache, key.clone(), fresh.clone());
                         fresh
                     }
                 };
                 snap.bitmaps.insert(key, bmp);
             }
         }
-        Arc::new(snap)
+        (Arc::new(snap), spans)
+    }
+
+    /// 单个图元在**整幅设备坐标**下占用的行区间 `[lo, hi)`；`(i32::MIN, i32::MAX)` = 不可判定，一律绘制。
+    ///
+    /// 保守方向只有一个：宁可多画也不能漏画。`bounding_box()` 已含描边外扩 + 1px 余量，
+    /// 但对文本与烘焙了变换的形状返回 `None`；这里再乘缩放因子并向外取整、各补 1px，
+    /// 吸收 `as i32` 截断与 tiny-skia 自身的 AA 扩边。裁剪窗只会**缩小**实际落笔范围，
+    /// 故不参与判定。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn shape_device_y_span(
+        &self,
+        shape: &Shape,
+        cache: &TextBitmapCache,
+        sf: f32,
+    ) -> (i32, i32) {
+        if let Shape::Text(shape_attr) = shape {
+            let (text, draw_attr) = (&shape_attr.0, &shape_attr.1);
+            // 位图必在第一趟已入缓存；查不到就退回「一律绘制」，与关闭裁剪逐位一致。
+            let (_, color_bits) = Self::text_color_of(draw_attr);
+            let Some(bmp) = cache.peek(&self.text_cache_key(text, color_bits)) else {
+                return (i32::MIN, i32::MAX);
+            };
+            // 与 `draw_text_shape`/`blit_cached_text` 同一口径：blit 起点 = 物理 y − PAD。
+            let origin = (text.y as f32 * sf) as i32 - TEXT_CACHE_PAD;
+            return (origin, origin.saturating_add(bmp.h as i32));
+        }
+        let Some(bb) = shape.bounding_box() else { return (i32::MIN, i32::MAX) };
+        if !bb[1].is_finite() || !bb[3].is_finite() {
+            return (i32::MIN, i32::MAX);
+        }
+        let lo = (bb[1] * sf).floor() as i64 - 1;
+        let hi = (bb[3] * sf).ceil() as i64 + 1;
+        (lo.max(i32::MIN as i64) as i32, hi.min(i32::MAX as i64) as i32)
+    }
+
+    /// 写入文本位图缓存并施容量闸（**C4**）。
+    ///
+    /// 2026-12-04 A/B 实测：旧的「512 条上限 + 超限整表清空」在 700 条动态文本夹具下
+    /// p50 4.4ms → 303ms（+6748%，命中率 700/700 → 0/700）——每来第 513 条就整表清空，
+    /// 一帧内反复重付 shaping。现改为逐条淘汰最久未用（[`TextLru`]），同帧重复内容只刷新
+    /// 时间戳，`cap=usize::MAX` 对应旋钮关闭时的无界旧语义。
+    fn cache_text_insert(cache: &mut TextBitmapCache, key: TextCacheKey, bmp: Arc<CachedTextBitmap>) {
+        let cap = if perf::K_TEXT_CACHE_CAP.get() { TEXT_CACHE_CAP } else { usize::MAX };
+        cache.set_cap(cap);
+        let dropped = cache.insert(key, bmp);
+        if dropped > 0 {
+            perf::bump_by(&perf::TEXT_EVICT, dropped);
+            // 抽样打点：逐条淘汰时每次都打会把长会话日志刷到几十 MB。
+            if perf::perf_enabled() && perf::peek(&perf::TEXT_EVICT) % 600 == 0 {
+                perf::mark("text.cache.evict", 0, &format!("cap={} dropped={} total={}", cap, dropped, perf::peek(&perf::TEXT_EVICT)));
+            }
+        }
     }
 
     /// 以 ClearType 风格 LCD 子像素（swash `Format::Subpixel`）光栅化单行文本，返回子像素缓存位图。
@@ -2728,49 +3158,62 @@ impl TinySkiaRender {
         let line_height = physical_font_size * 1.2;
         let metrics = Metrics::new(physical_font_size, line_height);
 
-        // 布局阶段：收集字形任务 + 测量行宽 + 量出文本块高。buffer 可变借用 font_system，故结束后再光栅化。
-        let (jobs, text_line_w, text_block_h) = {
-            let mut font_system = self.font_system.lock().unwrap();
-            let mut buffer = Buffer::new(&mut font_system, metrics);
-            let mut buffer = buffer.borrow_with(&mut font_system);
-            let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
-            buffer.set_size(max_width, None);
-            // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体
-            // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
-            let (style, flags) = self.style_attrs(text.font.style);
-            let attrs = Attrs::new()
-                .family(self.family_for(&text.font.family))
-                .weight(map_weight(text.font.weight))
-                .style(style)
-                .cache_key_flags(flags);
-            buffer.set_text(&text.content, &attrs, Shaping::Advanced);
-            buffer.shape_until_scroll(true);
+        // **C4 第一级**：子像素路径同样复用 shaping 结果（mode=1，物理字号坐标系）。
+        let layout_key = self.text_layout_key(text, 1);
+        let (jobs, text_line_w, text_block_h) = match self.cached_text_layout(&layout_key) {
+            Some(layout) => (Arc::clone(&layout.jobs), layout.line_w, layout.block_h),
+            None => {
+                let (jobs, line_w, block_h) = {
+                    let mut font_system = self.font_system.lock().unwrap();
+                    let mut buffer = Buffer::new(&mut font_system, metrics);
+                    let mut buffer = buffer.borrow_with(&mut font_system);
+                    let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
+                    buffer.set_size(max_width, None);
+                    // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体
+                    // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
+                    let (style, flags) = self.style_attrs(text.font.style);
+                    let attrs = Attrs::new()
+                        .family(self.family_for(&text.font.family))
+                        .weight(map_weight(text.font.weight))
+                        .style(style)
+                        .cache_key_flags(flags);
+                    buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+                    buffer.shape_until_scroll(true);
 
-            let mut line_w = 0.0f32;
-            // 与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
-            // 否则多行文本只有首行进得了位图。
-            let mut block_h = line_height;
-            let mut jobs: Vec<GlyphJob> = Vec::new();
-            for run in buffer.layout_runs() {
-                if run.line_w > line_w {
-                    line_w = run.line_w;
-                }
-                let bottom = run.line_top + run.line_height;
-                if bottom > block_h {
-                    block_h = bottom;
-                }
-                let line_y = run.line_y as i32;
-                for glyph in run.glyphs.iter() {
-                    let pg = glyph.physical((0., 0.), 1.0);
-                    jobs.push(GlyphJob {
-                        cache_key: pg.cache_key,
-                        x: pg.x,
-                        y: line_y + pg.y,
-                    });
-                }
+                    let mut line_w = 0.0f32;
+                    // 与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
+                    // 否则多行文本只有首行进得了位图。
+                    let mut block_h = line_height;
+                    let mut jobs: Vec<GlyphJob> = Vec::new();
+                    for run in buffer.layout_runs() {
+                        if run.line_w > line_w {
+                            line_w = run.line_w;
+                        }
+                        let bottom = run.line_top + run.line_height;
+                        if bottom > block_h {
+                            block_h = bottom;
+                        }
+                        let line_y = run.line_y as i32;
+                        for glyph in run.glyphs.iter() {
+                            let pg = glyph.physical((0., 0.), 1.0);
+                            jobs.push(GlyphJob {
+                                cache_key: pg.cache_key,
+                                x: pg.x,
+                                y: line_y + pg.y,
+                            });
+                        }
+                    }
+                    (jobs, line_w, block_h)
+                }; // font_system 可变借用在此释放
+                let jobs = Arc::new(jobs);
+                self.store_text_layout(layout_key, Arc::new(TextLayout {
+                    jobs: Arc::clone(&jobs),
+                    line_w,
+                    block_h,
+                }));
+                (jobs, line_w, block_h)
             }
-            (jobs, line_w, block_h)
-        }; // font_system 可变借用在此释放
+        };
 
         let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
         let bmp_h = ((text_block_h.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
@@ -2779,7 +3222,7 @@ impl TinySkiaRender {
 
         let mut font_system = self.font_system.lock().unwrap();
         let mut context = swash::scale::ScaleContext::new();
-        for job in &jobs {
+        for job in jobs.iter() {
             let ck = job.cache_key;
             let font = match font_system.get_font(ck.font_id) {
                 Some(f) => f,
@@ -2896,6 +3339,23 @@ impl TinySkiaRender {
             self.add_damage(x1, y1, x2 - x1, y2 - y1);
         }
 
+        // **C5** 裁剪判定外提：原先每个像素都要做「画布边界 + clip 窗」两次比较，
+        // 而这两条边都是**轴对齐且与像素值无关**的——完全可以折进行/列循环上界。
+        // 关掉旋钮时区间退化为 `[0, bmp_*)`，逐像素分支照旧执行，混合式一行不改
+        // （故 A/B 两档逐位一致，差异只在判定形状）。
+        let hoist = perf::K_BLIT_CLIP_HOIST.get();
+        let (by_lo, by_hi) = if hoist {
+            blit_axis_range(origin_y, bmp_h, pixmap_height as i32, clip_rect.as_ref().map(|c| (c.1, c.3)))
+        } else {
+            (0, bmp_h)
+        };
+        let (bx_lo, bx_hi) = if hoist {
+            blit_axis_range(origin_x, bmp_w, pixmap_width as i32, clip_rect.as_ref().map(|c| (c.0, c.2)))
+        } else {
+            (0, bmp_w)
+        };
+        perf::bump_by(&perf::BLIT_HOIST_FRAMES, hoist as u64);
+
         // 子像素分支：data 为每像素 3 字节 R/G/B 覆盖度，pixmap 为 RGBA 字节序（byte0=R）。
         // 把红/绿/蓝子像素覆盖度分别混合到背景对应通道：dst = dst*(255-cov)/255 + text*cov/255。
         if cached.subpixel {
@@ -2904,26 +3364,30 @@ impl TinySkiaRender {
             // （即数据里 byte0 的 R 覆盖度送去写 B、byte2 的 B 覆盖度送去写 R），文字颜色 tr/tg/tb
             // 不交换——颜色属于墨水本身，与物理子像素位置无关。均值型彩边抑制对调前后等价。
             let bgr = self.subpixel_order == SubpixelOrder::Bgr;
-            for by in 0..bmp_h {
+            for by in by_lo..by_hi {
                 let draw_y = origin_y + by;
-                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
-                    continue;
-                }
-                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                    if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+                if !hoist {
+                    if draw_y < 0 || (draw_y as u32) >= pixmap_height {
                         continue;
+                    }
+                    if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                        if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+                            continue;
+                        }
                     }
                 }
                 let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
                 let src_row_start = (by as usize) * (bmp_w as usize);
-                for bx in 0..bmp_w {
+                for bx in bx_lo..bx_hi {
                     let draw_x = origin_x + bx;
-                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
-                        continue;
-                    }
-                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                        if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                    if !hoist {
+                        if draw_x < 0 || (draw_x as u32) >= pixmap_width {
                             continue;
+                        }
+                        if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                            if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                                continue;
+                            }
                         }
                     }
                     let src_idx = (src_row_start + bx as usize) * 3;
@@ -2956,26 +3420,30 @@ impl TinySkiaRender {
             return;
         }
 
-        for by in 0..bmp_h {
+        for by in by_lo..by_hi {
             let draw_y = origin_y + by;
-            if draw_y < 0 || (draw_y as u32) >= pixmap_height {
-                continue;
-            }
-            if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+            if !hoist {
+                if draw_y < 0 || (draw_y as u32) >= pixmap_height {
                     continue;
+                }
+                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
+                    if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+                        continue;
+                    }
                 }
             }
             let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
             let src_row_start = (by as usize) * (bmp_w as usize);
-            for bx in 0..bmp_w {
+            for bx in bx_lo..bx_hi {
                 let draw_x = origin_x + bx;
-                if draw_x < 0 || (draw_x as u32) >= pixmap_width {
-                    continue;
-                }
-                if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                    if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                if !hoist {
+                    if draw_x < 0 || (draw_x as u32) >= pixmap_width {
                         continue;
+                    }
+                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
+                        if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                            continue;
+                        }
                     }
                 }
                 let src_idx = (src_row_start + bx as usize) * 4;
@@ -3686,6 +4154,7 @@ impl Render for TinySkiaRender {
             // scale_factor 变化时文本缓存失效
             self.text_width_cache.lock().unwrap().clear();
             self.text_bitmap_cache.lock().unwrap().clear();
+            self.text_layout_cache.lock().unwrap().clear();
         }
     }
 
@@ -3953,6 +4422,9 @@ impl Render for TinySkiaRender {
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
+        // **C0** 帧首归零 burden 计数器（仅 `HYGUI_PERF` 开时有代价），使读数表示「本帧」。
+        perf::begin_frame();
+        self.begin_text_generation();
         // 分相计时：raster（图元进入 pixmap）与 copy（pixmap → softbuffer u32 重排）是两件
         // 完全不同的成本，混在一个总数里就没法判断该优化哪一段。逐帧一条 debug，见文件末尾注释。
         let t_raster = Instant::now();
@@ -3974,9 +4446,30 @@ impl Render for TinySkiaRender {
         let canvas_area = pw as i64 * ph as i64;
         // 判据用并集包围盒而非逐矩形面积和：后者把重叠区重复计数，滚动重叠脏带时
         // 会虚高越过 60%，实际只改了窄窄一条却付整幅 swizzle 的代价。
-        let use_full = full
-            || rects.is_empty()
-            || bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        let bbox_over = bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        // **C2** 「包围盒假全量」拆多矩形：包围盒越过 60% 但**真实并集**很小（例如左右两栏
+        // 各一条窄滚动脏带、tooltip 在左上而光标在右下）时，旧策略要把整幅 12MB pixmap
+        // 重排一遍。改走下面的逐矩形分支：只重排真正变过的像素、逐矩形提交。
+        // 像素结果与旧路径逐字节一致（同一 `swizzle_rgba_to_0rgb`、同一批脏区登记），
+        // 差异只在「重排范围」与「提交矩形个数」，故可用 `HYGUI_DAMAGE_SPLIT` 同页 A/B。
+        let split = bbox_over
+            && perf::K_DAMAGE_SPLIT.get()
+            && !full
+            && union_area(&rects, pw, ph) * 1000 <= canvas_area * DAMAGE_SPLIT_MAX_PERMILLE;
+        let use_full = full || rects.is_empty() || (bbox_over && !split);
+        // **C0** burden：swizzle 像素数与提交决策档位（判据②：与后端无关的工作量指标）。
+        // 三个计数器互斥地记本帧走的是哪条提交路，A/B 时用来验证「split 真的生效」。
+        perf::bump_by(
+            if rects.is_empty() && !full {
+                &perf::DAMAGE_SKIP
+            } else if use_full {
+                &perf::DAMAGE_FULL
+            } else {
+                &perf::DAMAGE_RECTS
+            },
+            1,
+        );
+        perf::bump_by(&perf::DAMAGE_TOTAL_RECTS, rects.len() as u64);
 
         // 无任何变化（无脏区、非强制全量、上一帧画面仍可复用）：本帧无需拷贝与提交。
         // 置空提交矩形列表（Some(空)）并直接返回，交上层据此跳过 present；否则下面
@@ -4034,6 +4527,7 @@ impl Render for TinySkiaRender {
                 // 包围盒触发的整幅拷贝：像素虽整幅重排，实际变化的只有包围盒那一块，
                 // 提交它即可，避免合成器整屏重传（滚动段 present 峰值的主要来源）。
                 // 首帧 / resize（full）与无脏区时整幅都新，仍走全量提交。
+                perf::bump_by(&perf::SWIZZLE_PX, (pw * ph) as u64);
                 let dmg = if full || rects.is_empty() {
                     None
                 } else {
@@ -4078,6 +4572,7 @@ impl Render for TinySkiaRender {
                                 ox1,
                             );
                         }
+                        perf::bump_by(&perf::SWIZZLE_PX, ((ox1 - ox0) * (oy1 - oy0)) as u64);
                         out.push(DamageRect {
                             x: ox0 as u32,
                             y: oy0 as u32,
@@ -4140,6 +4635,8 @@ impl Render for TinySkiaRender {
     /// RGBA8 拷入 dst 供 wgpu staging 上传。字节内容 = 同一张 pixmap，仅无 RGBA→0RGB
     /// 重排（颜色换位交给呈现层的 shader，保证与 softbuffer 路径字节级一致）。
     fn render_to_rgba(&mut self, dst: &mut Vec<u8>) -> Option<(u32, u32)> {
+        perf::begin_frame();
+        self.begin_text_generation();
         // 与 render_to_buffer 相同的图元光栅化 dispatch（写入同一持久 pixmap）。
         self.rasterize_layers();
 
@@ -4163,9 +4660,18 @@ impl Render for TinySkiaRender {
         let canvas_area = pw as i64 * ph as i64;
         // 判据用并集包围盒而非逐矩形面积和：后者把重叠区重复计数，滚动重叠脏带时
         // 会虚高越过 60%，实际只改了窄窄一条却付整幅 swizzle 的代价。
-        let use_full = full
-            || rects.is_empty()
-            || bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        // **C2**：本路径 `dst` 恒整幅拷（呈现层按全幅上传，属 §5「不做」清单），
+        // 故 split 只收敛**提交矩形列表**，不省像素拷贝；仍登记 burden 以便与
+        // `render_to_buffer` 的读数对齐、并为将来局部上传留出判据。
+        let bbox_over = bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        let split = bbox_over
+            && perf::K_DAMAGE_SPLIT.get()
+            && !full
+            && union_area(&rects, pw, ph) * 1000 <= canvas_area * DAMAGE_SPLIT_MAX_PERMILLE;
+        let use_full = full || rects.is_empty() || (bbox_over && !split);
+        perf::bump_by(if use_full { &perf::DAMAGE_FULL } else { &perf::DAMAGE_RECTS }, 1);
+        perf::bump_by(&perf::DAMAGE_TOTAL_RECTS, rects.len() as u64);
+        perf::bump_by(&perf::SWIZZLE_PX, (pw * ph) as u64);
 
         // Phase 1：无论局部/全量，dst 始终整幅拷满（呈现层据此整幅上传）；
         // present_rects 仍按脏区语义记账，供呈现层做提交决策与后续局部上传优化。
@@ -4216,6 +4722,8 @@ impl Render for TinySkiaRender {
     /// pixmap 本身就是预乘 RGBA8（stride = width*4），不透明清底下 alpha 恒为 255，与 canvas
     /// `ImageData` 期望的字节形式完全一致，无需任何重排；脏区判定与其余呈现路径同一策略。
     fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
+        perf::begin_frame();
+        self.begin_text_generation();
         self.flush_layers();
         match self.take_frame_damage() {
             // 本帧无变化：交出空像素切片 + `Some(空)`，呈现层据此跳过提交。
@@ -4928,6 +5436,23 @@ mod draw_path_no_mask_tests {
         assert!(misses >= 1, "越界形状必须建立遮罩，实际未命中 {misses}");
     }
 
+    /// **C5 泛化**：描边路径也走同一套「包围盒（含半个描边宽 + 1px AA）落在 clip ∩ canvas 内 ⇒ 免遮罩」判定。
+    /// 描边宽度必须计入 pad，否则线宽一半落在裁剪窗外时会被误判为免遮罩而画出界。
+    #[test]
+    fn stroked_path_inside_clip_skips_mask_and_pads_stroke_width() {
+        let r = render();
+        let clip = tiny_skia::Rect::from_xywh(0.0, 0.0, 40.0, 40.0).unwrap();
+        let attr = solid(0, 255, 0)
+            .stroke_attr(StrokeAttr::new().line_width(4).color_style(ColorStyle::Color(Color::rgb(0, 255, 0))))
+            .clip_mask(ClipRect::new(0.0, 0.0, 40.0, 40.0));
+        // 路径 5..15，4px 描边各外扩 2px + 1px AA ⇒ 2..18，完整落在 0..40。
+        assert!(r.shape_inside_clip(&rect_path(5.0, 5.0, 10.0, 10.0), &attr,
+            Transform::from_scale(1.0, 1.0), clip));
+        // 路径 1..11，左缘 1−2−1=−2 越出裁剪窗：必须回退到遮罩。
+        assert!(!r.shape_inside_clip(&rect_path(1.0, 5.0, 10.0, 10.0), &attr,
+            Transform::from_scale(1.0, 1.0), clip));
+    }
+
     #[test]
     fn clipped_round_rect_matches_mask_path() {
         // 右侧被竖切口切掉：切在直边上，可见区仍是圆角矩形（右侧圆角归零）
@@ -5183,6 +5708,37 @@ mod par_raster_tests {
             .enumerate()
             .find(|(_, (x, y))| x != y)
             .map(|(i, (x, y))| (i / (w as usize * 4), (i / 4) % w as usize, *x, *y))
+    }
+
+    /// 临时诊断：定位并行/顺序首处差异的全貌。
+    #[test]
+    #[ignore]
+    fn diag_par_diff() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
+        let mut seq = new_render();
+        build_frame(&seq);
+        seq.rasterize_layers();
+        let sb = seq.pixmap.read().unwrap().data().to_vec();
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let par = new_render();
+        build_frame(&par);
+        let bands = par.last_profile.lock().unwrap().par.map(|p| p.0);
+        par.rasterize_bands();
+        let pb = par.pixmap.read().unwrap().data().to_vec();
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        let mut n = 0usize;
+        let mut rows: std::collections::BTreeSet<usize> = Default::default();
+        for i in 0..sb.len() {
+            if sb[i] != pb[i] {
+                n += 1;
+                rows.insert(i / 4 / W as usize);
+                if n < 12 {
+                    println!("row {} col {}: par={} seq={}", i / 4 / W as usize, (i / 4) % W as usize, pb[i], sb[i]);
+                }
+            }
+        }
+        println!("bands(上次记录)={bands:?} 差异字节数={n} 涉及行={rows:?}");
     }
 
     #[test]
@@ -5944,4 +6500,433 @@ mod damage_bounds_tests {
         assert!(use_full);
     }
 }
+
+/// **M101 的等价性与 A/B 采样夹具**（Roadmap §6.2 判据③ + §6.5「同页开关 A/B」）。
+///
+/// 拆成两类：
+/// - 普通 `#[test]`：`union_area` / `blit_axis_range` 的等价性断言，随 `cargo test` 常跑，
+///   守住「新路径不改像素」这条底线；
+/// - `#[ignore]` 的 `ab_m101_bench`：同进程里来回切旋钮、逐帧取 burden 与 p50/p95 帧时，
+///   必须显式运行：
+///   `cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench`
+#[cfg(test)]
+mod m101_ab {
+    use super::*;
+    use huiyu_gui_graphics::rect::Rect as ClipRect;
+    use huiyu_gui_graphics::shape::ShapeAttr;
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::style::radius::Radius;
+    use huiyu_gui_ui::style::unit::Unit;
+
+    /// 采样画布：1080p 物理像素、sf=1。刻意与 `perf_probe` 的 2160×1440@sf2 不同档，
+    /// 这里要的是「桌面最常见窗口尺寸」下的数，且单帧成本已在毫秒级、计时分辨率够用。
+    const BW: u32 = 1920;
+    const BH: u32 = 1080;
+
+    /// 每个样本独占一个渲染实例：`damage` / `full_damage` / 文本缓存都是实例态，
+    /// 复用同一实例会让后一个样本读到前一个的缓存热度，A/B 就不干净了。
+    fn canvas() -> TinySkiaRender {
+        let r = TinySkiaRender::new(BW, BH);
+        r.pixmap
+            .write()
+            .unwrap()
+            .fill(tiny_skia::Color::from_rgba8(30, 30, 35, 255));
+        r
+    }
+
+    fn solid(r: u8, g: u8, b: u8) -> DrawAttr {
+        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(r, g, b))))
+    }
+
+    /// 几何密集页：`rows` 行卡片，每行 3 矩形（含 1 个带裁剪窗的圆角卡）+ 1 圆 + 1 跨行渐变。
+    ///
+    /// 形状沿 y 铺满全高，正是带级裁剪最能剔图元的形态（每带只需本带可见的那几行）。
+    fn geo_frame(render: &TinySkiaRender, rows: usize) {
+        let mut layers = render.layers.write().unwrap();
+        let shapes = &mut layers[0].shapes;
+        let row_h = (BH as usize / rows).max(8);
+        for i in 0..rows {
+            let y = (i * row_h) as i32;
+            shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new(8, y + 2, (BW - 16) as i32, (row_h - 4) as i32),
+                solid(44, 48, 58),
+            )));
+            shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new_with_radius(24, y + 10, 120, (row_h - 20) as i32, Radius::new_with_same(Unit::Px(8))),
+                solid(88, 132, 226),
+            )));
+            shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new_with_radius(160, y + 10, 300, (row_h - 20) as i32, Radius::new_with_same(Unit::Px(8))),
+                solid(210, 214, 224).clip_mask(ClipRect::new(160.0, y as f32, 150.0, row_h as f32)),
+            )));
+            shapes.push(Shape::Circle(ShapeAttr(
+                Circle::new(1500.0 + 40.0, y as f32 + row_h as f32 * 0.5, 18.0),
+                solid(236, 122, 92),
+            )));
+            // 每 4 行一条跨行渐变：带级裁剪要能把它分给正确的带。
+            if i % 4 == 0 {
+                shapes.push(Shape::Rectangle(ShapeAttr(
+                    Rectangle::new(8, y as i32, (BW - 16) as i32, (row_h * 4) as i32),
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Gradient(
+                        Gradient::linear(
+                            (0.0, 0.0),
+                            &[
+                                (Color::rgb(60, 90, 200), 0.0),
+                                (Color::rgb(200, 60, 120), 1.0),
+                            ],
+                        ),
+                    ))),
+                )));
+            }
+        }
+    }
+
+    /// 文本密集页：`n` 段**互不相同**的正文，纵向铺满。
+    ///
+    /// 内容刻意不同是让 `text_bitmap_cache` 真的装得下（相同内容只有一条缓存，
+    /// 命中率恒 100%，测不出 C4 的容量闸行为）。
+    fn text_frame(render: &TinySkiaRender, n: usize) {
+        let mut layers = render.layers.write().unwrap();
+        let step = (BH as usize / n).max(6);
+        for i in 0..n {
+            layers[0].shapes.push(Shape::Text(ShapeAttr(
+                Text::new(
+                    20,
+                    (i * step) as i32 + 6,
+                    format!("第 {i} 行 正文样本 The quick brown fox jumps over."),
+                ),
+                solid(226, 228, 232),
+            )));
+        }
+    }
+
+    /// 同文异色页（固定颜色，只用于逐位一致断言）：第二份颜色的位图必 miss，
+    /// 但布局可命中 shaping 缓存，能真正验证「复用布局」不改变任何像素。
+    fn text_color_frame(render: &TinySkiaRender, n: usize) {
+        let mut layers = render.layers.write().unwrap();
+        let step = (BH as usize / n).max(6);
+        for i in 0..n {
+            let content = format!("第 {i} 行 正文样本 The quick brown fox jumps over.");
+            for (r, g, b) in [(226u8, 228u8, 232u8), (120u8, 180u8, 240u8)] {
+                layers[0].shapes.push(Shape::Text(ShapeAttr(
+                    Text::new(20, (i * step) as i32 + 6, content.clone()),
+                    solid(r, g, b),
+                )));
+            }
+        }
+    }
+
+    /// 颜色逐帧变化的文本页：位图 key 含颜色 ⇒ 每帧必 miss；
+    /// 但内容/样式/宽度不变 ⇒ shaping 布局应 100% 命中第一级缓存。
+    fn text_varying_color_frame(render: &TinySkiaRender, n: usize) {
+        static FRAME: AtomicUsize = AtomicUsize::new(0);
+        let k = FRAME.fetch_add(1, Ordering::Relaxed);
+        // 每帧生成全新颜色：位图 key 含颜色，故 40 段文本每帧必然全 miss，
+        // 只有布局缓存能让 shaping 命中（固定调色板会在 4 帧后全部命中位图，测不到第一级）。
+        let (r, g, b) = ((37 * k + 11) as u8, (59 * k + 23) as u8, (83 * k + 41) as u8);
+        let mut layers = render.layers.write().unwrap();
+        let step = (BH as usize / n).max(6);
+        for i in 0..n {
+            layers[0].shapes.push(Shape::Text(ShapeAttr(
+                Text::new(20, (i * step) as i32 + 6, format!("第 {i} 行 正文样本 The quick brown fox jumps over.")),
+                solid(r, g, b),
+            )));
+        }
+    }
+
+    /// 「假全量」页：只在左上与右下各画一条窄带，但两者的包围盒覆盖整幅。
+    ///
+    /// 这是 overlay 开关 / rail hover 的真实形状——旧策略据此把整幅 8MB 重排一遍。
+    /// 脏区直接经 `add_damage` 注入（真实应用里由 `clear_rect`/`blit_scroll` 产生，
+    /// 这里绕开那层，只为固定「包围盒 > 60% 而并集很小」这一判据条件）。
+    fn split_frame(render: &TinySkiaRender) {
+        let mut layers = render.layers.write().unwrap();
+        let shapes = &mut layers[0].shapes;
+        shapes.push(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(0, 0, 40, 300),
+            solid(255, 120, 60),
+        )));
+        shapes.push(Shape::Rectangle(ShapeAttr(
+            Rectangle::new((BW - 40) as i32, (BH - 300) as i32, 40, 300),
+            solid(60, 200, 255),
+        )));
+        render.add_damage(0, 0, 40, 300);
+        render.add_damage((BW - 40) as i32, (BH - 300) as i32, 40, 300);
+    }
+
+    // —— 等价性：新路径不得改变任何一个像素 ——
+
+    /// `union_area` 必须与「逐像素打点」一致：重叠只算一次、越界裁掉、离屏为 0。
+    #[test]
+    fn union_area_matches_pixel_marking() {
+        let (pw, ph) = (64usize, 48usize);
+        let rects = [
+            (4, 4, 20, 12),
+            (10, 8, 20, 12),
+            (-6, -6, 12, 12),
+            (50, 40, 30, 30),
+            (100, 100, 5, 5),
+            (0, 0, 0, 0),
+        ];
+        let mut mark = vec![0u8; pw * ph];
+        for &(x, y, w, h) in rects.iter() {
+            for py in y.max(0)..(y + h).min(ph as i32) {
+                for px in x.max(0)..(x + w).min(pw as i32) {
+                    mark[py as usize * pw + px as usize] = 1;
+                }
+            }
+        }
+        let expect = mark.iter().filter(|&&v| v == 1).count() as i64;
+        assert_eq!(union_area(&rects, pw, ph), expect);
+        assert_eq!(union_area(&[], pw, ph), 0);
+        // 完全覆盖 ⇒ 等于画布面积（阈值判据据此不会误放行）
+        assert_eq!(union_area(&[(0, 0, pw as i32, ph as i32)], pw, ph), (pw * ph) as i64);
+    }
+
+    /// `blit_axis_range` 必须与「逐像素判定」给出同一区间（C5 的逐位等价根据）。
+    #[test]
+    fn blit_axis_range_equals_per_pixel_filter() {
+        // 起点/长度/画布边界/裁剪窗的 5 类组合，逐一与朴素逐像素循环对拍。
+        let cases = [
+            (0i32, 10i32, 10i32, None),
+            (-4, 10, 10, None),
+            (6, 10, 10, None),
+            (-20, 10, 10, None),
+            (30, 10, 10, None),
+            (0, 20, 10, Some((2, 7))),
+            (0, 20, 10, Some((-5, 3))),
+            (0, 20, 10, Some((50, 60))),
+            (-5, 20, 10, Some((0, 8))),
+        ];
+        for (origin, len, hi_canvas, clip) in cases {
+            let (lo, hi) = blit_axis_range(origin, len, hi_canvas, clip);
+            let mut naive: Vec<i32> = Vec::new();
+            for k in 0..len {
+                let p = origin + k;
+                if p < 0 || p >= hi_canvas {
+                    continue;
+                }
+                if let Some((c0, c1)) = clip {
+                    if p < c0 || p >= c1 {
+                        continue;
+                    }
+                }
+                naive.push(k);
+            }
+            let want: Vec<i32> = (lo..hi).collect();
+            assert_eq!(
+                want, naive,
+                "origin={origin} len={len} hi={hi_canvas} clip={clip:?}：区间外提与逐像素判定不一致"
+            );
+        }
+    }
+
+    /// C1 的行区间表必须**覆盖**图元真实落笔范围：判窄一行就是掉像素的回归。
+    ///
+    /// 这里只锁「区间是包围盒的超集」这条安全性质；逐位一致由 `ab_m101_bench` 的
+    /// `assert_bytes_equal` 兜底。函数本身只在行带并行下存在，故同门控。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    #[test]
+    fn shape_y_span_covers_bounding_box() {
+        let r = canvas();
+        let sf = r.scale_factor;
+        let cache = r.text_bitmap_cache.lock().unwrap();
+
+        // 矢量：区间 = 设备包围盒向外取整再各补 1px，必须把逻辑 bbox 完整夹住。
+        let rect = Shape::Rectangle(ShapeAttr(Rectangle::new(10, 20, 200, 60), solid(9, 9, 9)));
+        let (lo, hi) = r.shape_device_y_span(&rect, &cache, sf);
+        let bb = rect.bounding_box().unwrap();
+        assert!(lo as f32 <= bb[1] * sf, "下界不得高于包围盒顶：{lo} vs {bb:?}");
+        assert!(hi as f32 >= bb[3] * sf, "上界不得低于包围盒底：{hi} vs {bb:?}");
+
+        // 文本没有 bbox，未预热时必须退回全区间（照旧绘制），绝不猜窄。
+        let text = Shape::Text(ShapeAttr(Text::new(50, 400, "跨度样本".to_string()), solid(9, 9, 9)));
+        assert_eq!(r.shape_device_y_span(&text, &cache, sf), (i32::MIN, i32::MAX));
+    }
+
+    // —— 同页开关 A/B ——
+
+    /// 一轮采样：`frames` 帧，返回帧时序列与最后一帧的 burden 读数。
+    ///
+    /// 每帧前把图层重建一遍（`clear_layers_only` + 重新 push），等价于真实应用「每帧
+    /// 重新收集图元」；`render_to_buffer` 自己会清空图层。
+    fn sample(
+        frames: usize,
+        build: fn(&TinySkiaRender),
+        buffer: &mut [u32],
+    ) -> (Vec<f64>, perf::Burden) {
+        let mut r = canvas();
+        // 首帧走全量（`full_damage` 初值为 true），既预热字体/缓存，也不计入分布。
+        build(&r);
+        r.render_to_buffer(buffer);
+        let mut times = Vec::with_capacity(frames);
+        let mut last = perf::Burden::default();
+        for _ in 0..frames {
+            r.clear_layers_only();
+            build(&r);
+            let t = Instant::now();
+            r.render_to_buffer(buffer);
+            times.push(t.elapsed().as_secs_f64() * 1e6);
+            last = perf::Burden::snapshot();
+        }
+        (times, last)
+    }
+
+    /// **C4 阻断项回归**：容量闸按「帧代际」淘汰，本帧/上一帧用过的条目不可淘汰。
+    /// 旧策略（整表清空）实测 +6748%；纯 tick-LRU 仍会在下一帧开头淘汰上一帧的键，
+    /// 700 条动态文本下实测 +6892%，故必须按代际保护工作集。
+    #[test]
+    fn text_lru_protects_recent_frames_and_evicts_stale() {
+        let mut cache = TextLru::<u32, u32>::new(3);
+        cache.begin_generation(1);
+        for i in 0..5u32 {
+            assert_eq!(cache.insert(i, i), 0, "同一帧内工作集可临时超过 cap");
+        }
+        assert_eq!(cache.len(), 5);
+        cache.begin_generation(2);
+        for i in 0..5u32 {
+            assert_eq!(cache.get(&i), Some(i), "下一帧整组命中，不得有 miss");
+        }
+        cache.begin_generation(3);
+        assert_eq!(cache.get(&1), Some(1), "刚命中的条目继续受保护");
+        cache.begin_generation(5); // 陈旧门槛 = 4；2/3/4 停在代际 2，1 停在代际 3
+        assert_eq!(cache.insert(5, 5), 1);
+        assert!(cache.peek(&0).is_none(), "最老的陈旧条目被淘汰");
+        assert!(cache.peek(&1).is_some(), "最近代际条目不得被淘汰");
+    }
+
+    fn pct(mut v: Vec<f64>, p: f64) -> f64 {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        if v.is_empty() {
+            return 0.0;
+        }
+        let i = (((v.len() - 1) as f64) * p).round() as usize;
+        v[i]
+    }
+
+    fn report(label: &str, on: bool, times: &[f64], b: &perf::Burden) {
+        println!(
+            "[{label}] knob={:<3} p50={:>8.0}us p95={:>8.0}us n={} | band {}/{} ratio={:.3} \
+             text {}/{} hit={:.2} shape {}/{} hit={:.2} | swizzle={}px dmg(full/rects/skip/in)={}/{}/{}/{} hoist={}",
+            if on { "on" } else { "off" },
+            pct(times.to_vec(), 0.50),
+            pct(times.to_vec(), 0.95),
+            times.len(),
+            b.band_drawn,
+            b.band_total,
+            b.band_ratio(),
+            b.text_hit,
+            b.text_hit + b.text_miss,
+            b.text_hit_ratio(),
+            b.shape_hit,
+            b.shape_hit + b.shape_miss,
+            b.shape_hit_ratio(),
+            b.swizzle_px,
+            b.damage_full,
+            b.damage_rects,
+            b.damage_skip,
+            b.damage_rects_in,
+            b.blit_hoist,
+        );
+    }
+
+    /// A/B 一档的交叉复测：`off → on → off → on` 共四轮。
+    ///
+    /// 交叉是为了让「缓存热度、CPU 调频、线程池预热」这三个混杂因子在两档上各出现两次；
+    /// 只看第一轮会把「后跑的那档更快」误读成优化收益。每档取两轮的中位进报告。
+    fn ab(
+        name: &str,
+        knob: &perf::TriKnob,
+        frames: usize,
+        build: fn(&TinySkiaRender),
+        buffer: &mut [u32],
+    ) {
+        let mut offs: Vec<(f64, f64)> = Vec::new();
+        let mut ons: Vec<(f64, f64)> = Vec::new();
+        for round in 0..4 {
+            for on in [false, true] {
+                knob.set(on);
+                let (t, b) = sample(frames, build, buffer);
+                report(&format!("{name} r{round}"), on, &t, &b);
+                let pair = (pct(t.clone(), 0.50), pct(t, 0.95));
+                if on {
+                    ons.push(pair);
+                } else {
+                    offs.push(pair);
+                }
+            }
+        }
+        let med = |v: &[(f64, f64)], first: bool| {
+            let mut c: Vec<f64> = v.iter().map(|x| if first { x.0 } else { x.1 }).collect();
+            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            c[c.len() / 2]
+        };
+        let (off_p50, on_p50) = (med(&offs, true), med(&ons, true));
+        let (off_p95, on_p95) = (med(&offs, false), med(&ons, false));
+        println!(
+            "==> {name}: p50 {off_p50:.0} -> {on_p50:.0} us ({:+.1}%) | p95 {off_p95:.0} -> {on_p95:.0} us ({:+.1}%)",
+            (on_p50 - off_p50) * 100.0 / off_p50.max(1.0),
+            (on_p95 - off_p95) * 100.0 / off_p95.max(1.0),
+        );
+    }
+
+    /// 逐位一致校验的实做：两档各画一帧，buffer 必须完全相同（Roadmap §6.2 判据③，容差 0）。
+    fn assert_bytes_equal(knob: &perf::TriKnob, build: fn(&TinySkiaRender), label: &str) {
+        let mut out = [Vec::new(), Vec::new()];
+        for (i, on) in [(0usize, false), (1, true)] {
+            knob.set(on);
+            let mut buf = vec![0u32; (BW * BH) as usize];
+            let mut r = canvas();
+            build(&r);
+            r.render_to_buffer(&mut buf);
+            out[i] = buf;
+        }
+        assert_eq!(out[0], out[1], "{label}：开/关后 buffer 不逐位一致");
+        println!("[{label}] 逐位一致 OK");
+    }
+
+    /// M101 · C1/C2/C4/C5 的同页 A/B 与逐位一致校验（`#[ignore]`，只在 `--release` 跑）。
+    ///
+    /// 运行：
+    /// `cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench`
+    #[test]
+    #[ignore]
+    fn ab_m101_bench() {
+        perf::force_perf(true);
+        let mut buf = vec![0u32; (BW * BH) as usize];
+        println!(
+            "=== M101 A/B @{}x{} cores={} ===",
+            BW,
+            BH,
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+        );
+
+        // 判据③：四把旋钮逐位一致
+        assert_bytes_equal(&perf::K_DAMAGE_SPLIT, split_frame, "C2 damage_split");
+        assert_bytes_equal(&perf::K_TEXT_CACHE_CAP, |r| text_frame(r, 120), "C4 text_cache_cap");
+        assert_bytes_equal(&perf::K_BLIT_CLIP_HOIST, |r| text_frame(r, 120), "C5 blit_clip_hoist");
+        #[cfg(feature = "hy-par-raster")]
+        {
+            PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+            assert_bytes_equal(&perf::K_BAND_CULL, |r| geo_frame(r, 40), "C1 band_cull");
+        }
+
+        // 判据①②：帧时分布 + burden
+        #[cfg(feature = "hy-par-raster")]
+        {
+            ab("C1 band_cull(geo 40 行)", &perf::K_BAND_CULL, 40, |r| geo_frame(r, 40), &mut buf);
+            PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        }
+        #[cfg(not(feature = "hy-par-raster"))]
+        println!("!! 未开 hy-par-raster：C1 无读数（带级裁剪只在行带并行路径上生效）");
+
+        ab("C2 damage_split(假全量)", &perf::K_DAMAGE_SPLIT, 60, split_frame, &mut buf);
+        ab("C5 blit_clip_hoist(文本)", &perf::K_BLIT_CLIP_HOIST, 40, |r| text_frame(r, 120), &mut buf);
+        ab("C4 text_cache_cap(动态文本)", &perf::K_TEXT_CACHE_CAP, 40, |r| text_frame(r, 700), &mut buf);
+        assert_bytes_equal(&perf::K_TEXT_SHAPE_CACHE, |r| text_color_frame(r, 40), "C4 shape_cache");
+        ab("C4 shape_cache(颜色逐帧变化)", &perf::K_TEXT_SHAPE_CACHE, 40, |r| text_varying_color_frame(r, 40), &mut buf);
+    }
+}
+
+
 

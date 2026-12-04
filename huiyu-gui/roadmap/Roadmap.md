@@ -127,6 +127,97 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M101 · CPU / GPU 双链路性能瓶颈评估与优化路线（P1，2026-12-04 立项，待排期）
+
+> **触发来源**：用户诉求（2026-12-04「通读代码，综合评定 CPU 目前的性能瓶颈、GPU 情况下的性能瓶颈、是否有优化空间、能大概提升多少，两个链路，最后分别给一个优化方案，放到 roadmap.md」）。
+> **取证口径**：结论以**静态代码通读 + 仓内既有真机读数**为准；「预计提升」是按热点结构与既有 A/B 基线做的**区间估算**，不是本轮新实测。所有引用数字都带出处；开工第一件事是补齐插桩并跑 A/B（见 §6），**没有新读数不得把估算写成结论**。
+> **范围**：2D 桌面 / Web 主路径；3D（feature `3d`）只登记、不列入本轮优化目标。
+
+### 0. 两条链路（本次评估对象）
+
+| 链路 | 代码路径 | 终点 |
+|---|---|---|
+| **A · CPU 软栅格**（桌面默认；Web 可 `--features tiny-skia`） | DSL 解析 / `locate` 布局 → `WidgetFactory::render_tree_for_view_sync` 或 `WidgetRegistry::render_dirty_widgets` → `Shape` 缓冲进 `Layer` → `TinySkiaRender::rasterize_layers`（顺序 / `hy-par-raster` 行带并行）→ 持久 `pixmap` → `render_to_buffer` 写 RGBA→0RGB → softbuffer / macOS `MetalSurface` `cpu_buf` 上屏 | `huiyu-gui-core/src/app/app.rs:1421` → `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs:1040/1266/3955` → `huiyu-gui-core/src/window/window.rs:162` |
+| **B · GPU 直出**（Web 默认；桌面 `--features wgpu` opt-in） | 同一套树/脏件渲染 → `WgpuRender::draw_shape` 立即 lyon 剖分并入延迟流 → `render_pass` 上传 vbo/ibo/ubo、逐命令 draw → MSAA→resolve→合成进持久 framebuffer → `GpuPresent` 整幅 copy 到 swapchain | `huiyu-gui-render-wgpu/src/wgpu_render.rs:774/1112` → `huiyu-gui-render-wgpu/src/gpu_present.rs:280` |
+
+**上游共用**：`render_dirty_window` 是全量/增量、overlay、常驻层（rail）、通知五路的分流点；两条链路共用同一份「要不要重画、重画哪些件」的决策。**该决策比后端像素成本更全局**，故 §1 与 §3 单列，不归到任何一条后端。
+
+### 1. 已有基础（避免重复造轮子 / 重复立项）
+
+- 插桩：`huiyu-gui-core/src/common/perf.rs` 的 `HYGUI_PERF` 门控；`perf|render.full` / `render.incr` (`app.rs:1565/1741`)、`perf|present.surface` (`window.rs:219`，含 `buffer_mut/raster_copy/submit/raster/swizzle` 四段)、RasterProfile 的 `raster cost …` / `slow shapes:` (`tiny_skia_render.rs:4121`)。**wgpu 与 vello-cpu 两个 crate 内零 `perf::` 调用**（本轮 grep 确认）——GPU 链路目前只有总时长，无分相。
+- 已交付且不应回退：整窗渐变 1024 级 LUT 直填（`tiny_skia_render.rs:3230`）、clip mask 三槽 LRU + 跨带共享注册表（`:240/285`）、文本位图/宽度双缓存 + 行带两趟法（`:95/103/2692`）、滚动 `blit_scroll` 原地 memmove（`:3859`）、脏区并集 60% 判整幅（`:3977`）、行带并行与页面适配（`huiyu-gui-graphics/src/render.rs:626`）、macOS `MetalSurface` 常驻 `cpu_buf`（`huiyu-gui-core/src/window/mac_surface.rs:161`）、wgpu 持久 vbo/ibo/ubo 与字形 atlas（`wgpu_render.rs:230/143`）。
+- 虚拟化已解决「数据量进循环上界」：万行 List 深滚 `walked=6~7/10000`、5 050 叶 Tree `walked=8`、2 000 项 GridView `walked=4`，`perf|render.incr` 与 100 行参照档同量级（p50 1.54~1.73ms，p95 最高 5.47ms 为首屏建件长尾）——出处 [RoadmapFinished · M90 桌面腿第八批](RoadmapFinished.md#m90--真机测评桌面腿第八批销项m93-对照页与-m92h51-现场2026-11-21)。**本轮不以「行数多」为瓶颈，也不得把 `render.incr` 当帧率。**
+
+### 2. CPU 链路：瓶颈评定
+
+| # | 瓶颈 | 代码证据 | 影响与量级（引用 / 静态推定） |
+|---|---|---|---|
+| C1 | **行带并行把整页图元在每条带重画一遍**：各带对 `lr` 全量 `draw_one`，只靠目标 pixmap 高度裁掉像素，路径构建 / 渐变 shader / 文本 blit 的 CPU 工作仍 ×带数 | `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs:1336-1346`；对照 `huiyu-gui-render-vello-cpu/src/render/vello_cpu_render.rs:182/556` 已按行区间过滤 | 历史 4 带并行对首帧 `raster` 仅 −16%（30.5→25.7ms，[M19](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) T3⑥）；几何密集页收益被重复工作吃掉 |
+| C2 | **全量帧触发面宽**：`needs_full_render` / `!frame_reusable` / overlay 增、删、hover / rail 脏 / 通知，任一命中即整树重渲或整幅背景快照 | `app.rs:1506/1535/1580/1628/1659/1677`；`widget_factory.rs:5080/9137` | 整树递归 + 全窗渐变 + 全量 swizzle 一起付；Retina 2160×1440 稳态 `present` 17~25ms（M19 T3④ 后），首帧中位 33.3ms |
+| C3 | **脏粒度是「整个控件」**：`render_dirty_widgets` 只按 widget id 调 `widget.render`，Table/Code/Tree 一动即整件重画 | `widget_trait.rs:4688-4708` | 小脏帧 p50 1.5~1.8ms 已不错，但 `list_big_top` p95 5.47ms 首屏长尾（M90 第八批），大控件局部更新无路可走 |
+| C4 | **文本缓存按整段内容做 key**：动态文本（时间、计数、输入中文字）每帧 miss，重付 shaping + swash + 超采样盒式降采样；缓存无容量闸，仅 `resize` 清 | `tiny_skia_render.rs:2496-2548/2555-2679` | 首帧 62 个文本图元 shaping 桶 14.9~22.2ms（M19 T0/T3⑤）；静态文本预热后 2.5~3.6ms ⇒ 动态文本每帧都在付首帧价 |
+| C5 | **边缘裁剪仍走 tiny-skia mask blitter**：完整落在 clip 内已免遮罩，被视口切到的图元仍要逐像素「读 u8 遮罩 + 混合」≈10ns/px | `tiny_skia_render.rs:2010-2175/3001-3230`；量级见 [M19](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) T3④ 根因 | 卡片/表格被视口切边密集时，慢图元重新上榜 |
+| C6 | **提交面受内存带宽限制**：pixmap→0RGB 整幅 swizzle 12.4MB/帧，微基准 2.96ms 已到 8.4GB/s；in-app 9ms 主体是 softbuffer 每帧新分配冷页；mac `MetalSurface` 已省 CGImage，但仍整幅 `replaceRegion` | `tiny_skia_render.rs:4017-4032`；`window.rs:180-211`；`mac_surface.rs:14/26/232` | 全量提交时 copy 3~12.6ms（M19 T0），`render_scale<1` 还要逐行上采样 swizzle |
+| C7 | **上游锁与整树重建**：`render_dirty_window` 多次按 window→registry 锁序取锁，rail 单独探测每个 registry，整树帧重置 Canvas damage / badge 表 | `app.rs:1445-1497/1522-1550`；`widget_factory.rs:5087-5099` | 常驻帧里锁等待被单列计量（`perf|render.incr` 的 `lock_wait=`），控件多时全帧标记放大；非像素瓶颈但会顶住交互 |
+
+**综合结论（CPU）**：瓶颈已经从「早期少数巨兽图元」（渐变、遮罩，已各降 10×/2×）转移到 **「全量帧触发 + 行带重复工作 + 动态文本 miss + 提交带宽」** 四个结构性成本；虚拟化让「数据量」不再是瓶颈，`render.incr` p50 已压到毫秒级。
+
+### 3. CPU 链路：优化方案（目标：全量帧变脏区帧、每带只画带内图元）
+
+> 预期均指**同页 A/B 的 p50 / p95 变化**，区间为估算（不确定度约 ±50%），以 §6 的新读数为准；先做 C0 插桩，再按 C1→C2→C4/C5→C3→C6 顺序推进。
+>
+> **落地与实测（2026-12-04）**：逐项派工步骤见 [CpuPerfImplementation.md](CpuPerfImplementation.md)；同进程交叉 A/B 读数与历史基线对比见 [CpuPerfComparison.md](CpuPerfComparison.md)。已落地旋钮实测：C1 −89.3%、C2（假全量形态）−97.3%、C5 −17.4%（均逐位一致）；**C4 阻断已解除**（帧代际 LRU + shaping 缓存，详见对比报告），C2 静态底层 / C3 行区间脏 / C6 提交面仍未实现。微基准结论不得直接当成产品帧率，未落地项仍是估算。
+
+- [ ] **C0 · 补齐归因（P0）**：在 `rasterize_bands` 记录每带「实际绘制图元数 / 总图元数 / 带内被裁掉的字节数」，在 `draw_text_shape` 记录 `text_cache hit/miss`（含 miss 的文本 hash），把两者汇入 `HYGUI_PERF` 单行；延续 M19 教训——**「无 bail 日志」不等于「走快路」，成功路径也要打命中日志**。验收：同一夹具页可输出 `band_drawn/total`、`text hit ratio`，可直接进采样表。
+- [ ] **C1 · 带级图元裁剪（P0，最大单点）**：在 `draw_shape` 入层时给 `Shape` 附逻辑包围盒（含描边宽度 + 1px AA 余量），`rasterize_bands` 第一趟按 `[y0-margin, y0+h+margin)` 过滤后再派发；全高背景等跨带图元只允许命中带绘制，避免 vello 那套「行区间」在 tiny-skia 缺席。预期：几何/渐变密集页 `raster` **−25~40%**（4 带理论上可压掉约 3/4 的重复几何工作，保守折算），首帧 17~33ms → 10~20ms。验收：开/关 `HYGUI_PAR_RASTER` 两路截图逐像素比对（容差 0），`band_drawn/total` 在视口页 < 0.5。
+- [ ] **C2 · 静态底 / 背景缓存层（P0）**：把整窗背景、固定装饰等不随交互变化的图元栅格化为独立持久层，小脏帧直接复用；对 `damage_bounds` 超 60% 的「包围盒假全量」再拆成多矩形提交，而不是整幅 swizzle。预期：overlay 开关、rail hover 等「全量帧」**−30~50%**，稳态 17~25ms → 10~17ms。验收：同一交互序列 `perf|render.full` 次数下降、`present.surface.swizzle` 不再每帧出现整幅值。
+- [ ] **C3 · 控件内脏区下沉（P1）**：给 Table / Code / Tree / ScrollView 增加「行区间脏」输出，与既有 `Canvas::damage_rects` / `render_dirty_widgets` 合口径；只渲染可见受影响行而非整件。预期：`list_big_top` p95 5.47ms → **2.5~3.5ms**，小脏帧 p50 1.5~1.8ms → 1.2~1.5ms（10~25%）。验收：M93 同页五段采样重跑，p95/p50 ≤ 2；万行深滚读数不得回退。
+- [ ] **C4 · 文本两级缓存 + 容量闸（P1）**：在整段位图缓存之前加 `(family,size,weight,style,sf,flags,max_width)` 的 shaping/布局缓存，动态内容变更只重排受影响行；`text_bitmap_cache` 加 LRU 上限（建议 512 条，超限淘汰最久未用）与命中日志。预期：动态文本桶 15~25ms → **2~4ms（5~10×）**，文本密集页整帧 10~20%。验收：输入/时钟夹具页连续 60 帧 `text miss` 为 0 或仅新字符首次出现一次。**2026-12-04 阻断已解除**：整表清空改为帧代际 LRU 后，700 条夹具 p50 4 655→5 013µs（噪声区）、p95 −1.6%，命中率保持 700/700；新增 shaping 缓存（颜色逐帧变化页 −18.0% p50，shape hit 40/40）。详见 [CpuPerfComparison.md](CpuPerfComparison.md) §1/§3。
+- [ ] **C5 · 免遮罩判定泛化（P1）**：把「包围盒完整落在 clip ∩ canvas 内 ⇒ clip=None」从圆角矩形扩到 stroke 路径、图像、`blit_cached_text` 的边界裁剪；被视口边缘切到的几何继续走既有「裁几何」路线。预期：`raster` 再 **−10~20%**，视口切边页慢图元榜清空。验收：clip mask 访问计数下降、像素逐位一致。
+- [ ] **C6 · 提交面减负（P2，需平台配合）**：`MetalSurface` 从常驻 `cpu_buf` + 整幅 `replaceRegion` 升级为持久 GPU 纹理 + 脏矩形上传（drawable 内容未定义的约束须用自建驻留纹理/ IOSurface 双缓冲解决）；softbuffer 侧评估由渲染层直接写回可复用输出面，去冷页分配。预期：copy 段 3~12.6ms → **<1~3ms**；风险最大，放在最后。验收：`perf|present.surface` 的 `submit` 不再随窗口面积线性增长。
+
+**CPU 链路合计预期**：几何/文本密集全量帧 **1.5~2.5×**（更大改动需 C1+C2+C4 全部落地）；常态小脏帧 **1.2~1.8×**；首屏长尾可压到 3ms 档。**不承诺 60fps 结论**：`perf|render.incr` 不是帧间隔（M90 口径限制继续生效）。
+
+### 4. GPU 链路：瓶颈评定
+
+| # | 瓶颈 | 代码证据 | 影响与量级 |
+|---|---|---|---|
+| G1 | **零分相插桩**：wgpu / vello-cpu crate 内没有任何 `perf::` 调用，只有 core 层 `render.incr` 总数 | `huiyu-gui-render-wgpu/src/*.rs` 与 `huiyu-gui-render-vello-cpu/src/*.rs` grep 无命中 | 目前**无法**把「CPU 编码 / draw call / GPU pass / present」分开，任何 GPU 优化都无法验收 |
+| G2 | **一图元一 draw call、一字形一 draw call**：`DrawCmd`/`TextCmd`/`ImageCmd` 逐条 `set_pipeline`+`set_vertex_buffer`+`set_index_buffer`+`set_scissor_rect`+`set_bind_group`+`draw_indexed`；`DrawUniform` 224B 逐图元占一个动态 offset 槽 | `wgpu_render.rs:62-93/816-844/1246-1286`；`pipeline.rs:15-38`；`wgpu_render.rs:1510-1517` | 典型页 173 图元（M19 行带日志）+ 数百字形 ⇒ 每 flush 数百至上千 draw；overlay 路径一帧多次 flush（`app.rs:1542/1652/1693`）⇒ 翻倍。**瓶颈在 CPU 提交，不在像素着色** |
+| G3 | **每段文字每帧重做 shaping**：`draw_text` 每次 `Buffer::new` + `set_text(Shaping::Advanced)` + `shape_until_scroll`；只有 `text_width_cache` 与 `glyph_cache`，没有 layout 缓存 | `wgpu_render.rs:1353-1392/1412-1448/1473-1518` | CPU 侧重复付 cosmic-text shaping；静态文本滚动时尤其不值；文本预热的收益只落在 atlas，不落在布局 |
+| G4 | **每 flush 一组全屏 MSAA×4 → resolve → 全屏合成 pass**：`SAMPLE_COUNT=4`；msaa 每趟 Clear，合成整幅 quad 写 framebuffer；叠加 overlay 时多组 | `pipeline.rs:15`；`wgpu_render.rs:1112-1146/1289-1310` | 显存与带宽约 4× 单采样；全屏 quad 至少 1 次/flush；纯文本/图片页用不上几何 AA 也照付 |
+| G5 | **overlay 背景快照与滚动 blit 都是整幅纹理 copy**：`save_background` / `restore_background` 全尺寸 copy 且 restore 置 `full_damage`；滚动还需 `scratch_texture` 两趟 copy | `wgpu_render.rs:2019-2087/2164-2225` | hover / 下拉 / 模态开关帧付 2~3 次全幅纹理拷贝 + 全量提交；2160×1440 单幅约 12MB |
+| G6 | **瞬态图像逐帧建纹理**：视频帧等非缓存图像每帧 CPU 预乘（逐像素整数除法）+ `create_texture` + `create_view` + `create_bind_group` + `write_texture` | `wgpu_render.rs:969-1068/1073-1107` | Web 上每帧新建 `GPUBuffer`/纹理对象，是 GC / 驱动抖动源；视频密集页 CPU 与显存分配双高 |
+| G7 | **呈现面整幅 copy 是设计约束，不是 bug**：`GpuPresent` 把持久 framebuffer 整幅 `copy_texture_to_texture` 到 swapchain，因为 acquire 的 backbuffer 内容未定义，局部搬会造成 hover 黑屏 | `gpu_present.rs:285-336` | 每帧一次全幅纹理 copy；**不要**按 CPU 脏区口径直接改成局部 copy（会引入黑屏回归） |
+| G8 | **已验证的巨大基础优势**：同机同页 2160×1440@2.0，软路径首帧 present 107 993µs vs wgpu 5 帧 1 724~9 012µs（中位 ≈4.8ms，12~63×） | [RoadmapFinished · M19 N1](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) | GPU 链路**剩余**空间是命令/文本/ pass 编排，不是「换 GPU 光栅」；桌面默认仍 tiny-skia 是用户定案，本轮不改 |
+
+**综合结论（GPU）**：GPU 直出已经把高 DPI 下 108ms 的首帧压到中位 4.8ms；当前瓶颈转移到 **CPU 侧 shaping + 逐图元/逐字形 draw call + 每 flush 的 MSAA/合成 pass + overlay 全幅纹理 copy**。物理 GPU 光栅本身没有明显结构性浪费。
+
+### 5. GPU 链路：优化方案（目标：把 O(图元+字形) 的提交压成 O(状态切换)）
+
+> 预期同样为静态估算；G0 未出读数前 G1~G6 一律不排期。顺序 G0 → G1/G2 → G3/G4 → G5 → G6。
+
+- [ ] **G0 · 先补 GPU 分相插桩（P0，前置）**：在 `render_pass` / `draw_text` / `queue_image` / `GpuPresent::present` 内按 `perf::enabled()` 门控打点，至少输出 `draws=`、`glyph_new=`、`upload_bytes=`、`pass_count=`、`msaa=`、`encode_us`/`submit_us`；沿用 `perf|<节点>|<耗时us>|<附加指标>` 格式，Web(wasm32) 恒关。验收：同一页能看到一次 hover 帧的完整分相，能算出每个字形/图元摊到多少微秒。
+- [ ] **G1 · 按状态合批 draw call（P0，最大单点）**：连续同管线 + 同 uniform 值的 `Shape` 合并为一个 draw（动态 offset 槽复用）；`TextCmd` 按相同 scissor 的连续段合并（顶点已在同一 `text_vertices`，只需把多字形索引拼进同一 `first_index..index_count`）；同 `ImageEntry` 的图像合并。保留流内顺序以守 z-order。预期：draw 数从 O(图元+字形) 降到 O(状态切换数)，文本密集页 CPU 提交 **−40~70%**、帧时 **1.5~2.5×**；简单页 10~25%。验收：G0 的 `draws` 在固定夹具页下降 ≥ 5×，截图与基线逐像素一致。
+- [ ] **G2 · 文本布局缓存（P0）**：新增 `(content,family,size,weight,style,sf,max_width)` → glyph jobs 的缓存，命中直接跳到 `ensure_glyph` / 顶点生成；与既有 `glyph_cache`（atlas 落位）+ `text_width_cache` 形成三级缓存。预期：静态文本 shaping CPU **−80~95%**，文本密集页整帧 **20~40%**。验收：连续 60 帧 `Buffer::new` 调用次数为 0 或仅新文本首次出现时有。
+- [ ] **G3 · pass 与 MSAA 策略化（P1）**：同一帧基础层/overlay 尽量合并为一次 `render_pass`；`SAMPLE_COUNT` 做成策略——几何密集页 4×、文本/图片主导页 1×（必要时配合线宽/分辨率为观感补偿）；合成 pass 用 scissor 限定到本帧脏区。预期：带宽 **−30~60%**、GPU 时间 **10~25%**。验收：`pass_count` 在 overlay 帧不再翻倍；`WGPU_BACKEND=vulkan|gl|dx12` 三端截图通过（现有 59/59 矩阵保留）。
+- [ ] **G4 · overlay 背景快照局部化（P1）**：把 `backup_texture` 从全幅改为按 overlay bounds 的多槽局部快照；`restore_background` 只 copy 对应矩形，`full_damage` 改局部 damage；同时处理多 overlay / rail 覆盖的重叠口径。预期：overlay hover / 下拉开关帧 **−30~60%**。验收：同页 `upload/copy 字节数` 与 `full_damage` 次数下降，且无「收起后旧面板残影」回归（app.rs:1632-1638 那类历史 bug 的单测保留）。
+- [ ] **G5 · 图像上传池化 + 预乘下沉（P1）**：按尺寸建 transient 纹理环形池，复用 `Texture`/`View`/`BindGroup`；非预乘像素的逐整数除法挪到 staging 批量写或 shader 完成。预期：视频/图片密集帧 **30~60%**，Web 侧对象分配抖动消失。验收：连续 300 帧视频页 `create_texture` 次数为 0（稳态），CPU `upload_texture` 段不再进慢榜。
+- [ ] **G6 · 呈现面单 pass 直出实验（P2，可选）**：评估把「framebuffer→swapchain 全幅 copy」改为现有 3D 路径那种「单 swapchain pass + 2D blit 采样 framebuffer」，省掉一次全幅纹理 copy；须保持透明 punch 洞与预乘混合语义。预期：省一次 12~22MB 全幅 copy，帧时 **5~15%**；改动大，作为独立实验，**不通过就登记不做**，不得回退现网稳定性。
+- [ ] **不做（本轮）**：不把桌面默认后端从 tiny-skia 切 wgpu（2026-10-28 用户定案）；不把 `GpuPresent` 改成按 CPU 脏区局部 copy（backbuffer 未定义 ⇒ hover 黑屏）；不动 Scene3D 的 3D 合成链；不为优化拆掉 `host_content_children` 的坐标保护。
+
+**GPU 链路合计预期**：文本/控件密集页整帧 **1.5~2.5×**（G1+G2 落地后），overlay 密集帧再加 G4 的 **1.3~1.7×**；简单页 **1.1~1.3×**；显存占用随 G3 降 50~75%（仅 MSAA 纹理部分）。上限受 `GpuPresent` 全幅 copy 与 present 节拍约束，**不承诺线性叠加**。
+
+### 6. 门禁、验收与不做
+
+1. **基线夹具**：复用 `ui/ac/m93_perf_probe`（万行 List / 5 050 叶 Tree / 2 000 项 GridView + 100 行参照档），另加一页「overlay 开关 + 动态文本 + 视频帧」三合一压力页；`HYGUI_PERF=1` + 固定 scale（现有桌面腿 scale 2.00）、固定窗口几何、同页 A/B（开关用已有 `HYGUI_PAR_RASTER` / 新增局部旋钮）。
+2. **每条优化的最小判据**：① 帧时 p50/p95 的 before/after 表（含样本数）；② 与后端无关 burden 指标（CPU：`band_drawn/total`、`text hit ratio`、`swizzle us`；GPU：`draws`、`glyph_new`、`pass_count`、`copy 字节数`）；③ 截图/单测逐位对照；④ 三条回归：`overlay 收起无残影`、多窗口 id 路由、`WGPU_BACKEND` 三端矩阵（现有 59/59〔`3d` 矩阵〕与 62/0〔工作区单测〕基线不得回退）。
+3. **估算不可当结论**：§3 / §5 的区间是基于代码热点与 M19／M90 既有读数的预测；若 A/B 读数落在区间外，按实测改写本文件并留一行原因（维护规则第 3 条）。
+4. **工具链注意**：`scripts/verify_*.ps1` 被 `.gitignore:8` 排除，本机脚本换机不复现；新门禁脚本须随本里程碑一并解决入版问题，否则读数只能以 `target/<编号>/leg/` 工件与本文表格为准。
+5. **口径限制照旧**：`perf|render.incr` 是单帧渲染耗时，不是帧间隔；M31「改造前同页对照」永远取不到，本轮同样只做「同页开关 A/B」，不得写成「改前/改后对照」。
+
+---
+
 ## M100 · Preview 文档预览组件（P2，2026-12-01 立项并同日交付）
 
 > **触发来源**：用户诉求「新增内置组件，把 pdf / word / excel / markdown 渲染成真实视觉页面」。

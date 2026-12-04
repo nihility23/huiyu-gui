@@ -7,6 +7,7 @@
 //! - `render`: TinySkia 渲染器实现
 //! - `renderer`: TinySkia 画布实现
 
+pub mod perf;
 pub mod render;
 pub mod renderer;
 
