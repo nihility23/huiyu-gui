@@ -1,5 +1,12 @@
 # M101 · 真机性能对比报告（2026-12-04，example 实测，多角度完整版）
 
+> **⚠ 重要口径修正（2026-12-05）**：v4 真机日志中出现 `wgpu_core ... configuring surface`，
+> 且 example 桌面默认依赖带 `3d`（`huiyu-gui-core/3d` 会拉起 `render-wgpu`）。因此本报告的
+> A/B 产物实际走 **`WgpuRender + GpuPresent` GPU 直出**，不是 tiny-skia + softbuffer 的 CPU
+> 提交链路。下文的 `present=` 是 **renderer flush + GPU present 的合并段**，不能当作 CPU
+> softbuffer 提交段读数；M101 的 tiny-skia 光栅优化在该链路中基本未参与。
+> 提交面拆相与三路改造方案见 [M102SubmissionPlan.md](M102SubmissionPlan.md)。
+
 > **一句话结论**：真机（本机 Windows，2800×1960 物理 / 2× DPI）端到端帧时被 **present 提交段主导**——滚动增量帧里 CPU 光栅只占 **3~4%**，present 占 ~96%；hover 全量帧里整树重绘 3.9ms、present ~37ms（~88%）。**8 个角度全部测完后**，BASE(522e832) vs HEAD 的端到端差异（帧时与全程 CPU 占用）均落在轮间噪声内（±5~12%）——不是 M101 优化无效，而是它们优化的段（光栅）在真机整帧里只占零头。真机数据**反向证实了瓶颈评估**：下一个性能杠杆在提交面（M102 / GPU 直出），不在光栅面。
 >
 > 微基准证据（同进程 A/B，隔离光栅段）不因此失效：C1 −89%、C2 −97%、C2′ −79.3%、C3 −71.5%、C6 −98.3%（见 [CpuPerfComparison.md](CpuPerfComparison.md) §3）。

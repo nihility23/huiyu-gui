@@ -127,7 +127,13 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M102 · C6 mac 提交面 IOSurface 双缓冲（P2，2026-12-04 立项，待排期）
+## M102 · 提交面优化（Windows / GPU / macOS 三路，2026-12-05 扩展立项）
+
+> **方案**：[M102SubmissionPlan.md](M102SubmissionPlan.md)。旧「仅 mac IOSurface」扩展为三条路线：
+> T1 Windows CPU softbuffer/GDI 提交、T2 GPU 直出提交链（WgpuRender+GpuPresent）、T3 macOS IOSurface 双缓冲。
+> **前置门**：T0 拆相与后端矩阵必须先做——真机日志证实 example 默认 `3d` 拉起 `render-wgpu`，
+> 此前的真机 A/B 跑的是 GPU 直出而非 CPU softbuffer，`render.incr` 的 `present=` 实为
+> renderer flush + present 合并值；不能据此判断 CPU 提交面或 M101 光栅优化的真机收益。
 
 > **触发来源**：M101 · C6 落地后的遗留项——mac `MetalSurface` v1 仍是「常驻 `cpu_buf` + 整幅 `replaceRegion`」，submit ~25ms 地板（M19 `present.surface` 读数）只能靠它解决。C6 的 alpha 补齐已局部化（352→5.8µs，−98.3%），但那只是提交前的整幅前处理；drawable 内容未定义，**真脏矩形上传必须自建驻留缓冲**，故单独立里程碑，不混入 CPU 链路批次。
 
