@@ -147,6 +147,8 @@ swizzle SIMD（并行 copy 已达 ~12GB/s，贴内存带宽墙）；C2 damage sp
 
 ## 5. 可继续优化建议（单独一栏）
 
+> **评审用精简版**：[CpuOptReviewList.md](CpuOptReviewList.md)（已完成项确认表 + 待拍板决策表 D1–D6 + 排除项 + 口径红线，评审会直接用这份）。
+
 ### 5.1 建议总表
 
 | 优先级 | 优化项 | 现状依据（真机实测） | 建议做法 | 预期收益 |
