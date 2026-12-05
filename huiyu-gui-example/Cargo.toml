@@ -30,7 +30,8 @@ path = "src/main.rs"
 
 [features]
 # 3D 渲染能力（Scene3D 组件 + render3d）：开启后自动开启 wgpu 直出（render-wgpu）。
-# 不开启时无 Scene3D 组件。验证用：`cargo run -p huiyu-gui-example --features 3d`。
+# 不开启时无 Scene3D 组件。M102 T0.0 起桌面默认不开（保证 CPU softbuffer 提交链路），
+# 验证 Scene3D 用：`cargo run -p huiyu-gui-example --features 3d`。
 # 验证用：把 `cb_burn` 拉长到 3s，并在启动早期把看门狗判死阈值压到 1500ms（见 view/callback_stress.rs
 # 与 lib.rs 的 configure）。仅用于三端「回调停摆→看门狗检出」实测，不得随发布产物开启。
 cb-hang = []
@@ -72,10 +73,12 @@ tracing = { workspace = true }
 # 额外开 `webview`：使 ac/html 演示页在本地验证时真正叠加 wry webview（未开则 Html 仅占位色块）。
 # 额外开 `camera`/`audio`/`video`：门面这三项能力默认关闭（按需裁剪），本 example 的
 # ac/camera、ac/microphone、video/audio 演示页需要它们，故在此显式开启以保持零回归。
-# 额外开 `3d`：Scene3D 组件 + render3d（经门面 3d 自动拉起 render-wgpu）。仅桌面默认开——
-# 不走 crate 级 default（default 不随 target 短路，会连带 Web/Android/iOS 拖进 wgpu），
-# 改落本 target 专属依赖块，使移动端保持 tiny-skia 软渲零回归。移动端如需 3d 自行显式开启。
-huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video", "3d"] }
+# `3d` 不在桌面默认集（M102 T0.0）：门面 `3d` 会连带开启 core `render-wgpu`，而
+# `create_window_parts` 只要 `render-wgpu` 在依赖图内就走 GPU 直出（WgpuRender + GpuPresent），
+# CPU softbuffer 提交链路根本不会装配。桌面默认保持 tiny-skia + softbuffer 纯 CPU 链路；
+# 需要 Scene3D 演示页时显式 `--features 3d`（此时 Scene3D 组件可用，GPU 直出随之生效）。
+# 未开 `3d` 时 ac/scene3d 页面 Scene3D 标签按未知控件跳过（区域不创建组件，页面优雅降级）。
+huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video"] }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
