@@ -31,6 +31,77 @@ use huiyu_gui_graphics::render::PresentSurface;
 use crate::gpu_context::GpuContext;
 use crate::wgpu_render::WgpuRender;
 
+// ==================== 提交段拆相插桩（HYGUI_PERF 门控，口径对齐 core/tiny-skia） ====================
+//
+// 存在理由：GPU 直出链路此前的 `render.incr` `present=` 把 renderer flush（含 msaa 光栅 +
+// composite 合成提交）与 acquire/copy/submit/present_api 全部合并计时，无法定位主导段。
+// 本插桩按统一单行格式 `perf|present.surface|<总耗时us>|<分相>` 输出，供脚本按角度聚合
+// p50/p95。字段（均为 us）：`flush`（frame_texture 内部落帧：光栅两趟 + composite 提交）、
+// `acquire`（get_current_texture，遇 vsync/重配会在此等待）、`copy`（encoder 编码+纹理拷贝
+// 命令记录；2D 整幅 copy / 3D swapchain pass 编码）、`submit`（queue.submit 落 GPU 队列）、
+// `present_api`（queue.present 上屏）、`damage`（skip/full/<n>rects/<px>px）、`mode`
+// （wgpu-2d/wgpu-3d）。
+
+/// `HYGUI_PERF` 门控（对齐 core `perf::enabled` 口径：存在且非 `"0"`/空即启用；wasm 恒关）。
+#[cfg(not(target_arch = "wasm32"))]
+fn perf_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("HYGUI_PERF")
+            .map(|v| !v.is_empty() && v != "0")
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn perf_enabled() -> bool {
+    false
+}
+
+/// 门控秒表起点（门关恒 `None`，热路径不触碰时钟）。
+#[cfg(not(target_arch = "wasm32"))]
+fn perf_now(on: bool) -> Option<std::time::Instant> {
+    if on {
+        Some(std::time::Instant::now())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn perf_now(_on: bool) -> Option<()> {
+    None
+}
+
+/// 起点到当前的微秒（起点 `None`（门关）恒 0）。
+#[cfg(not(target_arch = "wasm32"))]
+fn perf_us(start: &Option<std::time::Instant>) -> u128 {
+    start.map(|t| t.elapsed().as_micros()).unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn perf_us(_start: &Option<()>) -> u128 {
+    0
+}
+
+/// damage 附加字段：`skip`（无脏区可跳过）/ `full`（全幅形态）/ `<n>rects/<px>px`（局部形态）。
+fn damage_extra(damage: Option<&Vec<huiyu_gui_graphics::render::DamageRect>>, force_full: bool) -> String {
+    match damage {
+        Some(v) if v.is_empty() => {
+            if force_full {
+                "damage=empty+force_full".to_string()
+            } else {
+                "damage=skip".to_string()
+            }
+        }
+        Some(v) => {
+            let px: u64 = v.iter().map(|r| r.width as u64 * r.height as u64).sum();
+            format!("damage={}rects/{}px", v.len(), px)
+        }
+        None => "damage=full".to_string(),
+    }
+}
+
 /// 全屏三角形 blit shader（仅 `3d` 合成路径）：采样 GPU 直出 framebuffer（单采样、格式 = swapchain
 /// ctx.format）写入 swapchain。uv 与 NDC 的对应：屏幕顶边 ndc.y=+1 对应 framebuffer 第 0 行
 /// （uv.y=0），三角形超幅出屏（(−1,−3)、(−1,1)、(3,1)），仅 3 个顶点、无顶点缓冲。
@@ -285,19 +356,34 @@ impl PresentSurface for GpuPresent {
         // —— 纯 2D（不开 3d）：整幅 copy_texture_to_texture（framebuffer 恒含完整当前帧）——
         #[cfg(not(feature = "3d"))]
         {
+            let perf_on = perf_enabled();
+            let t_total = perf_now(perf_on);
             // `take_present_damage` 归一本帧脏区：`Some(空)`=无变化（可跳过提交）、其余=本帧需提交。
+            let t_flush = perf_now(perf_on);
             let src = w.frame_texture();
+            let flush_us = perf_us(&t_flush);
             // 呈现层守卫：swapchain 刚重配（resize）后本帧必须提交（新 backbuffer 内容未定义），
             // 即便渲染器报「无增量脏区」也不能跳过——否则全黑 backbuffer 直接上屏。
             let force_full = self.needs_full_present;
-            match w.take_present_damage() {
-                // 画面无变化且非强制：跳过提交（浏览器保持上一帧已合成画面，无需重发）。
-                Some(v) if v.is_empty() && !force_full => return,
-                _ => {}
+            let damage = w.take_present_damage();
+            let skip = matches!(&damage, Some(v) if v.is_empty()) && !force_full;
+            if skip {
+                // 无脏区跳过帧：也留一行（分相全 0），聚合时据此区分「跳过」与「真提交」。
+                if perf_on {
+                    tracing::info!(
+                        "perf|present.surface|{}|flush={flush_us}us,acquire=0us,copy=0us,submit=0us,present_api=0us,{},mode=wgpu-2d",
+                        perf_us(&t_total),
+                        damage_extra(damage.as_ref(), force_full),
+                    );
+                }
+                return;
             }
 
+            let t_acquire = perf_now(perf_on);
             let Some(frame) = self.acquire_frame() else { return };
+            let acquire_us = perf_us(&t_acquire);
 
+            let t_copy = perf_now(perf_on);
             let mut encoder = self
                 .ctx
                 .device
@@ -329,15 +415,29 @@ impl PresentSurface for GpuPresent {
                     depth_or_array_layers: 1,
                 },
             );
+            let copy_us = perf_us(&t_copy);
+            let t_submit = perf_now(perf_on);
             self.ctx.queue.submit(std::iter::once(encoder.finish()));
+            let submit_us = perf_us(&t_submit);
+            let t_present = perf_now(perf_on);
             self.ctx.queue.present(frame);
+            let present_us = perf_us(&t_present);
             // 本帧已整幅提交：清强制标志。
             self.needs_full_present = false;
+            if perf_on {
+                tracing::info!(
+                    "perf|present.surface|{}|flush={flush_us}us,acquire={acquire_us}us,copy={copy_us}us,submit={submit_us}us,present_api={present_us}us,{},mode=wgpu-2d",
+                    perf_us(&t_total),
+                    damage_extra(damage.as_ref(), force_full),
+                );
+            }
         }
 
         // —— 3D（开 `3d`）：单 swapchain render pass 全帧合成（2D blit 采样 framebuffer + 3D 离屏合成）——
         #[cfg(feature = "3d")]
         {
+            let perf_on = perf_enabled();
+            let t_total = perf_now(perf_on);
             let window_id = w.window_id();
             let scale_3d = w.get_scale_factor();
             // 取走本帧树渲染阶段（draw → Scene3D.render）推入的 3D 视口，以本渲染器 window_id
@@ -356,16 +456,29 @@ impl PresentSurface for GpuPresent {
                 // 本帧不会重合成任何 3D）覆盖掉。
                 self.needs_full_present = true;
             }
+            let t_flush = perf_now(perf_on);
             let src = w.frame_texture();
+            let flush_us = perf_us(&t_flush);
 
-            let base_dirty = match w.take_present_damage() {
+            // `take_present_damage` 归一本帧脏区：`None`=全幅形态（强制/整树帧）、`Some(空)`=无变化。
+            let force_full_2d = self.needs_full_present;
+            let damage = w.take_present_damage();
+            let base_dirty = match &damage {
                 Some(rects) => !rects.is_empty(),
                 None => true,
             };
             // 2D 无变化且本帧无新视口推入 → 整帧跳过（屏幕保持上一帧，3D 亦保持上一帧合成结果）。
             // 但 swapchain 刚重配（needs_full_present）时不得跳过：新 backbuffer 未定义，
             // 必须走一次完整的 Clear + 全幅 blit 重建画面。
-            if !base_dirty && drained_empty && !self.needs_full_present {
+            if !base_dirty && drained_empty && !force_full_2d {
+                if perf_on {
+                    tracing::info!(
+                        "perf|present.surface|{}|flush={flush_us}us,acquire=0us,copy=0us,submit=0us,present_api=0us,{},mode=wgpu-3d,vps={}",
+                        perf_us(&t_total),
+                        damage_extra(damage.as_ref(), force_full_2d),
+                        self.cached_viewports_3d.len(),
+                    );
+                }
                 return;
             }
             // 视口缓存维护：本帧有新视口刷新缓存；空收集且本帧跑过**整树渲染** → 清缓存（Scene3D
@@ -387,8 +500,11 @@ impl PresentSurface for GpuPresent {
                 self.cached_viewports_3d.clear();
             }
 
+            let t_acquire = perf_now(perf_on);
             let Some(frame) = self.acquire_frame() else { return };
+            let acquire_us = perf_us(&t_acquire);
 
+            let t_copy = perf_now(perf_on);
             let mut encoder = self
                 .ctx
                 .device
@@ -396,11 +512,13 @@ impl PresentSurface for GpuPresent {
                     label: Some("gpu-present-3d"),
                 });
             // 有 3D 视口：先把各视口渲染到离屏（独立 render pass），供随后 swapchain pass 采样。
+            let t_offscreen = perf_now(perf_on);
             if !self.cached_viewports_3d.is_empty() {
                 if let Some(ctx) = self.gpu_ctx.as_ref() {
                     ctx.render_offscreen(&self.cached_viewports_3d, scale_3d, &mut encoder);
                 }
             }
+            let offscreen_us = perf_us(&t_offscreen);
             // 采样 framebuffer 的绑定组每帧重建（framebuffer 随 resize 重建，每帧建天然跟随新纹理）。
             let base_view = src.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group =
@@ -463,10 +581,23 @@ impl PresentSurface for GpuPresent {
                     }
                 }
             }
+            let copy_us = perf_us(&t_copy);
+            let t_submit = perf_now(perf_on);
             self.ctx.queue.submit(std::iter::once(encoder.finish()));
+            let submit_us = perf_us(&t_submit);
+            let t_present = perf_now(perf_on);
             self.ctx.queue.present(frame);
+            let present_us = perf_us(&t_present);
             // 本帧已 Clear + 全幅 blit 重建 swapchain：清强制标志。
             self.needs_full_present = false;
+            if perf_on {
+                tracing::info!(
+                    "perf|present.surface|{}|flush={flush_us}us,acquire={acquire_us}us,offscreen={offscreen_us}us,copy={copy_us}us,submit={submit_us}us,present_api={present_us}us,{},mode=wgpu-3d,vps={}",
+                    perf_us(&t_total),
+                    damage_extra(damage.as_ref(), force_full_2d),
+                    self.cached_viewports_3d.len(),
+                );
+            }
         }
     }
 }

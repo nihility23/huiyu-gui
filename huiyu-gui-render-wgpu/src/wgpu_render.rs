@@ -1289,6 +1289,8 @@ impl WgpuRender {
         // —— 合成趟：把本批 resolve 以 Nearest 1:1 src-over 绘进持久 framebuffer ——
         // 独立于上方 msaa pass（同 encoder 内串行，resolve→采样依赖由 pass 边界隐式建立）。
         // framebuffer load 用 `fb_load`：本帧首趟铺底色、后续趟在既有画面上叠加。
+        // 增量帧收窄到本批 scissor 并集（见 [`WgpuRender::composite_scissor`]）：并集之外
+        // resolve 恒为透明、src-over 合成是恒等变换，收窄与全屏绘制逐位一致。
         {
             let bind = self.composite_bind_group.as_ref().unwrap();
             let mut cpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1305,6 +1307,9 @@ impl WgpuRender {
             cpass.set_vertex_buffer(0, self.composite_vbo.slice(..));
             cpass.set_index_buffer(self.composite_ibo.slice(..), wgpu::IndexFormat::Uint32);
             cpass.set_bind_group(0, bind, &[]);
+            if let Some((x, y, w, h)) = self.composite_scissor() {
+                cpass.set_scissor_rect(x, y, w, h);
+            }
             cpass.draw_indexed(0..6, 0, 0..1);
         }
         self.ctx.queue.submit(std::iter::once(encoder.finish()));
@@ -1320,6 +1325,73 @@ impl WgpuRender {
         self.cmds.clear();
         self.pending = false;
         self.rendered = true;
+    }
+
+    /// composite 趟的脏区 scissor（G1 优化）：仅在**本帧非首趟**（`rendered=true`，framebuffer
+    /// 既有画面有效，load 语义为 Load）且本批确有命令时，收窄到本批命令 scissor 的并集。
+    ///
+    /// 为什么逐位一致：msaa 趟对透明清底后只在本批命令各自的 scissor 内绘制，resolve 在并集
+    /// 之外恒为全透明；composite 是 1:1 src-over 混合，源 alpha=0 处 `dst = src*0 + dst*(1-0)`
+    /// 恒等。故把 composite 限制到并集与全屏绘制产出**相同像素**，仅省掉并集之外的帧缓冲写入。
+    ///
+    /// 返回 `None`（= 全屏，旧行为）的情形：本帧首趟（`LoadOp::Clear` 铺底色，必须整幅铺）、
+    /// 本批无命令（resolve 全透明，全屏与收窄等价，取全屏省去并集计算）、旋钮关闭。
+    /// `HYGUI_GPU_COMPOSITE_SCISSOR=0` 一键回退全屏合成（wasm 无 env 能力恒启用）。
+    fn composite_scissor(&self) -> Option<(u32, u32, u32, u32)> {
+        if !Self::composite_scissor_enabled() || !self.rendered || self.cmds.is_empty() {
+            return None;
+        }
+        // 并集（各 cmd scissor 已在累积时与整幅求交、裁到 >=0，故 u32 差值安全）。
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for cmd in &self.cmds {
+            let (x, y, w, h) = match cmd {
+                StreamCmd::Shape(d) => d.scissor,
+                StreamCmd::Image(d) => d.scissor,
+                StreamCmd::Text(d) => d.scissor,
+            };
+            if w == 0 || h == 0 {
+                continue;
+            }
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x.saturating_add(w));
+            max_y = max_y.max(y.saturating_add(h));
+        }
+        if min_x == u32::MAX {
+            return None;
+        }
+        // 收益门槛：并集未明显小于整幅时收窄不省事，仍回全屏（避免 set_scissor 状态切换空耗）。
+        let (fw, fh) = (self.framebuffer_texture.width(), self.framebuffer_texture.height());
+        let (ux, uy, uw, uh) = (min_x, min_y, max_x - min_x, max_y - min_y);
+        if (uw as u64) * (uh as u64) * 2 >= (fw as u64) * (fh as u64) {
+            return None;
+        }
+        // set_scissor_rect 要求矩形完全落在附件内；cmd scissor 理论已与整幅求交，此处再 clamp 防御。
+        let (w, h) = (uw.min(fw.saturating_sub(ux)), uh.min(fh.saturating_sub(uy)));
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some((ux, uy, w, h))
+    }
+
+    /// `HYGUI_GPU_COMPOSITE_SCISSOR`（缺省启用；显式 `0` 回退全屏合成）。
+    fn composite_scissor_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::env::var("HYGUI_GPU_COMPOSITE_SCISSOR")
+                    .map(|v| v.trim() != "0")
+                    .unwrap_or(true)
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                true
+            }
+        })
     }
 
     /// 建一块至少含 4 字节（wgpu 禁 0 尺寸缓冲）的 mapped-at-creation 缓冲。
