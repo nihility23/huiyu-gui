@@ -1,4 +1,4 @@
-# CPU 链路真机基线报告（M102 T0.0 · 2026-12-05）
+# CPU 链路真机基线报告（M102 T0.0 · 2026-12-05）＋ 优化轮 1 结果
 
 > **口径声明（最重要）**：本报告是 **CPU 提交链路（tiny-skia + softbuffer/GDI）的第一次真机基线**。
 > 之前 [CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md) 的所有真机读数（含
@@ -153,3 +153,69 @@ CPU 链路的主导段是 `raster_copy`，与 GPU 链路的 `flush+copy` 是两�
 - [x] 真机报告口径修正：GPU 直出读数与 CPU 提交面方案脱钩，单独标注为另一链路
 - [ ] `present.surface` 增加 `damage=n/area` 字段（判定「包围盒假全量」占比需要它）
 - [ ] T1.1 改动像素一致性证据（待 T1.1 实施）
+
+---
+
+# 优化轮 1 结果（2026-12-05，提交 `f8ce11e`）
+
+## 7. P0-1 CursorEntered 去重：真机数据
+
+### 7.1 归因取证（基线日志回读）
+
+基线 `v4_cpu_on.log` 中 2052 条 `raster cost` 行 **99.1% 为 `use_full=true`**：sweep5
+200/200、hover 三区 1814/1824 帧全走整幅路径。hover 期间 `CursorMoved` 本身不走全量，
+唯一反复置位 `needs_full_redraw` 的是 **CursorEntered**——机制：真实光标不在客户区时，
+每条注入的合成 WM_MOUSEMOVE 都被 winit 判「进入」，TrackMouseEvent 随即发现真实光标
+不在客户区补发 WM_MOUSELEAVE，下一条消息再来一轮，形成 entered→leave 循环，把
+「低频兜底」放大成 ~37fps × 26ms 的持续全帧重绘。真实用户场景（覆盖窗移开、合成器
+切换）存在同类连发，只是频率低。
+
+### 7.2 实施内容（`f8ce11e`）
+
+- `Window` 增加 `cursor_enter_full_redraw_at` 时间戳，桌面 handler 的 CursorEntered 分支
+  按 **200ms 短窗去重**：窗内跳过置位且**不续期**（窗长从上次实际放行计，持续抖动下
+  兜底频率仍 ≤1/窗）；`needs_full_redraw` 在途时 RedrawRequested 本就消费既有置位。
+- **Occluded(false)/Focused(true) 不去重**（屏幕面确实被丢弃，真·低频），恢复显示路径零行为变化。
+- 旋钮 `HYGUI_CURSOR_ENTER_DEDUP_MS`（默认 200，**0 = 一键回退旧行为**）。
+- 四平台 handler 同步补字段初始化（web/android/ios 的 CursorEntered 分支未接去重，行为不变）。
+
+### 7.3 真机 A/B（同机同夹具，默认档）
+
+| 角度 | 基线 | 优化后 | 变化 |
+|---|---:|---:|---:|
+| hover_list 全帧（window.draw） | 367 帧 @37fps | **0 帧**（剩 3 条增量 ~1.8ms） | **消除** |
+| hover_tree 全帧 | 660 帧 | **0 帧**（剩 8 条增量 ~1.7ms） | **消除** |
+| hover_grid 全帧 | 787 帧 | **0 帧**（剩 1 条增量 ~1.0ms） | **消除** |
+| 进程总 CPU（~99s 墙钟） | 196.5s | **11.8s** | **−94%** |
+| sweep5 增量帧 p50 | 11.38ms | 11.48ms | 持平（未动，符合预期） |
+| wheel 小脏帧 p50 | 41µs | 44µs | 持平 |
+| resize 全量 p50 | 22.1ms | 21.2ms | 持平 |
+| knobsoff 组总 CPU | 55.0s | 7.25s | −87%（去重同样生效） |
+
+### 7.4 目视验收
+
+真实光标快速移出/移入窗口 5 次（去重窗内爆发）后截图：启动中心页面完整渲染，
+无白屏、无留白、无残影（`%TEMP%\huiyu_ab\vis_final.png`）。
+
+## 8. P0-2 swizzle：标定结论（未改码，两条路已到顶）
+
+1. **swizzle 本体已贴内存带宽墙**：全幅并行切带 copy ≈ 12GB/s 有效带宽（3.7ms@5.49MP），
+   单线程 0.94ns/px；此前 `perf_probe_swizzle` 离线实测 SIMD 化已拿过 1.6×（现实现为
+   lane-wise 掩码版）。再上显式 SIMD 无带宽空间。**结论：无 SIMD 收益，关闭该方向。**
+2. **C2 damage split 对滚动场景不放行**：真机 A/B `HYGUI_DAMAGE_SPLIT=1`，sweep 仍
+   206/208 帧 `use_full=true`——滚动脏区**真实并集** >600‰ 阈值（列表滚动占大半窗口），
+   C2 的设计目标（远距离小块脏区）与滚动场景不匹配。**结论：C2 维持默认关**。
+3. 滚动增量帧（11.4ms）的进一步压缩只剩一条结构路：**滚动像素平移**（scroll blit——
+   copy 层把已渲染 buffer 按 delta memmove，只 swizzle 新暴露带），涉及 Render trait 与
+   age 语义，**另立项**，不混入本轮。
+
+## 9. 优化轮 1 后的剩余杠杆（更新 §5）
+
+| 优先级 | 项 | 依据 |
+|---|---|---|
+| P1 | **滚动像素平移**（scroll blit，另立项） | sweep 11.4ms 中整幅 swizzle ~4.9ms 不可避，唯有少拷 |
+| P1 | PAR_RASTER 自适应默认档 | sweep raster 并行 2.19 vs 串行 1.99ms（收益 <10%），CPU 1.6×；全帧场景基线已证净损失 |
+| P2 | `present.surface` 补 `damage=n/area` | 判定包围盒假全量占比 |
+| 已完成 | ~~hover 补偿去重~~ | 本轮，−94% CPU |
+| 关闭 | ~~swizzle SIMD~~ | 带宽墙（§8.1） |
+| 暂缓 | T1.2 DXGI | BitBlt 非主导（§3.1） |

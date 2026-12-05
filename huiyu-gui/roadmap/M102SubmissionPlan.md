@@ -108,13 +108,15 @@ SoftbufferSurface / MacSurface 自己输出统一格式的 `present.surface`：
 
 #### T1.1 低风险快速项（先做）
 
-1. **打开/标定 C2 damage split**：当前 `HYGUI_DAMAGE_SPLIT` 默认关。它能把「脏区包围盒假全量」
-   拆成多矩形，直接减少 `render_to_buffer` 的整幅 swizzle 与 GDI BitBlt 面积。先 A/B，逐位一致后再决定默认档。
+1. ~~**打开/标定 C2 damage split**~~：**已标定（2026-12-05 真机）——滚动场景不放行**
+   （sweep 并集 >600‰，split=1 时仍 206/208 全幅），C2 设计目标（远距离小块脏区）与
+   滚动不匹配，**维持默认关**。见 [CpuLinkBaselineReport.md](CpuLinkBaselineReport.md) §8.2。
 2. **surface 感知的 damage 决策**：renderer 现在按自身阈值决定 `Some(rects)/None`。给
    `Render` 增加输出「本帧有效脏矩形面积/全幅比例」，present 层能据此决定走局部提交还是全量，
    避免滚动长列表时出现包围盒假全量。
-3. **补偿路径去重**：`Occluded(false)`/`Focused(true)`/`CursorEntered` 连续触发全量 `draw()`
-   的 42ms/帧问题，加 200ms 短窗去重。虽属事件层，但它直接决定 hover 真机读数，与提交面验收强相关。
+3. ~~**补偿路径去重**~~：**已完成（`f8ce11e`）**——CursorEntered 200ms 短窗去重
+   （`HYGUI_CURSOR_ENTER_DEDUP_MS`，0=回退）。真机 hover 三区 1814 次全帧重绘归零、
+   进程总 CPU −94%；Occluded/Focused 不去重，恢复路径零变化。
 
 #### T1.2 Windows DXGI/D3D11 表面（条件启动）
 
