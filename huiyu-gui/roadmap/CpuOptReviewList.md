@@ -11,17 +11,20 @@
 | # | 项 | 一句话说明 | 实测结果 | 回退 |
 |---|---|---|---|---|
 | 1 | C0 归因插桩 | TriKnob 旋钮 + `HYGUI_PERF` 单行日志 | 支撑设施 | `HYGUI_PERF=0` |
-| 2 | C1 带级图元裁剪 | 并行带只画带内图元 | 微基准 p50 **−89.3%**（逐位一致） | `HYGUI_BAND_CULL=0` |
-| 3 | C2 假全量拆多矩形 | 脏区按真实并集拆局部提交 | 微基准 p50 **−97.3%**（逐位一致） | `HYGUI_DAMAGE_SPLIT=0` |
-| 4 | C2′ 浮层背景局部化 | 浮层只快照/回写自身区域 | p50 **−79.3%**（含位移 6px，逐位一致） | `HYGUI_OVERLAY_PARTIAL_BG=0` |
-| 5 | C3 hover 行裁剪 + 通用钩子 | Table/Tree hover 只画新旧 2 行 | p50 **−71.5%**（逐字节一致） | `HYGUI_C3_HOVER_CLIP=0` / `HYGUI_WIDGET_ROW_DIRTY=0` |
-| 6 | C4 文本两级缓存 + 帧代际 LRU | 修 +6748% 阻断 + shaping 缓存 | 阻断解除；颜色逐帧页 p50 **−18.0%** | `HYGUI_TEXT_CACHE_CAP=0` / `HYGUI_TEXT_SHAPE_CACHE=0` |
-| 7 | C5 blit 裁剪外提 | 逐像素 clip 比较外提为行/列区间 | p50 **−17.4%** | `HYGUI_BLIT_CLIP_HOIST=0` |
+| 2 | C1 带级图元裁剪 | 并行带只画带内图元 | 微基准 p50 **−89.3%**（复测 −87.1%，逐位一致） | `HYGUI_BAND_CULL=0` |
+| 3 | C2 假全量拆多矩形 | 脏区按真实并集拆局部提交 | 微基准 p50 **−97.3%**（复测 −96.8%，逐位一致） | `HYGUI_DAMAGE_SPLIT=0` |
+| 4 | C2′ 浮层背景局部化 | 浮层只快照/回写自身区域 | p50 **−79.3%**（复测 −81.0%，含位移 6px，逐位一致） | `HYGUI_OVERLAY_PARTIAL_BG=0` |
+| 5 | C3 hover 行裁剪 + 通用钩子 | Table/Tree hover 只画新旧 2 行 | p50 **−71.5%**（复测 −68.8%，逐字节一致） | `HYGUI_C3_HOVER_CLIP=0` / `HYGUI_WIDGET_ROW_DIRTY=0` |
+| 6 | C4 文本两级缓存 + 帧代际 LRU | 修 +6748% 阻断 + shaping 缓存 | 阻断解除（容量闸常态页复测 +16.5%，**只在阻断上有价值**）；颜色逐帧页 p50 **−18.0%**（复测 −13.2%） | `HYGUI_TEXT_CACHE_CAP=0` / `HYGUI_TEXT_SHAPE_CACHE=0` |
+| 7 | C5 blit 裁剪外提 | 逐像素 clip 比较外提为行/列区间 | p50 **−17.4%**（复测 **−4.4%** ⇒ 引用区间 −4~17%，机制计数稳定） | `HYGUI_BLIT_CLIP_HOIST=0` |
 | 8 | C6 alpha 补齐局部化（mac） | 整幅扫描改按 damage 矩形 | 微基准 **−98.3%**（附逐像素单测） | 无 damage 回退整幅 |
 | 9 | T0.0 链路切换 | example 默认移出 `3d`，回归 CPU softbuffer | 依赖图零 wgpu；Scene3D 页优雅降级 | 页面显式 `--features 3d` |
 | 10 | T1.1.3 CursorEntered 去重 | 200ms 短窗去重兜底全帧重绘 | **hover 1814 次全帧归零、进程总 CPU 196.5s→11.8s（−94%）**；目视无留白残影 | `HYGUI_CURSOR_ENTER_DEDUP_MS=0` |
 
-**整体兜底**：全部旋钮 `=0` ≈ 回到优化前行为。验证状态：微基准 8 项逐位一致断言全过；单测全绿（core 1283/0、tiny-skia 55/0）；真机 8 角度端到端零回退。
+**整体兜底**：全部旋钮 `=0` ≈ 回到优化前行为。验证状态：微基准 **7 项**逐位一致断言全过
+（2026-12-05 复测同向、幅度普遍低 2~13pp，逐轮读数与「行带并行 vs 顺序」精度全貌见
+[CpuPerfReport.md](CpuPerfReport.md) §2.4.1–§2.4.3；取证工装 `ab_m101_bench` / `diag_par_diff` 已随该批删除，
+常跑等价性门禁保留）；单测全绿（core 1283/0、tiny-skia 55/0）；真机 8 角度端到端零回退。
 
 ---
 
@@ -104,5 +107,7 @@ wasm/移动端口径与 Scene3D 页面默认依赖，属**产品决策**，建�
 
 1. 所有毫秒数是**单帧渲染成本分相**（页侧节拍 ≈33ms 非 vsync），不得换算 FPS。
 2. 微基准百分比是**放大夹具上界**，不得直接当产品帧率结论；默认档以真机数据定档。
+   同夹具轮间差实测可达 13pp（C5 −17.4% → −4.4%）⇒ 一律按**区间**引用，且隔离微基准工装
+   已于 2026-12-05 删除，新读数须先按 [CpuPerfReport.md](CpuPerfReport.md) §2.4.4 重建夹具或改走真机 A/B。
 3. 真机数据均在 CPU softbuffer 链路（无 `3d`）采集；GPU 链路历史读数（`present=13ms`）已废弃不可比。
    GPU 链路新基线见 §二′（拆相后各段均 <1ms，无 vsync 阻塞）。

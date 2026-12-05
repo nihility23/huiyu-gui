@@ -4503,7 +4503,10 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   CPU 侧 C0–C7（热点已从「少数巨兽图元」转移到**全量帧触发 + 行带重复工作 + 动态文本 miss + 提交带宽**），
   GPU 侧 G0–G8（瓶颈在 **CPU 提交：逐图元/逐字形 draw call、每 flush 的 MSAA/合成 pass、overlay 全幅纹理 copy**）；
   在册 13 条 `[ ]` 的口径是「**判据全项闭合**」而非「做过一次实验」（既有读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，
-  C2′ / C3 / C6 三条已交付并归档）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。见
+  C2′ / C3 / C6 三条已交付并归档）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。
+  **2026-12-05 微基准收口**：同页 A/B 复测与「行带并行 vs 顺序」的精度全貌已补入该报告 §2.4（复测与交付轮
+  同向、幅度普遍低 2~13pp ⇒ 微基准百分比一律按**区间**引用），取证工装 `ab_m101_bench` / `diag_par_diff`
+  随即删除，常跑等价性门禁保留（见该报告 §2.4.4）。见
   [Roadmap.md · M101](huiyu-gui/roadmap/Roadmap.md#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期)
 - **M102 · 提交面优化（P1，2026-12-05 立项，待排期）**：CPU 提交链路两档——T1 Windows softbuffer/GDI 提交、
   T3 macOS `IOSurface` 双缓冲 + 真脏矩形上传（自建持久 `MTLTexture`，`presentsWithTransaction=false` 下的
@@ -4601,7 +4604,10 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 ### A.6 性能标定数据从哪来
 
 开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/roadmap/CpuPerfReport.md`](huiyu-gui/roadmap/CpuPerfReport.md)
-（CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95。
+（CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95
+（该脚本与 A/B 驱动已随 2026-12-05「整理文件夹」提交 `ff9267d` 从工作区删除，取回命令见该报告 §6）。
+仓内的隔离微基准工装（`#[ignore]` 的 `ab_m101_bench` / `diag_par_diff`）已于 2026-12-05 结清删除，
+读数与取回路径记在该报告 §2.4；新增同类基准前先看该节，避免再造第二份夹具。
 
 ---
 

@@ -20,6 +20,9 @@
 
 ### 1.1 M101 光栅侧优化（C0–C6，2026-12-04 交付）
 
+> 下表读数是**交付轮（2026-12-04）**的微基准值。2026-12-05 本批做了一次全量复测，
+> 同向但幅度普遍低 2~13pp（C5 差距最大）⇒ 引用时按 **§2.4.1** 的区间口径，勿再当单点结论。
+
 | 编号 | 名称 | 解决什么问题 | 微基准实测（同进程 A/B，逐位一致） | 默认档 |
 |---|---|---|---|---|
 | C0 | 归因插桩 | 看不见每帧时间花在哪 | `perf.rs` TriKnob 旋钮 + `HYGUI_PERF=1` 单行日志 | 支撑设施 |
@@ -76,8 +79,8 @@ C6 mac IOSurface 双缓冲（见 §5 建议表）。
 | 产物 | `target/release/huiyu-gui-example.exe`（无 3d = CPU softbuffer 链路） |
 | 渲染/提交 | tiny-skia 软渲 + SoftbufferSurface（常驻后备 DIB + GDI BitBlt） |
 | 夹具 | `ui/ac/m93_perf_probe`，客户区 **2800×1960** 物理（sf=2.0） |
-| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度） |
-| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95 |
+| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度）〔该脚本**已不在工作区**，见 §6 取回说明〕 |
+| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95〔同上〕 |
 
 - **优化前基线**：提交 `11d48a7`（链路已切 CPU，但光栅/事件优化尚未含本轮 T1.1.3），默认档 vs knobsoff 两组。
 - **优化后**：提交 `f8ce11e`（基线全部内容 + T1.1.3 CursorEntered 去重），同机同夹具默认档复测。
@@ -119,11 +122,92 @@ C6 mac IOSurface 双缓冲（见 §5 建议表）。
 3. **并行光栅在真机全帧场景是净损失**：hover 全帧 raster 9.6ms（并行）vs 6.9ms（单线程），
    总 CPU 3.6×（196.5s vs 55.0s）——微基准收益未在真机复现。
 
-### 2.4 微基准层证据（同进程 A/B，隔离光栅段，8 项逐位一致断言全过）
+### 2.4 微基准层证据（同进程 A/B，隔离光栅段）
 
 M101 的光栅侧优化在**光栅段本身**全部有效（§1.1 表）；但真机整帧里光栅段占比小
 （早期 GPU 链路实测滚动帧仅 3~4%、present 占 96%），**端到端提升要靠链路级优化兑现**——
 这正是本轮 T1.1.3（−94%）远大于 M101 光栅项端到端收益的原因。
+
+#### 2.4.1 交付后复测对照（2026-12-05，本批唯一一次全量复测）
+
+> 夹具：`huiyu-gui-render-tiny-skia` 内 `#[ignore]` 的同进程 A/B（`m101_ab` 模块），画布
+> **1920×1080 物理 / sf=1**、`--release`、**16 核**；每档 4 轮交叉复测（off→on 交替，用来压住
+> 缓存热度与 CPU 调频这两个混杂因子），每轮 n=40 帧（C2 为 60），报告取四轮 p50/p95 的中位。
+> ⚠ **该工装已随本批删除**（见 §2.4.4）⇒ 本表即最终读数。
+
+| 旋钮 | 夹具形态 | off p50 | on p50 | Δp50 | off p95 | on p95 | Δp95 | 交付轮 Δp50 | 逐位一致 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| C1 `band_cull` | geo 40 行 + 带并行 | 36 983µs | 4 784µs | **−87.1%** | 47 561 | 6 111 | −87.2% | −89.3% | ✅ |
+| C2 `damage_split` | 假全量（包围盒整幅、并集两窄条） | 516 | 16 | **−96.8%** | 806 | 24 | −97.1% | −97.3% | ✅ |
+| C2′ `overlay_partial_bg` | 320×240 浮层整周期 | 6 198 | 1 178 | **−81.0%** | 10 484 | 1 670 | −84.1% | −79.3% | ✅ |
+| C3 `hover_clip` | 8 行表重画 2 行 | 2 725 | 851 | **−68.8%** | 3 680 | 976 | −73.5% | −71.5% | ✅ |
+| C4 `text_shape_cache` | 颜色逐帧变化 40 段 | 21 178 | 18 379 | **−13.2%** | 23 369 | 20 784 | −11.1% | −18.0% | ✅ |
+| C4 `text_cache_cap` | 700 段动态文本 | 3 837 | 4 468 | **+16.5%（测不出收益）** | 4 674 | 5 057 | +8.2% | 阻断修复 | ✅ |
+| C5 `blit_clip_hoist` | 120 段文本 | 3 321 | 3 174 | **−4.4%** | 3 918 | 3 813 | −2.7% | −17.4% | ✅ |
+
+**burden 侧的机制证据**（与帧时同轮采得，不受计时噪声影响）：C1 `band 340/340 → 176/340`
+（ratio 1.000 → 0.518）；C2 与 C2′ `swizzle 2 073 600px → 0`、`dmg full/rects 1/0 → 0/1`；
+C3 `band 60/328 → 0/0` 且 `swizzle → 0`；C4 shaping `hit 0/0 → 40/40`；C5 `hoist 0 → 148`。
+
+**三条复测结论（覆盖交付轮的表述）**：
+
+1. **四项同向、量级一致**（C1/C2/C2′/C3 偏差 ≤3pp），C4 shaping −13.2% vs 交付 −18.0% 同向偏低
+   ⇒ §1.1 的百分比今后一律按**区间**引用，不再当单点结论。
+2. **C5 由 −17.4% 复测到 −4.4%**：两档 `hoist=0/148` 计数完全相同 ⇒ 机制成立，但收益幅度对缓存热度
+   与 CPU 调频高度敏感（off 基数 3 699µs → 3 321µs）。该条今后只写 **−4~17%**，默认档仍**保持开**
+   （无回归风险、无逐位变化）。
+3. **C4 `text_cache_cap` 在常态页测不出收益**（本轮 +16.5%，且 off/on 两档 `text hit` 均 1.00
+   ⇒ 夹具未触发淘汰路径）。它的价值**只在阻断**「超限整表清空」（交付轮实测 +6748% → 噪声区）。
+   **禁止**引用成提速项；它的常跑门禁是单测 `text_lru_protects_recent_frames_and_evicts_stale`。
+
+#### 2.4.2 逐位一致（判据③，容差 0）
+
+本批共 **7 条**逐字节比对全过：C1 `band_cull`（geo 40 行）、C2 `damage_split`、
+C2′ `overlay_partial_bg`（含浮层位移 6px 的 bounds 变化）、C3 `hover_clip`、C4 `text_cache_cap`、
+C4 `text_shape_cache`（同文异色页）、C5 `blit_clip_hoist`——开/关后 1920×1080 输出缓冲**逐字节相同**。
+
+> §2.4 标题原写「8 项」，本批日志实测为 7 条（4 把旋钮 + shape_cache + C3 + C2′），
+> 第 8 项无从对应 ⇒ 已按实测改齐；`union_area_*` / `blit_axis_range_*` 是纯函数等价性断言，
+> 不属「同一帧两档 buffer 比对」口径，不得混计。
+
+#### 2.4.3 行带并行 vs 顺序的精度全貌（原 `diag_par_diff` 取证）
+
+带渲染器把图元变换额外平移 `-band_y0` 后再交 tiny-skia 光栅化，同一条圆弧在大坐标（整幅）与
+小坐标（带内）下的浮点舍入不同 ⇒ 边缘 AA 会差 1~2 个色阶。本批做了**全量逐像素枚举**
+（夹具 W=160 / H=600，`band_plan = 6 带 × 100px`）：
+
+| 指标 | 实测 |
+|---|---|
+| 差异字节数 | **30** / 384 000（0.0078%） |
+| 差异像素数 | **10** / 96 000（0.0104%） |
+| 最大通道差 | **15 / 255**（约 5.9%） |
+| 位置分布 | 全在圆角卡片（radius 6）的**圆角弧 AA**：row 396 的 col 11/12/13、62/63、93/94/95；row 399 的 col 8、90 |
+| 偏向 | 并行档普遍略「暗」：(255,255,255)→(240,240,240)、(122,123,127)→(108,109,113) |
+| 其余区域 | 矩形内区、跨带渐变、被裁剪窗切到的圆角卡内区、文本 blit —— **全字节一致** |
+
+- **归档更正**：该诊断早期写作「30 字节、**4 个像素**」，本批逐像素枚举实为 **10 个像素**
+  （每像素三通道同差）；「4 像素」是只看首处差异邻域时的漏算。
+- **门禁现状**：`parallel_matches_sequential_bytes` 用有界容差 `diff_px ≤ 16 && max_delta ≤ 16`
+  （旧注释误写「≤8」，与本代码事实不符，已改齐）。本批实测 **10 / 15**——**贴上限**，
+  AA 形态一旦变化就会误报 ⇒ 调容差前必须复测，不要凭旧数拍板。
+- **不做逐位一致的原因**（条件仍未具备）：要让 tiny-skia 在绝对坐标下光栅化圆角，pixmap 必须达到
+  整幅高度，与「带高只有 1/n」这一并行前提直接冲突 ⇒ 除非换光栅入口，否则不追。
+
+#### 2.4.4 工装状态（本批已删除）
+
+`ab_m101_bench`（`m101_ab` 内 `#[ignore]` 的同页 A/B）与 `diag_par_diff`（`par_raster_tests` 内
+`#[ignore]` 的差异诊断）是 M101 交付期的临时取证工装，数据已全部收进本节，**本批连同样板夹具
+（`geo_frame` / `text_frame` / `split_frame` / `c3_rows_frame*` / `overlay_cycle` 及 `sample`/`ab`/
+`report`/`assert_bytes_equal` 一族）一并删除**。常跑门禁不受影响，全部保留在册：
+`union_area_matches_pixel_marking`、`blit_axis_range_equals_per_pixel_filter`、
+`shape_y_span_covers_bounding_box`、`text_lru_protects_recent_frames_and_evicts_stale`、
+`parallel_matches_sequential_bytes`。
+
+> 今后要复测微基准：从 git 记录取回工装源码
+> `git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（`mod m101_ab` /
+> `fn diag_par_diff`），或改走 §2.1–§2.3 的真机 A/B——但驱动脚本也**已不在工作区**（随「整理文件夹」
+> 提交 `ff9267d` 删除，取回见 §6），真机那条路的可复现性目前**并不优于**微基准，缺口登记在 M103 G5。
+> 无论哪条路，**放大夹具的百分比都不得写成产品帧率结论**（口径红线）。
 
 ---
 
@@ -205,13 +289,20 @@ flush/acquire/copy/submit/present_api/damage/mode 七段。2800×1960 真机读�
 cargo build --release -p huiyu-gui-example
 
 # 真机 A/B（消息注入驱动，8 角度，~100s/组；必须后台跑，前台超时会连带杀进程）
+# ⚠ 这两个 .py 已随「整理文件夹」提交 ff9267d 从工作区删除（scripts/ 目录现已不存在、未纳管），
+#   换机复现要先取回删除前的最后一版：
+#     git show ff9267d^:scripts/huiyu_ab_driver_v4.py > scripts/huiyu_ab_driver_v4.py
+#     git show ff9267d^:scripts/parse_perf_v4.py      > scripts/parse_perf_v4.py
 python scripts/huiyu_ab_driver_v4.py target/release/huiyu-gui-example.exe <stdout.log> <TAG> [knobsoff]
 python scripts/parse_perf_v4.py
 
-# 微基准 A/B（含 8 项逐位一致断言）
-CARGO_INCREMENTAL=0 cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench
+# 微基准 A/B（2026-12-05 本批后**已删除**，读数见 §2.4；需复测先按 §2.4.4 从 git 取回工装）
+# git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs   # 含 mod m101_ab / fn diag_par_diff
 # C6 alpha 补齐微基准
 CARGO_INCREMENTAL=0 cargo test --release -p huiyu-gui-core c6_opaque_damage_bench -- --ignored --nocapture
+
+# 保留在册的渲染侧门禁（普通 test，非 ignored）
+cargo test -p huiyu-gui-render-tiny-skia --features hy-par-raster
 ```
 
 > 日志口径：`perf|render.incr|us|draw=X,present=Y` 中 `draw=` 是 CPU 光栅段、`present=` 是提交段；

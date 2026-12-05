@@ -286,5 +286,7 @@ ffmpeg 为补充；iOS 走 **D（VideoToolbox / AVAudioEngine）**；**Web 不�
 4. `audio.rs:3` 过期声明是否本轮一并修（1 行）。
 5. 本文落点：现放在仓根 `video_advice.md`，若要与组件文档同处一本 mdBook，可移入 `huiyu-gui/documents/zh|en/`（需同步 `SUMMARY.md`）。
 
-> 另与本主题无关但仍未收尾的两条旧账：M101 性能线（`diag_par_diff` 临时测试待删、`ab_m101_bench` 未跑、对比报告未产出）；
+> 另与本主题无关的旧账（2026-12-05 更新）：M101 性能线已收口——A/B 复测与「并行 vs 顺序」精度对照数据
+> 已补入 `huiyu-gui/roadmap/CpuPerfReport.md` §2.4，取证用的 `ab_m101_bench` / `diag_par_diff` 两个临时
+> 工装随即删除（复现路径记在该节 §2.4.4）；本主题之外仍待处置的只剩
 > `locate.rs` 四条父容器路径（Frame/Grid/Stack/Box）双扣是否一并修。

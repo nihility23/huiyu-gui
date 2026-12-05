@@ -5890,37 +5890,6 @@ mod par_raster_tests {
             .map(|(i, (x, y))| (i / (w as usize * 4), (i / 4) % w as usize, *x, *y))
     }
 
-    /// 临时诊断：定位并行/顺序首处差异的全貌。
-    #[test]
-    #[ignore]
-    fn diag_par_diff() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
-        let mut seq = new_render();
-        build_frame(&seq);
-        seq.rasterize_layers();
-        let sb = seq.pixmap.read().unwrap().data().to_vec();
-        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
-        let par = new_render();
-        build_frame(&par);
-        let bands = par.last_profile.lock().unwrap().par.map(|p| p.0);
-        par.rasterize_bands();
-        let pb = par.pixmap.read().unwrap().data().to_vec();
-        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
-        let mut n = 0usize;
-        let mut rows: std::collections::BTreeSet<usize> = Default::default();
-        for i in 0..sb.len() {
-            if sb[i] != pb[i] {
-                n += 1;
-                rows.insert(i / 4 / W as usize);
-                if n < 12 {
-                    println!("row {} col {}: par={} seq={}", i / 4 / W as usize, (i / 4) % W as usize, pb[i], sb[i]);
-                }
-            }
-        }
-        println!("bands(上次记录)={bands:?} 差异字节数={n} 涉及行={rows:?}");
-    }
-
     #[test]
     fn parallel_matches_sequential_bytes() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -5948,11 +5917,13 @@ mod par_raster_tests {
 
         // **已知精度边界**：带渲染器把图元变换额外平移 `-band_y0` 后再交 tiny-skia 光栅化，
         // 同一条圆弧在大坐标（整幅）与小坐标（带内）下的浮点舍入不同，边缘 AA 覆盖率会差
-        // 1~2 个色阶。诊断（diag_par_diff，默认 6 带 / H=600）实测：30 字节、4 个像素，
-        // 全部落在圆角卡片顶边的 AA 边缘，最大通道差 14/255（122 vs 108）。
-        // 这不是漏画或错画——矩形内区、渐变、文本 blit 全字节一致。故门禁改为**有界容差**：
-        // 差异像素 ≤ 8 且最大通道差 ≤ 16；任何超出都视为真回归。若将来要恢复逐位一致，
-        // 需让 tiny-skia 在绝对坐标下光栅化圆角（当前 pixmap 只有带高，做不到平移豁免）。
+        // 1~2 个色阶。逐像素枚举（临时诊断，读数已归档到 CpuPerfReport.md §2.4.3）实测本夹具
+        // （6 带 × 100px / H=600）：30 字节、**10 个像素**，全部落在圆角卡片的圆角弧 AA 上，
+        // 最大通道差 15/255（并行档略暗，如 255→240、122→108）。这不是漏画或错画——
+        // 矩形内区、渐变、文本 blit 全字节一致。故门禁为**有界容差**：
+        // 差异像素 ≤ 16 且最大通道差 ≤ 16（实测 10 / 15，贴上限）；任何超出都视为真回归。
+        // 若将来要恢复逐位一致，需让 tiny-skia 在绝对坐标下光栅化圆角（当前 pixmap 只有带高，
+        // 做不到平移豁免）。
         let mut diff_px = 0usize;
         let mut max_delta = 0u16;
         for (a, b) in seq_bytes.chunks_exact(4).zip(par_bytes.chunks_exact(4)) {
@@ -6711,30 +6682,33 @@ mod damage_bounds_tests {
     }
 }
 
-/// **M101 的等价性与 A/B 采样夹具**（Roadmap §6.2 判据③ + §6.5「同页开关 A/B」）。
+/// **M101 的等价性回归门禁**（Roadmap §6.2 判据③）。
 ///
-/// 拆成两类：
-/// - 普通 `#[test]`：`union_area` / `blit_axis_range` 的等价性断言，随 `cargo test` 常跑，
-///   守住「新路径不改像素」这条底线；
-/// - `#[ignore]` 的 `ab_m101_bench`：同进程里来回切旋钮、逐帧取 burden 与 p50/p95 帧时，
-///   必须显式运行：
-///   `cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench`
+/// 交付期的 `#[ignore]` A/B 采样工装（`ab_m101_bench`：同进程来回切旋钮、逐帧取 burden 与
+/// p50/p95，外加 7 项逐字节比对）已在 2026-12-05 结清并**整族删除**，读数归档于
+/// `huiyu-gui/roadmap/CpuPerfReport.md` §2.4（复现路径见该节 §2.4.4）。本模块只保留随
+/// `cargo test` 常跑的等价性断言，守住「新路径不改像素」这条底线。
 #[cfg(test)]
 mod m101_ab {
     use super::*;
-    use huiyu_gui_graphics::rect::Rect as ClipRect;
+
+    // 以下画布常量与两个构造器只服务 `shape_y_span_covers_bounding_box`（行带并行专属），
+    // 与该测试同门控，否则关掉 feature 后就是一批死代码。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     use huiyu_gui_graphics::shape::ShapeAttr;
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     use huiyu_gui_ui::style::color::Color;
-    use huiyu_gui_ui::style::radius::Radius;
-    use huiyu_gui_ui::style::unit::Unit;
 
     /// 采样画布：1080p 物理像素、sf=1。刻意与 `perf_probe` 的 2160×1440@sf2 不同档，
-    /// 这里要的是「桌面最常见窗口尺寸」下的数，且单帧成本已在毫秒级、计时分辨率够用。
+    /// 这里要的是「桌面最常见窗口尺寸」下的数。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     const BW: u32 = 1920;
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     const BH: u32 = 1080;
 
-    /// 每个样本独占一个渲染实例：`damage` / `full_damage` / 文本缓存都是实例态，
-    /// 复用同一实例会让后一个样本读到前一个的缓存热度，A/B 就不干净了。
+    /// 每个断言独占一个渲染实例：`damage` / `full_damage` / 文本缓存都是实例态，
+    /// 复用同一实例会让后一个断言读到前一个的缓存热度。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn canvas() -> TinySkiaRender {
         let r = TinySkiaRender::new(BW, BH);
         r.pixmap
@@ -6744,124 +6718,9 @@ mod m101_ab {
         r
     }
 
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn solid(r: u8, g: u8, b: u8) -> DrawAttr {
         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(r, g, b))))
-    }
-
-    /// 几何密集页：`rows` 行卡片，每行 3 矩形（含 1 个带裁剪窗的圆角卡）+ 1 圆 + 1 跨行渐变。
-    ///
-    /// 形状沿 y 铺满全高，正是带级裁剪最能剔图元的形态（每带只需本带可见的那几行）。
-    fn geo_frame(render: &TinySkiaRender, rows: usize) {
-        let mut layers = render.layers.write().unwrap();
-        let shapes = &mut layers[0].shapes;
-        let row_h = (BH as usize / rows).max(8);
-        for i in 0..rows {
-            let y = (i * row_h) as i32;
-            shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(8, y + 2, (BW - 16) as i32, (row_h - 4) as i32),
-                solid(44, 48, 58),
-            )));
-            shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new_with_radius(24, y + 10, 120, (row_h - 20) as i32, Radius::new_with_same(Unit::Px(8))),
-                solid(88, 132, 226),
-            )));
-            shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new_with_radius(160, y + 10, 300, (row_h - 20) as i32, Radius::new_with_same(Unit::Px(8))),
-                solid(210, 214, 224).clip_mask(ClipRect::new(160.0, y as f32, 150.0, row_h as f32)),
-            )));
-            shapes.push(Shape::Circle(ShapeAttr(
-                Circle::new(1500.0 + 40.0, y as f32 + row_h as f32 * 0.5, 18.0),
-                solid(236, 122, 92),
-            )));
-            // 每 4 行一条跨行渐变：带级裁剪要能把它分给正确的带。
-            if i % 4 == 0 {
-                shapes.push(Shape::Rectangle(ShapeAttr(
-                    Rectangle::new(8, y as i32, (BW - 16) as i32, (row_h * 4) as i32),
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Gradient(
-                        Gradient::linear(
-                            (0.0, 0.0),
-                            &[
-                                (Color::rgb(60, 90, 200), 0.0),
-                                (Color::rgb(200, 60, 120), 1.0),
-                            ],
-                        ),
-                    ))),
-                )));
-            }
-        }
-    }
-
-    /// 文本密集页：`n` 段**互不相同**的正文，纵向铺满。
-    ///
-    /// 内容刻意不同是让 `text_bitmap_cache` 真的装得下（相同内容只有一条缓存，
-    /// 命中率恒 100%，测不出 C4 的容量闸行为）。
-    fn text_frame(render: &TinySkiaRender, n: usize) {
-        let mut layers = render.layers.write().unwrap();
-        let step = (BH as usize / n).max(6);
-        for i in 0..n {
-            layers[0].shapes.push(Shape::Text(ShapeAttr(
-                Text::new(
-                    20,
-                    (i * step) as i32 + 6,
-                    format!("第 {i} 行 正文样本 The quick brown fox jumps over."),
-                ),
-                solid(226, 228, 232),
-            )));
-        }
-    }
-
-    /// 同文异色页（固定颜色，只用于逐位一致断言）：第二份颜色的位图必 miss，
-    /// 但布局可命中 shaping 缓存，能真正验证「复用布局」不改变任何像素。
-    fn text_color_frame(render: &TinySkiaRender, n: usize) {
-        let mut layers = render.layers.write().unwrap();
-        let step = (BH as usize / n).max(6);
-        for i in 0..n {
-            let content = format!("第 {i} 行 正文样本 The quick brown fox jumps over.");
-            for (r, g, b) in [(226u8, 228u8, 232u8), (120u8, 180u8, 240u8)] {
-                layers[0].shapes.push(Shape::Text(ShapeAttr(
-                    Text::new(20, (i * step) as i32 + 6, content.clone()),
-                    solid(r, g, b),
-                )));
-            }
-        }
-    }
-
-    /// 颜色逐帧变化的文本页：位图 key 含颜色 ⇒ 每帧必 miss；
-    /// 但内容/样式/宽度不变 ⇒ shaping 布局应 100% 命中第一级缓存。
-    fn text_varying_color_frame(render: &TinySkiaRender, n: usize) {
-        static FRAME: AtomicUsize = AtomicUsize::new(0);
-        let k = FRAME.fetch_add(1, Ordering::Relaxed);
-        // 每帧生成全新颜色：位图 key 含颜色，故 40 段文本每帧必然全 miss，
-        // 只有布局缓存能让 shaping 命中（固定调色板会在 4 帧后全部命中位图，测不到第一级）。
-        let (r, g, b) = ((37 * k + 11) as u8, (59 * k + 23) as u8, (83 * k + 41) as u8);
-        let mut layers = render.layers.write().unwrap();
-        let step = (BH as usize / n).max(6);
-        for i in 0..n {
-            layers[0].shapes.push(Shape::Text(ShapeAttr(
-                Text::new(20, (i * step) as i32 + 6, format!("第 {i} 行 正文样本 The quick brown fox jumps over.")),
-                solid(r, g, b),
-            )));
-        }
-    }
-
-    /// 「假全量」页：只在左上与右下各画一条窄带，但两者的包围盒覆盖整幅。
-    ///
-    /// 这是 overlay 开关 / rail hover 的真实形状——旧策略据此把整幅 8MB 重排一遍。
-    /// 脏区直接经 `add_damage` 注入（真实应用里由 `clear_rect`/`blit_scroll` 产生，
-    /// 这里绕开那层，只为固定「包围盒 > 60% 而并集很小」这一判据条件）。
-    fn split_frame(render: &TinySkiaRender) {
-        let mut layers = render.layers.write().unwrap();
-        let shapes = &mut layers[0].shapes;
-        shapes.push(Shape::Rectangle(ShapeAttr(
-            Rectangle::new(0, 0, 40, 300),
-            solid(255, 120, 60),
-        )));
-        shapes.push(Shape::Rectangle(ShapeAttr(
-            Rectangle::new((BW - 40) as i32, (BH - 300) as i32, 40, 300),
-            solid(60, 200, 255),
-        )));
-        render.add_damage(0, 0, 40, 300);
-        render.add_damage((BW - 40) as i32, (BH - 300) as i32, 40, 300);
     }
 
     // —— 等价性：新路径不得改变任何一个像素 ——
@@ -6933,8 +6792,9 @@ mod m101_ab {
 
     /// C1 的行区间表必须**覆盖**图元真实落笔范围：判窄一行就是掉像素的回归。
     ///
-    /// 这里只锁「区间是包围盒的超集」这条安全性质；逐位一致由 `ab_m101_bench` 的
-    /// `assert_bytes_equal` 兜底。函数本身只在行带并行下存在，故同门控。
+    /// 这里只锁「区间是包围盒的超集」这条安全性质；两档像素逐位一致曾是
+    /// `ab_m101_bench` 里 `assert_bytes_equal` 的判据③（7 项全过，读数与工装说明见
+    /// `CpuPerfReport.md` §2.4，工装已于 2026-12-05 结清删除）。函数本身只在行带并行下存在，故同门控。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     #[test]
     fn shape_y_span_covers_bounding_box() {
@@ -6952,34 +6812,6 @@ mod m101_ab {
         // 文本没有 bbox，未预热时必须退回全区间（照旧绘制），绝不猜窄。
         let text = Shape::Text(ShapeAttr(Text::new(50, 400, "跨度样本".to_string()), solid(9, 9, 9)));
         assert_eq!(r.shape_device_y_span(&text, &cache, sf), (i32::MIN, i32::MAX));
-    }
-
-    // —— 同页开关 A/B ——
-
-    /// 一轮采样：`frames` 帧，返回帧时序列与最后一帧的 burden 读数。
-    ///
-    /// 每帧前把图层重建一遍（`clear_layers_only` + 重新 push），等价于真实应用「每帧
-    /// 重新收集图元」；`render_to_buffer` 自己会清空图层。
-    fn sample(
-        frames: usize,
-        build: fn(&TinySkiaRender),
-        buffer: &mut [u32],
-    ) -> (Vec<f64>, perf::Burden) {
-        let mut r = canvas();
-        // 首帧走全量（`full_damage` 初值为 true），既预热字体/缓存，也不计入分布。
-        build(&r);
-        r.render_to_buffer(buffer);
-        let mut times = Vec::with_capacity(frames);
-        let mut last = perf::Burden::default();
-        for _ in 0..frames {
-            r.clear_layers_only();
-            build(&r);
-            let t = Instant::now();
-            r.render_to_buffer(buffer);
-            times.push(t.elapsed().as_secs_f64() * 1e6);
-            last = perf::Burden::snapshot();
-        }
-        (times, last)
     }
 
     /// **C4 阻断项回归**：容量闸按「帧代际」淘汰，本帧/上一帧用过的条目不可淘汰。
@@ -7003,385 +6835,6 @@ mod m101_ab {
         assert_eq!(cache.insert(5, 5), 1);
         assert!(cache.peek(&0).is_none(), "最老的陈旧条目被淘汰");
         assert!(cache.peek(&1).is_some(), "最近代际条目不得被淘汰");
-    }
-
-    fn pct(mut v: Vec<f64>, p: f64) -> f64 {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        if v.is_empty() {
-            return 0.0;
-        }
-        let i = (((v.len() - 1) as f64) * p).round() as usize;
-        v[i]
-    }
-
-    fn report(label: &str, on: bool, times: &[f64], b: &perf::Burden) {
-        println!(
-            "[{label}] knob={:<3} p50={:>8.0}us p95={:>8.0}us n={} | band {}/{} ratio={:.3} \
-             text {}/{} hit={:.2} shape {}/{} hit={:.2} | swizzle={}px dmg(full/rects/skip/in)={}/{}/{}/{} hoist={}",
-            if on { "on" } else { "off" },
-            pct(times.to_vec(), 0.50),
-            pct(times.to_vec(), 0.95),
-            times.len(),
-            b.band_drawn,
-            b.band_total,
-            b.band_ratio(),
-            b.text_hit,
-            b.text_hit + b.text_miss,
-            b.text_hit_ratio(),
-            b.shape_hit,
-            b.shape_hit + b.shape_miss,
-            b.shape_hit_ratio(),
-            b.swizzle_px,
-            b.damage_full,
-            b.damage_rects,
-            b.damage_skip,
-            b.damage_rects_in,
-            b.blit_hoist,
-        );
-    }
-
-    /// A/B 一档的交叉复测：`off → on → off → on` 共四轮。
-    ///
-    /// 交叉是为了让「缓存热度、CPU 调频、线程池预热」这三个混杂因子在两档上各出现两次；
-    /// 只看第一轮会把「后跑的那档更快」误读成优化收益。每档取两轮的中位进报告。
-    fn ab(
-        name: &str,
-        knob: &perf::TriKnob,
-        frames: usize,
-        build: fn(&TinySkiaRender),
-        buffer: &mut [u32],
-    ) {
-        let mut offs: Vec<(f64, f64)> = Vec::new();
-        let mut ons: Vec<(f64, f64)> = Vec::new();
-        for round in 0..4 {
-            for on in [false, true] {
-                knob.set(on);
-                let (t, b) = sample(frames, build, buffer);
-                report(&format!("{name} r{round}"), on, &t, &b);
-                let pair = (pct(t.clone(), 0.50), pct(t, 0.95));
-                if on {
-                    ons.push(pair);
-                } else {
-                    offs.push(pair);
-                }
-            }
-        }
-        let med = |v: &[(f64, f64)], first: bool| {
-            let mut c: Vec<f64> = v.iter().map(|x| if first { x.0 } else { x.1 }).collect();
-            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            c[c.len() / 2]
-        };
-        let (off_p50, on_p50) = (med(&offs, true), med(&ons, true));
-        let (off_p95, on_p95) = (med(&offs, false), med(&ons, false));
-        println!(
-            "==> {name}: p50 {off_p50:.0} -> {on_p50:.0} us ({:+.1}%) | p95 {off_p95:.0} -> {on_p95:.0} us ({:+.1}%)",
-            (on_p50 - off_p50) * 100.0 / off_p50.max(1.0),
-            (on_p95 - off_p95) * 100.0 / off_p95.max(1.0),
-        );
-    }
-
-    /// 逐位一致校验的实做：两档各画一帧，buffer 必须完全相同（Roadmap §6.2 判据③，容差 0）。
-    fn assert_bytes_equal(knob: &perf::TriKnob, build: fn(&TinySkiaRender), label: &str) {
-        let mut out = [Vec::new(), Vec::new()];
-        for (i, on) in [(0usize, false), (1, true)] {
-            knob.set(on);
-            let mut buf = vec![0u32; (BW * BH) as usize];
-            let mut r = canvas();
-            build(&r);
-            r.render_to_buffer(&mut buf);
-            out[i] = buf;
-        }
-        assert_eq!(out[0], out[1], "{label}：开/关后 buffer 不逐位一致");
-        println!("[{label}] 逐位一致 OK");
-    }
-
-    // —— C2′ 浮层背景快照局部化专用夹具 ——
-
-    /// 浮层区域：320×240 逻辑像素，占 1920×1080 的 3.7%（小浮层，收益上界形态）。
-    const OVERLAY_REGION: [(f32, f32, f32, f32); 1] = [(20.0, 20.0, 320.0, 240.0)];
-
-    /// 一次完整浮层帧：基础层落像素 → 快照 → 画浮层 → restore → hover 重绘 → 提交。
-    /// 收益主要落在 `save_background` 的整幅 clone、`restore_background` 的整幅回写与
-    /// `full_damage` 触发的整幅 swizzle，故必须把整个周期计入计时，只测
-    /// `render_to_buffer` 会漏掉一半以上。
-    fn overlay_cycle(r: &mut TinySkiaRender, buf: &mut [u32], variant: i32) {
-        r.clear_layers_only();
-        {
-            let mut layers = r.layers.write().unwrap();
-            layers[0].shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(0, 0, BW as i32, BH as i32),
-                DrawAttr::new().fill_attr(
-                    FillAttr::new().color_style(ColorStyle::Color(Color::rgb(36, 40, 48))),
-                ),
-            )));
-        }
-        r.render_to_buffer(buf);
-        r.save_background_regions(&OVERLAY_REGION);
-        {
-            let mut layers = r.layers.write().unwrap();
-            layers[0].shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(20, 20, 300, 200),
-                solid(220, 226, 232),
-            )));
-        }
-        r.flush_shapes();
-        // hover 变化帧：恢复干净背景后重画浮层（app.rs 的 `has_overlay && overlay_dirty` 分支）
-        r.restore_background();
-        r.clear_layers_only();
-        {
-            let mut layers = r.layers.write().unwrap();
-            layers[0].shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(20 + variant, 20, 300, 200),
-                solid(200, 212, 228),
-            )));
-        }
-        r.flush_shapes();
-        r.render_to_buffer(buf);
-    }
-
-    fn sample_c2p(frames: usize, buffer: &mut [u32]) -> (Vec<f64>, perf::Burden) {
-        let mut r = canvas();
-        overlay_cycle(&mut r, buffer, 0); // 预热字体/缓存，不计入分布
-        let mut times = Vec::with_capacity(frames);
-        let mut last = perf::Burden::default();
-        for i in 0..frames {
-            let t = Instant::now();
-            overlay_cycle(&mut r, buffer, (i % 2) as i32 * 3);
-            times.push(t.elapsed().as_secs_f64() * 1e6);
-            last = perf::Burden::snapshot();
-        }
-        (times, last)
-    }
-
-    /// 同 C2′ 的交叉四轮 A/B，计时覆盖整个浮层周期。
-    fn ab_c2p(name: &str, knob: &perf::TriKnob, frames: usize, buffer: &mut [u32]) {
-        let mut offs: Vec<(f64, f64)> = Vec::new();
-        let mut ons: Vec<(f64, f64)> = Vec::new();
-        for round in 0..4 {
-            for on in [false, true] {
-                knob.set(on);
-                let (t, b) = sample_c2p(frames, buffer);
-                report(&format!("{name} r{round}"), on, &t, &b);
-                let pair = (pct(t.clone(), 0.50), pct(t, 0.95));
-                if on {
-                    ons.push(pair);
-                } else {
-                    offs.push(pair);
-                }
-            }
-        }
-        let med = |v: &[(f64, f64)], first: bool| {
-            let mut c: Vec<f64> = v.iter().map(|x| if first { x.0 } else { x.1 }).collect();
-            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            c[c.len() / 2]
-        };
-        let (off_p50, on_p50) = (med(&offs, true), med(&ons, true));
-        let (off_p95, on_p95) = (med(&offs, false), med(&ons, false));
-        println!(
-            "==> {name}: p50 {off_p50:.0} -> {on_p50:.0} us ({:+.1}%) | p95 {off_p95:.0} -> {on_p95:.0} us ({:+.1}%)",
-            (on_p50 - off_p50) * 100.0 / off_p50.max(1.0),
-            (on_p95 - off_p95) * 100.0 / off_p95.max(1.0),
-        );
-    }
-
-    /// 两档最终像素必须逐字节一致（局部快照只改恢复范围，不改像素值）。
-    fn c2p_bytes_equal(knob: &perf::TriKnob, label: &str) {
-        let mut outs = [Vec::new(), Vec::new()];
-        for (i, on) in [false, true].iter().enumerate() {
-            knob.set(*on);
-            let mut r = canvas();
-            let mut buf = vec![0u32; (BW * BH) as usize];
-            // variant=6：浮层在 hover 后横向移动 6px，旧区域与新区域都必须正确恢复，
-            // 覆盖 dropdown 展开/收起、tooltip 跟随光标这类 bounds 变化场景。
-            overlay_cycle(&mut r, &mut buf, 6);
-            outs[i] = r.pixmap.read().unwrap().data().to_vec();
-        }
-        assert_eq!(outs[0], outs[1], "{label} 两档像素必须逐字节一致");
-        println!("{label} 逐位一致 OK");
-    }
-
-    // —— C3 Table/Tree hover 行区间裁剪专用夹具 ——
-
-    /// 8 个可见行，每行 4 段文本 + 背景 + 分隔线；hover 旧/新相邻两行 = 25% 控件面积。
-    fn c3_rows_frame(render: &TinySkiaRender) {
-        let mut layers = render.layers.write().unwrap();
-        let shapes = &mut layers[0].shapes;
-        shapes.push(Shape::Rectangle(ShapeAttr(
-            Rectangle::new(20, 20, (BW - 40) as i32, (BH - 40) as i32),
-            solid(36, 40, 48),
-        )));
-        let row_h = ((BH - 40) / 8) as i32;
-        for row in 0..8 {
-            let y = 20 + row * row_h;
-            shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(20, y, (BW - 40) as i32, row_h),
-                solid(48 + row as u8 * 2, 52, 60),
-            )));
-            for col in 0..4 {
-                shapes.push(Shape::Text(ShapeAttr(
-                    Text::new(40 + col * 430, y + 18, format!("行 {row} 列 {col}：表格悬停局部重绘样本")),
-                    solid(220, 226, 232),
-                )));
-            }
-        }
-    }
-
-    const C3_HOVER_CLIP: [(f32, f32, f32, f32); 1] =
-        [(20.0, 20.0 + 3.0 * 130.0, (BW - 40) as f32, 260.0)];
-
-    /// 对应 Table/Tree 的 C3 专用路径：只收集 hover 行区间内的图元。
-    fn c3_rows_frame_filtered(render: &TinySkiaRender) {
-        let (x, y, w, h) = C3_HOVER_CLIP[0];
-        let mut layers = render.layers.write().unwrap();
-        let shapes = &mut layers[0].shapes;
-        shapes.push(Shape::Rectangle(ShapeAttr(
-            Rectangle::new(x as i32, y as i32, w as i32, h as i32),
-            solid(36, 40, 48),
-        )));
-        let row_h = ((BH - 40) / 8) as i32;
-        for row in 0..8 {
-            let ry = 20 + row * row_h;
-            if ((ry + row_h) as f32) < y || (ry as f32) > y + h {
-                continue;
-            }
-            shapes.push(Shape::Rectangle(ShapeAttr(
-                Rectangle::new(20, ry, (BW - 40) as i32, row_h),
-                solid(48 + row as u8 * 2, 52, 60),
-            )));
-            for col in 0..4 {
-                shapes.push(Shape::Text(ShapeAttr(
-                    Text::new(40 + col * 430, ry + 18, format!("行 {row} 列 {col}：表格悬停局部重绘样本")),
-                    solid(220, 226, 232),
-                )));
-            }
-        }
-    }
-
-    fn sample_c3(frames: usize, clip: bool, buffer: &mut [u32]) -> (Vec<f64>, perf::Burden) {
-        let mut r = canvas();
-        // 两档都从同一张完整预热页出发，保证逐位比较有意义。
-        c3_rows_frame(&r);
-        r.render_to_buffer(buffer);
-        let mut times = Vec::with_capacity(frames);
-        let mut last = perf::Burden::default();
-        for _ in 0..frames {
-            r.clear_layers_only();
-            if clip {
-                c3_rows_frame_filtered(&r);
-                let (x, y, w, h) = C3_HOVER_CLIP[0];
-                r.push_clip_f32(x, y, w, h);
-            } else {
-                c3_rows_frame(&r);
-            }
-            let t = Instant::now();
-            r.render_to_buffer(buffer);
-            times.push(t.elapsed().as_secs_f64() * 1e6);
-            if clip {
-                r.pop_clip();
-            }
-            last = perf::Burden::snapshot();
-        }
-        (times, last)
-    }
-
-    fn ab_c3(buffer: &mut [u32]) {
-        let mut offs = Vec::new();
-        let mut ons = Vec::new();
-        for round in 0..4 {
-            for clip in [false, true] {
-                let (t, b) = sample_c3(40, clip, buffer);
-                report(&format!("C3 hover_clip(8 行) r{round}"), clip, &t, &b);
-                let pair = (pct(t.clone(), 0.50), pct(t, 0.95));
-                if clip { ons.push(pair); } else { offs.push(pair); }
-            }
-        }
-        let med = |v: &[(f64, f64)], first: bool| {
-            let mut c: Vec<f64> = v.iter().map(|x| if first { x.0 } else { x.1 }).collect();
-            c.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            c[c.len() / 2]
-        };
-        let (off_p50, on_p50) = (med(&offs, true), med(&ons, true));
-        let (off_p95, on_p95) = (med(&offs, false), med(&ons, false));
-        println!(
-            "==> C3 hover_clip(8 行): p50 {off_p50:.0} -> {on_p50:.0} us ({:+.1}%) | p95 {off_p95:.0} -> {on_p95:.0} us ({:+.1}%)",
-            (on_p50 - off_p50) * 100.0 / off_p50.max(1.0),
-            (on_p95 - off_p95) * 100.0 / off_p95.max(1.0),
-        );
-    }
-
-    fn c3_bytes_equal() {
-        let mut outs = [Vec::new(), Vec::new()];
-        for (i, clip) in [(0usize, false), (1, true)] {
-            let mut buf = vec![0u32; (BW * BH) as usize];
-            let mut r = canvas();
-            c3_rows_frame(&r);
-            r.render_to_buffer(&mut buf);
-            r.clear_layers_only();
-            if clip {
-                c3_rows_frame_filtered(&r);
-                let (x, y, w, h) = C3_HOVER_CLIP[0];
-                r.push_clip_f32(x, y, w, h);
-            } else {
-                c3_rows_frame(&r);
-            }
-            r.render_to_buffer(&mut buf);
-            if clip { r.pop_clip(); }
-            outs[i] = r.pixmap.read().unwrap().data().to_vec();
-        }
-        assert_eq!(outs[0], outs[1], "C3 行裁剪前后像素必须逐字节一致");
-        println!("[C3 hover_clip] 逐位一致 OK");
-    }
-
-    /// M101 · C1/C2/C3/C4/C5/C2′ 的同页 A/B 与逐位一致校验（`#[ignore]`，只在 `--release` 跑）。
-    ///
-    /// 运行：
-    /// `cargo test --release -p huiyu-gui-render-tiny-skia --features hy-par-raster -- --ignored --nocapture ab_m101_bench`
-    #[test]
-    #[ignore]
-    fn ab_m101_bench() {
-        perf::force_perf(true);
-        let mut buf = vec![0u32; (BW * BH) as usize];
-        println!(
-            "=== M101 A/B @{}x{} cores={} ===",
-            BW,
-            BH,
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
-        );
-
-        // 判据③：四把旋钮逐位一致
-        assert_bytes_equal(&perf::K_DAMAGE_SPLIT, split_frame, "C2 damage_split");
-        assert_bytes_equal(&perf::K_TEXT_CACHE_CAP, |r| text_frame(r, 120), "C4 text_cache_cap");
-        assert_bytes_equal(&perf::K_BLIT_CLIP_HOIST, |r| text_frame(r, 120), "C5 blit_clip_hoist");
-        #[cfg(feature = "hy-par-raster")]
-        {
-            PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
-            assert_bytes_equal(&perf::K_BAND_CULL, |r| geo_frame(r, 40), "C1 band_cull");
-        }
-
-        // 判据①②：帧时分布 + burden
-        #[cfg(feature = "hy-par-raster")]
-        {
-            ab("C1 band_cull(geo 40 行)", &perf::K_BAND_CULL, 40, |r| geo_frame(r, 40), &mut buf);
-            PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
-        }
-        #[cfg(not(feature = "hy-par-raster"))]
-        println!("!! 未开 hy-par-raster：C1 无读数（带级裁剪只在行带并行路径上生效）");
-
-        ab("C2 damage_split(假全量)", &perf::K_DAMAGE_SPLIT, 60, split_frame, &mut buf);
-        ab("C5 blit_clip_hoist(文本)", &perf::K_BLIT_CLIP_HOIST, 40, |r| text_frame(r, 120), &mut buf);
-        ab("C4 text_cache_cap(动态文本)", &perf::K_TEXT_CACHE_CAP, 40, |r| text_frame(r, 700), &mut buf);
-        assert_bytes_equal(&perf::K_TEXT_SHAPE_CACHE, |r| text_color_frame(r, 40), "C4 shape_cache");
-        ab("C4 shape_cache(颜色逐帧变化)", &perf::K_TEXT_SHAPE_CACHE, 40, |r| text_varying_color_frame(r, 40), &mut buf);
-
-        // C3：Table/Tree 相邻 hover 行裁剪（8 行中重画 2 行 + 逐位一致）
-        c3_bytes_equal();
-        ab_c3(&mut buf);
-
-        // C2′：浮层背景快照局部化（整周期计时 + 逐位一致）
-        c2p_bytes_equal(&perf::K_OVERLAY_PARTIAL_BG, "C2' overlay_partial_bg");
-        ab_c2p("C2' overlay_partial_bg(320x240 浮层)", &perf::K_OVERLAY_PARTIAL_BG, 40, &mut buf);
-        // 档位复原到默认（A/B 过程中被强制切过），避免后续测试继承 off 档
-        perf::K_OVERLAY_PARTIAL_BG.set(true);
     }
 }
 

@@ -14,9 +14,11 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
-# M101 的 A/B 采样夹具不另建 bin：它必须复用 `par_raster_tests` 里那批直接写
-# 私有 `layers`/`pixmap` 字段的帧构造器（bin 是外部 crate 视角，拿不到私有字段）。
-# 故夹具做成 `#[ignore]` 的测试，见 tiny_skia_render.rs 的 `ab_m101_bench`。
+# M101 的 A/B 采样夹具当时没有另建 bin：它必须复用 `par_raster_tests` 里那批直接写
+# 私有 `layers`/`pixmap` 字段的帧构造器（bin 是外部 crate 视角，拿不到私有字段），
+# 故做成 `#[ignore]` 的测试。那批临时工装已于 2026-12-05 结清删除，读数与口径见
+# `huiyu-gui/roadmap/CpuPerfReport.md` §2.4（含取回源码的具体路径）；
+# 日后重建同类微基准沿用同一做法，不要再加第二个 bench bin。
 
 [dependencies]
 tiny-skia = { workspace = true }
