@@ -220,9 +220,13 @@ impl PresentSurface for SoftbufferSurface {
         let bh = buffer.height().get();
         let submit_start = Instant::now();
 
+        // D5 插桩：本帧提交决策与脏区规模。`full` = 全量提交；`<n>rects/<px>px` = 局部提交
+        // 的矩形数与 clamp 后总面积（判定「包围盒假全量」占比、为滚动平移立项提供数据）。
+        let mut damage_field = String::from("full");
         match render.take_present_damage() {
             // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
             Some(rects) => {
+                let mut dmg_area_px: u64 = 0;
                 let srs: Vec<softbuffer::Rect> = rects
                     .iter()
                     .filter_map(|r| {
@@ -230,6 +234,7 @@ impl PresentSurface for SoftbufferSurface {
                         let y = r.y.min(bh);
                         let w = r.width.min(bw - x);
                         let h = r.height.min(bh - y);
+                        dmg_area_px += u64::from(w) * u64::from(h);
                         Some(softbuffer::Rect {
                             x,
                             y,
@@ -239,6 +244,7 @@ impl PresentSurface for SoftbufferSurface {
                     })
                     .collect();
                 if !srs.is_empty() {
+                    damage_field = format!("{}rects/{}px", srs.len(), dmg_area_px);
                     buffer.present_with_damage(&srs).unwrap();
                 }
             }
@@ -257,12 +263,13 @@ impl PresentSurface for SoftbufferSurface {
                 "present.surface",
                 (end - wait_start).as_micros(),
                 &format!(
-                    "buffer_mut={}us,raster_copy={}us,submit={}us,raster={}us,swizzle={}us,buf={}x{}",
+                    "buffer_mut={}us,raster_copy={}us,submit={}us,raster={}us,swizzle={}us,damage={},buf={}x{}",
                     (t_bm - wait_start).as_micros(),
                     (t_rtc - t_bm).as_micros(),
                     (end - submit_start).as_micros(),
                     raster_us as u64,
                     swizzle_us as u64,
+                    damage_field,
                     bw,
                     bh,
                 ),

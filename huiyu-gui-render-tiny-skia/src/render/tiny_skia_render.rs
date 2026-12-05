@@ -1322,12 +1322,42 @@ impl TinySkiaRender {
     }
 
     /// 门槛判定通过则真正执行行带并行；返回 `false` 时调用方走顺序路径。
+    ///
+    /// **自适应档（D2，真机标定）**：raster 段并行**仅在 C1 带级裁剪生效时启用**。
+    /// 依据（2800×1960 真机 A/B）：C1 关（默认档）时每条带重复光栅化全部图元 × 带数，
+    /// 并行是净损失——hover 全帧 raster 9.6ms（并行）vs 6.9ms（串行）、sweep 2.19 vs
+    /// 1.99ms；而 C1 裁剪正是消掉这份重复工作的开关（geo 夹具 −89%）。C2′ 所在的
+    /// copy/swizzle 段并行是带宽赢（4.8 vs 7.0ms），由 [`Self::copy_full_swizzle`]
+    /// 独立门控，不受本门影响。
+    /// - `HYGUI_PAR_RASTER` 显式设置（含 `=1`）：跳过自适应门，行为同旧版（微基准/A/B 用）；
+    /// - 未设置：C1 旋钮开（环境变量或进程内 `set`）才走行带并行，否则串行；
+    /// - `HYGUI_PAR_RASTER=0`：恒串行（一键回退不变）。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn rasterize_bands_parallel(&self) -> bool {
+        #[cfg(test)]
+        {
+            // 单测显式覆写 = 测试自己声明要并行，跳过自适应门（不依赖旋钮状态）。
+            match PAR_RASTER_TEST_OVERRIDE.load(Ordering::Relaxed) {
+                1 => return self.rasterize_bands(),
+                2 => return false,
+                _ => {}
+            }
+        }
         if !self.par_raster_requested() {
             return false;
         }
+        if !Self::par_raster_env_explicit() && !crate::perf::K_BAND_CULL.get() {
+            return false;
+        }
         self.rasterize_bands()
+    }
+
+    /// `HYGUI_PAR_RASTER` 是否被**显式**设置（区别于「未设置走自适应档」）。
+    /// OnceLock 只读一次：进程内一旦定档不再变（与 [`Self::par_raster_requested`] 同口径）。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn par_raster_env_explicit() -> bool {
+        static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *EXPLICIT.get_or_init(|| std::env::var("HYGUI_PAR_RASTER").is_ok())
     }
 
     /// copy 相整幅 swizzle（RGBA8 → 0RGB）按像素切带并行。
