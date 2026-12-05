@@ -4340,6 +4340,48 @@ impl Render for TinySkiaRender {
         }
     }
 
+    /// 只读回读一块区域（拖拽幽灵快照）。**不 `begin_frame`、不 `rasterize_layers`、
+    /// 不 `add_damage`**——只从已光栅化的 pixmap 里拷像素，故对正在累积的本帧脏区零影响
+    /// （这是不复用 `render_to_buffer` / `present_rgba` 的唯一原因，那两者都会消费脏区记账）。
+    ///
+    /// 取到的是**上一次呈现的那一帧**：事件处理时图元已 flush 完毕，画面即用户眼前所见，
+    /// 因此快照天然含被裁剪/被遮挡的现实状态（WYSIWYG）。尚未 flush 的本帧图元不在其中，
+    /// 对「起拖瞬间抠一块已有画面」的用法无影响。
+    fn peek_region(&self, x: f32, y: f32, width: f32, height: f32) -> Option<(u32, u32, Vec<u8>)> {
+        if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let sf = self.scale_factor.max(f32::MIN_POSITIVE);
+        // 逻辑 → 物理：起点下取整、终点上取整，边缘像素宁可多取不可丢。
+        let mut sx = (x * sf).floor() as i32;
+        let mut sy = (y * sf).floor() as i32;
+        let mut ex = ((x + width) * sf).ceil() as i32;
+        let mut ey = ((y + height) * sf).ceil() as i32;
+        let guard = self.pixmap.read().ok()?;
+        let pw = guard.width() as i32;
+        let ph = guard.height() as i32;
+        sx = sx.clamp(0, pw);
+        sy = sy.clamp(0, ph);
+        ex = ex.clamp(0, pw);
+        ey = ey.clamp(0, ph);
+        if ex <= sx || ey <= sy {
+            return None;
+        }
+        let w = (ex - sx) as u32;
+        let h = (ey - sy) as u32;
+        // pixmap 每像素 R,G,B,A 字节序、预乘 alpha，与 `clear_rect` 的 bg_pixel 组装一致，
+        // 故整行 memcpy 即可，无需逐像素重排；输出仍是预乘 RGBA8，交给 Shape::Image 直接吃。
+        let stride = pw as usize * 4;
+        let row_len = w as usize * 4;
+        let src = guard.data();
+        let mut out = vec![0u8; row_len * h as usize];
+        for r in 0..h as usize {
+            let begin = (sy as usize + r) * stride + sx as usize * 4;
+            out[r * row_len..r * row_len + row_len].copy_from_slice(&src[begin..begin + row_len]);
+        }
+        Some((w, h, out))
+    }
+
     /// 本渲染器归属窗口标识（采集/合成两侧同源，见 trait 文档）。
     fn window_id(&self) -> u64 {
         self.window_id

@@ -43,6 +43,35 @@ draggable. A `List` row or a ScrollView drop target inside a `TabPage` / scroll 
 equivalent to a top-level one.
 :::
 
+## Thumbnail following the cursor
+
+Once a drag crosses the threshold, the dragged item appears as a **thumbnail** offset 12px to the
+bottom-right of the cursor and moves with it; when it would not fit against the right/bottom edge it
+flips to the top-left of the cursor and never leaves the window. Row-level targets additionally draw
+an insertion line. **The framework provides this image as a fallback — components do not have to
+implement any preview code**:
+
+| Source shape | Thumbnail content |
+|--------------|-------------------|
+| Row-level source (items of List / Tree / Table / Tab) | the **real pixels of that row**, read back at drag start and blitted with the cursor |
+| Non-row source (`draggable` Image / Box / custom component, persistent-layer handle, designer canvas control) | the **real pixels of the whole source rect** |
+| Whenever pixel read-back is unavailable | falls back to a synthetic card: translucent body + primary-colour left strip + row text |
+
+- **What you see is what you drag**: the snapshot comes from the frame currently on screen, so half
+  rows clipped by a `ScrollView`, rounded corners, icons and selection backgrounds all follow the
+  cursor verbatim. The card form only approximates them.
+- **When a snapshot is used**: the default desktop backend (`tiny-skia`, CPU rasteriser) supports
+  zero-copy read-only read-back, so it normally gets a real snapshot. GPU direct-output backends
+  (`wgpu` / Web) keep no CPU-side pixel map, and a synchronous read-back for one thumbnail is not
+  worth it ⇒ they fall back to the card form. Headless cases (unit tests, no renderer) do the same.
+- **Cost**: the image lives on the Overlay layer, so each frame only snapshots and restores the
+  background inside the thumbnail rect (not a whole-frame redraw) — about as expensive as a small
+  floating panel. On release/cancel the layer is unregistered and the picture is restored through the
+  existing "overlay removed" path.
+- **Never steals input**: the thumbnail layer is fully transparent to hit testing. The cursor always
+  sits on top of the image itself; were it to participate in Overlay interception, this drag's
+  `mousedrag` stream would stop immediately and both the drop highlight and `@drop` would break.
+
 ## Event family
 
 | DSL | Dispatched to | Carried fields |

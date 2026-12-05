@@ -16,11 +16,19 @@ Label { text: "Hello" font-size: 14px color: #e0e0e0
 ### Alignment
 
 `h-align` supports `left` / `center` / `right`; `v-align` supports `top` / `center` / `bottom`.
+The defaults are **`left` horizontally, `center` vertically**.
+
+> This in-widget *text* default is deliberately separate from the *layout* axis (where a child
+> lands inside its container; see the universal table below). Container alignment decides which
+> side of the box the widget sits on, not how its glyphs are laid out. Centring text requires an
+> explicit `h-align: center`. The defaults live in one place only — `Label::DEFAULT_H_ALIGN` /
+> `DEFAULT_V_ALIGN`, read by both the constructor and the DSL factory arm.
 
 ```qml
-Label { text: "Left"   h-align: left }
+Label { text: "Default: flush left, vertically centred" }   # h-align: left, v-align: center
 Label { text: "Centre" h-align: center v-align: center }
 Label { text: "Right"  h-align: right }
+Label { text: "Bottom" v-align: bottom }
 ```
 
 ### Multiline text and line height
@@ -39,7 +47,8 @@ Label {
 
 ::: tip Multiline text always starts at the top of its box
 A multiline block is laid out from the top of its `wrap_content` box (it does not vertically centre
-via `v-align`), keeping the gap to a heading constant. `v-align` only affects **single-line** Labels.
+via `v-align`) — even though `v-align` defaults to `center` — keeping the gap to a heading constant.
+`v-align` only affects **single-line** Labels.
 :::
 
 > `line-height` is used by both rendering and `wrap_content` height estimation from the same source.
@@ -87,7 +96,7 @@ Label { text: "Icon {{icon}} mixed with text" font-family: "Material Icons, Micr
 | `multiline` | Enable word wrap | boolean | false |
 | `elide` | Ellipsis direction: start / middle / end / none | string | none |
 | `max-lines` | Maximum line count, 0 = unlimited | number | 0 |
-| `h-align` / `v-align` | Text alignment | string | left / top |
+| `h-align` / `v-align` | Text alignment | string | left / center |
 | `background-color` / `border-radius` | Background colour and corner radius for pill labels | string / number | — |
 
 | Attribute | Description | Type | Default |

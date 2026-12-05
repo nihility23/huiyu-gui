@@ -213,6 +213,30 @@ reg.set_widget_attr(widget_id, "background-color", "#4caf7d");
 
 `icon-width` / `icon-height` 控制图标的绘制尺寸（逻辑像素，默认 18×18）。图标在构建期一次性解码缓存，不参与逐帧解码。
 
+### 内容对齐（默认居中）
+
+上面两行的「居中」是缺省行为，可显式改写：`h-align` 管水平、`v-align` 管垂直，两轴都默认 `center`，且对齐的是**图标+文字这个整体**（不是只挪文字）。
+
+```qml
+Button { text: "左对齐" h-align: "left" width: 160px height: 40px }
+Button { text: "靠右下" h-align: "right" v-align: "bottom" width: 160px height: 40px }
+Button { text: "居中" width: 160px height: 40px }        // 两轴都不写 = center
+Button { text: "整体居中" gravity: "center" width: 160px height: 40px }   // gravity/align 双轴简写等价生效
+```
+
+> `gravity`（同义 `align`）是双轴简写：写 `left` / `right` 只改水平轴，写 `top` / `bottom` 只改垂直轴，`center` 同时归中；未声明的那一轴保持缺省 `center`，不会被顺带拽走。
+> 静态写法与运行期 `{{}}` 绑定走同一份词表（`huiyu-gui-ui` 的 `effective_h_align` / `effective_v_align` 唯一出口），因此 `h-align: {{state.align}}` 与 `h-align: left` 语义完全一致。
+
+四向留白用 `padding-left` / `padding-right` / `padding-top` / `padding-bottom`，与两轴一一配对；也可写 CSS 风格 `padding` 简写（1~4 值，四边声明优先于简写）。实际内缘取 `max(边框宽, 该值)`：比描边还小的 padding 会被边框吃掉，这是刻意的（内容绝不压边框）。
+
+```qml
+Button { text: "菜单项" icon: "assets/image/edit.png" width: match_parent height: 32px
+    h-align: left  padding-left: 10px }        // 图标+文字贴左，左侧留 10px
+Button { text: "靠右下角" h-align: right v-align: bottom padding-right: 8px padding-bottom: 6px }
+```
+
+> ⚠ 一处布局层边界：`FrameLayout` / `GridLayout` / `StackLayout` / `BoxLayout` 这四种父容器在摆放子件时，已把**子件自身的** padding 当作父内缩叠加到坐标上（`VLayout` / `HLayout` 没有这一步）。因此同一份 `Button { padding-left: 10px }` 写在前四类里，盒子已右移 10、内容又内缩 10，合计留白 20。这是父容器的既有口径，与 Button 无关；需要精确留白时改把 padding 写在外层容器上。
+
 ```qml
 // 纯图标按钮
 Button {
@@ -302,6 +326,10 @@ Button {
 | icon-width | 图标绘制宽度 | number (px) | — | 18 |
 | icon-height | 图标绘制高度 | number (px) | — | 18 |
 | font-size | 文字字号 | number (px) | — | 14 |
+| h-align | **内容（图标+文字整体）**水平对齐；通用属性表里的 `left` 缺省只描述容器交叉轴，不适用于本控件内文本 | string | left / center / right | center |
+| v-align | **内容（图标+文字整体）**垂直对齐 | string | top / center / bottom | center |
+| padding-left / padding-right | 内容左右内缩：贴左/贴右时的留白，居中时对称收窄可用宽；实际内缘取 `max(边框宽, 该值)` | number (px) | — | 0 |
+| padding-top / padding-bottom | 内容上下内缩，口径同上 | number (px) | — | 0 |
 | elide | 文字超宽时的省略号方向（与 Label 同源，单行） | string | start / middle / end / none | none |
 | max-lines | 文字最多行数（`0`=不限；`>0` 时单行截断、末行按 elide 加 `…`） | number | ≥ 0 | 0 |
 | id | DSL 字符串标识，供 `global_api::with_widget_by_id::<Button, _>` 等门面命令式定位 | string | — | — |

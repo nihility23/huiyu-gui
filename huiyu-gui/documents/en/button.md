@@ -211,6 +211,30 @@ reg.set_widget_attr(widget_id, "background-color", "#4caf7d");
 
 `icon-width` / `icon-height` control the icon's drawn size (logical px, default 18×18). Icons are decoded and cached once at build time, not per-frame.
 
+### Content alignment (centred by default)
+
+That "centred" behaviour above is the default and can be overridden: `h-align` handles the horizontal axis, `v-align` the vertical one, both defaulting to `center`, and what gets aligned is **icon + text as a unit** (not just the text).
+
+```qml
+Button { text: "Left" h-align: "left" width: 160px height: 40px }
+Button { text: "Bottom right" h-align: "right" v-align: "bottom" width: 160px height: 40px }
+Button { text: "Centred" width: 160px height: 40px }        // omitting both axes = center
+Button { text: "Centred unit" gravity: "center" width: 160px height: 40px }   // gravity/align shorthand is equivalent
+```
+
+> `gravity` (synonym `align`) is a two-axis shorthand: `left` / `right` only change the horizontal axis, `top` / `bottom` only the vertical one, `center` recentres both; the undeclared axis keeps its `center` default and isn't dragged along.
+> Static form and runtime `{{}}` binding read the same vocabulary (the single entry points `effective_h_align` / `effective_v_align` in `huiyu-gui-ui`), so `h-align: {{state.align}}` behaves exactly like `h-align: left`.
+
+Gaps use `padding-left` / `padding-right` / `padding-top` / `padding-bottom`, paired one-to-one with the two axes; the CSS-style `padding` shorthand (1-4 values) works too, with per-side declarations winning over the shorthand. The effective edge takes `max(border width, value)`: a padding smaller than the border is swallowed on purpose (content must never sit on the stroke).
+
+```qml
+Button { text: "Menu item" icon: "assets/image/edit.png" width: match_parent height: 32px
+    h-align: left  padding-left: 10px }        // icon+text hug the left, 10px gap
+Button { text: "Bottom right" h-align: right v-align: bottom padding-right: 8px padding-bottom: 6px }
+```
+
+> ⚠ One layout-side boundary: `FrameLayout` / `GridLayout` / `StackLayout` / `BoxLayout` already fold the **child's own** padding into the coordinate when placing children (`VLayout` / `HLayout` do not). So the same `Button { padding-left: 10px }` inside those four gets a box shifted by 10 plus content inset by 10, i.e. 20 in total. That is the pre-existing behaviour of those parents, not of Button; for exact gaps, put the padding on the wrapping container instead.
+
 ```qml
 // Icon-only button
 Button {
@@ -300,6 +324,10 @@ Button {
 | icon-width | Icon drawn width | number (px) | — | 18 |
 | icon-height | Icon drawn height | number (px) | — | 18 |
 | font-size | Text size | number (px) | — | 14 |
+| h-align | Horizontal alignment of the **content (icon + text as one unit)**; the `left` default in the universal table describes container cross-axis only and does not apply to this widget's text | string | left / center / right | center |
+| v-align | Vertical alignment of the **content (icon + text as one unit)** | string | top / center / bottom | center |
+| padding-left / padding-right | Horizontal content inset: the gap when hugging left/right, symmetrically narrowing the usable width when centred; the actual edge takes `max(border width, value)` | number (px) | — | 0 |
+| padding-top / padding-bottom | Vertical content inset, same rules | number (px) | — | 0 |
 | elide | Ellipsis direction when text overflows (same source as Label, single line) | string | start / middle / end / none | none |
 | max-lines | Max text lines (`0`=unlimited; `>0` truncates to one line, last line ellipsized per elide) | number | ≥ 0 | 0 |
 | id | DSL string identifier for facades like `global_api::with_widget_by_id::<Button, _>` | string | — | — |

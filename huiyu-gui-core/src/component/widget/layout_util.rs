@@ -150,8 +150,11 @@ pub(crate) fn v_shift(child: &Component, container: &Component, fallback: &str, 
 /// 叶子件**自身**声明的水平文本对齐取值（子件显式 `h-align` > 子件简写 > `fallback`）。
 ///
 /// 与 [`h_shift`] 的差别是**刻意**的：容器的对齐决定「件落在盒子的哪一侧」，不该顺带决定
-/// 「件内的字怎么排」——`Label` / `Button` 一类叶子的文字对齐只看自己的声明，缺省 `left`
-/// （与 `create_widget` 里 Label 工厂臂的既有口径一致）。
+/// 「件内的字怎么排」——`Label` / `Button` 一类叶子的文字对齐只看自己的声明。
+/// `fallback` 由调用方按**控件语义**给，不由本函数统一：数据类的内容位（表格单元格、
+/// 列表行文本、树节点标题）传 `left`（数据表格左对齐是通行规范），表头/标题一类居中位
+/// 传 `center`。独立 `Label` 控件不走本函数——它由 `create_widget` 工厂臂读
+/// `Label::DEFAULT_H_ALIGN`（缺省 `left`）定档。
 pub(crate) fn self_h_align(component: &Component, fallback: &str) -> String {
     effective_h_align(component, fallback)
 }

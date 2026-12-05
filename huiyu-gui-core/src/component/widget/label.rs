@@ -22,6 +22,23 @@ pub enum HAlign {
     Right,
 }
 
+impl HAlign {
+    /// 方位词 → 取值。词表与主引擎 `locate::gravity_pair` 一致（`left`/`center`/`right`，
+    /// 大小写与首尾空白不敏感）。
+    ///
+    /// 不可识别取值返回 `None`（**绝不猜一个方位**），由调用方按自身缺省档兜底——
+    /// 这样 `h-align: middle` 这类拼错在文本轴与布局轴上的表现都是「回落缺省」，
+    /// 而不是两处各猜一个方向导致盒与字错位。
+    pub fn from_keyword(kw: &str) -> Option<Self> {
+        match kw.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(HAlign::Left),
+            "center" => Some(HAlign::Center),
+            "right" => Some(HAlign::Right),
+            _ => None,
+        }
+    }
+}
+
 /// 垂直对齐方式枚举
 /// 定义文本的垂直对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +49,18 @@ pub enum VAlign {
     Center,
     /// 底部对齐
     Bottom,
+}
+
+impl VAlign {
+    /// [`HAlign::from_keyword`] 的垂直轴版本（末侧关键字 `bottom`）。
+    pub fn from_keyword(kw: &str) -> Option<Self> {
+        match kw.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(VAlign::Top),
+            "center" => Some(VAlign::Center),
+            "bottom" => Some(VAlign::Bottom),
+            _ => None,
+        }
+    }
 }
 
 /// 字体粗细枚举
@@ -139,6 +168,35 @@ pub struct Label {
 }
 
 impl Label {
+    /// 文本两轴的**控件自有缺省**。
+    ///
+    /// 水平 `Left`、垂直 `Center`——沿用本控件改造前的既有口径（存量页面零回归）：
+    /// 全仓 `.ui` 里有数百处定宽 / `match_parent` 且未声明对齐的 Label（侧栏标题、卡片
+    /// 小标题等），把水平缺省改成居中会让它们整体换位，故缺省不动。
+    ///
+    /// 单点定义——构造函数与 DSL 工厂臂（`widget_trait::create_widget` 的 Label 臂）都读
+    /// 这对常量，工厂侧的回落档一律传**空串**把缺省判定完全交回此处，避免
+    /// 「缺省方位写两遍、日后漂移」。要改默认居中只需改本常量，不必再动工厂。
+    ///
+    /// 另注：这与**布局轴**的缺省（子件在容器里落位 left/top）是两套口径——容器对齐决定
+    /// 「件放在盒子哪一侧」，不该顺带决定「件内的字怎么排」（见 `layout_util::self_h_align`）。
+    pub const DEFAULT_H_ALIGN: HAlign = HAlign::Left;
+    /// 见 [`DEFAULT_H_ALIGN`](Self::DEFAULT_H_ALIGN)。
+    pub const DEFAULT_V_ALIGN: VAlign = VAlign::Center;
+
+    /// 把主引擎对齐出口算出的**有效值**（已含 `gravity`/`align` 双轴简写与逐级回落）
+    /// 折成本控件的两轴取值。
+    ///
+    /// 未声明或不可识别 ⇒ 本控件自有缺省。词表与判定全在 [`HAlign::from_keyword`] /
+    /// [`VAlign::from_keyword`]，工厂侧**不得**再各写一份 `match`（那正是门禁要堵的
+    /// 「同一词汇两处实现、迟早分叉」）。
+    pub fn resolve_align(h_kw: &str, v_kw: &str) -> (HAlign, VAlign) {
+        (
+            HAlign::from_keyword(h_kw).unwrap_or(Self::DEFAULT_H_ALIGN),
+            VAlign::from_keyword(v_kw).unwrap_or(Self::DEFAULT_V_ALIGN),
+        )
+    }
+
     pub fn new(x: f32, y: f32, text: &str) -> Self {
         let width = (text.len() as f32) * 8.0;
         let height = 20.0;
@@ -152,8 +210,8 @@ impl Label {
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
-            h_align: HAlign::Left,
-            v_align: VAlign::Center,
+            h_align: Self::DEFAULT_H_ALIGN,
+            v_align: Self::DEFAULT_V_ALIGN,
             multiline: false,
             elide: "none".to_string(),
             max_lines: 0,
@@ -181,8 +239,8 @@ impl Label {
             background_color: None,
             font_size: 14.0,
             font_weight: FontWeight::Normal,
-            h_align: HAlign::Left,
-            v_align: VAlign::Center,
+            h_align: Self::DEFAULT_H_ALIGN,
+            v_align: Self::DEFAULT_V_ALIGN,
             multiline: false,
             elide: "none".to_string(),
             max_lines: 0,
@@ -725,6 +783,42 @@ impl Widget for Label {
         if self.set_bound_attr(attr_name, value) {
             return;
         }
+        // 对齐三属性必须在这里补一手：`h_align`/`v_align` 是自定义枚举，不在 `BindableWidget`
+        // 的类型白名单内（见宏里 `_ => continue`），派生宏**不会**为它们生成绑定臂。DSL 静态腿
+        // 由工厂臂经 `effective_h_align`/`effective_v_align` 接线，但运行期 `{{}}` 绑定只会走到
+        // 本函数——不补这一段，`h-align: "{{align}}"` 就是「登记了却无人读」的静默失效属性。
+        // 词表与静态腿严格同源（`gravity_axes` + `*_align::from_keyword`），此处不再各写一份 match。
+        match attr_name {
+            "h-align" | "h_align" => {
+                if let Some(align) = HAlign::from_keyword(value) {
+                    self.h_align = align;
+                    return;
+                }
+            }
+            "v-align" | "v_align" => {
+                if let Some(align) = VAlign::from_keyword(value) {
+                    self.v_align = align;
+                    return;
+                }
+            }
+            // 双轴简写：只改写被声明到的那一轴，未声明的轴保持原值（与 `gravity_pair` 的
+            // 「简写不把另一轴拽回 left/top」语义一致）。不可识别方位词按未声明处理。
+            "gravity" | "align" => {
+                let (h, v) = huiyu_gui_ui::tree::locate::gravity_axes(value);
+                if let Some(kw) = h {
+                    if let Some(align) = HAlign::from_keyword(&kw) {
+                        self.h_align = align;
+                    }
+                }
+                if let Some(kw) = v {
+                    if let Some(align) = VAlign::from_keyword(&kw) {
+                        self.v_align = align;
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
 }
@@ -766,5 +860,123 @@ mod tests {
 
         label.set_attr("line_height", "26");
         assert_eq!(label.effective_line_height(), 26.0, "下划线写法同样命中");
+    }
+
+    /// 方位词解析：命中词表、大小写/首尾空白不敏感；**不可识别绝不猜一个方位**（返 None），
+    /// 否则同一拼错在文本轴与布局轴会各猜一个方向，导致盒与字错位。
+    #[test]
+    fn align_keyword_parser_covers_vocab_and_rejects_guessing() {
+        assert_eq!(HAlign::from_keyword("left"), Some(HAlign::Left));
+        assert_eq!(HAlign::from_keyword(" CENTER "), Some(HAlign::Center));
+        assert_eq!(HAlign::from_keyword("Right"), Some(HAlign::Right));
+        // 垂直轴末侧关键字是 bottom，不是 right；两轴词表不互通
+        assert_eq!(VAlign::from_keyword("bottom"), Some(VAlign::Bottom));
+        assert_eq!(VAlign::from_keyword("Top"), Some(VAlign::Top));
+        assert_eq!(VAlign::from_keyword("right"), None, "水平词不应被垂直轴吃下");
+        // 拼错/缺词一律 None，交调用方按自有缺省兜底
+        assert_eq!(HAlign::from_keyword("middle"), None);
+        assert_eq!(HAlign::from_keyword(""), None);
+    }
+
+    /// 控件内文本的缺省：水平左、垂直居中（构造函数与 DSL 工厂臂同源读这对常量）。
+    /// 这是本控件改造前的既有口径——存量 `.ui` 里数百处定宽 / `match_parent` 且未写对齐的
+    /// Label 靠它维持原排版；要改缺省只需改 `DEFAULT_H_ALIGN`，工厂与构造函数一并跟。
+    /// 布局轴（子件在容器里的落位）缺省同样是 left/top，但与文本轴**各判各的**、不相互继承。
+    #[test]
+    fn text_align_defaults_to_left_horizontally() {
+        let label = Label::new(0.0, 0.0, "hi");
+        assert_eq!(label.h_align, HAlign::Left, "水平文本缺省左对齐");
+        assert_eq!(label.v_align, VAlign::Center, "垂直文本缺省居中");
+
+        let sized = Label::with_size(0.0, 0.0, 100.0, 40.0, "hi");
+        assert_eq!((sized.h_align, sized.v_align), (HAlign::Left, VAlign::Center));
+
+        // 未声明 / 不可识别 ⇒ 回落本控件缺省；显式声明 ⇒ 覆盖缺省
+        assert_eq!(
+            Label::resolve_align("", ""),
+            (HAlign::Left, VAlign::Center),
+            "空值（工厂臂的未声明出口）应回落本控件缺省"
+        );
+        assert_eq!(
+            Label::resolve_align("center", "top"),
+            (HAlign::Center, VAlign::Top),
+            "显式 center/top 应压过缺省"
+        );
+        assert_eq!(
+            Label::resolve_align("middle", "bottom"),
+            (HAlign::Left, VAlign::Bottom),
+            "水平拼错只回落水平轴，不应连带拽走垂直轴"
+        );
+    }
+
+    /// 运行期 `{{}}` 绑定腿：`h-align`/`v-align` 不在派生宏的类型白名单内，
+    /// 靠 `set_attr` 手工分支命中，故两种写法（连字符/下划线）都必须生效。
+    #[test]
+    fn set_attr_binds_align_both_spellings() {
+        let mut label = Label::new(0.0, 0.0, "x");
+        assert_eq!(label.h_align, HAlign::Left, "缺省左对齐");
+
+        label.set_attr("h-align", "center");
+        assert_eq!(label.h_align, HAlign::Center, "绑定值 center 应生效");
+        label.set_attr("h_align", "right");
+        assert_eq!(label.h_align, HAlign::Right, "下划线写法同样命中");
+        label.set_attr("v-align", "top");
+        assert_eq!(label.v_align, VAlign::Top);
+        label.set_attr("v_align", "bottom");
+        assert_eq!(label.v_align, VAlign::Bottom);
+
+        // 不可识别取值保持原值，不静默改成某个方位
+        label.set_attr("h-align", "middle");
+        assert_eq!(label.h_align, HAlign::Right, "拼错的绑定值不应改动已生效的对齐");
+    }
+
+    /// `gravity`/`align` 双轴简写只改写被声明到的那一轴——单轴词不得把另一轴拽回缺省。
+    #[test]
+    fn set_attr_gravity_shorthand_touches_only_declared_axis() {
+        let mut label = Label::new(0.0, 0.0, "x");
+        label.set_attr("h-align", "center");
+        label.set_attr("gravity", "bottom");
+        assert_eq!(label.v_align, VAlign::Bottom, "声明到的垂直轴应生效");
+        assert_eq!(label.h_align, HAlign::Center, "未声明的水平轴保持原值，不被拽回缺省 left");
+
+        label.set_attr("align", "left");
+        assert_eq!(label.h_align, HAlign::Left);
+        assert_eq!(label.v_align, VAlign::Bottom, "简写不得回冲另一轴");
+
+        // 双轴词同时落两轴
+        label.set_attr("gravity", "right|top");
+        assert_eq!((label.h_align, label.v_align), (HAlign::Right, VAlign::Top));
+    }
+
+    /// DSL **静态腿**（经 `create_widget` 工厂臂）的缺省实证：未写任何对齐属性的 `Label {}`
+    /// 建出来须落到 `Label::DEFAULT_*`（水平 left / 垂直 center）；显式声明与 `gravity`
+    /// 简写仍能压过缺省。
+    ///
+    /// 这条存在的意义是钉住「缺省方位只在 `Label::DEFAULT_*` 定义一次、工厂只传空串回落」：
+    /// 工厂臂若哪天又自己写一份缺省档，或 `effective_*_align` 的回落被改动，此处立刻断，
+    /// 而不是等截图发现。
+    #[test]
+    fn factory_applies_widget_default_and_honors_explicit() {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| -> (HAlign, VAlign) {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("Label 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let l = guard.as_any_mut().downcast_mut::<Label>().expect("应为 Label");
+            (l.h_align, l.v_align)
+        };
+
+        assert_eq!(
+            build(r#"Label { text: "标题" width: 200px height: 40px }"#),
+            (HAlign::Left, VAlign::Center),
+            "未声明对齐应落到本控件缺省"
+        );
+        assert_eq!(build(r#"Label { text: "标题" h-align: center }"#).0, HAlign::Center, "显式 center 生效");
+        assert_eq!(build(r#"Label { text: "标题" v-align: bottom }"#).1, VAlign::Bottom);
+        // `gravity` 简写走主引擎同一出口：只覆盖声明到的那一轴
+        assert_eq!(build(r#"Label { text: "标题" gravity: right }"#), (HAlign::Right, VAlign::Center));
     }
 }

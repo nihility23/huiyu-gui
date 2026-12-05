@@ -233,6 +233,25 @@ pub trait Render: Send + Sync {
         sink(&buf, width, height, damage);
     }
 
+    /// **只读**回读当前已光栅化帧的一块区域，**不产生任何渲染副作用**。
+    ///
+    /// 与 [`render_to_buffer`](Self::render_to_buffer) /
+    /// [`present_rgba`](Self::present_rgba) 的区别是这条**不碰帧管线**：不 `begin_frame`、
+    /// 不重走图元层、不消费脏区记账（后两者都会把「本帧本该局部提交的脏区」吃掉，在事件
+    /// 处理中途调用会把该帧的增量提交搅乱）。因此它适合「从画面里抠一块当下长什么样」的
+    /// 需求——拖拽幽灵快照是典型：起拖瞬间抓被拖项的现实像素，之后随光标 blit。
+    ///
+    /// 入参为**逻辑像素**窗口坐标（与组件 `get_position` 同口径）；返回
+    /// `Some((物理宽, 物理高, 预乘 RGBA8))`，字节 stride = `物理宽 * 4`。区域会被夹进画布
+    /// 边界；区域与画布不相交、尺寸为 0、或后端无法低成本回读时返回 `None`——调用方须准备
+    /// 无快照的回退形态（不要 `unwrap`）。
+    ///
+    /// 默认 `None`：GPU 直出的后端（wgpu / Web）没有 CPU 侧像素图，强行 readback 要过一道
+    /// 同步等待，不值得为快照做；软渲后端（tiny-skia）覆写为按行 memcpy。
+    fn peek_region(&self, _x: f32, _y: f32, _width: f32, _height: f32) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
     /// 设置裁剪区域，后续绘制只在该矩形范围内可见
     fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32);
 

@@ -51,22 +51,79 @@ pub fn is_decorative_overlay_bounds(bounds: (f32, f32, f32, f32)) -> bool {
     bounds.2 <= 0.0 || bounds.3 <= 0.0
 }
 
-///  拖拽幽灵影像（Ghost）：拖拽进行中跟随光标、以半透明矩形 + 行文本预览被拖起项。
+///  拖拽幽灵影像（Ghost）：拖拽进行中跟随光标，预览被拖起项。
 /// 仅在 `DragCoordinator` 处于 Active 时由 [`WidgetRegistry::render_overlays`] 绘制。
+///
+/// 两种形态（优先前者）：
+/// - **真快照**：起拖瞬间经 [`Render::peek_region`] 从已光栅化帧回读被拖项的现实像素，随光标
+///   blit。所见即所得——被 ScrollView 裁掉的半行、圆角、图标、选中底色全都原样跟着走；
+/// - **样式化卡片**：无快照时（GPU 后端无 CPU 像素图、区域取不到、测试里没有渲染器）回落
+///   「半透明底 + 主色左条 + 行文本」的合成卡片，保证任何 `draggable` 源起拖都有影像。
 pub struct DragGhost {
-    /// 幽灵宽（取源行矩形宽）
+    /// 幽灵宽（取源行矩形宽，卡片形态用）
     pub w: f32,
-    /// 幽灵高（取源行矩形高）
+    /// 幽灵高（取源行矩形高，卡片形态用）
     pub h: f32,
-    /// 预览文本（行显示值）
+    /// 预览文本（行显示值，卡片形态用）
     pub label: String,
     /// 当前光标窗口坐标（幽灵左上角从此偏移）
     pub cursor: (f32, f32),
+    /// 被拖项的真实像素快照（`None` = 回落卡片形态）
+    pub snapshot: Option<GhostSnapshot>,
+}
+
+/// 一次拖拽的像素快照产物（预乘 RGBA8，物理像素分辨率）。
+pub struct GhostSnapshot {
+    /// 位图宽（物理像素）
+    pub width: u32,
+    /// 位图高（物理像素）
+    pub height: u32,
+    /// 预乘 RGBA8 像素（stride = `width * 4`）
+    pub rgba: std::sync::Arc<Vec<u8>>,
+    /// 采集时的伸缩因子：把物理像素还原成逻辑显示尺寸，HiDPI 下即 1:1 清晰不模糊
+    pub scale: f32,
 }
 
 impl DragGhost {
-    /// 在 Overlay 层绘制幽灵：半透明圆角底 + 主色左边条 + 文本。
-    pub fn render(&self, render: &mut dyn Render) {
+    /// 幽灵显示尺寸（逻辑像素）：有快照按「物理尺寸 / 采集伸缩因子」还原原样，
+    /// 无快照退化为「行宽（封顶 240）× 行高（18~48）」。
+    pub fn size(&self) -> (f32, f32) {
+        match &self.snapshot {
+            Some(s) if s.scale > 0.0 && s.width > 0 && s.height > 0 => {
+                (s.width as f32 / s.scale, s.height as f32 / s.scale)
+            }
+            _ => (self.w.min(240.0).max(60.0), self.h.max(18.0).min(48.0)),
+        }
+    }
+
+    /// 幽灵落位矩形 `(x, y, w, h)`（窗口坐标）：起于光标右下 12px，并夹进窗口内——
+    /// 右缘/下缘越界时改贴到光标左上，绝不把影像推出窗口外（此前 `window_width_clamp`
+    /// 恒返回 `f32::MAX/2.0`，右边界从未真正夹过，拖到窗口右侧就只剩一条边）。
+    /// `win_w`/`win_h` ≤ 0 视为尺寸未知，只保证非负。
+    pub fn rect(&self, win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+        let (gw, gh) = self.size();
+        let mut gx = self.cursor.0 + 12.0;
+        let mut gy = self.cursor.1 + 12.0;
+        if win_w > 0.0 && gx + gw + 2.0 > win_w {
+            gx = (self.cursor.0 - gw - 12.0).max(2.0);
+        }
+        if win_h > 0.0 && gy + gh + 2.0 > win_h {
+            gy = (self.cursor.1 - gh - 12.0).max(2.0);
+        }
+        (gx.max(0.0), gy.max(0.0), gw, gh)
+    }
+
+    /// 幽灵需要覆盖的画面区域（含暗影底衬的一圈外扩），供 Overlay 背景快照取用。
+    ///
+    /// 必须与实际绘制像素严格对齐：快照区域小了，下一帧 `restore_background` 擦不干净
+    /// 上一格幽灵， cursor 轨迹上会拖出一条残影带。
+    pub fn coverage(&self, win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
+        let (gx, gy, gw, gh) = self.rect(win_w, win_h);
+        (gx - 2.0, gy - 2.0, gw + 4.0, gh + 4.0)
+    }
+
+    /// 在 Overlay 层绘制幽灵：有快照按原尺寸 blit 真实像素，否则画合成卡片。
+    pub fn render(&self, render: &mut dyn Render, win_w: f32, win_h: f32) {
         use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
         use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
         use huiyu_gui_graphics::basic_shape::text::Text;
@@ -76,11 +133,27 @@ impl DragGhost {
         use huiyu_gui_ui::style::font::Font;
 
         let theme = crate::theme::get_theme();
-        // 光标右下偏移一点，避免被指针盖住；宽取行宽但封顶不超窗口。
-        let gx = (self.cursor.0 + 12.0).min(self.window_width_clamp(render));
-        let gy = self.cursor.1 + 12.0;
-        let gw = self.w.min(240.0).max(60.0);
-        let gh = self.h.max(18.0).min(48.0);
+        let (gx, gy, gw, gh) = self.rect(win_w, win_h);
+
+        if let Some(snap) = &self.snapshot {
+            // 底衬一层半透明暗影把影像从画面里「托起来」：快照与其下方内容常常近似
+            //（重排同一个列表），没有边界就看不出正拖到哪。
+            let shade = Color::rgba(0, 0, 0, 70);
+            let shade_rect = Rectangle::new((gx - 2.0) as i32, (gy - 2.0) as i32, (gw + 4.0) as i32, (gh + 4.0) as i32);
+            let shade_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shade)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(shade_rect, shade_attr)));
+            let img = huiyu_gui_graphics::basic_shape::image_data::ImageData::new_premultiplied(
+                std::sync::Arc::clone(&snap.rgba),
+                snap.width,
+                snap.height,
+                gx,
+                gy,
+                gw,
+                gh,
+            );
+            render.draw_shape(Shape::Image(img));
+            return;
+        }
 
         // 半透明底（主题 surface 色 + alpha）
         let bg = Color::rgba(theme.surface_color.red, theme.surface_color.green, theme.surface_color.blue, 200);
@@ -105,12 +178,27 @@ impl DragGhost {
             render.draw_shape(Shape::Text(ShapeAttr(txt, tattr)));
         }
     }
-
-    /// 幽灵绘制时用于夹取右界的窗口宽（从 render 侧无直接访问，取一个足够大的软上限）。
-    fn window_width_clamp(&self, _render: &mut dyn Render) -> f32 {
-        f32::MAX / 2.0
-    }
 }
+
+/// 拖拽幽灵 Overlay 条目的**保留源 id**。
+///
+/// 选它而不是复用某个组件 id：真实组件 id 由 `COMPONENT_ID_COUNTER` 低位递增，合成快捷键 id 由
+/// `GLOBAL_SHORTCUT_ID_COUNTER` 自 `0x0000_FFFF_FFFF_FFFF` 递减，两路都够不到 `u64::MAX`。
+/// 保留 id 让幽灵条目不会与任何组件自身的浮层（Select 面板等）在 `register_overlay` 的
+/// 按 id 去重里相互顶掉。
+pub const DRAG_GHOST_OVERLAY_ID: u64 = u64::MAX;
+
+/// 该 Overlay 条目是否为「拖拽幽灵层」——它对输入判定必须完全透明。
+///
+/// 拖拽期间光标恒压在幽灵自己身上：一旦让它参与四处拦截（`has_blocking_overlay` /
+/// `mouse_in_overlay` / `click_in_overlay_bounds` / `overlay_hit_test`），基础层立刻收不到
+/// mousemove/mousedrag，落点高亮、插入线与 `@drop` 全部失效。注册进 Overlay 层只为借两条现成
+/// 能力——渲染门会把 `render_overlays` 跑起来（无浮层的普通行拖拽本来根本不走该路径），
+/// 以及 `save_background_regions` 按幽灵矩形快照干净底图、供下一帧擦掉上一格影像。
+pub fn is_drag_ghost_overlay(source_id: u64) -> bool {
+    source_id == DRAG_GHOST_OVERLAY_ID
+}
+
 
 /// 独立的通知 Overlay（不依赖 UI 声明的 Notification widget）
 /// 通过 App::notification() 全局 API 触发
@@ -520,9 +608,13 @@ pub trait Widget: Send {
 
     // =====  A3 拖拽（DnD）行级能力协议（默认不参与，List/Tree/Table/Tab 覆写）=====
 
-    /// 命中窗口坐标 `(x,y)` 处的**可拖拽行/项**：返回 `(行索引, 显示文本, 该行屏幕矩形)`。
+    /// 命中窗口坐标 `(x,y)` 处的**可拖拽行/项**：返回 `(行索引, 显示文本, 该行矩形)`。
     /// 默认 `None`——整块作为单一拖拽源（无行级概念）。List/Tree/Table/Tab 覆写后，
     /// 注册表总线据此用 `on_press_with_item` 携带行索引/文本，并按矩形绘制幽灵影像。
+    ///
+    /// 矩形基准是**组件自身坐标系**（与 [`drag_insert_rect`](Widget::drag_insert_rect) 同口径），
+    /// 不是窗口绝对坐标——顶层组件偏移为 0 时两者恰好同值，容器内下钻子件则须由注册表
+    /// 减去 `(dx, dy)` 折算到窗口坐标（见 `resolve_drag_item`）。
     fn hit_drag_item(&self, _x: f32, _y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         None
     }
@@ -2111,6 +2203,8 @@ impl WidgetRegistry {
             self.drag_insert_rect = None;
             self.drag_source_index = None;
             self.drag_source_owner = None;
+            // 拖拽层的保留 Overlay 条目同样要撤，否则源已销毁而幽灵层还挂在表上占着 Overlay 分支。
+            self.clear_drag_overlay();
         }
     }
 
@@ -3124,10 +3218,12 @@ impl WidgetRegistry {
     /// 装饰型 Overlay（零面积 bounds，见 [`is_decorative_overlay_bounds`]）同样不算遮挡：
     /// 它只是画在最上层的无交互图形，若按「有 Overlay」短路，基础层将收不到 mousemove/mousedrag
     /// ——设计器选中框一出现就会拖不动组件、悬停也没了高亮。
+    /// 拖拽幽灵层（[`is_drag_ghost_overlay`]）同理必须透明：它出现时拖拽正在进行，短路一次
+    /// 就等于此后的 mousedrag 全部不再派发，落点高亮与 `@drop` 直接失效。
     fn has_blocking_overlay(&self) -> bool {
         self.overlay_entries
             .iter()
-            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds) && !self.is_scope_host(e.source_id))
+            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds) && !self.is_scope_host(e.source_id) && !is_drag_ghost_overlay(e.source_id))
     }
 
     /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
@@ -4561,7 +4657,7 @@ impl WidgetRegistry {
                 }
             }
             if let Some(ghost) = &self.drag_ghost {
-                ghost.render(render);
+                ghost.render(render, self.window_width, self.window_height);
             }
         }
         // 通用焦点环：在所有普通组件与 Overlay 之后统一绘制，故恒压在最上层
@@ -5210,6 +5306,10 @@ impl WidgetRegistry {
             if self.is_tooltip_overlay(entry.source_id) {
                 return false;
             }
+            // 拖拽幽灵层透明：它只是影像，右键本应落在其下方的真实组件上。
+            if is_drag_ghost_overlay(entry.source_id) {
+                return false;
+            }
             // 作用域内宿主自身条目透明（否则抽屉面板的全窗 bounds 会吞掉子件的右键）
             if self.is_scope_host(entry.source_id) {
                 return false;
@@ -5329,6 +5429,10 @@ impl WidgetRegistry {
             // 装饰型 Overlay 同 Tooltip 一样对点击穿透（它没有可交互区域，见模块级
             // `is_decorative_overlay_bounds`；正常情况下其零面积 bounds 也命中不了本判定）
             if is_decorative_overlay_bounds(entry.bounds) {
+                return false;
+            }
+            // 拖拽幽灵层对点击穿透：它只是被拖项的影像，落点组件必须收到这次抬起。
+            if is_drag_ghost_overlay(entry.source_id) {
                 return false;
             }
             // 作用域内宿主自身条目对 bounds 拦截也透明：Drawer 的 bounds 恒为全窗，
@@ -7202,7 +7306,8 @@ impl WidgetRegistry {
 
         // A2 拖拽总线：命中可拖拽源（A3 声明 draggable 才会命中）→登记待拖候选。
         // 实际 DragStart 越过阈值后经 handle_mouse_drag 发出；无源时 hit_draggable 返回 None，零影响。
-        self.drag_begin_at(x, y);
+        // 传入渲染器：起拖时回读被拖项的真实像素当跟随缩略图（只读、不碰帧管线）。
+        self.drag_begin_at_with_render(x, y, &*render);
 
         // 鼠标命中可聚焦件 → 中心焦点指针跟随该件，使随后 Tab 从此件续遍历；
         // 落在非可聚焦件/空白处 → 归 None（开头清焦点已置 None，此处按几何命中回填）。
@@ -7727,7 +7832,11 @@ impl WidgetRegistry {
 
     /// 解析顶层组件 `top_id` 在窗口绝对坐标 (x,y) 的**行级源命中**：优先自身 `hit_drag_item`；
     /// 若为容器（`has_drag_inner`）则下钻内部命中子件，按其偏移 (dx,dy) 折算到内容空间再取行级。
-    /// 返回 `(行索引, 文本, 行矩形(组件自身空间), 完整数据)`。
+    /// 返回 `(行索引, 文本, 行矩形(窗口绝对坐标), 完整数据)`。
+    ///
+    /// 行矩形口径同 [`resolve_drop_hint`](Self::resolve_drop_hint)：组件报告的是自身（内容）空间，
+    /// 此处按宿主/子件偏移**减去**折算回屏幕——拖拽幽灵要拿它去 [`Render::peek_region`]
+    /// 抠真实像素，口径错了就抠到隔壁那块画面。
     fn resolve_drag_item(
         &self,
         top_id: u64,
@@ -7739,13 +7848,14 @@ impl WidgetRegistry {
         let (sx, sy) = (x + ox, y + oy);
         let ww = w.lock().ok()?;
         if let Some((i, t, r)) = ww.hit_drag_item(sx, sy) {
-            return Some((i, t, r, ww.drag_item_any(i)));
+            return Some((i, t, (r.0 - ox, r.1 - oy, r.2, r.3), ww.drag_item_any(i)));
         }
         if ww.has_drag_inner() {
             if let Some((_iid, inner, (dx, dy))) = ww.drag_inner_hit(sx, sy) {
                 if let Ok(iw) = inner.lock() {
                     if let Some((i, t, r)) = iw.hit_drag_item(sx + dx, sy + dy) {
-                        return Some((i, t, r, iw.drag_item_any(i)));
+                        // 内层子件内容空间 → 屏幕：连同外层宿主偏移一并减去（与插入线同口径）。
+                        return Some((i, t, (r.0 - dx - ox, r.1 - dy - oy, r.2, r.3), iw.drag_item_any(i)));
                     }
                 }
             }
@@ -7916,15 +8026,49 @@ impl WidgetRegistry {
         Some((src, w, off))
     }
 
+    ///  起拖时抓取被拖项的真实像素。`screen_rect` 须是**窗口坐标**（与画面同一口径）；
+    /// 渲染器不可得、后端无 CPU 像素图（GPU 直出）或区域取空时返回 `None`，
+    /// 幽灵自动回落样式化卡片形态。
+    fn drag_snapshot(render: Option<&dyn Render>, screen_rect: Option<(f32, f32, f32, f32)>) -> Option<GhostSnapshot> {
+        let render = render?;
+        let (x, y, w, h) = screen_rect?;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let (pw, ph, rgba) = render.peek_region(x, y, w, h)?;
+        if pw == 0 || ph == 0 || rgba.len() < (pw as usize) * (ph as usize) * 4 {
+            return None;
+        }
+        Some(GhostSnapshot {
+            width: pw,
+            height: ph,
+            rgba: std::sync::Arc::new(rgba),
+            scale: render.get_scale_factor().max(0.0001),
+        })
+    }
+
     ///  A2 拖拽总线·按下：命中可拖拽源则进入待拖（不消费点击，组件自身按下逻辑照常）。
     /// A3：若源为行级组件（List/Tree/Table/Tab）或含行级的容器，携带行索引/文本与完整数据快照。
+    ///
+    /// 无渲染器的场合（单测、离屏）走本入口，幽灵自动回落样式化卡片形态。
     pub fn drag_begin_at(&mut self, x: f32, y: f32) {
+        self.drag_begin_at_snapshotting(x, y, None);
+    }
+
+    /// 同 [`drag_begin_at`](Self::drag_begin_at)，但带上当前渲染器：起拖瞬间经
+    /// [`Render::peek_region`] 回读被拖项的**真实像素**当缩略图（只读、不碰帧管线）。
+    pub fn drag_begin_at_with_render(&mut self, x: f32, y: f32, render: &dyn Render) {
+        self.drag_begin_at_snapshotting(x, y, Some(render));
+    }
+
+    fn drag_begin_at_snapshotting(&mut self, x: f32, y: f32, render: Option<&dyn Render>) {
         if let Some(src) = self.hit_draggable(x, y) {
             // 记录实际拥有被拖项的组件与坐标折算量，供同源判定/自动接管/预览使用。
             self.drag_source_owner = self.resolve_drag_source_widget(src, x, y);
             match self.resolve_drag_item(src, x, y) {
-                Some((idx, text, (_rx, _ry, rw, rh), any)) => {
-                    self.drag_ghost = Some(DragGhost { w: rw, h: rh, label: text.clone(), cursor: (x, y) });
+                Some((idx, text, (rx, ry, rw, rh), any)) => {
+                    let snapshot = Self::drag_snapshot(render, Some((rx, ry, rw, rh)));
+                    self.drag_ghost = Some(DragGhost { w: rw, h: rh, label: text.clone(), cursor: (x, y), snapshot });
                     self.drag_source_any = any;
                     self.drag_source_index = Some(idx);
                     self.drag.on_press_with_item(x, y, src, Some(idx), Some(text));
@@ -7940,14 +8084,103 @@ impl WidgetRegistry {
                         self.drag_source_owner = None;
                         return;
                     }
-                    self.drag_ghost = None;
+                    //  非行级源同样给出影像：凡声明 `draggable` 的件（Image/Box/自定义组件/
+                    // 常驻层把手/设计器画布控件）都按「整块源矩形」抠快照，组件侧零改动、
+                    // 无需各自实现预览。取不到快照时退成卡片（无文本，仍可见一块跟手的矩形）。
+                    let rect = self.dnd_screen_rect(src);
+                    let snapshot = Self::drag_snapshot(render, rect);
+                    let (w, h) = rect.map(|(_, _, pw, ph)| (pw, ph)).unwrap_or((160.0, 24.0));
+                    self.drag_ghost = Some(DragGhost { w, h, label: String::new(), cursor: (x, y), snapshot });
                     self.drag_source_any = None;
                     self.drag_source_index = None;
                     self.drag.on_press(x, y, src);
                 }
             }
+            self.sync_drag_overlay();
         } else {
             self.drag_source_owner = None;
+        }
+    }
+
+    /// 本帧拖拽层需要覆盖的窗口矩形：幽灵（含暗影外扩）∪ 插入指示线；无内容给零面积。
+    ///
+    /// 未激活（Pending，尚未越过阈值）时恒零面积——此时什么都不画，不该占着 Overlay 分支。
+    fn drag_layer_bounds(&self) -> (f32, f32, f32, f32) {
+        if !self.drag.is_active() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let mut acc: Option<(f32, f32, f32, f32)> = self
+            .drag_ghost
+            .as_ref()
+            .map(|g| g.coverage(self.window_width, self.window_height))
+            .filter(|(_, _, w, h)| *w > 0.0 && *h > 0.0);
+        if let Some((lx, ly, lw, lh)) = self.drag_insert_rect {
+            if lw > 0.0 && lh > 0.0 {
+                acc = Some(match acc {
+                    Some((ax, ay, aw, ah)) => {
+                        let x1 = ax.min(lx);
+                        let y1 = ay.min(ly);
+                        let x2 = (ax + aw).max(lx + lw);
+                        let y2 = (ay + ah).max(ly + lh);
+                        (x1, y1, x2 - x1, y2 - y1)
+                    }
+                    None => (lx, ly, lw, lh),
+                });
+            }
+        }
+        acc.unwrap_or((0.0, 0.0, 0.0, 0.0))
+    }
+
+    ///  把拖拽幽灵层接进 Overlay 通路（「拖拽没有任何影像」的第四道、也是致命的一道闸）。
+    ///
+    /// [`render_overlays`](Self::render_overlays) 只在 `app.rs` 渲染门里 `has_overlay` 为真的
+    /// 那几个分支被调用，而普通列表行拖拽通常一个浮层都没有 ⇒ 幽灵与插入线**任何情况下
+    /// 都不会被画出来**（前两道闸修的只是「建不建影像」「刷不刷新」，都还够不着这个）。
+    /// 这里在拖拽激活期挂一条保留 id 的 Overlay 条目，一次借到三件现成能力：
+    /// - 渲染门转入 overlay 分支，`render_overlays` 每帧被调（影像与插入线都由它尾部统一绘制）；
+    /// - [`save_background_smart`](Self::save_background_smart) 按本条目 bounds 快照**干净底图**，
+    ///   下一帧 `restore_background` 即擦掉上一格影像——不擦就会沿光标拖出一条残影带；
+    /// - 松手 [`clear_drag_overlay`](Self::clear_drag_overlay) 走既有 overlay 移除分支收尾，零特判。
+    ///
+    /// 该条目对四处输入判定全透明（见 [`is_drag_ghost_overlay`]），不会截走拖拽自身的鼠标事件。
+    /// bounds 变化才重注册（`overlay_changed` 走「恢复 + 重快照」较重分支）；并集矩形不变时只
+    /// `mark_overlay_dirty`，把跟随开销压到「一次背景回写 + 一次 overlay 重绘」。
+    fn sync_drag_overlay(&mut self) {
+        let bounds = self.drag_layer_bounds();
+        let existing = self
+            .overlay_entries
+            .iter()
+            .find(|e| e.source_id == DRAG_GHOST_OVERLAY_ID)
+            .map(|e| e.bounds);
+        if bounds.2 <= 0.0 || bounds.3 <= 0.0 {
+            if existing.is_some() {
+                self.unregister_overlay(DRAG_GHOST_OVERLAY_ID);
+            }
+            return;
+        }
+        if existing == Some(bounds) {
+            self.mark_overlay_dirty();
+            return;
+        }
+        self.register_overlay(OverlayEntry {
+            source_id: DRAG_GHOST_OVERLAY_ID,
+            // 影像由 render_overlays 尾部的 drag_ghost 统一绘制，本条目只负责开门与供 bounds。
+            render_fn: Box::new(|_| {}),
+            // 恒 false：幽灵绝不参与 Overlay 命中，松手必须落到真实落点组件上。
+            click_fn: Box::new(|_, _| false),
+            bounds,
+        });
+    }
+
+    ///  摘掉拖拽幽灵层（松手 / 取消 / 拖拽源销毁）：交给 Overlay 既有的「移除 → 恢复背景」
+    /// 分支擦掉最后一格影像。无条目时是 no-op（普通点击从未起拖）。
+    fn clear_drag_overlay(&mut self) {
+        if self
+            .overlay_entries
+            .iter()
+            .any(|e| e.source_id == DRAG_GHOST_OVERLAY_ID)
+        {
+            self.unregister_overlay(DRAG_GHOST_OVERLAY_ID);
         }
     }
 
@@ -7987,7 +8220,10 @@ impl WidgetRegistry {
                 self.needs_full_render = true;
             }
         }
-        match self.drag.on_move(x, y) {
+        //  拖拽层（幽灵 + 插入线）需要每帧重画：把本帧覆盖矩形同步到保留 Overlay 条目，
+        // 令渲染门转入 Overlay 分支并按新 bounds 快照干净底图（否则整帧被早退守卫吞掉、
+        // 或旧位置擦不掉拖出残影带）。必须在 `drag.on_move` 之后——越过阈值才转 Active。
+        let events = match self.drag.on_move(x, y) {
             Some(mut e) => {
                 if e.event_type == EventType::DragOver {
                     match target {
@@ -8005,7 +8241,9 @@ impl WidgetRegistry {
                 }
             }
             None => Vec::new(),
-        }
+        };
+        self.sync_drag_overlay();
+        events
     }
 
     ///  解析**同源自动接管的处理组件**：候选顶层 id 依次为「注册落点」与「坐标命中的任意
@@ -8066,6 +8304,8 @@ impl WidgetRegistry {
             self.drag_source_index = None;
             self.drag_source_owner = None;
             self.dnd_layer_pending = None;
+            // 未起拖也要撤层：上一轮若已建幽灵层而协调器被外部复位，残留条目会锁住 Overlay 分支。
+            self.clear_drag_overlay();
             return Vec::new();
         }
         // 预览归属需在协调器释放（会清空源 id）前拓下。
@@ -8092,6 +8332,8 @@ impl WidgetRegistry {
         self.drag_ghost = None;
         self.drag_insert_rect = None;
         self.drag_source_index = None;
+        // 撤掉拖拽层：走既有「Overlay 移除」分支，恢复干净底图把幽灵与插入线一并抹掉。
+        self.clear_drag_overlay();
         let any = self.drag_source_any.take();
         // 拖起若为文字选区（载荷是 String），暂存供跨控件复制判定（`any` 稍后会被 move 进事件）。
         let dropped_text = any.as_ref().and_then(|a| a.downcast_ref::<String>()).cloned();
@@ -8191,6 +8433,8 @@ impl WidgetRegistry {
         self.drag_insert_rect = None;
         self.drag_source_any = None;
         self.drag_source_index = None;
+        // 取消同样要撤掉拖拽层，否则幽灵会留在画面上（无后续 release 来清理）。
+        self.clear_drag_overlay();
         // 取消（Escape / 移出窗口）不改停靠位也不改厚度。
         self.dnd_layer_pending = None;
         // 取消同样清除同源预览高亮（不重排、不改结构）。
@@ -9485,6 +9729,11 @@ impl WidgetRegistry {
             }
             // 作用域内宿主自身条目透明（Drawer bounds 全窗，不跳过则子件拿不到 hover）
             if self.is_scope_host(entry.source_id) {
+                return false;
+            }
+            // 拖拽幽灵层透明：它出现时拖拽正在进行，短路本次移动就等于此后
+            // mousedrag 不再派发、落点高亮与插入线永远停在原地。
+            if is_drag_ghost_overlay(entry.source_id) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -15866,9 +16115,38 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(d) = get_attr_bool(component, "disabled") {
                 button.is_disabled = d;
             }
-            
-            tracing::debug!("Created Button: text={}, font_size={:?}, border_width={:?}, border_radius={:?}", 
-                text, font_size, border_width, button.border_radius);
+
+            // 内容两轴对齐（`h-align` / `v-align`）：此前 Button 臂**从未读过**这两个属性，
+            // 于是静态写法 `Button { h-align: "left" }` 静默无效，而运行期 `{{}}` 绑定却能用
+            // ——因为 `h_align`/`v_align` 是 `String` 字段、走 `BindableWidget` 的类型白名单。
+            // 「同一属性一条腿通一条腿断」比两条都断更难查，故在此补上缺的那条腿。
+            // 读法与 Label 臂严格同口径：走主引擎 [`effective_h_align`] / [`effective_v_align`]
+            // 唯一出口（catalog 门禁③ 的核销表禁止工厂臂另起一份词表去直读该属性名，连注释里
+            // 出现带引号的属性名都会被该门禁按子串命中），
+            // 顺带让 `gravity`/`align` 双轴简写在本件上也等价生效。
+            // 缺省传**空串**：渲染处把空串与不可识别值一并按 center 处理（历史行为），故未写
+            // 对齐的既有按钮逐像素不变，而「文本默认居中」这一语义得以保持。
+            button.h_align = effective_h_align(component, "");
+            button.v_align = effective_v_align(component, "");
+
+            // 四向内边距（padding-left / top / right / bottom，以及 CSS 风格 padding 简写）：
+            // 与上面两轴同病——button.rs 的 render 早就按 max(边框宽, 对应 padding) 折算内缘
+            // （见该文件 padding_* 字段注释），但本工厂臂从未赋值，于是静态写法静默无效、
+            // 而 {{}} 绑定经派生宏却能通。补齐静态腿即让两条腿同口径。
+            // 取数一律走主引擎唯一出口 huiyu_gui_ui::tree::locate::get_padding：它已包含
+            // 「四边优先、全 0 回落 padding 简写（1~4 值）」、下划线别名与 px 单位换算，
+            // 工厂臂再写一份解析即是门禁③ 核销表要防的「两处词表」（该核销表按字面量子串
+            // 反向追踪，故此处与上方注释一律不以引号包裹属性名）。
+            // 未声明时四值恒 0.0 ⇒ render 的 left_edge/right_edge 落回边框宽 ⇒ 逐像素等于改造前。
+            let (pad_l, pad_t, pad_r, pad_b) = huiyu_gui_ui::tree::locate::get_padding(component);
+            button.padding_left = pad_l;
+            button.padding_top = pad_t;
+            button.padding_right = pad_r;
+            button.padding_bottom = pad_b;
+
+            tracing::debug!("Created Button: text={}, font_size={:?}, border_width={:?}, border_radius={:?}, h_align={:?}, v_align={:?}, padding=({},{},{},{})", 
+                text, font_size, border_width, button.border_radius, button.h_align, button.v_align,
+                button.padding_left, button.padding_top, button.padding_right, button.padding_bottom);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
         }
         "Link" => {
@@ -15983,18 +16261,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 词表唯一来源 `locate.rs::gravity_pair`）： 定案 `gravity`/`align` 是
             // `h-align`+`v-align` 的双轴简写，此前这里只认逐轴声明，写 `gravity: center` 的
             // Label 文字仍贴左上——简写与逐轴不等价，正是「登记了但没人消费」的形态。
-            // 缺省传**本控件自有默认**（水平 left、垂直 center，见 `label::Label::new`），
-            // 而不是布局轴的 top：未写任何对齐属性的既有页面逐位不变。
-            match effective_h_align(component, "left").to_lowercase().as_str() {
-                "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
-                "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
-                _ => label.set_h_align(crate::component::widget::label::HAlign::Left),
-            }
-            match effective_v_align(component, "center").to_lowercase().as_str() {
-                "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
-                "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
-                _ => label.set_v_align(crate::component::widget::label::VAlign::Top),
-            }
+            // 回落档传**空串**：本控件的缺省方位由 `Label::DEFAULT_H_ALIGN` / `DEFAULT_V_ALIGN`
+            // 单点决定（未声明 → `from_keyword("")` 返 None → 落到常量），要改默认只改常量、
+            // 不必再来动工厂臂——那正是「缺省方位写两遍、日后漂移」的来源。
+            // 布局轴（子件在容器里的落位）缺省是 left/top，与文本轴刻意分开——容器对齐只管
+            // 「件放在盒子哪一侧」，不顺带决定「件内的字怎么排」。
+            // 方位词 → 枚举的折算收在 `Label::resolve_align` 单点，此处不再各写一份词表。
+            let (h_align, v_align) = crate::component::widget::label::Label::resolve_align(
+                &effective_h_align(component, ""),
+                &effective_v_align(component, ""),
+            );
+            label.set_h_align(h_align);
+            label.set_v_align(v_align);
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
@@ -22377,6 +22655,108 @@ mod dnd_bus_tests {
     }
 }
 
+///  拖拽幽灵（跟随光标的缩略图）的总线级行为校验。
+///
+/// 拖拽影像曾被四道闸同时卡死，任一道回退都会退化成「什么都不知道」的静默失败，故逐条钉住：
+/// ① 非行级 `draggable` 源也必须建出影像（框架兜底，不要求组件各自实现预览）；
+/// ② 激活后才注册保留 Overlay 条目——它是渲染门走向 `render_overlays` 的唯一凭据（普通列表行
+///    拖拽时画面上并无浮层，不注册则那条路径一次都不会执行）；
+/// ③ 每次移动都要置 Overlay 脏/变更，否则该帧被早退守卫整帧吞掉；
+/// ④ 该条目对输入完全透明（`click_fn` 恒 false、不算阻断浮层），否则光标压在幽灵自己身上会把
+///    mousedrag 截走，落点高亮与 `@drop` 一起失效；
+/// ⑤ 松手/取消必撤层，否则影像永驻画面。
+#[cfg(test)]
+mod drag_ghost_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+
+    fn place(reg: &mut WidgetRegistry, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(x, y, ""));
+        boxed.set_size(w, h);
+        reg.insert(id, Arc::new(Mutex::new(boxed)));
+    }
+
+    /// 装一个 800x600 窗口里的可拖 Label（非行级源，走框架兜底那条路）。
+    fn registry_draggable_label() -> WidgetRegistry {
+        let mut reg = WidgetRegistry::new();
+        reg.set_window_size(800.0, 600.0);
+        place(&mut reg, 1, 0.0, 0.0, 50.0, 50.0);
+        reg.set_drag_caps(1, true, false);
+        reg
+    }
+
+    fn ghost_entry(reg: &WidgetRegistry) -> Option<&OverlayEntry> {
+        reg.overlay_entries.iter().find(|e| is_drag_ghost_overlay(e.source_id))
+    }
+
+    /// ① + ②：起拖（Pending）不建层，越过阈值才建——Pending 期什么都不画，占着 Overlay 分支只会白丢增量渲染。
+    #[test]
+    fn non_row_source_gets_ghost_and_overlay_only_after_activation() {
+        let mut reg = registry_draggable_label();
+        reg.drag_begin_at(25.0, 25.0);
+        assert!(reg.drag_ghost.is_some(), "非行级 draggable 源起拖也应建影像（框架兜底，勿再置 None）");
+        assert!(ghost_entry(&reg).is_none(), "未越过阈值不该注册拖拽层");
+
+        let _ = reg.drag_move_events(60.0, 25.0);
+        let entry = ghost_entry(&reg).expect("激活后应注册拖拽层以借 Overlay 渲染门");
+        assert!(!is_decorative_overlay_bounds(entry.bounds), "拖拽层必须有真实面积，否则拿不到背景快照、擦不掉上一格影像");
+        assert!(!(entry.click_fn)(25.0, 25.0), "拖拽层的命中判定须恒 false（它只是影像，不吃输入）");
+    }
+
+    /// ④：拖拽层不得被算作阻断浮层——唯一调用点在 app 侧鼠标移动路径，为真即本次拖拽断流。
+    #[test]
+    fn ghost_layer_never_blocks_input() {
+        let mut reg = registry_draggable_label();
+        reg.drag_begin_at(25.0, 25.0);
+        let _ = reg.drag_move_events(60.0, 25.0);
+        assert!(ghost_entry(&reg).is_some(), "前置条件：拖拽层已注册");
+        assert!(!reg.has_blocking_overlay(), "拖拽层不得被判成阻断浮层");
+    }
+
+    /// ③：光标每动一格都要让本帧重画拖拽层，且影像跟到新高亮位置。
+    #[test]
+    fn ghost_follows_cursor_and_marks_overlay_dirty() {
+        let mut reg = registry_draggable_label();
+        reg.drag_begin_at(25.0, 25.0);
+        let _ = reg.drag_move_events(60.0, 25.0);
+        // 模拟上一帧已被渲染消费（两个脏标记都被清掉）
+        reg.overlay_changed = false;
+        reg.overlay_dirty = false;
+
+        let _ = reg.drag_move_events(120.0, 90.0);
+        assert!(reg.overlay_changed || reg.overlay_dirty, "移动后必须置 Overlay 变更/脏，否则该帧被早退守卫整帧吞掉");
+        assert_eq!(reg.drag_ghost.as_ref().expect("幽灵应在").cursor, (120.0, 90.0));
+    }
+
+    /// ⑤：松手与取消都撤层（取消路径后续没有 release 来兜底）。
+    #[test]
+    fn ghost_layer_removed_on_release_and_cancel() {
+        let mut reg = registry_draggable_label();
+        reg.drag_begin_at(25.0, 25.0);
+        let _ = reg.drag_move_events(60.0, 25.0);
+        let _ = reg.drag_release_events(60.0, 25.0);
+        assert!(ghost_entry(&reg).is_none(), "松手后拖拽层必须撤掉");
+        assert!(reg.drag_ghost.is_none(), "松手后影像应清空");
+
+        reg.drag_begin_at(25.0, 25.0);
+        let _ = reg.drag_move_events(60.0, 25.0);
+        assert!(ghost_entry(&reg).is_some(), "前置条件：二次起拖已激活");
+        let _ = reg.drag_cancel_events();
+        assert!(ghost_entry(&reg).is_none(), "取消后拖拽层必须撤掉（影像否则会永驻画面）");
+    }
+
+    /// 影像落位必须夹进窗口：旧的 `window_width_clamp` 恒返回 `f32::MAX/2.0`，右边界从未真正生效。
+    #[test]
+    fn ghost_rect_is_clamped_into_window() {
+        let ghost = DragGhost { w: 200.0, h: 30.0, label: String::new(), cursor: (790.0, 585.0), snapshot: None };
+        let (x, y, w, h) = ghost.rect(800.0, 600.0);
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 800.0 && y + h <= 600.0, "贴右/下缘时应翻到光标左上，got ({x},{y},{w},{h})");
+        // 窗口尺寸未知（0）时不夹取，只保证非负——不得因此把影像算成负尺寸。
+        let (ux, uy, uw, uh) = ghost.rect(0.0, 0.0);
+        assert!(uw > 0.0 && uh > 0.0 && ux >= 0.0 && uy >= 0.0);
+    }
+}
+
 ///  容器**内层子件**在拖拽总线里可寻址单测。
 ///
 /// 示例页整段内容注入 `content_slot` ScrollView，其内层 List/Tree/Tab 不在主注册表顶层 map，
@@ -22844,6 +23224,112 @@ mod switch_toggle_render_tests {
             "点击应切换 checked"
         );
         assert!(!reg.needs_full_render, "无标签开关走增量渲染，不应触发全量重绘");
+    }
+}
+
+///  拖拽幽灵**真实像素快照**的验证（只有 CPU 软渲后端能回读画面，故随 `tiny-skia` 特性编译）。
+///
+/// 锁两件事：① [`Render::peek_region`] 是只读回读——区域按 `scale_factor` 折算成物理像素、越界夹进
+/// 画布、零面积与完全离屏取不到；② 起拖带渲染器时幽灵确实拿到快照并按逻辑尺寸还原（HiDPI 下 1:1
+/// 不模糊），取不到时自动退成卡片形态。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod drag_ghost_snapshot_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+    use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+    use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+    use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::style::color_style::ColorStyle;
+
+    fn registry_draggable_label(win_w: f32, win_h: f32) -> WidgetRegistry {
+        let mut reg = WidgetRegistry::new();
+        reg.set_window_size(win_w, win_h);
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(0.0, 0.0, ""));
+        boxed.set_size(50.0, 50.0);
+        reg.insert(1, Arc::new(Mutex::new(boxed)));
+        reg.set_drag_caps(1, true, false);
+        reg
+    }
+
+    /// 在画布 (0,0,50,50) 填一块纯红并落盘到 pixmap，返回该渲染器。
+    fn red_frame() -> huiyu_gui_render_tiny_skia::TinySkiaRender {
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(200, 100);
+        render.clear();
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 0, 0))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(0, 0, 50, 50), attr)));
+        render.flush_shapes();
+        render
+    }
+
+    #[test]
+    fn peek_region_reads_rasterized_pixels() {
+        let render = red_frame();
+        let sf = render.get_scale_factor();
+        let (w, h, px) = render.peek_region(0.0, 0.0, 50.0, 50.0).expect("画布内区域应能回读");
+        assert_eq!((w, h), ((50.0 * sf) as u32, (50.0 * sf) as u32), "返回的应是物理像素尺寸");
+        assert_eq!(px.len(), (w as usize) * (h as usize) * 4);
+        // 取中心取样，避开边缘抗锯齿；tiny-skia 的 pixmap 即预乘 RGBA8。
+        let cx = (w / 2) as usize;
+        let cy = (h / 2) as usize;
+        let i = (cy * w as usize + cx) * 4;
+        assert_eq!(&px[i..i + 4], &[255, 0, 0, 255], "回读到的像素须与画面一致");
+    }
+
+    #[test]
+    fn peek_region_clamps_and_rejects_degenerate() {
+        let render = red_frame();
+        // 越界：夹进画布而非 panic，且仍能取到有效区域。
+        let (w, h, _) = render.peek_region(190.0, 95.0, 50.0, 50.0).expect("越界应被夹到画布内");
+        assert!(w > 0 && h > 0);
+        assert!(render.peek_region(10.0, 10.0, 0.0, 20.0).is_none(), "零宽取不到");
+        assert!(render.peek_region(10.0, 10.0, 20.0, -5.0).is_none(), "负高取不到");
+        assert!(render.peek_region(5000.0, 5000.0, 20.0, 20.0).is_none(), "完全离屏取不到");
+        assert!(render.peek_region(f32::NAN, 0.0, 20.0, 20.0).is_none(), "非有限坐标取不到");
+    }
+
+    #[test]
+    fn drag_begin_with_render_captures_snapshot() {
+        let mut reg = registry_draggable_label(200.0, 100.0);
+        let render = red_frame();
+        reg.drag_begin_at_with_render(25.0, 25.0, &render);
+        let ghost = reg.drag_ghost.as_ref().expect("应建幽灵");
+        let snap = ghost.snapshot.as_ref().expect("有 CPU 渲染器时起拖应取到真实像素快照");
+        assert_eq!(snap.scale, render.get_scale_factor());
+        // 快照显示尺寸按「物理 / 伸缩因子」还原成被拖项的逻辑尺寸，HiDPI 下即 1:1 不模糊。
+        let (w, h) = ghost.size();
+        assert!((w - 50.0).abs() < 1.5 && (h - 50.0).abs() < 1.5, "显示尺寸应还原为逻辑 50x50，got {w}x{h}");
+
+        // 无渲染器的入口（单测/离屏）必须回落卡片形态而不是丢掉影像。
+        let mut plain = registry_draggable_label(200.0, 100.0);
+        plain.drag_begin_at(25.0, 25.0);
+        let g = plain.drag_ghost.as_ref().expect("无渲染器也应建幽灵");
+        assert!(g.snapshot.is_none(), "无渲染器时不该有快照（退卡片）");
+        assert!(g.size().0 > 0.0 && g.size().1 > 0.0, "卡片形态仍须有可见面积");
+    }
+
+    /// 影像是否真的随光标落到新位置：先把源抠成快照，再把光标挪到别处，
+    /// `render_overlays` 后那一格必须由背景变成被拖项的真实像素。
+    /// （取样也借 `peek_region`——它是 pixmap 的纯读口，读自己刚写的内容没有循环论证问题。）
+    #[test]
+    fn ghost_snapshot_blits_following_the_cursor() {
+        let mut reg = registry_draggable_label(200.0, 100.0);
+        let mut render = red_frame();
+        reg.drag_begin_at_with_render(25.0, 25.0, &render);
+        let _ = reg.drag_move_events(150.0, 60.0);
+        let (gx, gy, gw, gh) = reg.drag_ghost.as_ref().expect("幽灵应在").rect(200.0, 100.0);
+        let (sx, sy) = (gx + gw / 2.0, gy + gh / 2.0);
+        let sample = |r: &huiyu_gui_render_tiny_skia::TinySkiaRender| {
+            r.peek_region(sx, sy, 1.0, 1.0).map(|(_, _, p)| [p[0], p[1], p[2], p[3]])
+        };
+
+        let before = sample(&render).expect("取样点应在画布内");
+        reg.render_overlays(&mut render);
+        render.flush_shapes();
+        let after = sample(&render).expect("取样点应在画布内");
+
+        assert_ne!(before, after, "render_overlays 须把影像 blit 到光标处");
+        assert_eq!(after, [255, 0, 0, 255], "blit 的应是被拖项的真实像素（起拖处那块红）");
     }
 }
 

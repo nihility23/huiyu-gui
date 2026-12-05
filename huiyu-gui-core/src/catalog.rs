@@ -77,7 +77,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("BehaviorAnimation", &["curve", "source", "source-property", "source-range", "target", "target-property", "target-range"]),
     pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Breadcrumb", &["separator"]),
-    pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "circle", "color", "disabled", "font-size", "icon", "icon-height", "icon-width", "plain", "round", "size", "text", "type"]),
+    pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "circle", "color", "disabled", "font-size", "h-align", "icon", "icon-height", "icon-width", "padding-bottom", "padding-left", "padding-right", "padding-top", "plain", "round", "size", "text", "type", "v-align"]),
     pair("Calendar", &["clearable", "first-day-of-week", "month", "selected-day", "year"]),
     pair("Canvas", &["background-color", "border-color", "border-radius", "border-width", "id"]),
     pair("Carousel", &["autoplay", "interval"]),
@@ -1204,6 +1204,11 @@ mod tests {
 
     /// 逐轴对齐属性的字面量消费点自  起**只在主引擎出现**（见下面
     /// [`LAYOUT_ENGINE_CONSUMED`]）：属性名 → 该项在 `LOCATE_SRC` 里必须存在的字面量。
+    ///
+    /// 四向内边距（padding-left / top / right / bottom）**不在**此列：Button 工厂臂同样转调
+    /// `locate::get_padding` 取数（词表只有一份），但门禁③ 无须核销即可通过——`widget_common_attr`
+    /// 的「无运行期写通道」告警名单里本就带着这些字面量。若日后那处名单改成真写通道或被删，
+    /// 门禁③ 会立刻报 `Button.padding-*` 幽灵登记，届时再按需列进来。
     const LAYOUT_ENGINE_CONSUMED: &[(&str, &str)] = &[("h-align", "h-align"), ("v-align", "v-align")];
 
     /// 门禁③：catalog 每个属性名确为工厂实际消费（源码含 `"attr"` 字面量）。

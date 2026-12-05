@@ -207,12 +207,23 @@ pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
 /// **随 [`effective_h_align`] / [`effective_v_align`] 一同公开**：本函数是方位
 /// 词表的唯一入口，core 侧自绘容器只调那两级出口，不得再解析一遍 `gravity`/`align` 字符串。
 pub fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
-    let raw = match get_attr_as_string(component, "gravity")
+    match get_attr_as_string(component, "gravity")
         .or_else(|| get_attr_as_string(component, "align"))
     {
-        Some(v) => v,
-        None => return (None, None),
-    };
+        Some(raw) => gravity_axes(&raw),
+        None => (None, None),
+    }
+}
+
+/// [`gravity_pair`] 的**裸字符串**内核：把一个 `gravity`/`align` 属性值拆成
+/// `(水平, 垂直)` 两轴取值。
+///
+/// 存在的理由是「取值形态只该有一套词表」：组件的运行期绑定入口（`Widget::set_attr`）
+/// 手上只有属性值本身、没有 `Component`，若它再写一份 `match` 来解析 `left|bottom`，
+/// 就会与主引擎的简写解析分叉（正是  要堵的「同一词汇两处实现」）。故此处剥出纯函数，
+/// 组件侧与 [`gravity_pair`] 共用同一份判定。语义（含裸写/引号两形态、连字符归一、
+/// 大小写不敏感、不可识别词按「该轴未声明」处理）全部见 [`gravity_pair`] 的文档。
+pub fn gravity_axes(raw: &str) -> (Option<String>, Option<String>) {
     let mut horizontal: Option<String> = None;
     let mut vertical: Option<String> = None;
     for token in raw.split(['|', ' ', '\t']) {

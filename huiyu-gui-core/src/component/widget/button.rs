@@ -1067,6 +1067,146 @@ mod tests {
         assert_eq!(b.padding_bottom, 6.0);
     }
 
+    /// DSL **静态腿**（经 `create_widget` 工厂臂）：Button 臂此前从未读过 `h-align`/`v-align`，
+    /// 于是静态写法静默无效、而 `{{}}` 绑定却能通（`String` 字段走派生宏白名单）——
+    /// 「同一属性一条腿通一条腿断」比两条都断更难查。本测试钉住补上的那条腿。
+    ///
+    /// 同时钉住**缺省即居中**的判据：未声明时两轴留空串，由 render 的 center 分支兜住
+    /// （故既有页面逐像素不变）。顺带验 `gravity`/`align` 双轴简写在本件上等价生效。
+    #[test]
+    fn dsl_align_attrs_reach_the_button_and_default_to_center() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| -> (String, String) {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Button 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let b = guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button");
+            (b.h_align.clone(), b.v_align.clone())
+        };
+
+        let (h, v) = build(r#"Button { text: "提交" width: 120px height: 36px }"#);
+        assert_eq!(
+            (h.as_str(), v.as_str()),
+            ("", ""),
+            "未声明对齐应留空串，交给 render 的 center 分支（缺省居中的判据）"
+        );
+
+        assert_eq!(build(r#"Button { h-align: left }"#).0, "left", "静态 h-align 应落到字段");
+        assert_eq!(build(r#"Button { v-align: top }"#).1, "top", "静态 v-align 应落到字段");
+        // 双轴简写只覆盖声明到的那一轴，未声明轴保持缺省空串
+        let (gh, gv) = build(r#"Button { gravity: right }"#);
+        assert_eq!(
+            (gh.as_str(), gv.as_str()),
+            ("right", ""),
+            "gravity 声明水平轴时不应把垂直轴拽成某个方位"
+        );
+    }
+
+    /// 对齐属性的**渲染实证**（字段写对不等于画对）：缺省整块内容水平垂直居中；
+    /// `left`/`right` 关于居中位严格对称——该对称式与边框宽无关，故不依赖
+    /// `actual_border_width` 的具体取值，主题换边框也不会误断。
+    #[test]
+    fn render_centers_content_by_default_and_honors_align() {
+        // 无图标 ⇒ group 宽即文字宽；RecordingRender 按 chars*8 度量，"示例" = 16。
+        let pos = |h: Option<&str>, v: Option<&str>| -> (i32, i32) {
+            let mut b = Button::new(0.0, 0.0, 200.0, 40.0, "示例");
+            if let Some(a) = h {
+                b.set_attr("h-align", a);
+            }
+            if let Some(a) = v {
+                b.set_attr("v-align", a);
+            }
+            let mut r = RecordingRender::new();
+            b.render(&mut r);
+            r.text_pos.expect("应画过一个文本图元")
+        };
+
+        let (cx, cy) = pos(None, None);
+        assert_eq!(cx, (200 - 16) / 2, "缺省应水平居中起排，且该值与边框宽无关");
+
+        let (lx, _) = pos(Some("left"), None);
+        let (rx, _) = pos(Some("right"), None);
+        assert!(lx < cx && cx < rx, "left/center/right 三档应依次右移: {lx} < {cx} < {rx}");
+        assert_eq!(lx + rx, 2 * cx, "left 与 right 应关于居中位对称");
+
+        let (_, ty) = pos(None, Some("top"));
+        let (_, by) = pos(None, Some("bottom"));
+        assert!(ty < cy && cy < by, "垂直三档应依次下移且缺省居中: {ty} < {cy} < {by}");
+    }
+
+    /// 静态 padding 腿的**字段实证**：走 `parse_layout → locate → create_widget` 全链，
+    /// 覆盖四边声明、CSS 简写回落与下划线别名（三者都由主引擎 `get_padding` 单点负责）。
+    #[test]
+    fn dsl_padding_attrs_reach_the_button() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let built = |src: &str| -> (f32, f32, f32, f32) {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Button 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let b = guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button");
+            (b.padding_left, b.padding_top, b.padding_right, b.padding_bottom)
+        };
+
+        assert_eq!(
+            built(r#"Button { text: "提" width: 120px height: 36px }"#),
+            (0.0, 0.0, 0.0, 0.0),
+            "未声明四边必须保持 0——render 的 left_edge 落回边框宽，既有按钮逐像素不变（零回归判据）"
+        );
+        assert_eq!(built(r#"Button { padding-left: 10px }"#), (10.0, 0.0, 0.0, 0.0), "静态 padding-left 应落到字段");
+        assert_eq!(built(r#"Button { padding-bottom: 6 }"#).3, 6.0, "不带单位的值同样应识别");
+        assert_eq!(built(r#"Button { padding_left: 8px }"#).0, 8.0, "下划线别名与 kebab 同口径");
+        assert_eq!(built(r#"Button { padding: 12px }"#), (12.0, 12.0, 12.0, 12.0), "简写单值四边同值");
+        assert_eq!(built(r#"Button { padding: 6px 12px }"#), (12.0, 6.0, 12.0, 6.0), "简写双值 = [垂直, 水平]");
+        assert_eq!(built(r#"Button { padding-top: 4px padding: 20px }"#).1, 4.0, "四边声明优先于简写");
+    }
+
+    /// padding 的**渲染实证**：内缘取 `max(边框宽, padding)`，故断言一律用「两次 padding 的差值」
+    /// —— 边框宽在两次间恒定，差值里自然抵消，结论不依赖主题取多少描边。
+    #[test]
+    fn dsl_padding_shifts_the_rendered_content() {
+        let draw_x = |h: &str, pl: f32, pr: f32| -> i32 {
+            let mut b = Button::new(0.0, 0.0, 200.0, 40.0, "示例");
+            b.set_attr("h-align", h);
+            b.padding_left = pl;
+            b.padding_right = pr;
+            let mut r = RecordingRender::new();
+            b.render(&mut r);
+            r.text_pos.expect("应画过一个文本图元").0
+        };
+        let draw_y = |v: &str, pt: f32, pb: f32| -> i32 {
+            let mut b = Button::new(0.0, 0.0, 200.0, 40.0, "示例");
+            b.set_attr("v-align", v);
+            b.padding_top = pt;
+            b.padding_bottom = pb;
+            let mut r = RecordingRender::new();
+            b.render(&mut r);
+            r.text_pos.expect("应画过一个文本图元").1
+        };
+
+        assert_eq!(draw_x("left", 30.0, 0.0) - draw_x("left", 10.0, 0.0), 20, "贴左时 padding-left 差值应逐像素转化为内容位移");
+        assert_eq!(draw_x("right", 0.0, 30.0) - draw_x("right", 0.0, 10.0), -20, "贴右时 padding-right 应把内容往回顶");
+        assert_eq!(draw_y("top", 30.0, 0.0) - draw_y("top", 10.0, 0.0), 20, "贴顶时 padding-top 应生效");
+        assert_eq!(draw_y("bottom", 0.0, 24.0) - draw_y("bottom", 0.0, 8.0), -16, "贴底时 padding-bottom 应生效");
+
+        // 对称内缩只收窄可用区、不移中心：这是「padding 不会莫名破坏默认居中」的护栏。
+        assert_eq!(
+            draw_x("center", 20.0, 20.0),
+            draw_x("center", 0.0, 0.0),
+            "左右等值 padding 不应移动居中位"
+        );
+        assert_eq!(
+            draw_y("center", 12.0, 12.0),
+            draw_y("center", 0.0, 0.0),
+            "上下等值 padding 不应移动居中位"
+        );
+    }
+
     /// `type` / `plain` / `round` / `circle` 经派生宏接线回填；`round`/`circle` 覆盖 `border-radius`
     /// 取短边一半（胶囊/正圆），关闭后恢复按 `border-radius` 取圆角且不超短边一半。
     #[test]
@@ -1134,12 +1274,14 @@ mod tests {
         radius_px: Option<i32>,
         /// 首个**文本**图元的填充色（选中态底色与字色必须联动，光看矩形分不出来）
         text_fill: Option<ColorStyle>,
+        /// 首个**文本**图元的落点（对齐属性的生效与否最终要看这个坐标，而非字段值）
+        text_pos: Option<(i32, i32)>,
         /// 首个矩形的描边色（仅圆角合并绘制路径下会拿到， 验边框与底色同源）
         stroke_color: Option<ColorStyle>,
     }
     impl RecordingRender {
         fn new() -> Self {
-            Self { fill: None, stroke_width: None, radius_px: None, text_fill: None, stroke_color: None }
+            Self { fill: None, stroke_width: None, radius_px: None, text_fill: None, text_pos: None, stroke_color: None }
         }
         fn fill_rgb(&self) -> (u8, u8, u8) {
             match self.fill.as_ref() {
@@ -1173,7 +1315,10 @@ mod tests {
     impl Render for RecordingRender {
         fn draw_shape(&mut self, shape: Shape) {
             // 文本图元：只记首个（按钮只有一行文字），底色矩形另记，互不干扰。
-            if let Shape::Text(ShapeAttr(_, attr)) = shape {
+            if let Shape::Text(ShapeAttr(text, attr)) = shape {
+                if self.text_pos.is_none() {
+                    self.text_pos = Some((text.x, text.y));
+                }
                 if self.text_fill.is_none() {
                     if let Some(f) = attr.fill_attr {
                         self.text_fill = Some(f.color_style);

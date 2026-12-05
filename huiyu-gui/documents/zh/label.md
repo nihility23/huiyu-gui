@@ -22,12 +22,16 @@ Label {
 
 ### 对齐方式
 
-`h-align` 支持 `left` / `center` / `right`，`v-align` 支持 `top` / `center` / `bottom`。
+`h-align` 支持 `left` / `center` / `right`，`v-align` 支持 `top` / `center` / `bottom`。缺省为**水平 `left`、垂直 `center`**。
+
+> 这套「控件内文本」的缺省与**布局轴**（子件在容器里的落位，见文末通用属性表）是两套口径、互不继承：容器对齐只管「件放在盒子哪一侧」，不顺带决定「件内的字怎么排」。要让文字居中须显式写 `h-align: center`。
+> 缺省档位单点定义在 `Label::DEFAULT_H_ALIGN` / `DEFAULT_V_ALIGN`，构造函数与 DSL 工厂同源，改默认只需改这对常量。
 
 ```qml
-Label { text: "左对齐" h-align: left }
+Label { text: "缺省：左贴、垂直居中" }   # 等价 h-align: left  v-align: center
 Label { text: "居中"   h-align: center v-align: center }
 Label { text: "右对齐" h-align: right }
+Label { text: "贴底"   v-align: bottom }
 ```
 
 ### 多行文本与行高
@@ -145,8 +149,8 @@ Label { text: {{title}} }
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | 0 |
-| h-align | 水平对齐 | string | left / center / right | left |
-| v-align | 垂直对齐 | string | top / center / bottom | top |
+| h-align | 文本水平对齐 | string | left / center / right | left |
+| v-align | 文本垂直对齐（仅单行生效，见上） | string | top / center / bottom | center |
 | :hover 块 | 悬停态样式（background-color / color） | — | 颜色值 | — |
 
 ::: warning 增量渲染与背景色（重要）
