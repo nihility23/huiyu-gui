@@ -5,7 +5,7 @@
 > 不依赖继承、不依赖运行时解释器、不依赖第三方 UI 绑定——界面是 `.ui` 文本，逻辑是 Rust `struct`，
 > 由编译期宏把两者焊在一起。32 类声明式组件、206 份组件文档、95 个可运行演示页，全部来自同一套源码。
 
-![演示：启动中心滚动 → 组件库滚动 → 逐个组件演示](./huiyu-gui-demo.mp4)
+![演示：启动中心滚动 → 组件库滚动 → 逐个组件演示](huiyu-gui-demo.mp4)
 
 > 上方视频由 `huiyu-gui-example` 实机录制：启动中心滚动浏览全部示例入口、进入全部组件库后
 > 滚动展示所有组件分组与菜单分类，再逐个点击 Button / Input / Select / Slider / Image / Code /
@@ -178,7 +178,7 @@ cargo run -p huiyu-gui-example --features 3d
 
 ## 演示视频
 
-- 文件：[huiyu-gui-demo.mp4](./huiyu-gui-demo.mp4)（110 秒，1280×884，20fps）
+- 文件：[huiyu-gui-demo.mp4](huiyu-gui-demo.mp4)（110 秒，1280×884，20fps）
 - 内容：启动中心滚动浏览全部示例入口 → 进入全部组件库 → 右侧内容滚动展示所有组件分组 → 左侧菜单滚动展示所有分类 → 逐个点击 17 个组件页（Button / Label / Link / Input / TextArea / Select / Slider / Image / Code / Badge / Divider / PagedTable / Tab / Canvas / Chart / Carousel / Animation）→ 返回首页
 - 录制方式：`huiyu-gui-example` 桌面版实机运行，ffmpeg 窗口区域录制
 
@@ -189,4 +189,4 @@ cargo run -p huiyu-gui-example --features 3d
 **Huiyu GUI 把「声明式界面 + 强类型业务逻辑 + 编译期内嵌 + 四端同源」装进一个纯 Rust 框架里——
 写一次 `.ui` 和 `struct`，桌面、Web、Android、iOS 一起跑。**
 
-> 详见完整手册 [`ReadMe.md`](../../ReadMe.md) · 组件文档 [`huiyu-gui/documents/`](../../huiyu-gui/documents/) · 示例 [`huiyu-gui-example/`](../../huiyu-gui-example/)
+> 详见完整手册 [`ReadMe.md`](../../../ReadMe.md) · 组件文档 [`huiyu-gui/documents/`](../../huiyu-gui/documents/) · 示例 [`huiyu-gui-example/`](../../huiyu-gui-example/)
