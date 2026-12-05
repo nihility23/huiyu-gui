@@ -182,10 +182,14 @@ GPU 直出链路不在本顺序内，另行立项。
 
 ## 6. 验收清单
 
-- [ ] example 默认依赖去掉 `3d`，CPU softbuffer 产物可单独构建并跑 v4 驱动。
-- [ ] 在 CPU softbuffer 产物上重建四角度基线，写入真机报告（替代之前 GPU 链路读数）。
+- [x] example 默认依赖去掉 `3d`，CPU softbuffer 产物可单独构建并跑 v4 驱动。（`11d48a7`）
+- [x] 在 CPU softbuffer 产物上重建四角度基线，写入真机报告（替代之前 GPU 链路读数）。
+      → **已完成，见 [CpuLinkBaselineReport.md](CpuLinkBaselineReport.md)**；判定门实测结论：
+      主导段是 `raster_copy`（光栅+swizzle）而非 GDI BitBlt，**T1.2 DXGI 暂缓**，
+      P0 改为 hover 补偿去重 + swizzle 优化。
 - [ ] `present.surface` 在 SoftbufferSurface / MacSurface 两路径都有统一拆相日志。
-- [ ] 真机报告能明确写出：本帧卡在 `buffer_mut`、`render_to_buffer`、`gdi_bitblt`、`submit` 中的哪一段。
+- [ ] 真机报告能明确写出：本帧卡在 `buffer_mut`、`render_to_buffer`、`gdi_bitblt`、`submit` 中的哪一段。（SoftbufferSurface 已可：`submit` 字段即 GDI BitBlt 段）
+- [ ] `present.surface` 增加 `damage=n/area` 字段。
 - [ ] T1.1 改动有像素一致性证据。
 - [ ] 所有新路径都有环境变量一键回退。
-- [ ] 真机报告口径修正：**GPU 直出的 `present=` 读数与 CPU 提交面方案脱钩，单独标注为另一链路**。
+- [x] 真机报告口径修正：**GPU 直出的 `present=` 读数与 CPU 提交面方案脱钩，单独标注为另一链路**。

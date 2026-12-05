@@ -135,6 +135,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **前置门**：T0 口径分清必须先做——真机日志证实 example 默认 `3d` 拉起 `render-wgpu`，
 > 此前的真机 A/B 跑的是 GPU 直出而非 CPU softbuffer，`render.incr` 的 `present=` 是 GPU 链路读数；
 > 第 0 步是把 example 默认 `3d` 移出、在 CPU softbuffer 产物上重建基线并做提交段拆相。
+>
+> **CPU 链路基线已出（T0.0 完成，2026-12-05）**：[CpuLinkBaselineReport.md](CpuLinkBaselineReport.md)。
+> 判定门实测：主导段是 `raster_copy`（光栅+swizzle，hover 全帧 14.5ms、sweep 增量 7.5ms），
+> GDI BitBlt 仅占 25~35% ⇒ **T1.2 DXGI 暂缓**；P0 = hover 补偿去重 + swizzle（BGRA 直渲/SIMD）；
+> 并行光栅真机全帧净损失（raster 9.6 vs 6.9ms、总 CPU 3.6×）⇒ PAR_RASTER 建议改自适应默认档。
 
 > **触发来源**：M101 · C6 落地后的遗留项——mac `MetalSurface` v1 仍是「常驻 `cpu_buf` + 整幅 `replaceRegion`」，submit ~25ms 地板（M19 `present.surface` 读数）只能靠它解决。C6 的 alpha 补齐已局部化（352→5.8µs，−98.3%），但那只是提交前的整幅前处理；drawable 内容未定义，**真脏矩形上传必须自建驻留缓冲**，故单独立里程碑，不混入 CPU 链路批次。
 
