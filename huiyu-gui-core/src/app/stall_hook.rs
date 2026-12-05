@@ -174,9 +174,7 @@ static PRE_ABORT_HOOK: Lazy<Mutex<Option<Box<PreAbortHook>>>> = Lazy::new(|| Mut
 /// 预算是**硬上限**：钩子超时后调用方照样 abort。没有它，一个卡住的钩子会把「快速失败」
 /// 变成「永久卡住」——正好是本框架在治的病。
 static PRE_ABORT_BUDGET_MS: Lazy<u64> = Lazy::new(|| {
-    std::env::var("HYGUI_CB_PRE_ABORT_MS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
+    huiyu_gui_common::knob::env_parsed::<u64>("HYGUI_CB_PRE_ABORT_MS")
         .filter(|ms| *ms > 0)
         .unwrap_or(500)
 });

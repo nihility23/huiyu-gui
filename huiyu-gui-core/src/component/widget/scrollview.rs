@@ -321,13 +321,10 @@ impl ScrollAnimator {
 /// 需要做性能对比时用 `HYGUI_SCROLL_BLIT=1` 临时打开该快路径。
 fn scroll_blit_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("HYGUI_SCROLL_BLIT") {
-        Ok(v) => matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "yes"
-        ),
+    *ENABLED.get_or_init(|| {
+        // 统一布尔口径（`HYGUI_SCROLL_BLIT=1` 临时打开快路径；`0`/`false`/`off`/`no`/空 ⇒ 关）。
         // 默认关闭：条带复用会残留旧帧像素（滚动残影），正确性优先于该快路径。
-        Err(_) => false,
+        huiyu_gui_common::knob::env_flag("HYGUI_SCROLL_BLIT").unwrap_or(false)
     })
 }
 
@@ -512,9 +509,8 @@ fn child_coat_enabled() -> bool {
         }
     }
     static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| match std::env::var("HYGUI_CHILD_COAT") {
-        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
+    *WANTED.get_or_init(|| {
+        huiyu_gui_common::knob::env_flag("HYGUI_CHILD_COAT").unwrap_or(true)
     })
 }
 

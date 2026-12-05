@@ -84,25 +84,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-/// 门控判定（进程级缓存）：`HYGUI_PERF` 存在且不为 `"0"`/空串时启用。
-#[cfg(not(target_arch = "wasm32"))]
-fn env_enabled() -> bool {
-    std::env::var("HYGUI_PERF")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
-}
-
-/// wasm 无环境变量能力：恒关闭（调用方按约定把计时也圈进门内，不会触碰 std::time）。
-#[cfg(target_arch = "wasm32")]
-fn env_enabled() -> bool {
-    false
-}
-
-/// 插桩是否启用。热路径用法见模块头「用法」约定。
+/// 门控判定收敛到 [`huiyu_gui_common::knob::perf_enabled`]（框架唯一 `HYGUI_PERF` 总门，
+/// 含进程内 `force_perf` 旁路；统一布尔口径：`0`/`false`/`off`/`no`/空 ⇒ 关，wasm 恒关）。
 #[inline]
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(env_enabled)
+    huiyu_gui_common::knob::perf_enabled()
 }
 
 /// 输出一条门控性能记录：`perf|<节点>|<耗时us>|<附加指标>`（extra 可为空串）。
@@ -140,13 +126,9 @@ pub const SLOW_CALLBACK_US: u128 = 16_000;
 pub fn slow_callback_us() -> u128 {
     static US: OnceLock<u128> = OnceLock::new();
     *US.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let parsed = std::env::var("HYGUI_PERF_SLOW_CB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u128>().ok());
-        #[cfg(target_arch = "wasm32")]
-        let parsed: Option<u128> = None;
-        parsed.filter(|v| *v > 0).unwrap_or(SLOW_CALLBACK_US)
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_PERF_SLOW_CB")
+            .filter(|v| *v > 0)
+            .unwrap_or(SLOW_CALLBACK_US)
     })
 }
 
@@ -169,13 +151,9 @@ pub const STALL_CALLBACK_MS: u128 = 3_000;
 pub fn stall_callback_ms() -> u128 {
     static MS: OnceLock<u128> = OnceLock::new();
     *MS.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let parsed = std::env::var("HYGUI_PERF_STALL_CB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u128>().ok());
-        #[cfg(target_arch = "wasm32")]
-        let parsed: Option<u128> = None;
-        parsed.filter(|v| *v > 0).unwrap_or(STALL_CALLBACK_MS)
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_PERF_STALL_CB")
+            .filter(|v| *v > 0)
+            .unwrap_or(STALL_CALLBACK_MS)
     })
 }
 
@@ -198,11 +176,7 @@ pub fn stall_callback_us() -> u128 {
 pub fn cb_trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let raw = std::env::var("HYGUI_CB_TRACE").ok();
-        #[cfg(target_arch = "wasm32")]
-        let raw: Option<String> = None;
-        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
+        huiyu_gui_common::knob::env_flag("HYGUI_CB_TRACE").unwrap_or(false)
     })
 }
 
@@ -217,11 +191,7 @@ pub fn cb_trace() -> bool {
 pub fn sync_strict() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let raw = std::env::var("HYGUI_SYNC_STRICT").ok();
-        #[cfg(target_arch = "wasm32")]
-        let raw: Option<String> = None;
-        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
+        huiyu_gui_common::knob::env_flag("HYGUI_SYNC_STRICT").unwrap_or(false)
     })
 }
 
@@ -240,11 +210,7 @@ pub fn sync_strict() -> bool {
 pub fn replay_strict() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let raw = std::env::var("HYGUI_REPLAY_STRICT").ok();
-        #[cfg(target_arch = "wasm32")]
-        let raw: Option<String> = None;
-        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
+        huiyu_gui_common::knob::env_flag("HYGUI_REPLAY_STRICT").unwrap_or(false)
     })
 }
 
@@ -595,13 +561,8 @@ pub const GATE_WARMUP_MS: u128 = 3_000;
 pub fn gate_warmup_ms() -> u128 {
     static MS: OnceLock<u128> = OnceLock::new();
     *MS.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let parsed = std::env::var("HYGUI_CB_GATE_WARMUP_MS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u128>().ok());
-        #[cfg(target_arch = "wasm32")]
-        let parsed: Option<u128> = None;
-        parsed.unwrap_or(GATE_WARMUP_MS)
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_CB_GATE_WARMUP_MS")
+            .unwrap_or(GATE_WARMUP_MS)
     })
 }
 

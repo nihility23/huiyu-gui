@@ -9,48 +9,13 @@
 //! **「同页开关 A/B」**（Roadmap §6.5），一次进程内必须能来回切两档。若用 `OnceLock`，
 //! before/after 只能落在两个进程里，构建热度、CPU 调频、字体库加载进度都不同，读数不可比。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 三态运行期旋钮。`0` = 未决（首次读时按环境变量定档），`1` = 强制开，`2` = 强制关。
-pub struct TriKnob {
-    state: AtomicU64,
-    env: &'static str,
-    /// 环境变量缺省时的档位。改变像素或帧时语义的新路（C1/C2）默认**关**，
-    /// 纯防无界增长、逐位等价的外提（C4/C5）默认**开**。
-    default: bool,
-}
-
-impl TriKnob {
-    /// 由环境变量名建旋钮，缺省档 = **关**（新优化的保守默认）。
-    pub const fn new(env: &'static str) -> Self {
-        TriKnob { state: AtomicU64::new(0), env, default: false }
-    }
-
-    /// 由环境变量名建旋钮并指定缺省档。
-    pub const fn with_default(env: &'static str, default: bool) -> Self {
-        TriKnob { state: AtomicU64::new(0), env, default }
-    }
-
-    /// 读取当前档位：未决时按环境变量定档（显式设置优先于环境变量）。
-    pub fn get(&self) -> bool {
-        match self.state.load(Ordering::Relaxed) {
-            1 => return true,
-            2 => return false,
-            _ => {}
-        }
-        let on = match std::env::var(self.env) {
-            Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no" | ""),
-            Err(_) => self.default,
-        };
-        self.set(on);
-        on
-    }
-
-    /// 强制设档（供 A/B 基准与单测同进程切换；对 wasm 也安全，只是没人调用）。
-    pub fn set(&self, on: bool) {
-        self.state.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-    }
-}
+/// 三态运行期旋钮（未决 / 强制开 / 强制关；进程内 `set` 优先于环境变量）。
+///
+/// 实现上移到 [`huiyu_gui_common::knob`] 全框架共用；此处保持旧路径
+/// `crate::perf::TriKnob` 可用，既有 `K_*` 常量与调用点零改动。
+pub use huiyu_gui_common::knob::TriKnob;
 
 /// **C1** 带级图元裁剪：每条带只画包围盒落在带内的图元。默认关（保守：先取读数再定默认档）。
 pub static K_BAND_CULL: TriKnob = TriKnob::new("HYGUI_BAND_CULL");
@@ -68,35 +33,14 @@ pub static K_BLIT_CLIP_HOIST: TriKnob = TriKnob::with_default("HYGUI_BLIT_CLIP_H
 /// `HYGUI_OVERLAY_PARTIAL_BG=0` 或旋钮强制关可一键回到整幅路径。
 pub static K_OVERLAY_PARTIAL_BG: TriKnob = TriKnob::with_default("HYGUI_OVERLAY_PARTIAL_BG", true);
 
-/// 基准/单测在进程内强制开插桩。
-///
-/// 为什么不用 `std::env::set_var("HYGUI_PERF","1")`：多线程下改进程环境是数据竞争之源，
-/// edition 2024 起该调用直接要求 `unsafe`。而 A/B 夹具必须在**同一进程**里切档
-/// （见文件头注释），所以给一个显式的原子旁路。
-static FORCE: AtomicBool = AtomicBool::new(false);
-
-/// 打开/关闭进程内插桩（等价于设了 `HYGUI_PERF`，且优先级更高）。
-pub fn force_perf(on: bool) {
-    FORCE.store(on, Ordering::Relaxed);
-}
+/// 基准/单测在进程内强制开插桩（`HYGUI_PERF` 总门的进程内旁路，见 [`perf_enabled`]）。
+pub use huiyu_gui_common::knob::force_perf;
 
 /// 后端总插桩开关（`HYGUI_PERF=1` 或 [`force_perf`]）。与 core 的 `perf::enabled()` 同名同义。
-pub fn perf_enabled() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if FORCE.load(Ordering::Relaxed) {
-            return true;
-        }
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| {
-            std::env::var("HYGUI_PERF").map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no")).unwrap_or(false)
-        })
-    }
-}
+///
+/// 实现收敛到 [`huiyu_gui_common::knob::perf_enabled`]（框架唯一 `HYGUI_PERF` 总门，
+/// 口径 = [`huiyu_gui_common::knob::env_flag`]：`0`/`false`/`off`/`no`/空 ⇒ 关）。
+pub use huiyu_gui_common::knob::perf_enabled;
 
 /// 与 core `perf::mark` 同格式的打点（不受 `HYGUI_PERF` 门控时由调用方自行判断）。
 pub fn mark(node: &str, elapsed_us: u128, extra: &str) {

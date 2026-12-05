@@ -153,10 +153,7 @@ pub fn is_main_thread() -> bool {
 pub fn cursor_enter_dedup_ms() -> u64 {
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("HYGUI_CURSOR_ENTER_DEDUP_MS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(200)
+        huiyu_gui_common::knob::env_parsed::<u64>("HYGUI_CURSOR_ENTER_DEDUP_MS").unwrap_or(200)
     })
 }
 
@@ -295,9 +292,7 @@ impl PresentSurface for SoftbufferSurface {
 pub fn startup_render_scale(default: f32) -> f32 {
     static CACHED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     let override_val = *CACHED.get_or_init(|| {
-        std::env::var("HYGUI_RENDER_SCALE")
-            .ok()
-            .and_then(|s| s.trim().parse::<f32>().ok())
+        huiyu_gui_common::knob::env_parsed::<f32>("HYGUI_RENDER_SCALE")
             .filter(|r| *r > 0.0 && *r <= 4.0)
     });
     match override_val {
@@ -339,8 +334,8 @@ pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Bo
     {
         // softbuffer 自行感知尺寸，宽高不参与创建。
         let _ = (width, height);
-        let force_softbuffer =
-            std::env::var("HYGUI_SURFACE").map_or(false, |v| v.eq_ignore_ascii_case("softbuffer"));
+        let force_softbuffer = huiyu_gui_common::knob::env_raw("HYGUI_SURFACE")
+            .map_or(false, |v| v.trim().eq_ignore_ascii_case("softbuffer"));
         if force_softbuffer {
             return Box::new(
                 SoftbufferSurface::new(window).expect("SoftbufferSurface 创建失败"),

@@ -626,9 +626,8 @@ impl VelloCpuRender {
             }
         }
         static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *WANTED.get_or_init(|| match std::env::var("HYGUI_PAR_RASTER") {
-            Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-            Err(_) => true,
+        *WANTED.get_or_init(|| {
+            huiyu_gui_common::knob::env_flag("HYGUI_PAR_RASTER").unwrap_or(true)
         })
     }
 
@@ -640,9 +639,7 @@ impl VelloCpuRender {
     fn par_band_override() -> Option<usize> {
         static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         *OVERRIDE.get_or_init(|| {
-            std::env::var("HYGUI_PAR_RASTER_BANDS")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
+            huiyu_gui_common::knob::env_parsed::<usize>("HYGUI_PAR_RASTER_BANDS")
         })
     }
 

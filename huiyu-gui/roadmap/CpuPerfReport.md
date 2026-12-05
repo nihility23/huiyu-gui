@@ -44,6 +44,9 @@ C6 mac IOSurface 双缓冲（见 §5 建议表）。
 
 ### 1.3 旋钮清单（全量，含回退方式）
 
+> 口径与实现已统一收敛到 `huiyu-gui-common/src/knob.rs`（布尔/数值/TriKnob/`HYGUI_PERF` 总门各一个实现，
+> 各 crate 只调用不复刻）；使用侧速查表见 ReadMe「附录 A · 运行期开关速查」。本表保留性能标定结论视角。
+
 | 环境变量 | 控制 | 默认档 |
 |---|---|---|
 | `HYGUI_BAND_CULL` | C1 带级裁剪 | 关 |

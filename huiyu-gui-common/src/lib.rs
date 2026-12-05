@@ -17,6 +17,8 @@ pub mod asset;
 pub mod i18n;
 /// 应用设置持久化（进程级 typed flat-TOML 存储 + 原子写 + 节流；桌面落盘、其它端内存降级）
 pub mod settings;
+/// 运行期开关（环境变量旋钮）的统一解析与口径（布尔/数值/TriKnob/HYGUI_PERF 总门）
+pub mod knob;
 
 /// 导出 Value 类型供外部使用
 pub use value::Value;

@@ -1377,15 +1377,14 @@ impl WgpuRender {
         Some((ux, uy, w, h))
     }
 
-    /// `HYGUI_GPU_COMPOSITE_SCISSOR`（缺省启用；显式 `0` 回退全屏合成）。
+    /// `HYGUI_GPU_COMPOSITE_SCISSOR`（缺省启用；统一布尔口径回退：
+    /// `0`/`false`/`off`/`no`/空 ⇒ 全屏合成，wasm 恒启用）。
     fn composite_scissor_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                std::env::var("HYGUI_GPU_COMPOSITE_SCISSOR")
-                    .map(|v| v.trim() != "0")
-                    .unwrap_or(true)
+                huiyu_gui_common::knob::env_flag("HYGUI_GPU_COMPOSITE_SCISSOR").unwrap_or(true)
             }
             #[cfg(target_arch = "wasm32")]
             {

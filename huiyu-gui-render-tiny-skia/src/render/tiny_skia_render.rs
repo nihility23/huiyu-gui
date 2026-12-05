@@ -641,9 +641,8 @@ fn shape_label(shape: &Shape) -> String {
 #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
 fn par_copy_requested() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("HYGUI_PAR_COPY") {
-        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
+    *ENABLED.get_or_init(|| {
+        huiyu_gui_common::knob::env_flag("HYGUI_PAR_COPY").unwrap_or(true)
     })
 }
 
@@ -658,9 +657,8 @@ fn raster_profile_enabled() -> bool {
         return false;
     }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("HYGUI_RASTER_PROFILE") {
-        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-        Err(_) => true,
+    *ENABLED.get_or_init(|| {
+        huiyu_gui_common::knob::env_flag("HYGUI_RASTER_PROFILE").unwrap_or(true)
     })
 }
 
@@ -1315,9 +1313,8 @@ impl TinySkiaRender {
             }
         }
         static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *WANTED.get_or_init(|| match std::env::var("HYGUI_PAR_RASTER") {
-            Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
-            Err(_) => true,
+        *WANTED.get_or_init(|| {
+            huiyu_gui_common::knob::env_flag("HYGUI_PAR_RASTER").unwrap_or(true)
         })
     }
 
@@ -1357,7 +1354,7 @@ impl TinySkiaRender {
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn par_raster_env_explicit() -> bool {
         static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *EXPLICIT.get_or_init(|| std::env::var("HYGUI_PAR_RASTER").is_ok())
+        *EXPLICIT.get_or_init(|| huiyu_gui_common::knob::env_present("HYGUI_PAR_RASTER"))
     }
 
     /// copy 相整幅 swizzle（RGBA8 → 0RGB）按像素切带并行。
@@ -1415,9 +1412,7 @@ impl TinySkiaRender {
     fn par_band_override() -> Option<usize> {
         static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         *OVERRIDE.get_or_init(|| {
-            std::env::var("HYGUI_PAR_RASTER_BANDS")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
+            huiyu_gui_common::knob::env_parsed::<usize>("HYGUI_PAR_RASTER_BANDS")
         })
     }
 
@@ -1744,9 +1739,7 @@ impl TinySkiaRender {
     fn clip_stats_interval() -> usize {
         static INTERVAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         *INTERVAL.get_or_init(|| {
-            std::env::var("HYGUI_CLIP_STATS_EVERY")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
+            huiyu_gui_common::knob::env_parsed::<usize>("HYGUI_CLIP_STATS_EVERY")
                 .filter(|v| *v > 0)
                 .unwrap_or(600)
         })

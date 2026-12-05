@@ -49,9 +49,7 @@ mod imp {
     /// 采样间隔（ms）：`HYGUI_CB_SAMPLE_MS` 可调，下限 50——再小就只是把看门狗自己也
     /// 变成一条高频线程，而心跳本身的粒度受限于泵消息（33ms `LoadingTick`）。缺省不动（500）。
     static SAMPLE_MS: Lazy<u64> = Lazy::new(|| {
-        std::env::var("HYGUI_CB_SAMPLE_MS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
+        huiyu_gui_common::knob::env_parsed::<u64>("HYGUI_CB_SAMPLE_MS")
             .map(|ms| ms.max(50))
             .unwrap_or(500)
     });
@@ -60,9 +58,7 @@ mod imp {
 
     /// 判死阈值读定一次（env `HYGUI_CB_DEADLOCK_MS` 优先，缺省 `stall_callback_ms() × 6`）。
     static DEADLOCK_MS: Lazy<u128> = Lazy::new(|| {
-        std::env::var("HYGUI_CB_DEADLOCK_MS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u128>().ok())
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_CB_DEADLOCK_MS")
             .filter(|ms| *ms > 0)
             .unwrap_or_else(|| crate::common::perf::stall_callback_ms() * 6)
     });
@@ -70,10 +66,7 @@ mod imp {
     /// `HYGUI_CB_WATCHDOG_ABORT=<ms>`：**快速失败自愈**（P2a）。idle 达此值 → 落盘后 abort。
     /// 缺省 0 = 关闭。取值应 ≥ [`DEADLOCK_MS`]（建议约 3×），否则等于「一判死就崩」。
     static ABORT_MS: Lazy<u128> = Lazy::new(|| {
-        std::env::var("HYGUI_CB_WATCHDOG_ABORT")
-            .ok()
-            .and_then(|s| s.trim().parse::<u128>().ok())
-            .unwrap_or(0)
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_CB_WATCHDOG_ABORT").unwrap_or(0)
     });
 
     /// 渲染档专用判死阈值：`HYGUI_RENDER_DEADLOCK_MS`，缺省沿用 [`DEADLOCK_MS`]。
@@ -82,9 +75,7 @@ mod imp {
     /// 起步，而回调卡死看的是「一条用户代码一直不回来」。共用一个值时，要么渲染档频繁误报，
     /// 要么回调档迟迟不报。**只**作用于 `main=resize-rebuild/full-draw/incremental-render/present`。
     static RENDER_DEADLOCK_MS: Lazy<u128> = Lazy::new(|| {
-        std::env::var("HYGUI_RENDER_DEADLOCK_MS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u128>().ok())
+        huiyu_gui_common::knob::env_parsed::<u128>("HYGUI_RENDER_DEADLOCK_MS")
             .filter(|ms| *ms > 0)
             .unwrap_or(*DEADLOCK_MS)
     });
@@ -95,13 +86,7 @@ mod imp {
     /// 因为「置位但无唤醒」时那个动作形同虚设，留着徒增风险。设 `0` 仅用于对照取证（验证
     /// 「不取消就只能重启」）。
     static CANCEL_ON_STALL: Lazy<bool> = Lazy::new(|| {
-        std::env::var("HYGUI_CB_CANCEL_ON_STALL")
-            .ok()
-            .map(|v| {
-                let v = v.trim();
-                !v.is_empty() && v != "0"
-            })
-            .unwrap_or(true)
+        huiyu_gui_common::knob::env_flag("HYGUI_CB_CANCEL_ON_STALL").unwrap_or(true)
     });
 
     /// 惰性拉起看门狗线程（首个泵轮调用；`Once` 保证只起一次）。

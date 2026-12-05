@@ -42,16 +42,10 @@ use crate::wgpu_render::WgpuRender;
 // `present_api`（queue.present 上屏）、`damage`（skip/full/<n>rects/<px>px）、`mode`
 // （wgpu-2d/wgpu-3d）。
 
-/// `HYGUI_PERF` 门控（对齐 core `perf::enabled` 口径：存在且非 `"0"`/空即启用；wasm 恒关）。
+/// `HYGUI_PERF` 门控——统一走 [`huiyu_gui_common::knob::perf_enabled`]（框架唯一总门，
+/// 口径对齐 core/tiny-skia：`0`/`false`/`off`/`no`/空 ⇒ 关；wasm 恒关）。
 #[cfg(not(target_arch = "wasm32"))]
-fn perf_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("HYGUI_PERF")
-            .map(|v| !v.is_empty() && v != "0")
-            .unwrap_or(false)
-    })
-}
+pub use huiyu_gui_common::knob::perf_enabled;
 
 #[cfg(target_arch = "wasm32")]
 fn perf_enabled() -> bool {

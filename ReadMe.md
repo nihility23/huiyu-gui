@@ -24,6 +24,7 @@
 11. [自定义扩展组件](#11-自定义扩展组件)
 12. [Roadmap](#12-roadmap)
 13. [相关资源](#13-相关资源)
+附录 A · [运行期开关（环境变量）速查](#附录-a--运行期开关环境变量速查)
 
 ---
 
@@ -4481,6 +4482,82 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 
 已完成基线：桌面 / Web / Android **三端实测跑通**（iOS 代码与打包流水线就绪，真机未验）、
 50+ DSL 组件、平台后端成员拆分、四端统一入口宏 `app_main!`（§3.1）。
+
+---
+
+## 附录 A · 运行期开关（环境变量）速查
+
+框架的全部运行期开关（环境变量旋钮）统一收敛在 [`huiyu-gui-common/src/knob.rs`](huiyu-gui-common/src/knob.rs)
+解析，**全框架只有一套取值口径**。除注明「复杂格式」的外，所有开关共用下述口径：
+
+### A.1 统一取值口径
+
+- **布尔开关**：trim 后为 `0` / `false` / `off` / `no` / 空串 ⇒ **关**（大小写不敏感）；其余非空值 ⇒ **开**（`1`/`true`/`on`/`yes` 只是惯用写法，不是白名单）。未设置 ⇒ 该开关的缺省档。
+- **数值开关**：trim 后能 `parse` 成功 ⇒ 覆盖值；解析失败或未设置 ⇒ 缺省档。合法域（如 `> 0`）逐开关注明。
+- **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
+- **wasm / Web**：无环境变量能力，全部开关走缺省档（`HYGUI_GPU_COMPOSITE_SCISSOR` 恒启用、插桩恒关）。
+- 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
+
+### A.2 性能插桩与护栏（诊断开关）
+
+| 环境变量 | 作用 | 取值 / 缺省 |
+|---|---|---|
+| `HYGUI_PERF` | perf 单行日志总门（`perf\|<节点>\|<耗时us>\|<指标>`），CPU/GPU 两条链路同一口径 | `1` 开；缺省**关** |
+| `HYGUI_PERF_SLOW_CB` | 慢回调墙钟阈值（us） | `>0`；缺省 16000（≈一帧 60fps） |
+| `HYGUI_PERF_STALL_CB` | 回调停摆阈值（ms），同时是等锁告警门槛 | `>0`；缺省 3000 |
+| `HYGUI_CB_TRACE` | 回调每轮入口抓栈（停摆 dump 附入口栈；取证开关，每轮毫秒级开销） | 缺省**关** |
+| `HYGUI_RASTER_PROFILE` | tiny-skia 光栅分相计时与慢图元榜 | 缺省**开**；`0` 关（排除插桩对微基准的影响） |
+| `HYGUI_CLIP_STATS_EVERY` | 遮罩缓存命中率日志间隔（次） | `>0`；缺省 600 |
+| `HYGUI_CB_SAMPLE_MS` | 回调看门狗采样间隔（ms） | `≥50`；缺省 500 |
+| `HYGUI_CB_DEADLOCK_MS` | 回调判死阈值（ms） | `>0`；缺省 = 停摆阈值 × 6 |
+| `HYGUI_RENDER_DEADLOCK_MS` | 渲染档判死阈值（ms，只作用于渲染泵阶段） | `>0`；缺省 = 回调判死阈值 |
+| `HYGUI_CB_WATCHDOG_ABORT` | idle 达此值（ms）→ 落盘后 abort（快速失败自愈） | 缺省 0 = **关**；建议 ≥ 判死阈值 × 3 |
+| `HYGUI_CB_CANCEL_ON_STALL` | 判死时取消各视图在途回调 | 缺省**开**；`0` 退回「只报警」 |
+| `HYGUI_CB_PRE_ABORT_MS` | abort 前钩子硬预算（ms，超时照样 abort） | `>0`；缺省 500 |
+| `HYGUI_CB_GATE_WARMUP_MS` | 回调门禁预热窗（ms，窗内只留痕不判死） | 缺省 3000；`0` 关闭预热 |
+| `HYGUI_CB_GATE_EXEMPT` | 门禁豁免名单（逗号分隔 handler 名 / `view:<id>`） | 复杂格式 |
+| `HYGUI_CALLBACK_GATE` | 回调门禁档位表 | 复杂格式 |
+
+### A.3 CPU 渲染链路旋钮（tiny-skia / vello-cpu / 控件层）
+
+带 ⚑ 的是 `TriKnob` 三态旋钮：环境变量与进程内 `set()` 双通道，供同页 A/B。
+
+| 环境变量 | 作用 | 缺省 |
+|---|---|---|
+| `HYGUI_PAR_RASTER` | 行带并行光栅总门（两后端共用）。`0` 强制串行一键回退；**显式设置**（含 `=1`）跳过 D2 自适应门、行为同旧版（微基准/A/B 用）；未设置时由自适应门按 C1 生效与否定档 | 随编译 feature（默认关） |
+| `HYGUI_PAR_RASTER_BANDS` | 并行带数覆写（`1` = 不切带）。逻辑核数会超订内存带宽，按机型标定最优带数 | 未设置 = 逻辑核数 |
+| `HYGUI_PAR_COPY` | copy 段（整幅 swizzle）并行的**独立**回退旋钮，与光栅并行分开归因 | **开** |
+| ⚑ `HYGUI_BAND_CULL` | C1 带级图元裁剪：每带只画包围盒落在带内的图元 | **关**（标定结论：保持关） |
+| ⚑ `HYGUI_DAMAGE_SPLIT` | C2 假全量拆多矩形提交 | **关**（滚动场景不放行，已标定） |
+| ⚑ `HYGUI_OVERLAY_PARTIAL_BG` | C2′ 浮层背景快照局部化（`=0` 回退整幅 clone 路径） | **开** |
+| ⚑ `HYGUI_TEXT_CACHE_CAP` | C4 文本位图缓存容量闸（防无界增长） | **开** |
+| ⚑ `HYGUI_TEXT_SHAPE_CACHE` | C4 shaping/布局缓存（动态文本只重排变化行） | **开** |
+| ⚑ `HYGUI_BLIT_CLIP_HOIST` | C5 文本 blit 裁剪判定外提（逐位等价） | **开** |
+| `HYGUI_C3_HOVER_CLIP` | C3 hover 行裁剪总开关（控件内行区间裁剪） | **开**；`0` 回退整控件重绘 |
+| `HYGUI_WIDGET_ROW_DIRTY` | C3 通用钩子（注册表级脏行 → 局部重绘） | **开** |
+| `HYGUI_SCROLL_BLIT` | ScrollView 滚动 blit 快路径（**默认关**：分数 DPI 下有滚动残影缺陷，正确性优先） | **关**；`1` 临时打开做性能对比 |
+| `HYGUI_CHILD_COAT` | 子件冗余铺底消除 | **开**；`0` 留 A/B 对照 |
+| `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底全量重绘的去重窗长（ms） | 200；`0` = 关闭去重回退旧行为 |
+
+### A.4 GPU 直出链路（wgpu）
+
+| 环境变量 | 作用 | 缺省 |
+|---|---|---|
+| `HYGUI_GPU_COMPOSITE_SCISSOR` | composite 趟增量帧的脏区 scissor 收窄（G1） | **开**；`0` 一键回退全屏合成；wasm 恒启用 |
+
+### A.5 链路选择与平台
+
+| 环境变量 | 作用 | 取值 |
+|---|---|---|
+| `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | `softbuffer`（字面量匹配） |
+| `HYGUI_METAL_XACT` | mac 旧同步呈现模式（D6 前的兼容路径，仅 mac） | 缺省**关** |
+| `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`；也可运行期经 `global_api::set_*_render_scale` 动态切换 |
+| `HYGUI_TEXT_SUBPIXEL_ORDER` | LCD 子像素排列（BGR 扩展屏彩边抑制） | `bgr` ⇒ BGR；其余（含未设置）⇒ RGB |
+
+### A.6 性能标定数据从哪来
+
+开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/roadmap/CpuPerfReport.md`](huiyu-gui/roadmap/CpuPerfReport.md)
+（CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95。
 
 ---
 

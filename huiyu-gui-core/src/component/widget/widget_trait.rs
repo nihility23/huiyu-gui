@@ -7,10 +7,10 @@ use huiyu_gui_ui::tree::locate::{effective_h_align, effective_v_align, LayoutRes
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
-/// C3 总开关：默认开；`HYGUI_C3_HOVER_CLIP=0` 可一键回退整控件 hover 重绘。
+/// C3 总开关：默认开；`HYGUI_C3_HOVER_CLIP=0`（统一布尔口径）可一键回退整控件 hover 重绘。
 pub(crate) fn c3_hover_clip_enabled() -> bool {
     static ENABLED: once_cell::sync::Lazy<bool> = once_cell::sync::Lazy::new(|| {
-        std::env::var("HYGUI_C3_HOVER_CLIP").map(|v| v != "0").unwrap_or(true)
+        huiyu_gui_common::knob::env_flag("HYGUI_C3_HOVER_CLIP").unwrap_or(true)
     });
     *ENABLED
 }
@@ -4725,14 +4725,14 @@ impl WidgetRegistry {
         }
     }
 
-    /// C3 通用钩子开关（`HYGUI_WIDGET_ROW_DIRTY`，默认开；显式置 `0` 回退整控件重画）。
+    /// C3 通用钩子开关（`HYGUI_WIDGET_ROW_DIRTY`，默认开；统一布尔口径回退整控件重画）。
     ///
-    /// core 不依赖后端 perf 模块，环境变量经 `OnceLock` 进程内一次性缓存——只在首个
-    /// 脏帧读一次，测试与生产同一口径。
+    /// core 依赖 common，环境变量解析走 [`huiyu_gui_common::knob::env_flag`] 统一口径，
+    /// 经 `OnceLock` 进程内一次性缓存——只在首个脏帧读一次，测试与生产同一口径。
     fn c3_row_dirty_hook_enabled() -> bool {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ENABLED.get_or_init(|| {
-            std::env::var("HYGUI_WIDGET_ROW_DIRTY").map(|v| v != "0").unwrap_or(true)
+            huiyu_gui_common::knob::env_flag("HYGUI_WIDGET_ROW_DIRTY").unwrap_or(true)
         })
     }
 
