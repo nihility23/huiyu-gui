@@ -147,6 +147,19 @@ pub fn is_main_thread() -> bool {
     on_main_thread()
 }
 
+/// CursorEntered 兜底全量重绘的短窗去重窗长（毫秒）。默认 `200`；环境变量
+/// `HYGUI_CURSOR_ENTER_DEDUP_MS` 覆盖（`0` = 关闭去重，回到逐事件放行的旧行为）。
+/// OnceLock 进程内只读一次环境变量（与 `perf::enabled` 同款），热路径零开销。
+pub fn cursor_enter_dedup_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("HYGUI_CURSOR_ENTER_DEDUP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(200)
+    })
+}
+
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
 
@@ -625,6 +638,19 @@ pub struct Window{
     /// （含屏幕外部分），只需把它整幅重新提交给 OS 补齐因移动新暴露的屏幕区域，
     /// 无需走昂贵的 draw()（clear + 整树重建）。由 RedrawRequested 消费后清零。
     pub needs_full_present: bool,
+    /// 上一次「CursorEntered 兜底全量重绘」的发起时刻（M102 T1.1.3 短窗去重）。
+    ///
+    /// 背景：CursorEntered 补偿的语义是「屏幕后备面可能被 OS 丢弃时的低频兜底」，但
+    /// 光标进/出抖动会把它放大成持续全帧重绘（clear + 整树重建 + 整幅提交，实测
+    /// ~26ms/帧 @ 37fps）——典型如真实光标不在客户区时逐条到达的合成 WM_MOUSEMOVE：
+    /// 每条消息 winit 判「进入」发 CursorEntered，TrackMouseEvent 随即发现真实光标
+    /// 不在客户区补发 WM_MOUSELEAVE，下一条消息再来一轮 entered→leave 循环。
+    /// 桌面 handler 在短窗内直接跳过置位，窗长从上次实际放行时刻计（跳过不续期），
+    /// 持续抖动下仍以 ≤1/窗 的频率放行兜底画面；`needs_full_redraw` 在途时同样跳过
+    ///（RedrawRequested 会消费既有置位）。Occluded(false)/Focused(true)（屏幕面确实
+    /// 被丢弃，真·低频）不做去重、保持逐事件放行，恢复显示路径零行为变化。
+    /// 窗长由 [`cursor_enter_dedup_ms`] 提供，`HYGUI_CURSOR_ENTER_DEDUP_MS=0` 一键回退。
+    pub cursor_enter_full_redraw_at: Option<Instant>,
     /// 待处理的 resize 请求（逻辑宽、逻辑高、scale_factor）。
     ///
     /// 桌面平台 resize 去抖用：`WindowEvent::Resized` 只把**最新尺寸**写入此槽并请求重绘，

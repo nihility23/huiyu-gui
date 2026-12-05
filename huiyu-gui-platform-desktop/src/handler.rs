@@ -484,6 +484,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
+                cursor_enter_full_redraw_at: None,
                 pending_resize: None,
             };
             
@@ -870,12 +871,41 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // 在 present() 之前提前 return，丢失区域永不被重新上传 → 移入后出现留白，必须再滑动
                 // 鼠标让某控件变脏、走到 present() 才借 age()!=1 兜底整幅上传（即用户所述“只有鼠标滑动后才加载”）。
                 // 在光标进入这一低频时刻主动强制一次全量 draw()，即时补齐画面，语义与 Focused/Occluded 同源。
+                //
+                // M102 T1.1.3 短窗去重：本事件在两类场景会高频爆发——①真实光标不在客户区时
+                // 逐条到达的合成 WM_MOUSEMOVE：每条消息 winit 判「进入」发本事件，TrackMouseEvent
+                // 随即发现真实光标不在客户区补发 WM_MOUSELEAVE，下一条消息再来一轮，形成
+                // entered→leave 循环（真机实测把「低频兜底」放大成 ~37fps 持续全帧 draw，
+                // 26ms/帧）；②覆盖窗移开/合成器切换的连发。短窗内跳过置位（needs_full_redraw
+                // 在途时 RedrawRequested 本就会消费既有置位），窗长从上次实际放行时刻计
+                // （跳过不续期），持续抖动下兜底频率仍 ≤1/窗。窗长与回退见
+                // `cursor_enter_dedup_ms`（HYGUI_CURSOR_ENTER_DEDUP_MS，默认 200，0=关）。
                 let wid: u64 = window_id.into();
                 let windows = app.windows.blocking_read();
                 if let Some(window) = windows.get(&wid) {
                     let mut win = window.lock().unwrap();
-                    win.needs_full_redraw = true;
-                    win.winit_window.request_redraw();
+                    let dedup_ms = huiyu_gui_core::window::window::cursor_enter_dedup_ms();
+                    let deduped = dedup_ms > 0
+                        && win
+                            .cursor_enter_full_redraw_at
+                            .map(|t| (t.elapsed().as_millis() as u64) < dedup_ms)
+                            .unwrap_or(false);
+                    if deduped {
+                        debug!(
+                            "CursorEntered full-redraw deduped: last grant {:.0}ms ago (<{dedup_ms}ms window)",
+                            win
+                                .cursor_enter_full_redraw_at
+                                .map(|t| t.elapsed().as_millis())
+                                .unwrap_or(0)
+                        );
+                        // 跳过：不置位、不 request_redraw、不续期时间戳（窗长从上次实际放行计）。
+                    } else {
+                        if dedup_ms > 0 {
+                            win.cursor_enter_full_redraw_at = Some(huiyu_gui_core::common::time_compat::Instant::now());
+                        }
+                        win.needs_full_redraw = true;
+                        win.winit_window.request_redraw();
+                    }
                 }
             }
             WindowEvent::Moved(_position) => {
@@ -1451,6 +1481,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                         needs_full_present: false,
+                        cursor_enter_full_redraw_at: None,
                         pending_resize: None,
                     };
                     

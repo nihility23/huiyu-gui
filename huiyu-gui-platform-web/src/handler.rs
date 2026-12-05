@@ -312,6 +312,7 @@ impl WebApp {
                     view_id: Some(view_id),
                     needs_full_redraw: true,
                     needs_full_present: false,
+                    cursor_enter_full_redraw_at: None,
                     pending_resize: None,
                 };
                 let win = Arc::new(std::sync::Mutex::new(win));
@@ -376,6 +377,7 @@ impl WebApp {
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
+                cursor_enter_full_redraw_at: None,
                 pending_resize: None,
             };
             let win = Arc::new(std::sync::Mutex::new(win));
