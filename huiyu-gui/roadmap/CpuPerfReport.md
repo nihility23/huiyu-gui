@@ -166,17 +166,34 @@ swizzle SIMD（并行 copy 已达 ~12GB/s，贴内存带宽墙）；C2 damage sp
 | ~~P2~~ | ~~插桩补 damage=n/area~~ | **已完成**（`4272f5a`） | 已立功（暴露整带脏区机制） |
 | **P2** | **C3 钩子扩展（Code/ScrollView）** | 钩子机制就位，两者未接入 | 具备脏行状态后各覆写一个方法即接入，零风险 |
 | **待定** | **T3 mac IOSurface 双缓冲** | mac submit ~25ms 地板 | **保留不执行**（2026-12-05 评审决定），等 mac 真机资源 |
-| **另行立项** | GPU 直出链路 | 独立链路（WgpuRender+GpuPresent），与本报告脱钩 | 不在本里程碑范围 |
+| ~~另行立项~~ | ~~GPU 直出链路~~ | **G 轮已完成基线与拆相**（`7980de3`） | 见下方 §5.3：无每帧瓶颈，端到端优于 CPU 链路；转默认链路属产品决策另行评审 |
+
+### 5.3 GPU 直出链路基线（G 轮，2026-12-05，`7980de3`）
+
+`--features 3d` 产物（WgpuRender + GpuPresent）首次拆相基线：`present.surface` 输出
+flush/acquire/copy/submit/present_api/damage/mode 七段。2800×1960 真机读数：
+
+| 指标 | CPU 链路（轮 2 优化后） | GPU 直出链路 |
+|---|---:|---:|
+| sweep 增量帧 p50 | 1.79ms | **1.13ms**（draw 585µs + present 505µs） |
+| 提交段 | swizzle+BitBlt ~1.1ms | **copy+present ~0.5ms** |
+| wheel 小脏帧 | ~0.4ms | **0.03ms** |
+| resize 全量帧 | ~22ms | **~6.7ms** |
+
+- present_api/acquire 无 vsync 阻塞（帧率远低于 60Hz 地板）；旧 `present=13ms` 读数系合并值，废弃。
+- G1 composite 脏区 scissor（增量帧收窄到命令并集、逐位一致）真机收益在噪声内——GPU 全屏写本就廉价，
+  保留为低算力 GPU 预防档（`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退）。
+- **结论**：GPU 链路无剩余每帧优化空间；「转默认链路」涉及硬件兼容回退与 Scene3D 依赖口径，属产品决策另行评审。
 
 ### 5.2 推进建议
 
-1. **先做 P1 两项**：滚动像素平移是滚动帧唯一结构性杠杆（先补 damage 插桩拿数据，再立项）；
-   PAR_RASTER 自适应是小改动大收益，可立即做。
-2. **P2 三项零风险顺手做**：C1 定档、C3 扩展、插桩补充都不改既有行为语义。
-3. **mac / GPU 链路按需立项**，不混入 CPU 链路批次。
+1. **CPU 链路剩余**：D4（C3 钩子扩展 Code/ScrollView）零风险穿插做；「带路径紧致脏区汇总」
+   仅当未来需要恢复并行光栅时预研。
+2. **mac IOSurface（T3）**：保留不执行，等 mac 真机资源。
+3. **GPU 链路**：G 轮基线与拆相已完成（§5.3），无剩余每帧优化空间；「转默认链路」另行立项评审。
 
 **回退预案**：所有优化项都有独立旋钮（§1.3 表）；整体异常兜底 = 全部旋钮 `=0` ≈ 回到优化前行为。
-`HYGUI_CURSOR_ENTER_DEDUP_MS=0` 单独回退本轮去重。
+`HYGUI_CURSOR_ENTER_DEDUP_MS=0` 单独回退本轮去重；`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退 GPU composite 收窄。
 
 ## 6. 复现命令
 

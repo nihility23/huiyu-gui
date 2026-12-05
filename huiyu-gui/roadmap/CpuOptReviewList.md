@@ -64,6 +64,30 @@
 
 ---
 
+## 二′、GPU 直出链路（G 轮，2026-12-05，评审确认）
+
+> 独立链路（WgpuRender + GpuPresent，`--features 3d` opt-in）。本轮完成拆相基线 + 一项预防性优化，
+> **结论：GPU 链路在本机已无每帧瓶颈，端到端全面优于 CPU 链路**。
+
+| # | 项 | 状态 | 结果 / 结论 |
+|---|---|---|---|
+| G0 | 提交段拆相插桩 | ✅ 完成（`7980de3`） | `present.surface` 统一格式：flush/acquire/copy/submit/present_api/damage/mode；此前 GPU 链路只有 `present=` 合并值（旧 13ms 读数废弃） |
+| G1 | composite 趟脏区 scissor | ✅ 完成（`7980de3`），收益=噪声 | 增量帧 composite 收窄到命令 scissor 并集（逐位一致，`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退）；真机开/关读数在噪声内——GPU 全屏写本就廉价，保留为**低算力 GPU 预防档** |
+| — | GPU 链路基线（本轮产出） | 数据 | sweep 增量帧 p50 **1.13ms**（draw 585µs + present 505µs）、wheel 0.03ms、resize 全量 6.7ms；present_api/acquire 无 vsync 阻塞；wgpu 单测 16/0 + 62/0 全绿；滚动中目视无残影 |
+
+**GPU vs CPU 链路同口径对比**（2800×1960，同驱动同角度）：
+
+| 指标 | CPU 链路（轮 2 优化后） | GPU 直出链路 |
+|---|---:|---:|
+| sweep 增量帧 p50 | 1.79ms | **1.13ms** |
+| 提交段（swizzle+BitBlt / copy+present） | ~1.1ms | **~0.5ms** |
+| resize 全量帧 | ~22ms | **~6.7ms** |
+
+**建议**：GPU 直出已具备转默认链路的性能条件，但涉及硬件兼容（无 wgpu 环境回退 CPU）、
+wasm/移动端口径与 Scene3D 页面默认依赖，属**产品决策**，建议单独立项评审而非并入性能里程碑。
+
+---
+
 ## 三、已排除方向（评审知晓即可，不再投入）
 
 | 方向 | 排除原因 |
@@ -81,3 +105,4 @@
 1. 所有毫秒数是**单帧渲染成本分相**（页侧节拍 ≈33ms 非 vsync），不得换算 FPS。
 2. 微基准百分比是**放大夹具上界**，不得直接当产品帧率结论；默认档以真机数据定档。
 3. 真机数据均在 CPU softbuffer 链路（无 `3d`）采集；GPU 链路历史读数（`present=13ms`）已废弃不可比。
+   GPU 链路新基线见 §二′（拆相后各段均 <1ms，无 vsync 阻塞）。
