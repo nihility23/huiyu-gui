@@ -127,13 +127,14 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M102 · 提交面优化（Windows / GPU / macOS 三路，2026-12-05 扩展立项）
+## M102 · 提交面优化（CPU 提交链路：softbuffer/GDI + macOS IOSurface，2026-12-05 立项）
 
-> **方案**：[M102SubmissionPlan.md](M102SubmissionPlan.md)。旧「仅 mac IOSurface」扩展为三条路线：
-> T1 Windows CPU softbuffer/GDI 提交、T2 GPU 直出提交链（WgpuRender+GpuPresent）、T3 macOS IOSurface 双缓冲。
-> **前置门**：T0 拆相与后端矩阵必须先做——真机日志证实 example 默认 `3d` 拉起 `render-wgpu`，
-> 此前的真机 A/B 跑的是 GPU 直出而非 CPU softbuffer，`render.incr` 的 `present=` 实为
-> renderer flush + present 合并值；不能据此判断 CPU 提交面或 M101 光栅优化的真机收益。
+> **方案**：[M102SubmissionPlan.md](M102SubmissionPlan.md)。旧「仅 mac IOSurface」扩展为两条路线：
+> T1 Windows CPU softbuffer/GDI 提交、T3 macOS IOSurface 双缓冲。
+> **GPU 直出链路（WgpuRender + GpuPresent）是独立链路，不在本里程碑范围，另行立项。**
+> **前置门**：T0 口径分清必须先做——真机日志证实 example 默认 `3d` 拉起 `render-wgpu`，
+> 此前的真机 A/B 跑的是 GPU 直出而非 CPU softbuffer，`render.incr` 的 `present=` 是 GPU 链路读数；
+> 第 0 步是把 example 默认 `3d` 移出、在 CPU softbuffer 产物上重建基线并做提交段拆相。
 
 > **触发来源**：M101 · C6 落地后的遗留项——mac `MetalSurface` v1 仍是「常驻 `cpu_buf` + 整幅 `replaceRegion`」，submit ~25ms 地板（M19 `present.surface` 读数）只能靠它解决。C6 的 alpha 补齐已局部化（352→5.8µs，−98.3%），但那只是提交前的整幅前处理；drawable 内容未定义，**真脏矩形上传必须自建驻留缓冲**，故单独立里程碑，不混入 CPU 链路批次。
 
@@ -196,7 +197,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >
 > **汇报一页纸**：[CpuPerfOnePager.md](CpuPerfOnePager.md)（结论、实测收益、剩余项决策一页汇总）。**完整方案与真机验证手册**：[M101PlanAndValidation.md](M101PlanAndValidation.md)（C0–C6 方案本体、全量旋钮表与默认档、三层验证操作手册与判据、目视验收 V1–V10 清单、逐项回退预案）。
 >
-> **真机对比报告（多角度完整版）**：[CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md)（example 实测，BASE(522e832) vs HEAD，8 角度：启动/点击/五段滚动/空闲/hover三区/滚轮/resize/CPU——端到端被 present 段主导——滚动帧光栅仅 3.7%、提交 ~96%；空闲零重绘、小脏区增量帧 53µs@63fps、全场景零回退；真机实证「下一个杠杆在提交面」，见 M102 / GPU 链路）。
+> **真机对比报告（多角度完整版）**：[CpuPerfRealMachineReport.md](CpuPerfRealMachineReport.md)（example 实测，BASE(522e832) vs HEAD，8 角度：启动/点击/五段滚动/空闲/hover三区/滚轮/resize/CPU——端到端被 present 段主导——滚动帧光栅仅 3.7%、提交 ~96%；空闲零重绘、小脏区增量帧 53µs@63fps、全场景零回退；真机实证「下一个杠杆在提交面」，见 M102（CPU 提交链路；GPU 直出链路另行立项）。
 >
 > **落地与实测（2026-12-04）**：逐项派工步骤见 [CpuPerfImplementation.md](CpuPerfImplementation.md)；同进程交叉 A/B 读数与历史基线对比见 [CpuPerfComparison.md](CpuPerfComparison.md)。已落地旋钮实测（最终轮）：C1 −86.9%、C2（假全量形态）−96.8%、C5 −16.1%、C4 shaping 缓存 −17.6%（均逐位一致）；**C4 阻断已解除**（帧代际 LRU）；**C2′ 浮层背景快照局部化实测 p50 −79.3% / p95 −67.3%，逐位一致、默认开、可一键回退**；**C3 Table/Tree hover 行裁剪（限定场景）实测 p50 −71.5%，逐位一致**；**C6 alpha 补齐局部化（mac 路径）微基准 352.0→5.8µs（−98.3%），附逐像素单测**。遗留两个失败单测已修（单测全绿）。C2 应用级静态底 / C6 mac IOSurface 双缓冲仍未实现；准入判断见 [CpuPerfComparison.md](CpuPerfComparison.md) §8（C6 Windows 侧已完成）。微基准与放大夹具读数不得直接当产品帧率，未落地项仍是估算。
 
