@@ -4,10 +4,12 @@
 #   ① 三按钮切换 `#[state] page` → StackLayout 立即切页（**无需**重建 StackLayout 本体，
 #      也**无需**任何手工 set_attr；`fold_stack_layouts` 早已把 `current: {{page}}` 折成
 #      子件 `hidden: Expression((page) != j)`，与 `hidden` / `width` 绑定共用同一条通道）；
-#   ② 每页里都放一枚**未绑定** `text` 的 `Input`——切走再切回来时，字符清空；
-#      这正是「切走的页会重建」的技术依据（懒渲染判据 5：非当前页不建控件、切过去时才建）。
-#   ③ 若要让某页输入态保留，正确做法是把文本 `text: {{field}}` 绑回视图模型；
-#      本页刻意不绑，才能把「切走 → widget 摘掉 → 切回 → 新件」的三段肉眼化。
+#   ② 每页并列**两枚** `Input`，一屏之内把「widget 态 vs model 态」的边界钉死：
+#      - **未绑定** `text` 的那枚：切走再切回来，字符清空——证明「切走的页会重建」
+#        （懒渲染判据 5：非当前页不建控件、切过去时才建新件覆盖旧件）；
+#      - **绑定** `text: {{.._text}}` 的那枚：切走再切回来，字符保留——因为重建后
+#        `apply_attr_bindings` 会从模型回填（`sync_bindings_to_view` 又把你敲的写回模型）。
+#   ③ 结论：想让输入态跨切页存活，就把文本 `text: {{field}}` 托管回视图模型；未托管即随旧件销毁。
 #
 # 顺带演示 advice §5.2 `#[view]` 宏新增能力：
 #   - 字段属性 `#[default = "0"]`：初值走 `FromStr::from_str("0").unwrap_or_default()`；
@@ -31,7 +33,7 @@ Window {
 
         Label { text: "M106 · StackLayout 运行时切页契约（advice §6.1）" font-size: 16px font-weight: bold color: #1f2329 width: 1000px height: 24px }
         Label { text: "① 点按钮切页：改 #[state] page → StackLayout 走 fold_stack_layouts 折叠的反应式绑定自动截断非当前页" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
-        Label { text: "② 每页 Input 未绑视图模型：切走再切回来，字符清空 = 懒渲染判据 5 的肉眼化（新件覆盖旧件）" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
+        Label { text: "② 每页两枚 Input 对照：未绑定切回清空 = widget 态丢（判据 5 新件覆盖旧件）；绑定 {{.._text}} 切回仍在 = model 态留" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
 
         # ===== 顶部读数：由 on_init 播种、按钮回调里改写（绑定至 {{hint}}） =====
         Label { id: slp_hint text: {{hint}} width: 1000px height: 40px font-size: 12px color: #1f2329 multiline: true background-color: #f5f7fa border-radius: 4px }
@@ -80,8 +82,9 @@ Window {
                     Label { text: "卡 B" width: 0 weight: 1 height: match_parent background-color: #ecf5ff border-radius: 6px }
                     Label { text: "卡 C" width: 0 weight: 1 height: match_parent background-color: #ecf5ff border-radius: 6px }
                 }
-                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
-                Input { id: slp_input_gallery placeholder: "画廊输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+                Label { text: "上：未绑定 → 切走再回清空（widget 态丢）；下：绑定模型 text → 切走再回仍在（model 态留）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_gallery placeholder: "画廊输入框（未绑视图模型 · 切回清空）" width: 960px height: 34px font-size: 13px }
+                Input { id: slp_input_gallery_bound text: {{gallery_text}} placeholder: "画廊绑定框（绑 gallery_text · 切回仍在）" width: 960px height: 34px font-size: 13px border-color: #67c23a }
             }
 
             # ---- 1 页 · 演讲者：单栏 + 备注 + 一枚未绑定的 Input ----
@@ -94,8 +97,9 @@ Window {
 
                 Label { text: "演讲者 · 单栏 + 备注" font-size: 18px font-weight: bold color: #67c23a width: 960px height: 26px }
                 Label { text: "演讲要点：StackLayout 的 current 是反应式绑定，不是常量；fold 阶段就把非当前页折成 hidden: {{(page) != 下标}}。" font-size: 13px color: #1f2329 width: 960px height: 100px multiline: true background-color: #f0f9eb border-radius: 6px }
-                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
-                Input { id: slp_input_speaker placeholder: "演讲者输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+                Label { text: "上：未绑定 → 切走再回清空（widget 态丢）；下：绑定模型 text → 切走再回仍在（model 态留）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_speaker placeholder: "演讲者输入框（未绑视图模型 · 切回清空）" width: 960px height: 34px font-size: 13px }
+                Input { id: slp_input_speaker_bound text: {{speaker_text}} placeholder: "演讲者绑定框（绑 speaker_text · 切回仍在）" width: 960px height: 34px font-size: 13px border-color: #67c23a }
             }
 
             # ---- 2 页 · 影院：全屏播放器色块 + 一枚未绑定的 Input ----
@@ -108,8 +112,9 @@ Window {
 
                 Label { text: "影院 · 全屏播放器" font-size: 18px font-weight: bold color: #e6a23c width: 960px height: 26px }
                 Label { text: "" width: 960px height: 200px background-color: #101418 border-radius: 8px }
-                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
-                Input { id: slp_input_cinema placeholder: "影院输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+                Label { text: "上：未绑定 → 切走再回清空（widget 态丢）；下：绑定模型 text → 切走再回仍在（model 态留）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_cinema placeholder: "影院输入框（未绑视图模型 · 切回清空）" width: 960px height: 34px font-size: 13px }
+                Input { id: slp_input_cinema_bound text: {{cinema_text}} placeholder: "影院绑定框（绑 cinema_text · 切回仍在）" width: 960px height: 34px font-size: 13px border-color: #67c23a }
             }
         }
     }

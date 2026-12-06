@@ -9,8 +9,11 @@
 //! | 观察点 | 期望 | 反证 |
 //! |--------|------|------|
 //! | 顶部按钮「画廊 / 演讲者 / 影院」 | 按下后 StackLayout 立即切到对应包，**无需**任何重建或手动 set_attr | 若切不过去 → 折叠臂或 apply 腿被误挪走 |
-//! | 页内 `Input` 输入一串字符 | **切走再切回来**，字符清空 | 若字符还在 → widget 没被截断（与懒渲染判据 5 冲突，需回查 `is_hidden_component`） |
-//! | `Input` 未 `text: {{field}}` 绑定 | 刻意不绑——绑了会由视图模型自动回填，掩盖「切走即重建」的观感 | 若想演示「托管到模型即不丢」，另加一枚绑定的 Input 对照 |
+//! | 每页**未绑定** `Input` 输入一串字符 | **切走再切回来**，字符清空 | 若字符还在 → widget 没被截断（与懒渲染判据 5 冲突，需回查 `is_hidden_component`） |
+//! | 同页并列一枚**绑定** `text: {{field}}` 的 `Input` | 切走再切回来，字符**保留** | 若清空 → `apply_attr_bindings` 的 model→widget 回填腿断了 |
+//!
+//! 两枚 Input 并列才把边界钉死：同一次切页里，widget 态（未绑定）丢、model 态（绑定）留——
+//! 证明「切走的页确实被销毁重建」，而「重建后由模型回填」正是让输入态跨切页存活的唯一正道。
 //!
 //! 进入方式：`--hy-start-view=ui/ac/m106_stack_layout_pages`（首帧直落，不进启动中心）。
 //!
@@ -36,6 +39,13 @@ pub struct M106StackLayoutPages {
     pub page: i32,
     /// 顶部读数：由 `on_init` 播种一次，按钮回调里改写。绑定至 `.ui` 的 `{{hint}}`。
     pub hint: String,
+    /// 画廊页**绑定** Input 的模型态（`text: {{gallery_text}}`）：切走再回来由 `apply_attr_bindings`
+    /// 回填 ⇒ 与同页未绑定 Input 形成「model 态留 / widget 态丢」的对照。`on_init` 播种哨兵值。
+    pub gallery_text: String,
+    /// 演讲者页绑定 Input 的模型态（`text: {{speaker_text}}`）。
+    pub speaker_text: String,
+    /// 影院页绑定 Input 的模型态（`text: {{cinema_text}}`）。
+    pub cinema_text: String,
 }
 
 /// advice §5.2 的另一半：`fn on_init(&mut self)` 同步钩子由 `#[view]` 识别、
@@ -44,6 +54,11 @@ pub struct M106StackLayoutPages {
 impl M106StackLayoutPages {
     fn on_init(&mut self) {
         self.hint = page_hint(self.page);
+        // 绑定 Input 的模型态播种哨兵：肉眼一进页就见到「绑定框里有字」，切走再回来它仍在，
+        // 与同页未绑定框（切回变空）形成即时对照，无须先手动输入才能看懂判据。
+        self.gallery_text = "画廊 · 模型托管（切回仍在）".to_string();
+        self.speaker_text = "演讲者 · 模型托管（切回仍在）".to_string();
+        self.cinema_text = "影院 · 模型托管（切回仍在）".to_string();
     }
 }
 
@@ -53,7 +68,7 @@ fn page_hint(page: i32) -> String {
         .get(page as usize)
         .copied()
         .unwrap_or("未定义档位（page 应在 0..3）");
-    format!("当前页: {page} · {title}\n（每页内的 Input 未绑视图模型 ⇒ 切走再回来文字会清空 = §6.1 判据）")
+    format!("当前页: {page} · {title}\n（每页两枚 Input 对照：未绑定的切走再回来清空 = widget 态丢；绑定 {{.._text}} 的仍在 = model 态留 = §6.1 判据）")
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -128,6 +143,13 @@ mod tests {
         for page_marker in ["画廊输入框", "演讲者输入框", "影院输入框"] {
             assert!(ui.contains(page_marker), "missing demo input label {page_marker}");
         }
+        // 对照判据：同页须并列一枚**绑定** text 的 Input（widget 态丢 vs model 态留的边界）。
+        for bind in ["text: {{gallery_text}}", "text: {{speaker_text}}", "text: {{cinema_text}}"] {
+            assert!(ui.contains(bind), "missing bound-input contrast {bind}");
+        }
+        for bound_id in ["slp_input_gallery_bound", "slp_input_speaker_bound", "slp_input_cinema_bound"] {
+            assert!(ui.contains(bound_id), "missing bound input id {bound_id}");
+        }
     }
 
     /// advice §5.2 `#[default = "0"]` 端到端展开：`M106StackLayoutPages::default().page == 0`。
@@ -157,5 +179,15 @@ mod tests {
         assert!(s.contains("未定义档位"), "越界页须如实点名，实得: {s}");
         let s2 = page_hint(2);
         assert!(s2.contains("影院"), "正常档须显示对应标题，实得: {s2}");
+    }
+
+    /// 对照判据的模型侧：`on_init` 须把三枚绑定 Input 的 model 态各播种成非空哨兵，
+    /// 这样切页回来 `apply_attr_bindings` 才有值回填——「绑定框不空」的判据源头在此。
+    #[test]
+    fn on_init_seeds_bound_inputs_for_contrast() {
+        let v = M106StackLayoutPages::new();
+        assert!(v.gallery_text.contains("画廊") && !v.gallery_text.is_empty(), "绑定框 model 态须播种，实得: {:?}", v.gallery_text);
+        assert!(v.speaker_text.contains("演讲者"), "实得: {:?}", v.speaker_text);
+        assert!(v.cinema_text.contains("影院"), "实得: {:?}", v.cinema_text);
     }
 }
