@@ -590,16 +590,42 @@ fn field_is_state(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("state"))
 }
 
-/// 重发结构体定义前剥掉字段上的 `#[state]` 属性（其余 token 与逗号逐字保留）。
+/// 提取字段上的 `#[default = "字面量"]` 内容（advice.md §5.2）。
+///
+/// 用途：`#[view]` 生成 `impl Default` 时，若字段带此属性，用
+/// `::core::str::FromStr::from_str(#lit).unwrap_or_default()` 替代 `Default::default()`——
+/// 让业务能声明字段初值，不必再靠 `do_join` 类入口「空值 + 回落」样板。字面量类型限定为
+/// `LitStr`：解析失败（写法非法 / 属性缺失）返回 `None`，回落 `Default::default()` 保持旧语义。
+///
+/// 该属性同样只给本宏看：`strip_state_attrs` 会一并剥除，业务侧无需注册。
+fn field_default_lit(attrs: &[syn::Attribute]) -> Option<String> {
+    for attr in attrs {
+        if !attr.path().is_ident("default") {
+            continue;
+        }
+        // 语法：`#[default = "字面量"]`——`MetaNameValue` 匹配 `path = expr`。
+        if let syn::Meta::NameValue(nv) = &attr.meta {
+            if let syn::Expr::Lit(expr_lit) = &nv.value {
+                if let syn::Lit::Str(s) = &expr_lit.lit {
+                    return Some(s.value());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 重发结构体定义前剥掉字段上的 `#[state]` / `#[default = "..."]` 属性
+/// （其余 token 与逗号逐字保留）。
 ///
 /// 不剥不行：属性宏的输出会在 name resolution 阶段被重新解析，届时已没有任何
-/// proc_macro 认领 `state` 这个名字，残留即 `unknown attribute` 编译错误。
+/// proc_macro 认领 `state` / `default` 这个名字，残留即 `unknown attribute` 编译错误。
 fn strip_state_attrs(
     fields: &syn::punctuated::Punctuated<syn::Field, syn::Token![,]>,
 ) -> syn::punctuated::Punctuated<syn::Field, syn::Token![,]> {
     let mut emitted = fields.clone();
     for field in emitted.iter_mut() {
-        field.attrs.retain(|attr| !attr.path().is_ident("state"));
+        field.attrs.retain(|attr| !attr.path().is_ident("state") && !attr.path().is_ident("default"));
     }
     emitted
 }
@@ -670,6 +696,85 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
         }
     }
     Vec::new()
+}
+
+/// 扫描目标结构体的 impl 块是否声明了同步 `fn on_init(&mut self)` 钩子
+/// （advice.md §5.2 · 生命周期钩子）。
+///
+/// 与 `#[view_impl]` 使用的 async `on_create` / `on_destroy` / `on_update` / `on_render` /
+/// `on_leave` 不同，`on_init` 是**普通 inherent method**：在 `Self::default()` 之后同步调用一次，
+/// 用于覆盖 `#[default = "..."]` 未表达的派生初值、拼接常量、注册一次性副作用等——不涉及视图挂窗、
+/// 也不进 View trait。因此不需要 `#[callback]` 标注，也不需要走 `#[view_impl]` 的扫描链。
+///
+/// 判据：同 impl 块内存在一个签名严格匹配 `fn on_init(&mut self)` 的方法（返回 `()` 隐式；
+/// 名称、参数类型是唯一硬要求，`pub` 与否都算）。找到即返回 `true`。
+fn impl_has_on_init(struct_name: &Ident) -> bool {
+    let manifest_dir = match std::env::var("CARGO_MANIFEST_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return false,
+    };
+    let src_dir = Path::new(&manifest_dir).join("src");
+    find_on_init_in_dir(&src_dir, &struct_name.to_string())
+}
+
+fn find_on_init_in_dir(dir: &Path, target_struct: &str) -> bool {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return false,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if find_on_init_in_dir(&path, target_struct) {
+                return true;
+            }
+        } else if path.extension().map_or(false, |ext| ext == "rs") {
+            if let Ok(content) = fs::read_to_string(&path) {
+                if parse_file_has_on_init(&content, target_struct) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_file_has_on_init(source: &str, target_struct: &str) -> bool {
+    let file = match syn::parse_file(source) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    for item in &file.items {
+        let syn::Item::Impl(impl_block) = item else { continue };
+        // 只吃直接 `impl Foo` 的 inherent block（`impl Trait for Foo` 上的 on_init 不参与）。
+        if impl_block.trait_.is_some() {
+            continue;
+        }
+        let syn::Type::Path(tp) = &*impl_block.self_ty else { continue };
+        let Some(seg) = tp.path.segments.last() else { continue };
+        if seg.ident != target_struct {
+            continue;
+        }
+        for it in &impl_block.items {
+            let syn::ImplItem::Fn(m) = it else { continue };
+            if m.sig.ident != "on_init" {
+                continue;
+            }
+            // 参数须是 `&mut self`（不接受 `self` / `&self` / `self: Box<Self>` 变体，
+            // 也不允许额外参数——业务若想传参可先存字段再 on_init 里读）。
+            let ok = matches!(
+                m.sig.inputs.first(),
+                Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_some()
+            );
+            let no_extra_args = m.sig.inputs.len() == 1;
+            // 返回类型必须是 `()`（省略即视为 unit）。
+            let returns_unit = matches!(m.sig.output, syn::ReturnType::Default);
+            if ok && no_extra_args && returns_unit {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Read and parse UI file, returning the content.
@@ -1095,6 +1200,69 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         .filter_map(|f| f.ident.as_ref())
         .collect();
 
+    // advice.md §5.2 · 字段初值声明：为每个字段生成一条初值 token——
+    // 若字段带 `#[default = "字面量"]`，走 `::core::str::FromStr::from_str(lit).unwrap_or_default()`
+    // （`String` 用 `Into<String>::into` 保留可读性）；否则维持 `Default::default()` 逐字回归。
+    // 与 `#[state]` 独立正交：绑定臂只看 `#[state]`，初值只看 `#[default]`，两者可共存。
+    let field_default_inits: Vec<proc_macro2::TokenStream> = original_fields
+        .iter()
+        .flat_map(|fields| fields.iter())
+        .filter_map(|f| {
+            let name = f.ident.as_ref()?;
+            let lit = field_default_lit(&f.attrs)?;
+            let ty = &f.ty;
+            let ty_str = quote!(#ty).to_string();
+            // String 与 &str 直接给字面量（避免 `String::from_str` 的 Err 分支冗余）；
+            // 其余类型统一走 FromStr::from_str().unwrap_or_default()——与既有绑定臂的
+            // `value.parse()` 口径完全一致（`Vec` 类字段本就绑不进 DSL，声明 `#[default]`
+            // 也无效但不会因此红编，回落 Default）。
+            let init = if ty_str.contains("String") || ty_str.contains("& str") || ty_str.contains("&str") {
+                quote! { ::std::string::ToString::to_string(#lit) }
+            } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
+                // Option<T>：把字面量视作 Some(T::from_str(...)) 尝试；解析失败退化为 None。
+                quote! { ::core::str::FromStr::from_str(#lit).ok() }
+            } else if ty_str == "bool" {
+                // bool 的 FromStr 只吃 "true"/"false"，其它字面量退化为 Default::default()。
+                quote! { ::core::str::FromStr::from_str(#lit).unwrap_or_default() }
+            } else {
+                quote! { ::core::str::FromStr::from_str(#lit).unwrap_or_default() }
+            };
+            Some(quote! { #name: #init })
+        })
+        .collect();
+    // 字段名 → 是否已有 `#[default]` 生成：供下面 impl Default 生成时剔除对应 `Default::default()` 位。
+    let default_covered: std::collections::HashSet<String> = original_fields
+        .iter()
+        .flat_map(|fields| fields.iter())
+        .filter(|f| field_default_lit(&f.attrs).is_some())
+        .filter_map(|f| f.ident.as_ref().map(|i| i.to_string()))
+        .collect();
+    // 未被 `#[default]` 覆盖的字段仍走 `Default::default()`，与旧行为逐字一致。
+    let field_plain_inits: Vec<proc_macro2::TokenStream> = field_names
+        .iter()
+        .filter(|n| !default_covered.contains(&n.to_string()))
+        .map(|n| quote! { #n: ::core::default::Default::default() })
+        .collect();
+
+    // advice.md §5.2 · `on_init` 生命周期钩子：`#[view]` 生成 `new()` 时同步扫源文件，
+    // 若同 impl 块命中 `fn on_init(&mut self)`，`new()` 内 `Self::default()` 之后立即调一次。
+    // 这是**同步 inherent method**——不参与 View trait 的 async 生命周期（`on_create` 等），
+    // 供业务在字段构造完、尚未挂窗之前完成初值覆盖 / 常量拼接 / 一次性副作用。
+    let has_on_init = impl_has_on_init(&struct_name);
+    let new_body = if has_on_init {
+        // 用 `Self::default()` 而非 `::core::default::Default::default()`：后者要求
+        // 变量类型能被反推，但 `.on_init()` 是 inherent method、`__hyui_v` 的类型只能靠
+        // 函数返回 `-> Self` 回推——rustc 的推断图有时会在这一步报 E0282。写成 `Self::default()`
+        // 直接把类型钉到当前 impl 块，无歧义。
+        quote! {
+            let mut __hyui_v = Self::default();
+            __hyui_v.on_init();
+            __hyui_v
+        }
+    } else {
+        quote! { Self::default() }
+    };
+
     let user_fields: Vec<_> = original_fields
         .iter()
         .flat_map(|fields| fields.iter())
@@ -1256,7 +1424,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
             impl #struct_name {
                 pub fn new() -> Self {
-                    Self::default()
+                    #new_body
                 }
                 
                 pub fn set_field_inner(&mut self, _name: &str, _value: &str) {}
@@ -1295,7 +1463,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             impl Default for #struct_name {
                 fn default() -> Self {
                     Self {
-                        #( #field_names: Default::default(), )*
+                        // 无 `#[default]` 标注的字段走 `Default::default()`（旧行为逐字回归）；
+                        // 有标注的走下面 `#(#field_default_inits),*` 分支——由 `#[view]` 生成的
+                        // `FromStr::from_str(lit).unwrap_or_default()` / String `to_string(lit)`。
+                        #( #field_plain_inits, )*
+                        #( #field_default_inits, )*
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
                         ui_path: #ui_path_lit.to_string(),
@@ -1308,7 +1480,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
             impl #struct_name {
                 pub fn new() -> Self {
-                    Self::default()
+                    #new_body
                 }
                 
                 pub fn set_field_inner(&mut self, name: &str, value: &str) {
@@ -2295,4 +2467,189 @@ pub fn bindable_widget_derive(input: TokenStream) -> TokenStream {
     };
 
     expanded.into()
+}
+
+// ============================================================================
+// advice.md §5.2 · `#[view]` 宏扩展的纯函数单测
+// ----------------------------------------------------------------------------
+// 本 crate 是 proc-macro crate，无法在测试里直接展开 `#[view]`——展开侧的行为由下游
+// huiyu-gui-example / huiyu-gui-designer 编译时消费（workspace check 已锁定契约不红）。
+// 这里覆盖 `#[view]` 依赖的两条**解析臂**：`field_default_lit`（读 `#[default = "字面量"]`）
+// 与 `parse_file_has_on_init`（扫 impl 块有无同步 `fn on_init(&mut self)`）——二者共同决定
+// 生成的 `impl Default` 初值 token 与 `new()` 体是否插入 `v.on_init()` 调用。
+// ============================================================================
+#[cfg(test)]
+mod view_default_and_init_tests {
+    use super::*;
+
+    /// 把一段结构体源码喂进 `syn::parse_file`，取出命名字段列表；单测里高频复用。
+    fn named_fields(src: &str) -> syn::punctuated::Punctuated<syn::Field, syn::Token![,]> {
+        let file = syn::parse_file(src).expect("syn 应能解析测试源码");
+        for item in file.items {
+            if let syn::Item::Struct(s) = item {
+                if let syn::Fields::Named(n) = s.fields {
+                    return n.named;
+                }
+            }
+        }
+        panic!("测试源码里未找到命名结构体");
+    }
+
+    /// **§5.2-1 · `#[default = "字面量"]` 抽取 String 类型字段的默认值**：
+    /// 属性形态为 `MetaNameValue` + `ExprLit(LitStr)`，本函数返回去引号后的字符串。
+    #[test]
+    fn field_default_lit_reads_string_field() {
+        let fields = named_fields(
+            r#"
+            pub struct V {
+                #[state]
+                #[default = "hi"]
+                pub name: String,
+            }
+            "#,
+        );
+        let f = fields.iter().next().unwrap();
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("hi"));
+    }
+
+    /// **§5.2-2 · `#[default = "42"]` 数字字段**：本函数只管抽字符串字面量，
+    /// 具体解析（`i32::from_str("42")` = Ok(42)）在下游 `impl Default` 生成处走
+    /// `FromStr::from_str().unwrap_or_default()`——这里锁定抽取契约不遗漏数字串。
+    #[test]
+    fn field_default_lit_reads_numeric_string() {
+        let fields = named_fields(
+            r#"
+            pub struct V {
+                #[default = "42"]
+                pub count: i32,
+            }
+            "#,
+        );
+        let f = fields.iter().next().unwrap();
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("42"));
+    }
+
+    /// **§5.2-3 · 无效字面量原样透出**（业务侧写错字符串时，`unwrap_or_default()` 兜底
+    /// 到 `0`/`false`/`String::new()`；本函数不做校验、不返回 `None`——校验留给 FromStr 本身）。
+    #[test]
+    fn field_default_lit_returns_raw_invalid_string() {
+        let fields = named_fields(
+            r#"
+            pub struct V {
+                #[default = "not_a_number"]
+                pub n: i32,
+            }
+            "#,
+        );
+        let f = fields.iter().next().unwrap();
+        // 抽出的是原样字符串，`i32::from_str` 由 `impl Default` 生成处调用，
+        // 解析失败即 `unwrap_or_default() ⇒ 0`。
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("not_a_number"));
+    }
+
+    /// **§5.2-4 · `#[state]` 与 `#[default]` 可共存**：`field_default_lit` 只看 `#[default]`
+    /// 是否出现，不检查 `#[state]`；`#[state]` 由 `field_is_state` 单独判定，两属性正交。
+    #[test]
+    fn field_default_and_state_coexist() {
+        let fields = named_fields(
+            r#"
+            pub struct V {
+                #[state]
+                #[default = "hi"]
+                pub name: String,
+            }
+            "#,
+        );
+        let f = fields.iter().next().unwrap();
+        assert!(field_is_state(&f.attrs), "#[state] 应被识别");
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("hi"), "#[default] 应被抽出");
+    }
+
+    /// **§5.2-5 · impl 块含 `fn on_init(&mut self)`**：`parse_file_has_on_init` 应命中，
+    /// 让 `#[view]` 生成的 `new()` 在 `Self::default()` 之后追加 `v.on_init()` 调用。
+    #[test]
+    fn parse_file_detects_on_init_in_inherent_impl() {
+        let src = r#"
+            pub struct V { pub status: String }
+            impl V {
+                pub fn on_init(&mut self) { self.status = "ready".to_string(); }
+            }
+        "#;
+        assert!(parse_file_has_on_init(src, "V"), "命中的 inherent impl 块应检出 on_init");
+    }
+
+    /// **§5.2-6 · impl 块无 `on_init`**（或有 `on_create` 之类的 async 生命周期钩子）：
+    /// `parse_file_has_on_init` 返回 `false`，`#[view]` 生成的 `new()` 维持 `Self::default()` 原样。
+    #[test]
+    fn parse_file_no_on_init_falls_back_to_default_new() {
+        let src = r#"
+            pub struct V { pub status: String }
+            impl V {
+                pub async fn on_create(&mut self) {}
+                pub fn helper(&self) {}
+            }
+        "#;
+        assert!(!parse_file_has_on_init(src, "V"), "无 on_init 时不得命中");
+    }
+
+    /// **负向：签名不匹配不算数**——`fn on_init(&self)` / `fn on_init(&mut self, x: i32)` /
+    /// `fn on_init(&mut self) -> i32` 都不该被识别为钩子（业务想传参或想返回值的写法，
+    /// 视为普通方法而非 `#[view]` 生成的 `new()` 自动调用点）。
+    #[test]
+    fn parse_file_rejects_invalid_on_init_signatures() {
+        // &self（非 mut）
+        assert!(!parse_file_has_on_init(
+            "pub struct V; impl V { fn on_init(&self) {} }",
+            "V",
+        ), "&self 版 on_init 不应命中");
+        // 多参数
+        assert!(!parse_file_has_on_init(
+            "pub struct V; impl V { fn on_init(&mut self, _x: i32) {} }",
+            "V",
+        ), "带额外参数的 on_init 不应命中");
+        // 非 unit 返回
+        assert!(!parse_file_has_on_init(
+            "pub struct V; impl V { fn on_init(&mut self) -> i32 { 0 } }",
+            "V",
+        ), "非 () 返回的 on_init 不应命中");
+    }
+
+    /// **负向：trait impl 块里的 on_init 不算**（`impl FooTrait for V { fn on_init(&mut self) {} }`
+    /// 只是恰好同名的 trait 方法，不是 `#[view]` 约定的 inherent 生命周期钩子）。
+    #[test]
+    fn parse_file_skips_trait_impl_on_init() {
+        let src = r#"
+            pub struct V;
+            trait T { fn on_init(&mut self); }
+            impl T for V { fn on_init(&mut self) {} }
+        "#;
+        assert!(!parse_file_has_on_init(src, "V"), "trait impl 里的同名 on_init 不应命中");
+    }
+
+    /// **端到端小样：`#[default]` 抽取 + `#[state]` 判定 + on_init 检测三者互不干扰**。
+    /// 覆盖 plan §5.2 最后一条：字段有 `#[default]`，同时 impl 有 `on_init`（覆盖 default）
+    /// → 生成的 `impl Default` 里字段用 `#[default]` 的 FromStr 值；`new()` 里 `Default::default()`
+    /// 之后调 `v.on_init()` 覆盖，最终值来自 on_init。这里断三个检测臂都各自为政、互不误伤。
+    #[test]
+    fn default_and_on_init_independent_signals() {
+        let struct_src = r#"
+            pub struct V {
+                #[state]
+                #[default = "hi"]
+                pub status: String,
+            }
+        "#;
+        let fields = named_fields(struct_src);
+        let f = fields.iter().next().unwrap();
+        assert!(field_is_state(&f.attrs));
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("hi"));
+
+        let impl_src = r#"
+            pub struct V { pub status: String }
+            impl V {
+                pub fn on_init(&mut self) { self.status = "ready".to_string(); }
+            }
+        "#;
+        assert!(parse_file_has_on_init(impl_src, "V"));
+    }
 }

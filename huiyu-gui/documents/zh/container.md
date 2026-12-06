@@ -443,6 +443,32 @@ StackLayout {
 >
 > 🧪 布局侧「折叠后非当前页不进布局」由 `locate.rs` 常驻金标 `stack_layout_routes_to_box_with_hidden_pages` 钉住（`StackLayout` 路由到 `calculate_box_layout`，`hidden` 页塌为零尺寸空占位）；折叠正确性与「非当前页不建控件」由 `widget_factory.rs` 的 `stack_layout_tests` 模块钉住——其中 `judged_lazy_render_only_current_page_builds_widget` 走 fold→登记→解析→substitute→`is_hidden_component`→重建 的端到端链路，断言重建后 registry 只含当前页控件（懒渲染判据5）。
 
+#### 运行时切页契约（advice §6.1）
+
+绑定档 `current: {{page}}` 是**反应式通路**，不是「首次建件时一次性求值」：`fold_stack_layouts` 在折叠阶段把每页写成 `hidden: AttrValue::Expression("(page) != 下标")`，该表达式经 `wrap_expr_binding` 补成 `{{(page) != 下标}}` 后登记进 `layout_bindings`——与 `width` / `height` / `text` 等其它布局绑定走**同一条通道**。此后每轮 `#[state] page` 变化都会触发 `apply_layout_bindings` 重解这一批 hidden、`substitute_layout_attrs` 把 `"true"` / `"false"` 字符串经 `parse_layout_value` 烘成 `AttrValue::String` 写回组件树，`is_hidden_component` 随即在重建腿截断非当前页。整段过程**不需要**重建 StackLayout 本体、**不需要**手工调 set_attr；业务侧只写一次 `current: {{page}}`，改状态即切页。
+
+对照另一档：常量 `current: 1` 走 `fold_stack_layouts` 的 `constant` 分支——非当前页**直接** `hidden: AttrValue::Bool(true)` 写死、无 Expression、不进 `layout_bindings`。运行期改 `page` 字段完全不参与切页（这是刻意契约，避免常量分支被误接进反应通道引入隐形开销）。
+
+关于「切走的页会重建」的更细颗粒度（本页上方 ⚠ 段的展开）：
+
+| 状态类型 | 切走时 | 恢复手段 |
+|---------|--------|---------|
+| `TextField` / `Input` 光标位与选区 | 丢（widget 从 registry 摘掉、重建时新件） | 把文本 `text: {{field}}` 绑回视图模型；焦点/选区无框架层保留 |
+| `ScrollView` 滚动偏移 | 丢 | `on_show` 里 `scroll_to` 复原，或走 M41 视图级 restore hook |
+| `Canvas` / `Surface` 缓冲 | 丢（`on_update` 重跑一遍） | 视图模型里存图元数据、重画即可 |
+| 动画进度（`PropertyAnimation`） | 丢（重建即 reset） | 动画状态外置到模型字段 |
+| 视频 / 摄像头帧缓冲 | 丢且**代价高**（解码器重建） | 把流层宿主放在 StackLayout **外面**，或用 `Repeater` 保 id 稳定，让懒渲染截断不到它 |
+
+**判据要点**：视频、录音可视化、WebGL 一类的**有状态重资源**不适合放进 StackLayout 的页内——不是切不过去，是切走再切回来会重建整条管线（对 GPU 纹理池、解码线程都是浪费）。这类件应作**兄弟**放在 StackLayout 之外（配合 `hidden: {{page != k}}` 自行控制显隐），或改造 StackLayout 的父层用 Repeater 保持 id 稳定。
+
+> 🧪 **运行时切页契约的常驻金标**：`widget_factory.rs` 的 `stack_layout_runtime_switch_tests` 模块四条：
+> - `runtime_switch_flips_target_page_only`：绑定档 `current: {{page}}` 折叠后 `page=0/1/2` 三档分别只让目标页通过截断；
+> - `constant_current_does_not_respond_to_state_change`：常量 `current: 1` 折叠后无绑定，改状态字段 visible 集合恒为 `[1]`（负向锁定，防误把常量塞进 binding_base 分支）；
+> - `nested_bound_stacks_fold_independently`：外层 `{{a}}` + 内层 `{{b}}` 两层独立折叠，各自 hidden 表达式只含自己的绑定基名；
+> - `switching_page_rebuilds_only_target_widget`：`page=2` 时真实递归建件，registry 里只出现第 2 页的 id、前两条 id 缺席——正是本页 ⚠ 段「切走的页会重建」的技术依据。
+>
+> 演示页见 `huiyu-gui-example` 的 `ui/ac/m106_stack_layout_pages`（三档布局 + `Input` 输入态丢失肉眼对照）。
+
 ### GridLayout（网格布局）
 
 按**行优先**把非浮层子件填进等宽等高单元格；单元格尺寸缺省时由容器尺寸等分：

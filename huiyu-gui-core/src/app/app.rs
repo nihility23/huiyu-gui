@@ -234,6 +234,10 @@ pub struct Application {
     pub touch_axis_lock: u8,
     /// 起始视图名称，在应用启动时加载。供平台 backend 使用（backend 在启动时 take）
     pub start_view_name: Option<String>,
+    /// **起窗引导模态**（`start_guarded` 门面写入）：主视图起窗完成后自动弹一层模态，
+    /// 业务在 `on_modal_result` 回调里决定后续（`navigate_to_view` / `close_current_window`）。
+    /// 供平台 backend 使用（backend 建完首个窗口后 take）。
+    pub pending_bootstrap_modal: Option<String>,
     /// 主视图 ID，对应起始窗口的视图标识。供平台 backend 使用
     pub main_view_id: Option<ViewId>,
     /// 窗口定义列表，从 UI 布局解析得到的多窗口配置。供平台 backend 使用
@@ -294,6 +298,7 @@ impl Application {
             touch_move_count: 0,
             touch_axis_lock: 0,
             start_view_name: None,
+            pending_bootstrap_modal: None,
             main_view_id: None,
             window_definitions: Vec::new(),
             pending_create_windows: Arc::new(Mutex::new(Vec::new())),
@@ -1791,6 +1796,59 @@ impl Application {
     /// 设置起始视图名称（必须在平台 backend 启动事件循环之前调用）
     pub fn set_start_view(&mut self, ui_name: &str) {
         self.start_view_name = Some(ui_name.to_string());
+    }
+
+    /// **起窗带引导模态**（advice.md §5.1）：主视图先建、随后自动浮一层模态遮罩。
+    ///
+    /// 用途：免登录会议引导、首次使用条款、License 弹窗等「进入主界面之前先确认一次」的场景。
+    /// 免去专门立一个 `start_view` + 跨视图 `navigate_to_view` 的绕法。
+    ///
+    /// 语义：
+    /// - `main_ui` 是起始视图（等价 [`set_start_view`](Self::set_start_view)）；
+    /// - `guard_ui` 是引导视图，其 DSL 需带 `Window { modal: true }`（否则退化为普通导航，见 [`open_modal_view`](Self::open_modal_view) 的模态声明优先级说明）；
+    /// - 主视图起窗完成后（各平台 `resumed()` 尾部调用 [`fire_bootstrap_modal_if_pending`]），框架自动
+    ///   以主窗口为父发起一次 [`open_modal_view_from`]；`guard_ui` 关闭即回到 `main_ui`；
+    /// - 业务在 `main_ui` 的 `#[callback] async fn on_modal_result(&mut self, event: &Event)` 里决定
+    ///   后续（继续 navigate / 取消则 [`close_current_window`]）：`event.text()` 是子窗带回的结果串，
+    ///   `event.item_data` 是子视图 ui_name；子窗 ✕ 关闭时 text 为空串。
+    ///
+    /// 与 [`set_start_view`](Self::set_start_view) 互斥——本方法内部已设起始视图，无需重复调用。
+    ///
+    /// 平台边界：Android 单窗口 / Web 新标签页无「父窗」可拦截，模态退化为普通导航并去重告警一次
+    /// （与 [`open_modal_view`](Self::open_modal_view) 完全一致，参见其文档）。
+    ///
+    /// [`fire_bootstrap_modal_if_pending`]: Self::fire_bootstrap_modal_if_pending
+    /// [`open_modal_view_from`]: Self::open_modal_view_from
+    /// [`close_current_window`]: Self::close_current_window
+    pub fn start_guarded(&mut self, main_ui: &str, guard_ui: &str) {
+        self.start_view_name = Some(main_ui.to_string());
+        self.pending_bootstrap_modal = Some(guard_ui.to_string());
+    }
+
+    /// 起窗引导兑现入口（供平台 backend 在首个窗口 insert 完成后调用一次）。
+    ///
+    /// 若 [`start_guarded`](Self::start_guarded) 曾登记 pending，则本函数 `take()` 出 `guard_ui`
+    /// 并以「当前活跃窗口」为父发起一次 [`open_modal_view_from_impl`](Self::open_modal_view_from_impl)；
+    /// 未登记则无害 no-op。用 `take()` 保证进程生命周期内只兑现一次，后续 navigate 到同视图不重复弹。
+    ///
+    /// 时机：`windows.insert(window_id, win)` 完成后调用，`get_current_window_id` 已能解析到主窗，
+    /// `get_current_view_id` 已能解析到主视图（focus 事件即使尚未派发，`windows.keys().next()` 兜底也够用）。
+    pub fn fire_bootstrap_modal_if_pending(&self) {
+        // 通过 get_instance 取 &mut 会与其他 &self 借用冲突；此字段是简单的 Option，
+        // 用 unsafe 单例可变借用一次性 take。
+        let guard = unsafe {
+            match APP.as_mut() {
+                Some(app) => app.pending_bootstrap_modal.take(),
+                None => None,
+            }
+        };
+        let Some(guard) = guard else { return };
+        let owner_window = Self::get_current_window_id().unwrap_or(0);
+        let owner_view = Self::get_current_view_id().unwrap_or(0);
+        if owner_window == 0 {
+            tracing::warn!("start_guarded: 主窗口尚未落地，引导模态 '{guard}' 退化为普通导航");
+        }
+        Self::open_modal_view_from_impl(&guard, owner_window, owner_view);
     }
 
     /// 设置全局主题（需在 run() 之前调用）
@@ -3539,5 +3597,59 @@ mod navigate_message_tests {
         let (window_id, _, new_window) = unpack(Application::navigate_message("ui/login", 0));
         assert_eq!(window_id, 0, "0 是「按当前活跃窗解析」的约定值，不能被替换成别的");
         assert!(!new_window);
+    }
+}
+
+/// advice.md §5.1 · `Application::start_guarded` 门面：起窗带引导模态。
+///
+/// 只做**字段装配层**的门禁——`fire_bootstrap_modal_if_pending` 的真实兑现要平台 backend
+/// 建窗、模态 pending 表登记、`NavigateToView` 泵侧执行 `attach_if_modal` 全链，无头单测跑不出。
+/// 但「起始视图 + 引导视图都设上、二者互斥关系」恰恰是最容易写反的一层，故钉死字段级契约：
+/// - `start_guarded(main, guard)` 同时填 `start_view_name` 与 `pending_bootstrap_modal`；
+/// - `set_start_view(x)` 只填 `start_view_name`，pending 恒 None（保证旧行为零回归）；
+/// - `fire_bootstrap_modal_if_pending` 在无全局 `APP` 时安全 no-op（headless / 未 `new()`）。
+#[cfg(test)]
+mod start_guarded_tests {
+    use super::*;
+
+    #[test]
+    fn start_guarded_populates_both_fields() {
+        // 本地构造一份实例（`init()` 同 crate 内可访问、不经单例），避免并行测试污染全局 `APP`。
+        let mut app = Application::init();
+        app.start_guarded("ui/main", "ui/lobby");
+        assert_eq!(app.start_view_name.as_deref(), Some("ui/main"));
+        assert_eq!(app.pending_bootstrap_modal.as_deref(), Some("ui/lobby"));
+    }
+
+    #[test]
+    fn set_start_view_leaves_bootstrap_none() {
+        let mut app = Application::init();
+        app.set_start_view("ui/main");
+        assert_eq!(app.start_view_name.as_deref(), Some("ui/main"));
+        assert_eq!(app.pending_bootstrap_modal, None);
+    }
+
+    /// 全局 `APP` 尚未 `new()` 时（headless 单测），`fire` 内部 `unsafe { APP.as_mut() }`
+    /// 会走到 `None` 分支立即 `return`，绝不 panic。这是 §5.1 门面在无 UI 环境的兜底契约。
+    #[test]
+    fn fire_bootstrap_no_panic_when_app_not_up() {
+        // 若并发跑过其他单测已把 APP 起起来，就直接跳过——本用例只锁「无 APP 时不炸」。
+        if Application::is_up() {
+            return;
+        }
+        let app = Application::init();
+        app.fire_bootstrap_modal_if_pending();
+    }
+
+    /// 兑现一次后 pending 应被 `take()` 清空，后续再 fire 不再触发 `open_modal_view_from_impl`。
+    /// 这里用「本地 app 的 pending 字段」验证 take 语义（真实 fire 路径依赖全局 APP，见上一用例）。
+    #[test]
+    fn pending_take_yields_once_only() {
+        let mut app = Application::init();
+        app.pending_bootstrap_modal = Some("ui/lobby".into());
+        let first = app.pending_bootstrap_modal.take();
+        let second = app.pending_bootstrap_modal.take();
+        assert_eq!(first.as_deref(), Some("ui/lobby"));
+        assert_eq!(second, None, "pending 应一次性消费，防止后续 navigate 到同视图重复弹引导");
     }
 }

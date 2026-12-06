@@ -416,6 +416,32 @@ Overlay children (`Popup` / `Dialog` / `Drawer` etc.) are not constrained by `cu
 >
 > 🧪 On the layout side, "folded non-current pages do not enter layout" is pinned by the `locate.rs` golden test `stack_layout_routes_to_box_with_hidden_pages` (`StackLayout` routes to `calculate_box_layout`, `hidden` pages collapse to zero-size empty placeholders); fold correctness and "non-current pages build no widgets" are pinned by the `stack_layout_tests` module in `widget_factory.rs` — `judged_lazy_render_only_current_page_builds_widget` walks the end-to-end chain fold→register→parse→substitute→`is_hidden_component`→rebuild, asserting the registry contains only current-page widgets after rebuild (lazy-render criterion 5).
 
+#### Runtime Page-Switch Contract (advice §6.1)
+
+The binding tier `current: {{page}}` is a **reactive channel**, not "one-shot resolution at first build": `fold_stack_layouts` writes each page as `hidden: AttrValue::Expression("(page) != index")` during folding; the expression is wrapped by `wrap_expr_binding` into `{{(page) != index}}` before being registered into `layout_bindings` — **the same channel** as other layout bindings for `width` / `height` / `text`. From then on, every `#[state] page` change triggers `apply_layout_bindings` to re-resolve this batch of hidden values; `substitute_layout_attrs` bakes `"true"` / `"false"` strings via `parse_layout_value` into `AttrValue::String` on the component tree, and `is_hidden_component` then truncates the non-current pages in the rebuild leg. The whole flow **does not require** rebuilding the StackLayout itself and **does not require** any manual `set_attr` — write `current: {{page}}` once, and mutating the state switches the page.
+
+Contrast with the other tier: the constant `current: 1` goes through `fold_stack_layouts`' `constant` branch — non-current pages are written **directly** as `hidden: AttrValue::Bool(true)`, with no Expression, and never enter `layout_bindings`. Runtime mutations of `page` have zero effect on page switching (a deliberate contract, so the constant branch is never accidentally wired into the reactive channel to introduce hidden cost).
+
+Finer-grained elaboration of "switched-away pages are rebuilt" (an expansion of the ⚠ note above):
+
+| State kind | On switch-away | Recovery path |
+|------------|----------------|---------------|
+| `TextField` / `Input` cursor and selection | Lost (widget removed from the registry, new widget on rebuild) | Bind text back via `text: {{field}}`; cursor/selection has no framework-level retention |
+| `ScrollView` scroll offset | Lost | `scroll_to` in `on_show`, or route through the M41 view-level restore hook |
+| `Canvas` / `Surface` buffer | Lost (`on_update` reruns) | Keep primitive data in the view model; just repaint |
+| Animation progress (`PropertyAnimation`) | Lost (rebuild = reset) | Externalize animation state into model fields |
+| Video / camera frame buffer | Lost **and expensive** (decoder rebuild) | Put the stream-layer host **outside** the StackLayout, or use `Repeater` to keep ids stable so lazy-render truncation cannot reach it |
+
+**Rule of thumb**: **stateful, heavy resources** such as video, audio-visualization, and WebGL do not belong inside a StackLayout page — not because they will not switch, but because switching away and back rebuilds the entire pipeline (wasted on GPU texture pools and decoder threads). Place such widgets as **siblings outside** the StackLayout (with `hidden: {{page != k}}` managed by the caller), or lift the StackLayout's parent to a `Repeater` for stable ids.
+
+> 🧪 **Standing golden tests for the runtime-switch contract**: the `stack_layout_runtime_switch_tests` module in `widget_factory.rs`, four cases:
+> - `runtime_switch_flips_target_page_only`: after folding the bound `current: {{page}}`, exactly the target page passes truncation for each `page=0/1/2`;
+> - `constant_current_does_not_respond_to_state_change`: constant `current: 1` produces no binding, and changing state fields keeps the visible set locked at `[1]` (negative lock, guarding against misrouting the constant into the `binding_base` branch);
+> - `nested_bound_stacks_fold_independently`: outer `{{a}}` + inner `{{b}}` fold independently — each hidden expression only mentions its own binding base name;
+> - `switching_page_rebuilds_only_target_widget`: with real recursive building at `page=2`, the registry only contains the page-2 ids and the previous two ids are absent — the technical basis for "switched-away pages are rebuilt" above.
+>
+> Demo page: `ui/ac/m106_stack_layout_pages` in `huiyu-gui-example` (three layouts + `Input` state-loss visual comparison).
+
 ### GridLayout (Grid Layout)
 
 Fills non-overlay children into equal-width, equal-height cells **row-first**; when cell sizes are unspecified, they are derived by equal division of the container:

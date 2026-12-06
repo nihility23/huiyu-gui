@@ -1,0 +1,116 @@
+# §6.1 实机演示页：StackLayout 运行时切页契约（advice §6.1）
+#
+# 判据（肉眼可看）：
+#   ① 三按钮切换 `#[state] page` → StackLayout 立即切页（**无需**重建 StackLayout 本体，
+#      也**无需**任何手工 set_attr；`fold_stack_layouts` 早已把 `current: {{page}}` 折成
+#      子件 `hidden: Expression((page) != j)`，与 `hidden` / `width` 绑定共用同一条通道）；
+#   ② 每页里都放一枚**未绑定** `text` 的 `Input`——切走再切回来时，字符清空；
+#      这正是「切走的页会重建」的技术依据（懒渲染判据 5：非当前页不建控件、切过去时才建）。
+#   ③ 若要让某页输入态保留，正确做法是把文本 `text: {{field}}` 绑回视图模型；
+#      本页刻意不绑，才能把「切走 → widget 摘掉 → 切回 → 新件」的三段肉眼化。
+#
+# 顺带演示 advice §5.2 `#[view]` 宏新增能力：
+#   - 字段属性 `#[default = "0"]`：初值走 `FromStr::from_str("0").unwrap_or_default()`；
+#   - 同步生命周期钩子 `fn on_init(&mut self)`：`new()` 里 `Default::default()` 之后自动调
+#     一次，播种 `{{hint}}`（顶部读数）——不进 View trait、不与 async `on_create` 争位。
+#
+# 进入方式：`cargo run -p huiyu-gui-example -- --hy-start-view=ui/ac/m106_stack_layout_pages`
+# （首帧直落，不进启动中心；不需要 `--features wgpu`）。
+Window {
+    title: "M106 · StackLayout 运行时切页"
+    width: 1080px
+    height: 720px
+    display-mode: centered
+    background-color: #ffffff
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 10px
+        padding: 16px
+
+        Label { text: "M106 · StackLayout 运行时切页契约（advice §6.1）" font-size: 16px font-weight: bold color: #1f2329 width: 1000px height: 24px }
+        Label { text: "① 点按钮切页：改 #[state] page → StackLayout 走 fold_stack_layouts 折叠的反应式绑定自动截断非当前页" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
+        Label { text: "② 每页 Input 未绑视图模型：切走再切回来，字符清空 = 懒渲染判据 5 的肉眼化（新件覆盖旧件）" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
+
+        # ===== 顶部读数：由 on_init 播种、按钮回调里改写（绑定至 {{hint}}） =====
+        Label { id: slp_hint text: {{hint}} width: 1000px height: 40px font-size: 12px color: #1f2329 multiline: true background-color: #f5f7fa border-radius: 4px }
+
+        # ===== 三按钮：改 #[state] page，StackLayout 走绑定臂自动切页 =====
+        HLayout {
+            width: 1000px
+            height: 44px
+            space: 12px
+            v-align: center
+            background-color: #ffffff
+
+            Button { id: slp_goto_gallery text: "画廊" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "goto_gallery" }
+            Button { id: slp_goto_speaker text: "演讲者" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "goto_speaker" }
+            Button { id: slp_goto_cinema text: "影院" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "goto_cinema" }
+        }
+
+        # ===== StackLayout：绑 current: {{page}}，走 fold_stack_layouts 的 binding_base 分支 =====
+        # 折叠后每页 hidden 都是 AttrValue::Expression("(page) != j")，运行期改 page 即切页；
+        # 非当前页不建控件、不占布局空间（懒渲染判据 5）。
+        StackLayout {
+            id: slp_stack
+            width: 1000px
+            height: 0
+            weight: 1
+            current: {{page}}
+            background-color: #fafafa
+            border-width: 1px
+            border-color: #dcdfe6
+            border-radius: 6px
+
+            # ---- 0 页 · 画廊：三列 Label 平铺 + 一枚未绑定的 Input ----
+            VLayout {
+                id: slp_page_gallery
+                width: match_parent
+                height: match_parent
+                space: 12px
+                padding: 20px
+
+                Label { text: "画廊 · 三列平铺" font-size: 18px font-weight: bold color: #409eff width: 960px height: 26px }
+                HLayout {
+                    width: 960px
+                    height: 140px
+                    space: 12px
+                    Label { text: "卡 A" width: 0 weight: 1 height: match_parent background-color: #ecf5ff border-radius: 6px }
+                    Label { text: "卡 B" width: 0 weight: 1 height: match_parent background-color: #ecf5ff border-radius: 6px }
+                    Label { text: "卡 C" width: 0 weight: 1 height: match_parent background-color: #ecf5ff border-radius: 6px }
+                }
+                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_gallery placeholder: "画廊输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+            }
+
+            # ---- 1 页 · 演讲者：单栏 + 备注 + 一枚未绑定的 Input ----
+            VLayout {
+                id: slp_page_speaker
+                width: match_parent
+                height: match_parent
+                space: 12px
+                padding: 20px
+
+                Label { text: "演讲者 · 单栏 + 备注" font-size: 18px font-weight: bold color: #67c23a width: 960px height: 26px }
+                Label { text: "演讲要点：StackLayout 的 current 是反应式绑定，不是常量；fold 阶段就把非当前页折成 hidden: {{(page) != 下标}}。" font-size: 13px color: #1f2329 width: 960px height: 100px multiline: true background-color: #f0f9eb border-radius: 6px }
+                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_speaker placeholder: "演讲者输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+            }
+
+            # ---- 2 页 · 影院：全屏播放器色块 + 一枚未绑定的 Input ----
+            VLayout {
+                id: slp_page_cinema
+                width: match_parent
+                height: match_parent
+                space: 12px
+                padding: 20px
+
+                Label { text: "影院 · 全屏播放器" font-size: 18px font-weight: bold color: #e6a23c width: 960px height: 26px }
+                Label { text: "" width: 960px height: 200px background-color: #101418 border-radius: 8px }
+                Label { text: "在此输入一串字符再切走→切回，字符会清空（判据 ②）：" font-size: 12px color: #909399 width: 960px height: 20px }
+                Input { id: slp_input_cinema placeholder: "影院输入框（未绑视图模型）" width: 960px height: 34px font-size: 13px }
+            }
+        }
+    }
+}

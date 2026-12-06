@@ -384,6 +384,10 @@ impl ApplicationHandler<UserEvent> for IosApp {
         if let Some(vid) = first_window_view_id {
             self.executor.block_on(huiyu_gui_core::ui::hot_reload::register_view_for_hot_reload(vid));
         }
+
+        // 起窗引导模态兑现（advice.md §5.1 · `Application::start_guarded`）：iOS 单窗口场景下
+        // 模态退化为普通导航（无父窗可挡），框架去重告警一次；pending 只兑现一次。无 pending 时 no-op。
+        app.fire_bootstrap_modal_if_pending();
     }
 
     /// 用户自定义事件回调：处理从外部线程注入的事件

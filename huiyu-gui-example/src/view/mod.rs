@@ -67,4 +67,13 @@ pub mod m93_perf_probe;
 // M105 真机腿（独立呈现面 / 流层 P0）：层帧滚动 + 页面零脏区仍上屏 + 仅改矩形即刷帧，
 // 三条判据一页凑齐（经 --hy-start-view 直落且需 --features wgpu，不进启动中心）
 pub mod m105_stream_probe;
+// advice §6.1 实机演示页：StackLayout `current: {{page}}` 运行时切页契约（三档布局 +
+// 未绑定 Input 演示「切走即重建」），顺带示范 §5.2 `#[default = "..."]` + `fn on_init` 用法
+// （经 --hy-start-view 直落，不进启动中心；无需 --features wgpu）
+pub mod m106_stack_layout_pages;
+// advice §5.1 起窗引导模态（bootstrap-modal）演示页：主视图 on_modal_result 三档分桶 +
+// 引导子窗（Window modal: true 根）三出口；configure 检测 --hy-start-view 命中主页时改走
+// Application::start_guarded(main, guard)，首窗落地即自动浮起引导（不进启动中心）
+pub mod m107_bootstrap_guarded;
+pub mod m107_bootstrap_guard;
 

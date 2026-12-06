@@ -577,6 +577,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
         if let Some(vid) = first_window_view_id {
             self.executor.block_on(huiyu_gui_core::ui::hot_reload::register_view_for_hot_reload(vid));
         }
+
+        // 起窗引导模态兑现（advice.md §5.1 · `Application::start_guarded`）：主窗口全部 insert 完毕，
+        // 此刻 `get_current_window_id` 已能解析到主窗，可安全以主窗为父起 modal。无 pending 时无害 no-op。
+        app.fire_bootstrap_modal_if_pending();
     }
 
     /// 用户自定义事件回调：处理从外部线程注入的事件

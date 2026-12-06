@@ -232,7 +232,7 @@ impl ZooModel {
 
 ### 3.3 三个宏
 
-- `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。
+- `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。字段可加 `#[default = "字面量"]` 声明初值（走 `FromStr::from_str(lit).unwrap_or_default()`；解析失败回落 `Default::default()`）；同 impl 块若定义同步 `fn on_init(&mut self)`（无参、无返回），宏生成的 `new()` 会在 `Self::default()` 之后调用一次覆盖初值。详见 [§3.9](#39-字段初值-与-on_init-钩子)。
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`（各自的触发时机与调用点见 [§3.7](#37-视图生命周期回调)）。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
@@ -652,7 +652,9 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 视图模型一共**只有 5 个**生命周期钩子，名字固定、签名一律为 `async fn 钩子名(&mut self)`（无参数、
 无返回值）。它们由 `#[view_impl]` 宏按**方法名**识别并转发到 `View` trait 的同名默认实现
 （`huiyu-gui-core/src/ui/view.rs`）——即只有在自己的 `impl` 块里显式定义了才会被调，未定义则为空实现；
-写成 `on_init` / `on_load` / `on_show` 等名字**不会有任何效果**（宏的匹配名单就是下表这 5 个）。
+写成 `on_load` / `on_show` 等名字**不会有任何效果**（宏的匹配名单就是下表这 5 个）。
+> ⚠ 另有一条**同步** `fn on_init(&mut self)` 钩子由 `#[view]` 宏（而非 `#[view_impl]`）识别、在 `new()` 里 `Default::default()` 之后调一次；
+> 不进 `View` trait、不参与 async 生命周期，详见 [§3.9](#39-字段初值-default-与-on_init-钩子)。
 
 | 钩子 | 触发时机（源码调用点） | 次数 | 典型用途 |
 |------|----------------------|------|----------|
@@ -1016,6 +1018,108 @@ fn configure(_app: &mut Application) {
 > 渲染优先级见 `huiyu-gui-core/src/component/widget/button.rs`、接线与选组 / `has_active_key` 见
 > `huiyu-gui-core/src/component/widget/widget_trait.rs`；几何单测见 `persistent_layer.rs` 的 `mod tests`；活样板见
 > `huiyu-gui-designer/assets/ui/rail.ui` 与 `huiyu-gui-designer/src/view/rail.rs`。
+
+---
+
+### 3.9 字段初值 `#[default]` 与 `on_init` 钩子
+
+> 落地自 advice.md §5.2，属 `#[view]` 宏的能力扩展；`#[view_impl]` 不受影响（on_init 保持同步、不进 View trait）。
+
+**动机**：`#[view]` 生成的 `impl Default` 过去把所有业务字段一律塞 `Default::default()`——初值要么空串 / 0 / `None`，要么在 `on_create`（async）里手工填。空串初值会让绑定回放首帧闪空白，`on_create` 又不能覆盖「字段没绑 DSL、只想声明常量初值」这类需求。本节两条口子把这些样板从业务侧搬进宏生成。
+
+#### `#[default = "字面量"]`：字段属性
+
+**语法**：`#[view]` 结构体的任意字段可加 `#[default = "字符串字面量"]`。字符串内容由宏生成的 `impl Default` 用 `FromStr` 解析：
+
+```rust
+#[view("zoo.ui")]
+pub struct ZooModel {
+    #[default = "hello"]     // String → to_string("hello")
+    pub title: String,
+    #[default = "42"]        // i32 → i32::from_str("42").unwrap_or_default() = 42
+    pub count: i32,
+    #[default = "true"]      // bool → "true"/"false" 之外的字面量回落 Default::default() = false
+    pub enabled: bool,
+    #[default = ""]          // Option<String> → from_str("").ok() = Some("")
+    pub maybe: Option<String>,
+    #[default = "not_num"]   // i32 解析失败 → 0（unwrap_or_default 兜底，不 panic）
+    pub n: i32,
+}
+```
+
+**类型覆盖**：凡实现 `std::str::FromStr` 的类型均可（`String` / 数字 / `bool` / 自定义 `enum` 若 impl `FromStr`）。`Vec<T>` 不支持——字段本身绑不进 DSL，声明 `#[default]` 也无效但不会红编，回落 `Default::default()`（空 Vec）。
+
+**与 `#[state]` 关系**：正交。`#[state]` 只影响是否进绑定臂（决策 D5，见 §5.5），`#[default]` 只影响 `impl Default` 生成。二者可共存：
+
+```rust
+#[state]
+#[default = "(0,0)"]        // 坐标锚点：绑定臂不吃、初值仍生效
+pub anchor: (i32, i32),
+```
+
+**剥属性**：`#[view]` 重发结构体定义时会同时剥掉 `#[state]` 与 `#[default]` 属性（`strip_state_attrs`），避免 rustc 在 name resolution 阶段报「unknown attribute」。业务侧无需注册额外 proc_macro。
+
+#### `fn on_init(&mut self)`：同步生命周期钩子
+
+**语法**：在同一 impl 块（`#[view_impl]` 与否均可）里定义 `fn on_init(&mut self)` 且**无参、无返回**——`#[view]` 生成的 `pub fn new()` 会自动改体为：
+
+```rust
+pub fn new() -> Self {
+    let mut __hyui_v = ::core::default::Default::default();
+    __hyui_v.on_init();
+    __hyui_v
+}
+```
+
+未检测到 `on_init` 时，`new()` 维持 `Self::default()` 逐字回归。判据（严格）：
+
+| 写法 | 是否命中 | 原因 |
+|------|----------|------|
+| `fn on_init(&mut self) {}` | ✓ | 标准形态 |
+| `pub fn on_init(&mut self) {}` | ✓ | `pub` 不影响 |
+| `fn on_init(&self) {}` | ✗ | 参数须为 `&mut self` |
+| `fn on_init(&mut self, _x: i32) {}` | ✗ | 不接受额外参数 |
+| `fn on_init(&mut self) -> i32 { 0 }` | ✗ | 返回须为 `()`（含省略） |
+| `impl Trait for Foo { fn on_init(&mut self) {} }` | ✗ | 仅吃 inherent `impl Foo` 块 |
+
+**与 async `on_create` 的区别**：
+
+| 维度 | `on_init` | `on_create` |
+|------|-----------|-------------|
+| 时机 | `new()` 内、`Default::default()` 之后，**视图尚未挂窗** | 视图建树并注册进 `VIEW_REGISTRY` **之后** |
+| 签名 | 同步 `fn`（`&mut self`） | 异步 `async fn`（`&mut self`） |
+| 识别方 | `#[view]` 宏扫描同 impl 块 | `#[view_impl]` 宏按名转发到 `View::on_create` |
+| 典型用途 | 覆盖 `#[default]` 未表达的派生初值、拼接常量、注册一次性副作用 | 填 `Vec` 数据、发起异步加载、写 widget 之前修改模型字段 |
+| 能否 `await` | 否（同步） | 是（异步） |
+
+`on_init` 里**不能** `await`——若需要异步初始化仍走 `on_create`。二者可共存：`on_init` 先跑（同步、覆盖字段），随后走 `register_view_with_box` 触发 `on_create`。
+
+#### 组合用法
+
+```rust
+#[view("zoo.ui")]
+pub struct ZooModel {
+    #[default = "hello"]
+    pub title: String,
+    #[default = "0"]
+    pub count: i32,
+}
+
+#[huiyu_gui_macros::view_impl]
+impl ZooModel {
+    /// 同步：new() 里 Default::default() 之后自动调一次；覆盖 #[default] 未表达的派生值。
+    pub fn on_init(&mut self) {
+        self.title = format!("{} · v1", self.title);
+    }
+
+    /// 异步：视图挂窗、注册完成后跑；填动态数据、发起请求。
+    async fn on_create(&mut self) {
+        self.count = fetch_count().await;
+    }
+}
+```
+
+**回归用例**：`huiyu-gui-macros` 的 `view_default_and_init_tests`（9 条，覆盖 `field_default_lit` 抽取 / `parse_file_has_on_init` 判据 / 签名负向 / trait impl 忽略 / `#[state] + #[default]` 共存）。展开侧行为由 workspace check 与 huiyu-gui-example 编译时锁定。
 
 ---
 
@@ -4560,6 +4664,19 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 · G5 取证脚本已不可恢复（原「不入版本」，2026-12-05 清理 `target/` 后本机副本亦已丢失）· G6 演示用例名不副实）——
   依维护规则第 7 条**不随授权结清批次关闭**，留册待新一轮测试复现后按新 bug 立项修复。见
   [Roadmap.md · M103](huiyu-gui/roadmap/Roadmap.md#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出)
+- **advice §5-§6 门面批次（2026-12-06 交付）**：外部 advice.md §5.1 / §5.2 / §6.1 三条一次性落地——
+  **§5.1** `Application::start_guarded(main_ui, guard_ui)` 起窗带引导模态门面（复用现有 `ModalLink` 全套、
+  四平台 backend `resumed()` 尾部一次调用 `fire_bootstrap_modal_if_pending`，`Option::take()` 保证只兑现一次；
+  见 [application.md §2.3](huiyu-gui/documents/zh/application.md)）；
+  **§5.2** `#[view]` 宏新增字段属性 `#[default = "字面量"]`（`FromStr::from_str().unwrap_or_default()` 生成初值）
+  与同步生命周期钩子 `fn on_init(&mut self)`（`new()` 里 `Default::default()` 之后自动调一次），
+  `#[view_impl]` 的 5 个 async 生命周期集合不含 `on_init`（保持同步、不进 View trait；见 [§3.9](#39-字段初值-default-与-on_init-钩子)）；
+  **§6.1** `StackLayout { current: {{i}} }` 反应式切页契约固化——`fold_stack_layouts` 折叠出的
+  `hidden: Expression((i) != j)` 本就接入 `apply_layout_bindings`，运行时改状态天然切页，本轮补
+  [container.md](huiyu-gui/documents/zh/container.md) 文档说明 + `huiyu-gui-example` 演示页 `m106_stack_layout_pages`
+  + `widget_factory::stack_layout_runtime_switch_tests` 4 条加固单测（正向切页 / 常量分支不参与 / 嵌套独立绑定 / 重建懒渲染）。
+  回归覆盖：`huiyu-gui-macros::view_default_and_init_tests` 9 测 + `huiyu-gui-core::app::app::start_guarded_tests` 4 测
+  + `huiyu-gui-core::ui::widget_factory::stack_layout_runtime_switch_tests` 4 测；三处 workspace check 全绿。
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/zh/SUMMARY.md`](huiyu-gui/documents/zh/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

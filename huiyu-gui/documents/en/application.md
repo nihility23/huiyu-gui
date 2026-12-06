@@ -31,6 +31,7 @@ app.run();   // blocks until all windows close
 | Method | Signature | Description |
 |------|------|------|
 | `set_start_view` | `pub fn set_start_view(&mut self, ui_name: &str)` | Sets the startup view (`.ui` name; extension may be omitted). |
+| `start_guarded` | `pub fn start_guarded(&mut self, main_ui: &str, guard_ui: &str)` | Bootstrap with a guard modal: main view builds first, `guard_ui` auto-floats as a modal overlay. See §2.3. |
 | `set_theme` | `pub fn set_theme(&mut self, theme: Theme)` | Sets the global theme instance. |
 | `set_theme_type` | `pub fn set_theme_type(&mut self, theme_type: ThemeType)` | Sets the theme by preset type. |
 
@@ -122,6 +123,46 @@ Implementation deviation register: the original plan required "the framework wri
 > For DSL syntax, the value vocabulary, and full boundaries see [Container: Window Persistent-Layer Switch](container.md).
 > Regression tests: `tree::locate::tests::window_config_parses_persistent_layer_switch` in `huiyu-gui-ui` (parse side),
 > `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list` in `huiyu-gui-core` (priority and reporting chain).
+
+### 2.3 Bootstrap with a Guard Modal: `start_guarded`
+
+Login-free meeting lobbies, first-run terms of service, license pop-ups — scenarios where "the user must confirm once before reaching the main UI". Previously the two options were unsatisfying: swap the main view out with `set_start_view` for the guard page then `navigate_to_view` into the main view (the main window's lifecycle then hangs off the guard page, and ✕-closing the guard leaves nothing to return to); or manually call `open_modal_view` from `on_render` (first frame flickers, depends on the current window already being registered). advice.md §5.1 collapses this common pairing into a **facade API**:
+
+```rust
+// Bootstrap as "main view + guard layer": main view builds first, guard_ui auto-floats as a modal.
+app.start_guarded("ui/meeting/room", "ui/meeting/lobby");
+app.run();
+```
+
+**Semantics**:
+- `main_ui` is the startup view (equivalent to `set_start_view`); the framework creates / registers / renders it through the normal flow;
+- `guard_ui` is the guard view; **its DSL root must declare `Window { modal: true }`** — that path hits the highest-priority branch in `decide_modal` (see the §3.1 table), otherwise it degrades to a plain navigation;
+- The main view **must implement `on_modal_result`** (see the parent-view callback example in §3.1): `event.text()` is the result string carried back from `guard_ui`; business decides `navigate_to_view` to swap screens / do nothing and stay on the main view / cancel with `Application::close_current_window()`;
+- If `guard_ui` ✕ closes and returns an empty string `""`, that means cancel; the framework does not guess intent — the decision lives in the business `on_modal_result`.
+
+**When it fires** (each platform backend's `resumed()` tail calls `Application::fire_bootstrap_modal_if_pending` once): the main window has completed `windows.insert(window_id, win)`, and both `get_current_window_id` / `get_current_view_id` resolve to the main view. At that moment the framework issues `open_modal_view_from(guard, main_window_id, main_view_id)`. `Option::take()` ensures the modal **fires exactly once per process** — navigating back to the main view later will not re-pop the guard.
+
+**Boundaries**:
+- Android single-window / Web new-tab pages have no "parent window" to intercept; the modal degrades to a plain navigation with a deduplicated `warn` (identical to `open_modal_view`, see the §3.1 platform notes);
+- If `main_ui` fails to build, `pending_bootstrap_modal` stays registered until the next pump (any subsequent `NavigateToView` will attempt to pop it) — startup is never blocked, and there are no side effects;
+- `start_guarded` is mutually exclusive with `set_start_view` — the method internally sets the start view; calling `set_start_view` again overrides the start view but keeps the pending guard.
+
+Regression tests: `app::app::start_guarded_tests` in `huiyu-gui-core` (4 tests covering field registration / one-shot firing / no-op when nothing is pending).
+
+**On-device demo pages** (advice §5.1 · bootstrap-modal end-to-end):
+- Main view `huiyu-gui-example/src/view/m107_bootstrap_guarded.rs` + `assets/ui/ac/m107_bootstrap_main.ui` (Window root):
+  `on_modal_result` buckets `event.text()` into three counters (`accepted` / `rejected` / empty string → cancel/✕),
+  each bound as `#[default = "0"] i32` (also demonstrating §5.2);
+  the "retrigger guard" button calls `global_api::open_modal_view` to prove the modal chain is still
+  reusable after `pending_take` has fired once.
+- Guard child window `huiyu-gui-example/src/view/m107_bootstrap_guard.rs` + `assets/ui/ac/m107_bootstrap_guard.ui`
+  (Window `modal: true` + `persistent-layer: none` root): three exits + a self-counter button proving
+  interception only blocks the parent window (never the child).
+- Launch: `cargo run -p huiyu-gui-example -- --hy-start-view=ui/ac/m107_bootstrap_main` —
+  configure detects the argv override and calls `Application::start_guarded(main, guard)`;
+  the main window lands, `fire_bootstrap_modal_if_pending` auto-pops the guard (no `on_create` open_modal_view needed).
+- Tests: 4 in `view::m107_bootstrap_guarded::tests::*` + 2 in `view::m107_bootstrap_guard::tests::*`
+  (covering three-bucket dispatch, status readout, `#[default]` + `on_init` end-to-end expansion, DSL three exits).
 
 ## 3. Navigation
 

@@ -19,7 +19,7 @@ use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Col
 /// 示例界面均为浅色设计，切到浅色主题避免 Input/Select/TextArea/滚动条沿用默认深灰
 /// 而呈现近黑。"rose" 演示【Rust 侧扩展自定义主题】：以浅色为基准改几处关键色后按名注册，
 /// 运行时可用 `set_theme_by_name("rose")` 切换（见 launcher 视图的主题按钮）。
-fn configure(_app: &mut Application) {
+fn configure(app: &mut Application) {
     // `cb-hang` 验证 feature：把看门狗判死阈值压到 1500ms，使 `cb_burn` 的 3s 忙等能被真实检出。
     // 必须早于泵线程首轮（看门狗首次读阈值 Lazy），configure 正是这个时机。
     //
@@ -61,6 +61,23 @@ fn configure(_app: &mut Application) {
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
     global_api::register_rail_active_key("ui/ac/rail_overlay_demo", "demo");
     global_api::retain_persistent_on(&["ui/ac/rail_overlay_demo"]);
+
+    // advice §5.1 起窗引导模态（bootstrap-modal）演示腿：`--hy-start-view=ui/ac/m107_bootstrap_main`
+    // 命中时改走 `Application::start_guarded(main, guard)`——主视图刚落位、框架 `fire_bootstrap_modal_if_pending`
+    // 即自动以主窗为父弹 `ui/ac/m107_bootstrap_guard`（DSL 侧 `modal: true` 声明）。业务无须再立 lobby 中转视图。
+    // 未命中该 start-view 时（走 launcher 或 m10x 其它页），本块**不动** pending，configure 后宏内的
+    // `set_start_view(...)` 覆盖起始视图即可——start_guarded 只演示一次、不干扰其它页。
+    //
+    // 注：`app_main!` 生成的 desktop_main 顺序为 `pre_parse(argv) → configure(app) → set_start_view(...)`：
+    // 本处 `start_guarded` 已把 start_view_name 与 pending_bootstrap_modal 一起装配好，紧接的
+    // `set_start_view(override)` 只重写 start_view_name（值相同、幂等），不会清 pending。
+    if huiyu_gui::core::app::argv::start_view_override().as_deref() == Some(view::m107_bootstrap_guarded::M107_MAIN_UI) {
+        app.start_guarded(
+            view::m107_bootstrap_guarded::M107_MAIN_UI,
+            view::m107_bootstrap_guarded::M107_GUARD_UI,
+        );
+        tracing::debug!("[configure] start_guarded 已登记：main=ui/ac/m107_bootstrap_main, guard=ui/ac/m107_bootstrap_guard");
+    }
 }
 
 /// 构建示例 "rose" 自定义主题（Rust 侧扩展通道）。
