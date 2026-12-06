@@ -1,0 +1,81 @@
+# M105 真机腿夹具页（独立呈现面 / 流层 P0）
+#
+# 取证对象：`PresentSurface::stream_hub` 这条**绕过 UI 光栅通道**的第二条上屏路
+# （设计论证见仓根 `video_advice.md` §6.4 / §11.4，落地序 §10）。
+# 模型见 `src/view/m105_stream_probe.rs`（M105StreamProbe）。
+#
+# 根必须是 `Window`（platform-desktop 的 load_ui 硬断言），首帧直落：
+#   cargo run -p huiyu-gui-example --features wgpu -- --hy-start-view=ui/ac/m105_stream_probe
+# ⚠ **必须开 `wgpu`**：流层只由 wgpu 呈现面（`GpuPresent`）实作，tiny-skia + softbuffer 下
+# `Application::stream_surface()` 返回 `None`，页面会如实报「当前后端不支持流层」——这本身
+# 就是能力探测通道的判据（trait 默认实现让六后端零改动）。
+#
+# 三条判据（①③ 肉眼可看，② 必须开 `HYGUI_PERF=1` 读日志，见下）：
+#   ① 「启动流层」后，舞台色块里出现**滚动横条**（层帧 30fps 在动）；
+#   ② 此刻**页面其余部分完全静止**（下方读数一字不变）：证明层帧不再走 UI 重栅格——
+#      这条要盯日志而不是眼睛：`perf|present.surface|...layers=1` 每帧都在，而
+#      `perf|render.incr` 必须是 `dirty=0/12`（或整段缺席）。一旦出现 `dirty=1/12`，
+#      说明推帧腿里有人用了**会标脏**的 `with_widget_by_id` 查几何（正确入口是只读的
+#      `peek_widget_by_id`）—— 页面被自己的查询画脏，「层不被 UI 重绘牵连」当场作废
+#      （本页初版就栽在这里，是靠读数才发现的）。
+#      另一头，交帧后必须显式 `request_redraw_dirty()` 唤醒一次：层不会自攒唤醒；
+#      而零脏早退已按 `PresentSurface::stream_has_pending` 给层放行。两者合起来才是完整契约。
+#   ③ 「切换矩形」后层位置立即改变，而页面文本仍不动：证明**仅矩形变化**也足以单独刷一帧
+#      present（`set_rect` 置脏），且同值重复 `set_rect` 不会把 damage-skip 废掉。
+#
+# 「停止流层」= `drop_layer`：层立即消失、GPU 资源释放，再点「启动流层」可重建（同 id 幂等）。
+# 关掉本页窗口即释放整张 hub（hub 与呈现面同生命周期，非进程级单例）。
+Window {
+    title: "M105 流层夹具（独立呈现面）"
+    width: 1080px
+    height: 720px
+    display-mode: centered
+    background-color: #ffffff
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 8px
+        padding: 16px
+
+        Label { text: "M105 · 独立呈现面（流层）：视频/摄像头帧不再经 UI 光栅通道，由呈现面直接合成上屏" font-size: 16px font-weight: bold color: #1f2329 width: 1000px height: 24px }
+        Label { text: "① 启动后色块内横条滚动 ② 页面其余部分一字不动（层帧不牵连 UI 重绘）③「切换矩形」立即改位置、文本仍不动" font-size: 12px color: #909399 width: 1000px height: 20px multiline: true }
+
+        # ===== 舞台：层的显示矩形按这个 Label 的实际落位登记（逻辑像素，含窗口偏移） =====
+        # 深色底 + 边框只为肉眼区分「层盖住的区域」；层帧由呈现面画在其**之上**（above 侧）。
+        Label {
+            id: sp_stage
+            text: ""
+            width: 640px
+            height: 320px
+            background-color: #101418
+            border-width: 2px
+            border-color: #409eff
+            border-radius: 8px
+        }
+
+        # ===== 读数区：只在按钮回调里改写 ⇒ 层跑起来时这里必须保持静止 =====
+        Label { id: sp_out text: {{readout_text}} width: 1000px height: 0 weight: 1 font-size: 12px color: #1f2329 multiline: true background-color: #fafafa }
+
+        HLayout {
+            width: 1000px
+            height: 44px
+            space: 12px
+            v-align: center
+            background-color: #ffffff
+
+            Button { id: sp_start text: "启动流层" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "start_stream" }
+            Button { id: sp_stop text: "停止流层" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "stop_stream" }
+            Button { id: sp_rect text: "切换矩形" width: 120px height: 34px font-size: 13px color: #ffffff background-color: #67c23a border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_rect" }
+            Button { id: sp_read text: "复读读数" width: 120px height: 34px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409eff } @click: "read_out" }
+        }
+
+        # 33ms 推帧腿：回调只在「已建层」时交一帧，未启动时是空转。
+        # 关键：本 Timer 不改任何绑定字段 ⇒ UI 侧零脏区，层仍能上屏（判据 ②）。
+        Timer { id: sp_tick interval: 33 repeat: true running: true @triggered: "on_push" }
+
+        # 一次性自动起层（此刻首帧布局已就位、舞台落位可读得出来）：窗口一出现就在滚，
+        # 无人值守取证据此直接对账日志里的 `pushed/seq` 与 `layers=1`，无需模拟点击。
+        Timer { id: sp_auto interval: 800 repeat: false running: true @triggered: "auto_start" }
+    }
+}

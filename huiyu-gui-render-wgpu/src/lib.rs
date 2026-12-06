@@ -25,6 +25,9 @@
 //!   脏区记账（`force_full_damage`/`take_present_damage`）。
 //! - **增量渲染与多窗口**：`render_dirty_window` 增量分支接通 framebuffer 复用；`punch_transparent`
 //!   以 `Zero/Zero` 混合把区域擦为全透明（供 Scene3D `below` 打洞）；`window_id` 采集/合成同源。
+//! - **流层（独立呈现通道）**：`GpuPresent` 实现 `PresentSurface::stream_hub`，高频视频/摄像头帧
+//!   经 [`StreamHub`] 落在**层自持的 ring 纹理**里，绕过 UI 的 msaa→resolve→composite 光栅通道，
+//!   仅在 present 时与 UI 画面合成一次（见 [`gpu_present`](crate::gpu_present) 与 `stream` 模块头）。
 //! - **Web(wasm32)**：异步 `request_device`（去 `pollster::block_on`）+ 由 `<canvas>` 建 WebGPU
 //!   Surface、走同一 `GpuPresent` WebGPU 直出。
 //!
@@ -35,6 +38,7 @@
 pub mod gpu_context;
 pub mod gpu_present;
 pub mod pipeline;
+pub mod stream;
 pub mod wgpu_render;
 pub mod window_parts;
 
@@ -44,6 +48,7 @@ pub mod window_parts;
 pub mod render3d;
 
 pub use gpu_context::GpuContext;
+pub use stream::StreamHub;
 pub use wgpu_render::WgpuRender;
 
 /// 按 `WGPU_BACKEND` 环境变量建 `wgpu::Instance`（未设置时与 `Instance::default()` 逐位等价）。

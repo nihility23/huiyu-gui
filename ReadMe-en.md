@@ -66,12 +66,12 @@ Two kinds of components:
 
 | Category | Tags | Notes | Doc |
 |----------|------|-------|-----|
-| Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/button.md), [label](huiyu-gui/documents/label.md), [badge](huiyu-gui/documents/badge.md), [menu_bar](huiyu-gui/documents/menu_bar.md) |
-| Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/container.md), [scrollview](huiyu-gui/documents/scrollview.md), [splitter](huiyu-gui/documents/splitter.md), [tab](huiyu-gui/documents/tab.md) |
-| Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/input.md), [select](huiyu-gui/documents/select.md), [upload](huiyu-gui/documents/upload.md) |
-| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `Preview`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, ) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature; `Preview` renders `pdf`/`word`/`excel`/`markdown` into page bitmaps and needs the `preview` feature (desktop only) | [table](huiyu-gui/documents/table.md), [grid_view](huiyu-gui/documents/grid_view.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
-| Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/dialog.md), [float_layout](huiyu-gui/documents/float_layout.md), [context_menu](huiyu-gui/documents/context_menu.md) |
-| Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/property_animation.md) |
+| Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/en/button.md), [label](huiyu-gui/documents/en/label.md), [badge](huiyu-gui/documents/en/badge.md), [menu_bar](huiyu-gui/documents/en/menu_bar.md) |
+| Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/en/container.md), [scrollview](huiyu-gui/documents/en/scrollview.md), [splitter](huiyu-gui/documents/en/splitter.md), [tab](huiyu-gui/documents/en/tab.md) |
+| Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/en/input.md), [select](huiyu-gui/documents/en/select.md), [upload](huiyu-gui/documents/en/upload.md) |
+| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `Preview`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, ) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature; `Preview` renders `pdf`/`word`/`excel`/`markdown` into page bitmaps and needs the `preview` feature (desktop only) | [table](huiyu-gui/documents/en/table.md), [grid_view](huiyu-gui/documents/en/grid_view.md), [chart](huiyu-gui/documents/en/chart.md), [canvas](huiyu-gui/documents/en/canvas.md) |
+| Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/en/dialog.md), [float_layout](huiyu-gui/documents/en/float_layout.md), [context_menu](huiyu-gui/documents/en/context_menu.md) |
+| Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/en/property_animation.md) |
 
 Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label`, `ProgressBar` →
 `Progress`, `TabControl` → `Tab`, `QRCode` → `QrCode`).
@@ -80,30 +80,30 @@ Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label
 
 | Capability | Entry point | Doc |
 |------------|-------------|-----|
-| Border styling | generic `border` attribute | [border.md](huiyu-gui/documents/border.md) |
-| Theme colours | `theme` attribute / colour literals / `Theme {}` block | [color.md](huiyu-gui/documents/color.md) |
-| Camera capture | `global_api::camera_*` (per-platform backends; `open` is async-accepted) + DSL `Surface` to blit frames | [camera.md](huiyu-gui/documents/camera.md) |
-| Microphone | `global_api::microphone_*` (cpal native / `getUserMedia` on Web; level meter, PCM push, WAV recording) | [microphone.md](huiyu-gui/documents/microphone.md) |
-| Network interfaces / status | `global_api::network_*` (if-addrs native; browser-view virtual interfaces on Web) | [network.md](huiyu-gui/documents/network.md) |
-| USB devices | `global_api::usb_*` (desktop only, `nusb`: enumerate, handles, bulk/interrupt I/O, 2 s hot-plug poll) | [usb.md](huiyu-gui/documents/usb.md) |
-| Runtime permissions | `global_api::permission_*` (Android only; manifest declarations come from `--permissions`) | [permissions.md](huiyu-gui/documents/permissions.md) |
-| View / widget facade | `WidgetFactory::*` (view registration, binding sync, overlay show/hide, Canvas/Surface/Tree/Video/RichEditor commands) | [widget_factory.md](huiyu-gui/documents/widget_factory.md) |
-| Internationalisation (i18n) | `tr` / `tr_fmt` expression functions + `global_api::{tr, load_locale, set_locale}` facades (Qt-style "source string is the key" + fallback chain; language switch replays bindings across all views without rebuilding; desktop reads `locales/*.toml`, Web/Android need a baked catalog). Demo page `ac/i18n` | [i18n.md](huiyu-gui/documents/i18n.md) |
-| Settings persistence | `global_api::settings_*` facades (typed key/value store + atomic `.tmp`→`rename` write + throttling; desktop writes a config file, Web/Android/iOS degrade to non-persistent memory). Demo page `ac/settings` | [settings.md](huiyu-gui/documents/settings.md) |
-| CLI args & single instance | `argv::pre_parse` (`--hy-*` framework-reserved / everything after `--` passed through) + `global_api::app_args` + a loopback-TCP single-instance lock (secondary instance forwards its argv then exits; primary best-effort shows its window). Desktop-only, not applicable on Web/Android/iOS | [app-args.md](huiyu-gui/documents/app-args.md) |
-| Text measurement `measure_text` | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle` (reuses the same `content_size_with_context` layout-side estimate exit, no second estimator; for `wrap_content` debugging and self-drawn pre-layout, **not pixel-exact device metrics**); pairs with the generic `elide` / `max-lines` (). Demo page: component gallery (all-components `ac/all_components`) → "文本溢出 elide/测量" category | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) |
-| Keyboard focus navigation | generic `focusable` / `tab-index` + Tab/Shift-Tab focus traversal + `global_api::focus_next()/focus_prev()/focused_widget_id()` facades (hard-coded focusable whitelist, text editors keep Tab for indent, modal focus confinement and restore incl. nesting, `focus_ring_color` follows the theme). Demo page `ac/focus_accessibility` () | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) |
-| Declarative Action | in-view reserved tag `Action { id / text / shortcut / on-trigger }` + consumer `action: "save"` (Button/MenuItem/ToolButton three references collapse to the **same handler + same shortcut**, shortcuts reuse the existing global table); `Action` goes through the `RESERVED_TAGS` non-widget channel. Demo page `ac/focus_accessibility` () | [action.md](huiyu-gui/documents/action.md) |
-| State machine / declarative transitions / implicit animations | in-view reserved tags `VisualState { name / when / <overrides> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }` (the host **self-switches by named state**, **declaratively tweens** numeric/color properties on a transition, and **auto-transitions** host property writes via implicit animations; `when` reuses the single M25 evaluator, V5 binding-wins, zero tweens in high-frequency rounds; the three tags go through the `RESERVED_TAGS` non-widget channel and affect **only the host itself**). Demo page: component gallery (all-components `ac/all_components`) → "状态机/隐式动画" category (-V4) | [visual_state.md](huiyu-gui/documents/visual_state.md) |
-| Accessibility query (data plane only) | generic `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` facade (source-tree traversal projection, `accessible-hidden` subtrees pruned; **no UIA/AX/ATK platform-native bridge**). Demo page `ac/focus_accessibility` () | [accessibility.md](huiyu-gui/documents/accessibility.md) |
+| Border styling | generic `border` attribute | [border.md](huiyu-gui/documents/en/border.md) |
+| Theme colours | `theme` attribute / colour literals / `Theme {}` block | [color.md](huiyu-gui/documents/en/color.md) |
+| Camera capture | `global_api::camera_*` (per-platform backends; `open` is async-accepted) + DSL `Surface` to blit frames | [camera.md](huiyu-gui/documents/en/camera.md) |
+| Microphone | `global_api::microphone_*` (cpal native / `getUserMedia` on Web; level meter, PCM push, WAV recording) | [microphone.md](huiyu-gui/documents/en/microphone.md) |
+| Network interfaces / status | `global_api::network_*` (if-addrs native; browser-view virtual interfaces on Web) | [network.md](huiyu-gui/documents/en/network.md) |
+| USB devices | `global_api::usb_*` (desktop only, `nusb`: enumerate, handles, bulk/interrupt I/O, 2 s hot-plug poll) | [usb.md](huiyu-gui/documents/en/usb.md) |
+| Runtime permissions | `global_api::permission_*` (Android only; manifest declarations come from `--permissions`) | [permissions.md](huiyu-gui/documents/en/permissions.md) |
+| View / widget facade | `WidgetFactory::*` (view registration, binding sync, overlay show/hide, Canvas/Surface/Tree/Video/RichEditor commands) | [widget_factory.md](huiyu-gui/documents/en/widget_factory.md) |
+| Internationalisation (i18n) | `tr` / `tr_fmt` expression functions + `global_api::{tr, load_locale, set_locale}` facades (Qt-style "source string is the key" + fallback chain; language switch replays bindings across all views without rebuilding; desktop reads `locales/*.toml`, Web/Android need a baked catalog). Demo page `ac/i18n` | [i18n.md](huiyu-gui/documents/en/i18n.md) |
+| Settings persistence | `global_api::settings_*` facades (typed key/value store + atomic `.tmp`→`rename` write + throttling; desktop writes a config file, Web/Android/iOS degrade to non-persistent memory). Demo page `ac/settings` | [settings.md](huiyu-gui/documents/en/settings.md) |
+| CLI args & single instance | `argv::pre_parse` (`--hy-*` framework-reserved / everything after `--` passed through) + `global_api::app_args` + a loopback-TCP single-instance lock (secondary instance forwards its argv then exits; primary best-effort shows its window). Desktop-only, not applicable on Web/Android/iOS | [app-args.md](huiyu-gui/documents/en/app-args.md) |
+| Text measurement `measure_text` | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle` (reuses the same `content_size_with_context` layout-side estimate exit, no second estimator; for `wrap_content` debugging and self-drawn pre-layout, **not pixel-exact device metrics**); pairs with the generic `elide` / `max-lines` (). Demo page: component gallery (all-components `ac/all_components`) → "文本溢出 elide/测量" category | [label.md](huiyu-gui/documents/en/label.md) |
+| Keyboard focus navigation | generic `focusable` / `tab-index` + Tab/Shift-Tab focus traversal + `global_api::focus_next()/focus_prev()/focused_widget_id()` facades (hard-coded focusable whitelist, text editors keep Tab for indent, modal focus confinement and restore incl. nesting, `focus_ring_color` follows the theme). Demo page `ac/focus_accessibility` () | [focus_navigation.md](huiyu-gui/documents/en/focus_navigation.md) |
+| Declarative Action | in-view reserved tag `Action { id / text / shortcut / on-trigger }` + consumer `action: "save"` (Button/MenuItem/ToolButton three references collapse to the **same handler + same shortcut**, shortcuts reuse the existing global table); `Action` goes through the `RESERVED_TAGS` non-widget channel. Demo page `ac/focus_accessibility` () | [action.md](huiyu-gui/documents/en/action.md) |
+| State machine / declarative transitions / implicit animations | in-view reserved tags `VisualState { name / when / <overrides> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }` (the host **self-switches by named state**, **declaratively tweens** numeric/color properties on a transition, and **auto-transitions** host property writes via implicit animations; `when` reuses the single M25 evaluator, V5 binding-wins, zero tweens in high-frequency rounds; the three tags go through the `RESERVED_TAGS` non-widget channel and affect **only the host itself**). Demo page: component gallery (all-components `ac/all_components`) → "状态机/隐式动画" category (-V4) | [visual_state.md](huiyu-gui/documents/en/visual_state.md) |
+| Accessibility query (data plane only) | generic `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` facade (source-tree traversal projection, `accessible-hidden` subtrees pruned; **no UIA/AX/ATK platform-native bridge**). Demo page `ac/focus_accessibility` () | [accessibility.md](huiyu-gui/documents/en/accessibility.md) |
 
 ### 2.3 Self-drawn components: repaint contract
 
 `Canvas` and `Surface` are **self-drawn**: content does not update by itself when bound data changes.
 When to repaint, which path to take and how to recover after a resize is the host view's job,
 inside `on_update`, following a shared contract (Canvas additionally exposes `damage_rects`,
-`event-throttle`, `shape_count`). Full contract: [canvas.md](huiyu-gui/documents/canvas.md#重绘与刷新范式)
-and [surface.md](huiyu-gui/documents/surface.md).
+`event-throttle`, `shape_count`). Full contract: [canvas.md](huiyu-gui/documents/en/canvas.md#redraw-and-refresh-patterns)
+and [surface.md](huiyu-gui/documents/en/surface.md).
 
 > Two known traps: a one-shot dirty flag can be consumed by a rapid re-`update_region` and leave a
 > blank surface forever (self-heal with the read-only probe `WidgetFactory::any_surface_blank()` and
@@ -278,8 +278,8 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
 
 `catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes. Full references:
-[Universal attributes (English)](huiyu-gui/documents/universal_attributes_en.md) and
-[通用属性（中文权威清单）](huiyu-gui/documents/universal_attributes.md) — all 48 entries plus the
+[Universal attributes (English)](huiyu-gui/documents/en/universal_attributes.md) and
+[通用属性（中文权威清单）](huiyu-gui/documents/en/universal_attributes.md) — all 48 entries plus the
 layout-engine's generic attributes. Every component page also embeds the same bilingual
 (Chinese + English) quick-reference table at the end of its `Attributes` section.
 
@@ -357,7 +357,7 @@ pushes `NaN`. Failure degrades at **attribute granularity**: when any token insi
 fails, the *whole* string keeps its previous value instead of shipping a sentence with a hole in it
 (a missing bare field is not a failure — it still renders as an empty string, exactly as before).
 Scope is view fields only (`$field` row-template variables do not cross into it).
-Full grammar, function table and diagnostics: [`documents/en/binding_expression.md`](huiyu-gui/documents/binding_expression.md)
+Full grammar, function table and diagnostics: [`documents/en/binding_expression.md`](huiyu-gui/documents/en/binding_expression.md)
 (Chinese).
 
 Debug with tracing: `Registered binding` / `Applied attr binding` debug lines.
@@ -613,7 +613,7 @@ hard floors (the stricter of the two wins). Double-clicking a bar resets that ba
 emits `@change`; collapsing emits `@change` immediately. Mixed horizontal/vertical splits are built
 by nesting Splitters. Cursor shapes (`col-resize`/`row-resize`/`pointer`) are self-declared via
 `Widget::cursor_shape` and aggregated by the registry. Details:
-[splitter.md](huiyu-gui/documents/splitter.md).
+[splitter.md](huiyu-gui/documents/en/splitter.md).
 
 ### 7.5 Components with built-in scrollbars
 
@@ -717,7 +717,7 @@ Four pitfalls worth knowing up front:
 > Full cross-reference (four-side fallback precedence, per-container breakdown, the non-applicable
 > list above with its reasons, where `weight` headroom comes from inside a `ScrollView`, and the
 > headless gold tests pinning each container) lives in
-> [container.md · Unified layout semantics](huiyu-gui/documents/container.md#自绘容器的统一布局口径).
+> [container.md · Unified layout semantics](huiyu-gui/documents/en/container.md#unified-layout-contract-of-self-drawn-containers).
 
 ### 7.7 Animation driving model
 
@@ -742,7 +742,7 @@ Custom component support ships as **two channels** (roadmap M22): an application
 Authoritative sources: `huiyu-gui-core/src/ui/component_registry.rs` (A),
 `huiyu-gui-core/src/ui/custom_widget.rs` (B), and the shared funnel
 `huiyu-gui-core/src/component/widget/widget_trait.rs` (`create_widget` / `create_widget_inner`).
-Full detail (Chinese): [custom_component.md](huiyu-gui/documents/custom_component.md).
+Full detail (Chinese): [custom_component.md](huiyu-gui/documents/en/custom_component.md).
 Live samples: A — [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui)
 (`ScoreCard` template + two instances); B —
 [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs) (`GaugeWidget`), both on the
@@ -1051,7 +1051,7 @@ The derive generates `set_bound_attr` so `{{}}` replay fills fields automaticall
 
 | Channel | Does `@click` work today | How |
 |---------|--------------------------|-----|
-| **A** | yes | three wirings, combinable (see the "回调声明" section of [documents/en/custom_component.md](huiyu-gui/documents/custom_component.md)): ① write `@event: "handler"` on a **built-in component** inside the template body — after expansion the normal dispatch chain applies (the handler must exist on each using view; all instances route to the same handler name); ② **callback parameter** (recommended, QML `onClicked`-like): declare a param like `onTap: ""`, slot it in the body as `@click: {{onTap}}`, pass `onTap: "score_up"` at the usage site (`@`-prefixed attributes participate in parameter substitution — core gate ⑬); ③ write `@click: "handler"` directly on the usage tag — it is passed through to the instance root together with the other non-parameter attributes (core gate ⑭) |
+| **A** | yes | three wirings, combinable (see the "回调声明" section of [documents/en/custom_component.md](huiyu-gui/documents/en/custom_component.md)): ① write `@event: "handler"` on a **built-in component** inside the template body — after expansion the normal dispatch chain applies (the handler must exist on each using view; all instances route to the same handler name); ② **callback parameter** (recommended, QML `onClicked`-like): declare a param like `onTap: ""`, slot it in the body as `@click: {{onTap}}`, pass `onTap: "score_up"` at the usage site (`@`-prefixed attributes participate in parameter substitution — core gate ⑬); ③ write `@click: "handler"` directly on the usage tag — it is passed through to the instance root together with the other non-parameter attributes (core gate ⑭) |
 | **B** | ✅ **wired end-to-end** (delivered) | override `is_interactive()` plus the generic hooks `on_mouse_press` / `on_mouse_release` / `on_mouse_hover`; the registry then dispatches `@click` under the component's own id to the declared handler (press consumes and dispatches immediately; hit-testing inside containers is forwarded by the container). Live sample: `GaugeWidget` (example gates ⑪–⑬, also inside a `ScrollView`) |
 | **C** | yes (framework-internal) | add the downcast branch in `WidgetRegistry`'s mouse chain and finish with mutate / mark dirty / push event |
 
@@ -1219,8 +1219,8 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
 - Full manual (all attributes, defaults, events, every chapter): [ReadMe.md](ReadMe.md) (Chinese)
 - Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
   overview / demo / Attributes / Events / related components (Chinese; site index
-  [SUMMARY.md](huiyu-gui/documents/SUMMARY.md))
-- Custom components: [documents/en/custom_component.md](huiyu-gui/documents/custom_component.md) ·
+  [SUMMARY.md](huiyu-gui/documents/en/SUMMARY.md))
+- Custom components: [documents/en/custom_component.md](huiyu-gui/documents/en/custom_component.md) ·
   sample page [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui) +
   [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)
 - Roadmap: [huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md) (closed milestones archived

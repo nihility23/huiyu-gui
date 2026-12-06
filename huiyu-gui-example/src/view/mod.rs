@@ -64,4 +64,7 @@ pub mod m91_flow_probe;
 // 5000 叶 Tree + 2000 项 GridView 同页分五段滚动采样（结构读数取 virtual_stats()），
 // 并补 ScrollView 内多值 padding 的三处桌面夹具（经 --hy-start-view 直落，不进启动中心）
 pub mod m93_perf_probe;
+// M105 真机腿（独立呈现面 / 流层 P0）：层帧滚动 + 页面零脏区仍上屏 + 仅改矩形即刷帧，
+// 三条判据一页凑齐（经 --hy-start-view 直落且需 --features wgpu，不进启动中心）
+pub mod m105_stream_probe;
 

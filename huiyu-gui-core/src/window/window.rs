@@ -164,6 +164,7 @@ type WindowItem = Arc<WinitWindow>;
 /// `huiyu_gui_graphics::PresentSurface`）；此处重导出保持
 /// `crate::window::window::PresentSurface` 旧路径可用。
 pub use huiyu_gui_graphics::PresentSurface;
+use huiyu_gui_graphics::render::StreamSurface;
 
 /// softbuffer 呈现表面（桌面 / Web）。iOS 目标下不编译（无 softbuffer 后端）；
 /// Android 也不用它——由 `huiyu-gui-platform-android` 的 `AndroidSurface` 直写
@@ -899,6 +900,40 @@ impl Window {
         self.surface.present(self.render.as_mut());
         let end_time = start_time.elapsed();
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
+    }
+
+    /// 本窗呈现面的**流层注册表**（高频视频 / 摄像头帧绕过 UI 光栅通道的第二条上屏路）。
+    ///
+    /// 只有支持它的呈现面返回 `Some`（当前 = 桌面 / Web 的 wgpu 直出 `GpuPresent`）；softbuffer、
+    /// Metal、Android 返回 `None`，调用方据此回退到 `Surface` 组件通路即可，**不必**分平台写分支。
+    ///
+    /// 用法与注意（完整口径见 `huiyu-gui-render-wgpu` 的 `stream` 模块头）：
+    /// ```ignore
+    /// if let Some(hub) = app.stream_surface() {
+    ///     let layer = hub.acquire_layer("camera", false);   // 同 id 幂等复用
+    ///     // 采集/解码线程里：layer.push_frame(&rgba, w, h); layer.set_rect(x, y, lw, lh);
+    ///     //                          然后 app.request_redraw_dirty() 唤醒一次 present
+    /// }
+    /// ```
+    /// 交帧后必须自己唤醒重绘（`Application::request_redraw_dirty`）——框架**不会**因为层里有新
+    /// 数据而自行攒出一次唤醒（层里没定时器、也不持事件循环句柄）；但唤醒之后不必担心零脏早退，
+    /// 见 [`Window::stream_has_pending`]。
+    pub fn stream_hub(&self) -> Option<Arc<dyn StreamSurface>> {
+        self.surface.stream_hub()
+    }
+
+    /// 本窗呈现面的流层是否有「本帧必须提交」的理由（新帧到达 / 显示矩形变化）。
+    ///
+    /// 存在的唯一理由：[`Application::render_dirty_window`] 的**零脏早退**。那条早退是为「鼠标划过
+    /// 静止页面不空转重绘」而存在的正常路径，可它只看 UI 组件脏位——若层里有新视频帧而 UI 一个字
+    /// 没变，早退会把 present 一起吃掉，表现为**静止页面上的视频定格**（正是独立呈现面要解决的问题）。
+    /// 故渲染门在判定「能不能return」时额外问这一句。
+    ///
+    /// 不支持流层的表面（softbuffer / Metal / Android / Web 软渲）恒 `false` ⇒ 渲染门逐位不变、
+    /// 零回归；wgpu 面走 `GpuPresent` 覆写的本地快路（不 clone Arc）。
+    #[inline]
+    pub fn stream_has_pending(&self) -> bool {
+        self.surface.stream_has_pending()
     }
 
     /// 把渲染器铺底底色同步为「DSL `Window { background-color }` → 主题窗口背景色」（见 `Render::set_clear_color`）。

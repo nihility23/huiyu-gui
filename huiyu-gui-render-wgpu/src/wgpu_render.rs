@@ -92,19 +92,81 @@ enum StreamCmd {
     Text(TextCmd),
 }
 
-/// 一张已上传纹理的图像：持纹理 + view（保活）+ 其 bind group。
+/// 一张已上传纹理的图像：持纹理 + view（保活）+ 其 bind group + 纹理尺寸。
+///
+/// 尺寸随条目一起存，是为了让 [`recycled`](WgpuRender::recycled) 复用池能按「同尺寸」匹配：
+/// 命中后只需 `write_texture` 原地覆盖像素，纹理对象与它的 bind group 都不必重建（bind group
+/// 绑的是视图、视图绑的是纹理），于是流式帧不再每帧 `create_texture`（见 M101·G5）。
 struct ImageEntry {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     _view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
 }
 
 /// 纹理缓存键：源像素 `Arc` 指针 + 尺寸 + 是否已预乘（静态/缓存位图按此跨帧复用）。
 ///
-/// 末位是  的 opacity 系数：上传时它已折算进预乘像素，同一张图在不同透明度下
+/// 末位是 `alpha` 的 opacity 系数：上传时它已折算进预乘像素，同一张图在不同透明度下
 /// 是两张不同的纹理，不入键会互相污染（255 时与改造前同一路径）。
+///
+/// ⚠ **单靠本键不足以保证正确性**：地址会在源帧释放后被分配器复用（摄像头/视频每帧
+/// 一个新 `Arc`，复用是常态而非边角），命中必须同时过 [`CachedImage::src`] 的判活闸，
+/// 否则会画出历史帧。论证与实测见仓根 `video_advice.md` §4.5。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ImageKey(usize, u32, u32, bool, u8);
+
+/// 一条纹理缓存项：纹理 + **源像素的弱引用** + 该纹理的字节占用。
+///
+/// 弱引用就是「陈旧命中」的判据，正确性论证两条：
+/// - 只要 `src` 仍存活（`strong_count() > 0`），那块堆地址就不可能被别的对象占用，
+///   于是「同地址」必然推出「同一个图」，缓存的纹理即当前像素；
+/// - 源一旦释放，条目立即作废（查找时剔除、flush 末尾批量回收）——流式帧每帧一个新
+///   `Arc`，因此永远追不上上一帧的键，预览不会再卡在历史帧上。
+///
+/// 本处只持 `Weak`，**不延长源帧生命周期**：采集/解码线程丢掉帧就能真释放，不会因缓存
+/// 而滞留一块 4K 像素。附带效应是源 `Arc` 的 `get_mut`/`try_unwrap` 会因 weak_count>0 失败，
+/// 与「缓存期间像素不可变」的前提互相加固（全仓无此类就地改写）。
+///
+/// **两段防线的主次关系容易读反**，这里按负对照实测的结论定准：键里的地址取自
+/// [`Arc::as_ptr`]，它指向 **`ArcInner` 的数据槽**；而 std 的规则是 strong 归零后只要还有
+/// `Weak` 存活，`ArcInner` 就不释放。⇒ 缓存持有 `Weak` 这件事本身已经让「同地址出现新对象」
+/// 在结构上不可能，**这一条就足以保证正确性**；下面的 `strong_count() > 0` 判活与 flush
+/// 回收是第二道防线（防未来有人改成不持弱引用的键方案）兼作显存卫生。
+/// 三层负对照实测：只关判活闸 → 测试仍过；再关 flush 回收 → 仅条目数断言失败；把 `Weak`
+/// 换成空 `Weak`（等价改造前不钉住 `ArcInner`）→ 内容断言立刻复现「画历史帧」。
+struct CachedImage {
+    entry: Arc<ImageEntry>,
+    src: std::sync::Weak<Vec<u8>>,
+    /// 该纹理占用字节（上传缓冲按行 256 对齐后的尺寸），供 [`IMAGE_CACHE_BYTES_CAP`] 记账。
+    bytes: usize,
+}
+
+/// [`image_cache`](WgpuRender::image_cache) 的显存上限。
+///
+/// 为什么要设上限：判活改造后流式帧每帧都会留下一条自己的键（不再挤占同一槽位），
+/// 若不回收就是「只涨不落」的显存——实测 4K 单条 ~33MB。满员时先回收已死的条目，
+/// 仍放不下就**让本张纹理不入表**（随本帧命令流结束释放）：宁可掉命中率，也不无界占显存，
+/// 更不挤掉仍在使用的静态图纹理（后者会让图标多的页面每帧重传，是更坏的交易）。
+const IMAGE_CACHE_BYTES_CAP: usize = 192 * 1024 * 1024;
+
+/// 一张 RGBA8 纹理上传后的字节数（行按 256 对齐，与 [`WgpuRender::create_image_texture`] 同式）。
+fn texture_bytes(width: u32, height: u32) -> usize {
+    (width * 4).next_multiple_of(256) as usize * height as usize
+}
+
+/// [`recycled`](WgpuRender::recycled) 空闲纹理池的**条数**上限。
+///
+/// 与字节上限双轨：只有字节上限时，几十张小图标各占几 KB 也能堆出上百个 GPU 对象（每个都有
+/// 固定开销与提交期追踪成本）；条数上限把它压回「几路同尺寸流 + 一点余量」的量级。
+const RECYCLE_MAX_ENTRIES: usize = 8;
+
+/// [`recycled`](WgpuRender::recycled) 空闲纹理池的**字节**上限。
+///
+/// 池是「为省一次 `create_texture` 而刻意扣着的显存」，不是缓存——同尺寸帧来了就地覆盖，没来
+/// 就是纯占用。4K 单条 ~33MB，96MB 够 2-3 路 4K 轮换或几十张常用图标尺寸，且明显小于
+/// [`IMAGE_CACHE_BYTES_CAP`]（池只是缓存的后备，不该比缓存本身大）。超限从队尾丢弃真释放。
+const RECYCLE_BYTES_CAP: usize = 96 * 1024 * 1024;
 
 /// 字形在 atlas 中的落位 + 渲染期定位所需的元数据。
 /// `x/y/w/h` 为 atlas 内的像素矩形；`left/top` 为 swash 的 side-bearing 偏移（相对 pen，
@@ -374,10 +436,27 @@ pub struct WgpuRender {
     /// 图像顶点（NDC pos + uv）与索引，与图元顶点分开（两管线顶点布局不同）。
     image_vertices: Vec<TextureVertex>,
     image_indices: Vec<u32>,
-    /// 跨帧纹理缓存（按 [`ImageKey`] 复用静态/缓存位图）。
-    image_cache: HashMap<ImageKey, Arc<ImageEntry>>,
+    /// 跨帧纹理缓存（按 [`ImageKey`] 复用静态/缓存位图）。命中额外过 [`CachedImage::src`] 判活闸。
+    image_cache: HashMap<ImageKey, CachedImage>,
+    /// [`image_cache`] 已占用的纹理字节数，与 [`IMAGE_CACHE_BYTES_CAP`] 比较决定是否回收/拒缓存。
+    image_cache_bytes: usize,
     /// 本帧瞬态图像（`draw_image(&[u8])` 动态内容：不缓存、逐帧上传，flush 后释放）。
     transient_images: Vec<Arc<ImageEntry>>,
+    /// **空闲纹理复用池**（M101·G5 / video_advice §10 步 1）：源像素已释放的缓存条目与 flush 后的
+    /// 瞬态纹理进这里，下一张同尺寸图像直接 `write_texture` 原地覆盖，不再 `create_texture`。
+    ///
+    /// 为什么必须「按尺寸精确匹配 + 只此一份所有权」：两块 GPU 纹理若同时被两张仍在使用的图像
+    /// 绑定，后写的像素会把前一张盖掉（画 A 出 B）。故入池前提是 `Arc::strong_count == 1`
+    /// （见 [`WgpuRender::recycle_texture`]）——除池之外无人引用它，自然也没有任何缓存条目/命令还能
+    /// 看到它；取用是 `remove`（弹出即失去池所有权），同一块纹理不会同时属于两个条目。
+    recycled: Vec<Arc<ImageEntry>>,
+    /// [`recycled`](Self::recycled) 合计占用字节，与 [`RECYCLE_BYTES_CAP`] 比较决定是否从队尾丢弃。
+    recycled_bytes: usize,
+    /// 非零拷贝上传路径的行对齐暂存（跨帧复用容量；对齐 [`PersistentBuffer`] 的免分配思路）。
+    upload_scratch: Vec<u8>,
+    /// 取证计数：至今为图像**新建**过多少次 GPU 纹理（复用命中不计）。既是 §10 步 1 的验收判据
+    /// （流式页稳态下应不再增长），也供 `HYGUI_PERF` 与单测直接读取，故不能只挂在 `cfg(test)`。
+    image_texture_creations: u64,
     /// 自上次落帧后是否有新图元待绘。
     pending: bool,
     /// 本帧是否已有一次 render pass 落帧（决定后续 flush 用 Clear 还是 Load）。
@@ -571,7 +650,12 @@ impl WgpuRender {
             image_vertices: Vec::new(),
             image_indices: Vec::new(),
             image_cache: HashMap::new(),
+            image_cache_bytes: 0,
             transient_images: Vec::new(),
+            recycled: Vec::new(),
+            recycled_bytes: 0,
+            upload_scratch: Vec::new(),
+            image_texture_creations: 0,
             pending: false,
             rendered: false,
             frame_reusable: false,
@@ -966,33 +1050,138 @@ impl WgpuRender {
     /// 上传（或复用缓存）一张图像纹理，返回其绑定项 [`ImageEntry`]。
     /// `key` 为 `Some` 时跨帧复用缓存（静态/缓存位图按 Arc 指针命中）；`None` 时建瞬态
     /// 项（`draw_image(&[u8])` 的动态内容：同缓冲区内容会变、不能按指针缓存，逐帧上传、flush 后释放）。
-    fn image_entry(&mut self, key: Option<ImageKey>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
+    ///
+    /// `src` 是 `key` 那份像素的源 `Arc`（与 [`ImageKey`] 第一位同源），用于 [`CachedImage`] 判活：
+    /// **传了 key 就必须传 src**，否则缓存无从判定「同地址是否同图」而宁可不缓存。
+    fn image_entry(&mut self, key: Option<ImageKey>, src: Option<&Arc<Vec<u8>>>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
         if let Some(k) = key {
-            if let Some(e) = self.image_cache.get(&k) {
-                return e.clone();
+            // 命中需同时满足「键相同」与「源仍存活」：后者排除了地址复用导致的陈旧纹理，
+            // 这正是摄像头/视频预览偶发卡历史帧的根因（见 video_advice.md §4.5）。
+            let live = self.image_cache.get(&k).is_some_and(|c| c.src.strong_count() > 0);
+            if live {
+                return self.image_cache[&k].entry.clone();
+            }
+            if let Some(dead) = self.image_cache.remove(&k) {
+                self.image_cache_bytes -= dead.bytes;
+                // 同键但源已换（地址复用）：尺寸/格式必然一致，旧纹理正好原地覆盖新像素——
+                // 这是 §10 步 1 对流式帧的主命中路径，比走复用池更快一步。
+                self.recycle_texture(dead.entry);
             }
         }
-        let entry = Arc::new(self.upload_texture(data, width, height, premul, alpha));
-        match key {
-            Some(k) => self.image_cache.insert(k, entry.clone()),
-            None => {
-                self.transient_images.push(entry.clone());
-                None
+        let entry = self.acquire_texture(data, width, height, premul, alpha);
+        if let Some(k) = key {
+            let bytes = texture_bytes(width, height);
+            if self.image_cache_bytes + bytes > IMAGE_CACHE_BYTES_CAP {
+                self.prune_dead_images();
             }
-        };
+            // 放不下就只画不缓存（纹理随本帧命令流释放），避免无界占显存 / 挤掉在用纹理。
+            if let Some(s) = src {
+                if self.image_cache_bytes + bytes <= IMAGE_CACHE_BYTES_CAP {
+                    self.image_cache.insert(k, CachedImage { entry: entry.clone(), src: Arc::downgrade(s), bytes });
+                    self.image_cache_bytes += bytes;
+                }
+            }
+        } else {
+            self.transient_images.push(entry.clone());
+        }
         entry
     }
 
-    /// 建 RGBA8 纹理并上传（行按 256 对齐）；非预乘像素走与 tiny-skia 一致的 CPU 预乘后再传。
+    /// 取一块承载该图的纹理：先从 [`recycled`](Self::recycled) 拿同尺寸空闲纹理，拿不到才新建；
+    /// 无论哪条路都把像素整幅写进去（不留上一张图的残留）。
+    fn acquire_texture(&mut self, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
+        let entry = match self.take_recycled(width, height) {
+            Some(entry) => entry,
+            None => Arc::new(self.create_image_texture(width, height)),
+        };
+        self.write_image_pixels(&entry, data, premul, alpha);
+        entry
+    }
+
+    /// 新建一块 `width×height` 的 RGBA8 纹理 + 视图 + 绑定项（**不**写像素，写由
+    /// [`write_image_pixels`](Self::write_image_pixels) 负责，便于复用池跳过本步）。
+    ///
+    /// 每次调用都计入 [`image_texture_stats`](Self::image_texture_stats) 的新建次数——流式页稳态
+    /// 下这个数应当不再增长，它是 M101·G5 的验收判据。
+    fn create_image_texture(&mut self, width: u32, height: u32) -> ImageEntry {
+        let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("huiyu-wgpu-image"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("huiyu-wgpu-image-bg"),
+            layout: &self.image_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        self.image_texture_creations += 1;
+        ImageEntry { texture, _view: view, bind_group, width, height }
+    }
+
+    /// 把 CPU 像素整幅写进已存在的纹理；非预乘像素走与 tiny-skia 一致的 CPU 预乘后再传。
     ///
     /// `alpha`（0-255）在**预乘之后**整体乘到四个通道上——预乘像素乘 k 恰等于对该图
     /// 施加不透明度 k，与 tiny-skia 的 `Pattern` opacity、vello-cpu 的像素折算同一数学口径。
     /// 255 时逐位与改造前一致（不进入乘法分支）。
-    fn upload_texture(&self, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> ImageEntry {
+    ///
+    /// 两条上传路：
+    /// - **零拷贝**（预乘 + `alpha==255` + 行宽天然 256 对齐）：源缓冲布局与 `write_texture`
+    ///   要求逐字节相同，直接把源喂给队列。摄像头/视频帧就是这一档
+    ///   （`Shape::Image(ImageData::new_premultiplied(..))`、不透明度 255），于是每帧省掉
+    ///   一整轮 4K 级 memcpy 与一次 33MB 暂存分配；
+    /// - **暂存折算**：其余组合逐像素算完再传，缓冲用跨帧复用的
+    ///   [`upload_scratch`](Self::upload_scratch)（只在容量不足或行宽变小时触碰）。
+    fn write_image_pixels(&mut self, entry: &ImageEntry, data: &[u8], premul: bool, alpha: u8) {
+        let (width, height) = (entry.width, entry.height);
         let bpr = (width * 4).next_multiple_of(256);
         let src_bpr = (width * 4) as usize;
-        let mut buf = vec![0u8; (bpr as usize) * height as usize];
+        let need = (bpr as usize) * height as usize;
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bpr),
+            rows_per_image: Some(height),
+        };
+        let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let target = wgpu::TexelCopyTextureInfo {
+            texture: &entry.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        // 先克隆出 owned queue（wgpu 内部 `Arc`，克隆廉价）：下方要同时拿着
+        // `&mut self.upload_scratch` 上传，借 `self.ctx.queue` 会与之构成冲突借用。
+        let queue = self.ctx.queue.clone();
+        if premul && alpha == 255 && src_bpr as u32 == bpr && data.len() >= need {
+            queue.write_texture(target, data, layout, extent);
+            return;
+        }
         let k = alpha as u32;
+        if self.upload_scratch.len() < need {
+            self.upload_scratch.resize(need, 0);
+        }
+        let buf = &mut self.upload_scratch[..need];
+        // 行尾填充位：暂存可能来自上一张更宽/不同对齐的图，只在真有填充时清零，避免整幅 memset。
+        if bpr as usize != src_bpr {
+            for y in 0..height as usize {
+                let pad = y * bpr as usize + src_bpr..(y + 1) * bpr as usize;
+                buf[pad].fill(0);
+            }
+        }
         for y in 0..height as usize {
             let srow = &data[y * src_bpr..][..src_bpr];
             let drow = &mut buf[y * bpr as usize..][..src_bpr];
@@ -1024,53 +1213,74 @@ impl WgpuRender {
                 }
             }
         }
-        let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("huiyu-wgpu-image"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.ctx.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &buf,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bpr),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("huiyu-wgpu-image-bg"),
-            layout: &self.image_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-            ],
-        });
-        ImageEntry { _texture: texture, _view: view, bind_group }
+        queue.write_texture(target, buf, layout, extent);
+    }
+
+    /// 把一张无人再引用的纹理放进复用池（超限从队尾丢弃真释放）。
+    ///
+    /// **入池门槛是正确性的一部分**：`Arc::strong_count != 1` 说明除调用方外还有人拿着它
+    /// ——可能是仍在 [`image_cache`](Self::image_cache) 里的另一个键、也可能是尚未清掉的命令流。
+    /// 那种纹理一旦写进新帧像素，就会同时改掉两张仍在使用的图（画 A 出 B），所以直接拒收，
+    /// 让调用方退回新建路径：宁可多建一块纹理，也不共享所有权。
+    fn recycle_texture(&mut self, entry: Arc<ImageEntry>) {
+        if Arc::strong_count(&entry) != 1 {
+            return;
+        }
+        let bytes = texture_bytes(entry.width, entry.height);
+        // 队首进、队尾出：刚释放的那块最可能马上被下一帧（同尺寸流）取走。
+        self.recycled.insert(0, entry);
+        self.recycled_bytes += bytes;
+        while self.recycled.len() > RECYCLE_MAX_ENTRIES || self.recycled_bytes > RECYCLE_BYTES_CAP {
+            match self.recycled.pop() {
+                Some(dropped) => self.recycled_bytes -= texture_bytes(dropped.width, dropped.height),
+                None => break,
+            }
+        }
+    }
+
+    /// 从复用池取一块**尺寸完全相同**的空闲纹理（弹出即交还所有权，池不再持有）。
+    ///
+    /// 只按 `(width, height)` 匹配、不看格式：本渲染器的图像纹理只有 `Rgba8Unorm` 一种
+    /// （见 [`create_image_texture`](Self::create_image_texture)）；将来若加 NV12 多平面
+    /// （§10 步 4），格式必须进匹配键，否则会拿 RGBA8 去接 YUV 写。
+    fn take_recycled(&mut self, width: u32, height: u32) -> Option<Arc<ImageEntry>> {
+        let idx = self.recycled.iter().position(|e| e.width == width && e.height == height)?;
+        let entry = self.recycled.remove(idx);
+        self.recycled_bytes -= texture_bytes(width, height);
+        Some(entry)
+    }
+
+    /// 批量回收源像素已释放的缓存条目（死纹理进复用池）并重算 [`image_cache_bytes`](Self::image_cache_bytes)。
+    /// 每 flush 一次（与瞬态回收同处，且**在 `cmds.clear()` 之后**，否则命令流的引用会让
+    /// [`recycle_texture`](Self::recycle_texture) 的所有权门槛过不了），把流式帧留下的条目稳定清掉。
+    fn prune_dead_images(&mut self) {
+        let dead: Vec<ImageKey> = self
+            .image_cache
+            .iter()
+            .filter(|&(_, c)| c.src.strong_count() == 0)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in dead {
+            if let Some(c) = self.image_cache.remove(&k) {
+                self.image_cache_bytes -= c.bytes;
+                self.recycle_texture(c.entry);
+            }
+        }
+        self.image_cache_bytes = self.image_cache.values().map(|c| c.bytes).sum();
+    }
+
+    /// 取证入口：`(图像纹理累计新建次数, 复用池条数, 复用池字节, 缓存占用字节)`。
+    ///
+    /// 存在的理由有两层：单测要断言「连续流式帧不再新建纹理」（§10 步 1 / M101·G5 验收），
+    /// 以及这几个字段都是生产代码在写的计数，只有读侧在 `cfg(test)` 里会触发 dead_code 告警。
+    pub fn image_texture_stats(&self) -> (u64, usize, usize, usize) {
+        (self.image_texture_creations, self.recycled.len(), self.recycled_bytes, self.image_cache_bytes)
     }
 
     ///  图像入流：把源纹理按 dst 逻辑矩形贴到帧上，构建 uv 四边形（pos 预换算 NDC），
     /// 记录一条 [`StreamCmd::Image`]。`clip` 为裁剪交集（逻辑）。
     #[allow(clippy::too_many_arguments)]
-    fn queue_image(&mut self, key: Option<ImageKey>, data: &[u8], iw: u32, ih: u32, dst: (f32, f32, f32, f32), premul: bool, clip: (f32, f32, f32, f32), alpha: u8) {
+    fn queue_image(&mut self, key: Option<ImageKey>, src: Option<&Arc<Vec<u8>>>, data: &[u8], iw: u32, ih: u32, dst: (f32, f32, f32, f32), premul: bool, clip: (f32, f32, f32, f32), alpha: u8) {
         if iw == 0 || ih == 0 || dst.2 <= 0.0 || dst.3 <= 0.0 {
             return;
         }
@@ -1082,7 +1292,7 @@ impl WgpuRender {
             Some(s) => s,
             None => return,
         };
-        let entry = self.image_entry(key, data, iw, ih, premul, alpha);
+        let entry = self.image_entry(key, src, data, iw, ih, premul, alpha);
         let sf = self.scale_factor.max(f32::MIN_POSITIVE);
         let (rw, rh) = (self.width as f32, self.height as f32);
         let (x0, y0) = (dst.0 * sf, dst.1 * sf);
@@ -1321,8 +1531,17 @@ impl WgpuRender {
         self.image_indices.clear();
         self.text_vertices.clear();
         self.text_indices.clear();
-        self.transient_images.clear();
+        // ⚠ 顺序是复用池能生效的前提：先撤掉命令流对纹理的最后引用，下面两条回收才拿得到
+        // 「唯一所有权」（`Arc::strong_count == 1`），否则 `recycle_texture` 会全部拒收、
+        // 退化成每帧新建（表现为 M101·G5 的验收计数照涨）。
         self.cmds.clear();
+        let dropped = std::mem::take(&mut self.transient_images);
+        for entry in dropped {
+            self.recycle_texture(entry);
+        }
+        // 纹理缓存回收：本批已画完，源像素被上层丢掉的条目再没有复用价值（且地址可能已被
+        // 下一帧占用），就地清掉并**把纹理转进复用池**——流式帧于是稳态下不再新建纹理。
+        self.prune_dead_images();
         self.pending = false;
         self.rendered = true;
     }
@@ -1808,7 +2027,8 @@ impl Render for WgpuRender {
             }
             // 文字。逐字形 atlas 采样四边形（CPU shaping + swash 灰度光栅 + GPU 图集）。
             Shape::Text(a) => self.draw_text(&a.0, &a.1),
-            // 图像。缓存走 `Shape::Image`（Arc 稳定）；按 Arc 指针+尺寸复用纹理。
+            // 图像。缓存走 `Shape::Image`（Arc 稳定）；按 Arc 指针+尺寸复用纹理，
+            // 并把同一个 Arc 交下去做判活（源释放 ⇒ 条目作废，杜绝地址复用的陈旧命中）。
             Shape::Image(img) => {
                 let own = img
                     .clip
@@ -1825,6 +2045,7 @@ impl Render for WgpuRender {
                 );
                 self.queue_image(
                     Some(key),
+                    Some(&img.data),
                     &img.data,
                     img.width,
                     img.height,
@@ -1853,7 +2074,7 @@ impl Render for WgpuRender {
         // 动态位图不建缓存，故直接读当前 alpha 栈（`Shape::Image` 那条路径由
         // `with_alpha` 把系数烘进 `img.alpha`，这里没有 ImageData 可用）。
         let alpha = self.alpha_stack.top();
-        self.queue_image(None, data, img_width, img_height, (dst_x, dst_y, dst_w, dst_h), false, clip, alpha);
+        self.queue_image(None, None, data, img_width, img_height, (dst_x, dst_y, dst_w, dst_h), false, clip, alpha);
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -3116,5 +3337,593 @@ mod readback_tests {
         drop(src);
         let d = render.take_present_damage();
         assert!(matches!(d, Some(ref rs) if rs.is_empty()), "空闲帧应 Some(空) 跳过，实得 {d:?}");
+    }
+
+    /// 样本中位数（毫秒），抗掉首帧与偶发调度毛刺。
+    fn median_ms(samples: &[f64]) -> f64 {
+        let mut s = samples.to_vec();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+        s[s.len() / 2]
+    }
+
+    /// 造一帧「不透明灰阶、整幅同值」的模拟视频帧：RGB=填充值 v、**A 固定 255**。
+    /// 必须显式给满 alpha —— 若把 v 也写进 alpha（均匀填充），得到的是半透明预乘像素，
+    /// 经图像合成路径回读会接近纯白（实测 (254,254)），帧内容核对就失去意义。
+    fn opaque_frame(v: u8, px: usize) -> Vec<u8> {
+        let mut d = vec![0u8; px];
+        for c in d.chunks_exact_mut(4) {
+            c[0] = v;
+            c[1] = v;
+            c[2] = v;
+            c[3] = 255;
+        }
+        d
+    }
+
+    /// 流式帧**不得**吃到陈旧纹理（`video_advice.md` §4.5 缺陷的回归钉子，亦即 §6 推荐
+    /// 「摄像头预览走 `Surface`」的前置条件）。
+    ///
+    /// 场景按摄像头/视频的真实语义构造：每帧一个**新建** `Arc<Vec<u8>>`、上一帧即弃。分配器
+    /// 几乎必然把新帧放回刚释放的地址，旧实现按 `Arc` 地址建键 → 命中上一帧的纹理 → 画历史帧
+    /// （实测 7/18 ≈ 39% 采样错帧）。现在的判据是「键相同 **且** 源 Arc 仍存活」，源一释放条目
+    /// 即作废，故回读必须逐帧等于本帧填充值。
+    ///
+    /// 顺带钉住淘汰：判活改造后每帧都会留下一条**新**键（不再挤占同一槽位），若不回收就是
+    /// 只涨不落的显存，所以断言 `image_cache` 条目数不随帧数增长。
+    #[test]
+    fn streaming_frames_never_hit_stale_texture() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (64u32, 64u32);
+        let px = (w * h) as usize * 4;
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+        for i in 0..24u8 {
+            let v = i.wrapping_mul(53);
+            let frame = Arc::new(opaque_frame(v, px));
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                frame,
+                w,
+                h,
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+            )));
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            let src = render.frame_texture();
+            let d = readback(&ctx, &src, w, h);
+            let (r, _g, b) = px_rgb(&d, bpr, w / 2, h / 2);
+            assert!(
+                r.abs_diff(v) <= 2 && b.abs_diff(v) <= 2,
+                "第 {i} 帧（填充 {v}）回读得 ({r},_,{b}) ⇒ 画的是历史帧的纹理"
+            );
+        }
+        assert!(
+            render.image_cache.len() <= 2,
+            "流式帧的缓存条目须随 flush 回收，实得 {} 条",
+            render.image_cache.len()
+        );
+    }
+
+    /// **专钉「查找时判活」这一半**（上一条只能钉住 flush 末尾的批量回收：它的场景跨了
+    /// flush，回收已先把死条目清掉，把判活闸整段关掉也照样通过——已实测确认，故单列此条）。
+    ///
+    /// 构造缺陷成立的完整前提，且**不跨 flush**：同一地址、同一尺寸的两次贴图之间没有落帧，
+    /// 于是回收无从介入，唯一的防线就是 [`CachedImage::src`] 的 `strong_count() > 0` 判定。
+    /// 地址复用是分配器行为、不是我们能假设的常数，故显式重试逼出复用；实在逼不出（本机
+    /// 分配器不回收该块）就只跑正确性、打印跳过说明——不做成会咬人的 flaky 断言。
+    #[test]
+    fn image_cache_rejects_released_source_at_same_address() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (64u32, 64u32);
+        let px = (w * h) as usize * 4;
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+
+        // 1) 贴一帧 0x11 并落帧：此刻源仍存活，条目合法留在表内（模拟曲面仍持有上一帧）。
+        let old = Arc::new(opaque_frame(0x11, px));
+        let old_ptr = Arc::as_ptr(&old) as usize;
+        render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+            Arc::clone(&old),
+            w,
+            h,
+            0.0,
+            0.0,
+            w as f32,
+            h as f32,
+        )));
+        render.flush_shapes();
+        let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        // 2) 释放上一帧（曲面换帧即为此），但**不再 flush**——死条目仍留在表里等着被误用。
+        drop(old);
+
+        // 3) 取新帧，重试逼分配器把地址还回 old_ptr（键的构成只剩地址，其余字段全同）。
+        let mut new = Arc::new(opaque_frame(0x22, px));
+        for _ in 0..32 {
+            if Arc::as_ptr(&new) as usize == old_ptr {
+                break;
+            }
+            drop(new);
+            new = Arc::new(opaque_frame(0x22, px));
+        }
+        let reused = Arc::as_ptr(&new) as usize == old_ptr;
+        assert!(
+            !reused || new[0] == 0x22,
+            "复用帧的像素应为 0x22，实得 {}",
+            new[0]
+        );
+        let _ = reused; // 只用于下面的说明：无论是否复用，正确性都必须成立。
+
+        // 4) 同批内贴新帧并落帧：无判活闸时这里会命中 0x11 的历史纹理（复用地址即复现）。
+        render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+            new,
+            w,
+            h,
+            0.0,
+            0.0,
+            w as f32,
+            h as f32,
+        )));
+        render.flush_shapes();
+        let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        let src = render.frame_texture();
+        let d = readback(&ctx, &src, w, h);
+        let (r, _g, b) = px_rgb(&d, bpr, w / 2, h / 2);
+        if !reused {
+            eprintln!("[stale-gate] 本机分配器未复用地址（{old_ptr:#x}），本次仅跑正确性、未真正压到判活闸");
+        }
+        assert!(
+            r.abs_diff(0x22) <= 2 && b.abs_diff(0x22) <= 2,
+            "同址新帧应画自己的值 0x22，实得 ({r},_,{b}) ⇒ 命中了已释放源的历史纹理（判活闸失效）"
+        );
+    }
+
+    /// 判活闸**不得**误伤静态图：同一个 `Arc` 反复贴应稳定命中（表内恒一条、不重传），
+    /// 源被释放后的下一次 flush 才把它回收。前者守住命中率不回退，后者守住显存能落地。
+    #[test]
+    fn static_source_keeps_hitting_image_cache() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (64u32, 64u32);
+        let px = (w * h) as usize * 4;
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+        let stable = Arc::new(opaque_frame(0x5A, px));
+        for _ in 0..6 {
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                Arc::clone(&stable),
+                w,
+                h,
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+            )));
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            assert_eq!(render.image_cache.len(), 1, "同一存活 Arc 跨帧应复用，不得累积条目");
+        }
+        // 源释放 → 下一次 flush 的回收生效（此后那条纹理再没被画过，留着就是纯浪费）。
+        drop(stable);
+        render.draw_shape(filled_rect(0, 0, 8, 8, ColorStyle::Color(Color::rgb(255, 0, 0))));
+        render.flush_shapes();
+        let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(render.image_cache.len(), 0, "源已释放的条目应在 flush 末尾被回收");
+        assert_eq!(render.image_cache_bytes, 0, "回收后字节记账须归零");
+    }
+
+    /// 流式帧**不得每帧新建纹理**（`video_advice.md` §10 步 1 / M101·G5 的验收钉子）：
+    /// 同尺寸帧连续上屏时，`create_texture` 只该发生在第一帧，其后全部从
+    /// [`recycled`](WgpuRender::recycled) 复用池原地覆盖。
+    ///
+    /// 断言为什么敢写成「总共只建 1 块」而不是「增长变慢」：本用例每帧贴完即释放源，
+    /// flush 末尾条目必死、必进池，下一帧必命中同尺寸空闲纹理 —— 这是稳态而非概率。
+    ///
+    /// **负对照**（证明本条真在咬人）：把 [`image_entry`](Self::image_entry) 里取池的那一步
+    /// 换成恒 `None`（即退回改造前每帧新建），本断言在第 2 帧就失败。
+    #[test]
+    fn streaming_frames_reuse_pooled_textures() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (64u32, 64u32);
+        let px = (w * h) as usize * 4;
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+
+        let mut creations: Vec<u64> = Vec::new();
+        let mut last_v = 0u8;
+        for i in 0..20u8 {
+            let v = 8 + i * 9;
+            last_v = v;
+            let frame = Arc::new(opaque_frame(v, px));
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                frame,
+                w,
+                h,
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+            )));
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            creations.push(render.image_texture_stats().0);
+        }
+        // 逐帧增量必须从第 2 帧起全为 0（用增量而不是只看总数，便于失败时指出是哪一帧破功）。
+        for i in 1..creations.len() {
+            assert_eq!(creations[i], creations[i - 1], "第 {} 帧仍新建了纹理 ⇒ 复用池没接住同尺寸流式帧", i + 1);
+        }
+        assert_eq!(creations[0], 1, "首帧应恰好新建 1 块纹理（计数口径自证）");
+        // 复用**不得**牺牲正确性：原地覆盖后上屏的必须是本帧（与上一条陈旧命中钉子互补）。
+        let src = render.frame_texture();
+        let d = readback(&ctx, &src, w, h);
+        let (r, _g, b) = px_rgb(&d, bpr, w / 2, h / 2);
+        assert!(
+            r.abs_diff(last_v) <= 2 && b.abs_diff(last_v) <= 2,
+            "复用池末帧回读应为本帧值 {last_v}，实得 ({r},_,{b}) ⇒ 覆盖没生效或画了历史帧"
+        );
+    }
+
+    /// 复用池的**所有权门槛**必须生效：同时存活的两个源不能被塞进同一块纹理。
+    ///
+    /// 这是本步最容易做错的形态（应用侧解码器常保留 2-3 帧做参考帧/录像，源不会即弃）：
+    /// 若 [`recycle_texture`](Self::recycle_texture) 不看 `Arc::strong_count` 就入池，
+    /// 后一帧会把前一帧仍在用的纹理涂成自己的像素，于是「画 A 出 B」——且只在两帧同尺寸时发作。
+    #[test]
+    fn concurrently_live_sources_do_not_share_textures() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (64u32, 64u32);
+        let px = (w * h) as usize * 4;
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+
+        let a = Arc::new(opaque_frame(0x11, px));
+        let b = Arc::new(opaque_frame(0x22, px));
+        let paint = |render: &mut WgpuRender, src: &Arc<Vec<u8>>| {
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                Arc::clone(src),
+                w,
+                h,
+                0.0,
+                0.0,
+                w as f32,
+                h as f32,
+            )));
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            let src_tex = render.frame_texture();
+            let d = readback(&ctx, &src_tex, w, h);
+            px_rgb(&d, bpr, w / 2, h / 2).0
+        };
+
+        assert_eq!(paint(&mut render, &a), 0x11, "A 帧首贴");
+        assert_eq!(paint(&mut render, &b), 0x22, "B 帧（A 仍存活）");
+        // 关键断言：B 上过屏后再回贴仍存活的 A —— 若 B 复用了 A 的纹理，这里会读到 0x22。
+        assert_eq!(paint(&mut render, &a), 0x11, "A 仍存活，纹理不该被 B 原地覆盖掉");
+        assert_eq!(paint(&mut render, &b), 0x22, "B 同理");
+        assert_eq!(render.image_cache.len(), 2, "两个存活源应各占一条缓存");
+        assert!(render.image_texture_stats().0 >= 2, "同尺寸但同时存活的源必须各自建纹理");
+    }
+
+    /// 瞬态路径（`Render::draw_image(&[u8])`，非预乘）同样进复用池，且**行 256 对齐的暂存折算**
+    /// 在复用后依旧正确（宽 70 → 行 280 字节须补到 512，漏补零就会把上一张图的行尾像素渗进来）。
+    #[test]
+    fn transient_draw_image_frames_reuse_pool_and_pad_rows() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (70u32, 40u32);
+        let px = (w * h) as usize * 4;
+        let bpr = (w * 4).next_multiple_of(256);
+        assert_ne!(bpr, w * 4, "本用例的前提是行宽天然不对齐，否则钉不到补零逻辑");
+        let mut render = WgpuRender::with_context(ctx.clone(), 100, 100);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+
+        let mut creations = Vec::new();
+        let mut last_v = 0u8;
+        for i in 0..8u8 {
+            let v = 30 + i * 20;
+            last_v = v;
+            let data = opaque_frame(v, px);
+            render.draw_image(&data, w, h, 0.0, 0.0, w as f32, h as f32);
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            creations.push(render.image_texture_stats().0);
+        }
+        for i in 1..creations.len() {
+            assert_eq!(creations[i], creations[i - 1], "第 {} 个瞬态帧仍新建纹理 ⇒ flush 尾的瞬态回收没生效", i + 1);
+        }
+        let src = render.frame_texture();
+        let d = readback(&ctx, &src, w, h);
+        let (r, _g, b) = px_rgb(&d, bpr, w / 2, h / 2);
+        assert!(
+            r.abs_diff(last_v) <= 2 && b.abs_diff(last_v) <= 2,
+            "非预乘 + 补零路径末帧应回读 {last_v}，实得 ({r},_,{b})"
+        );
+    }
+
+    /// **直接钉住入池的所有权门槛**（上一条靠场景间接覆盖，这条是确定性断言）：
+    /// 只要外部还持有这张纹理，[`recycle_texture`](Self::recycle_texture) 就必须拒收。
+    ///
+    /// 为什么单列：这条不依赖分配器行为、不依赖 GPU 时序，把 `Arc::strong_count != 1` 那句
+    /// 注释掉就立刻失败（已实测），是复用池唯一「纯逻辑」的钉子。
+    #[test]
+    fn recycle_refuses_entries_still_referenced() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (32u32, 32u32);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        let data = opaque_frame(0x40, (w * h) as usize * 4);
+
+        let held = render.acquire_texture(&data, w, h, true, 255);
+        assert_eq!(render.image_texture_stats().1, 0, "新建路径不应动池");
+        // 仍有第二个持有者 ⇒ 拒收（否则这张纹理会同时属于在用的图和池，下一帧就地覆盖在用的图）。
+        render.recycle_texture(Arc::clone(&held));
+        assert_eq!(render.image_texture_stats().1, 0, "strong_count>1 的纹理入池 ⇒ 所有权门槛失效");
+        // 交出唯一所有权后才收。
+        render.recycle_texture(held);
+        assert_eq!(render.image_texture_stats().1, 1, "唯一所有权的同尺寸纹理应进池");
+        let got = render.take_recycled(w, h).expect("池里应有那块 32×32 纹理");
+        assert_eq!(render.image_texture_stats().1, 0, "取用即弹出，池不得再持有");
+        assert_eq!((got.width, got.height), (w, h), "池按尺寸精确匹配");
+        assert!(render.take_recycled(w, h + 1).is_none(), "尺寸不同不应误复用");
+    }
+
+    /// 复用池的**条数上限**必须生效：造一批互不同尺寸的瞬态帧（字节上限咬不到），
+    /// 池里最多留 [`RECYCLE_MAX_ENTRIES`] 条，多出来的真释放，而不是无限扣着显存。
+    #[test]
+    fn recycle_pool_entry_count_is_bounded() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let mut render = WgpuRender::with_context(ctx.clone(), 120, 120);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+        for i in 0..(RECYCLE_MAX_ENTRIES as u32 + 4) {
+            let ih = 16 + i * 4;
+            let data = opaque_frame(200, (16 * ih) as usize * 4);
+            render.draw_image(&data, 16, ih, 0.0, 0.0, 16.0, ih as f32);
+            render.flush_shapes();
+            let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            assert!(
+                render.image_texture_stats().1 <= RECYCLE_MAX_ENTRIES,
+                "复用池条目越过上限：{} > {}",
+                render.image_texture_stats().1,
+                RECYCLE_MAX_ENTRIES
+            );
+        }
+    }
+
+    /// **视频/摄像头帧上屏路径实测**（`#[ignore]` 取证工装，数据归档在仓根 `video_advice.md` §2）。
+    ///
+    /// 手动跑（四端任一有 GPU 的机器）：
+    /// `cargo test -p huiyu-gui-render-wgpu --release -- --ignored --nocapture perf_probe_gpu_frame_path`
+    /// 需指定后端时前缀 `WGPU_BACKEND=vulkan|dx12|gl`（见 `crate::instance_from_env`）。
+    ///
+    /// 五段口径分别对应「应用侧解码线程交出 RGBA 之后，框架要付的代价」：
+    /// 1. `upload_cpu` / `upload_submit` —— 只跑 [`WgpuRender::acquire_texture`]（staging 分配 +
+    ///    行 memcpy + `create_texture` + `write_texture` + view/bind_group），绕开缓存，即「每帧
+    ///    必重建纹理」的最坏情形（六次的结果都被 `keep` 扣着 ⇒ 复用池必然为空）；`_cpu` 是调用
+    ///    返回前的 CPU 段，`_submit` 是 submit + poll 等搬运落地追加的时间，用于判定瓶颈归在
+    ///    CPU 拷贝还是 GPU 搬运。
+    /// 2. `steady` —— 同一个 `Arc` 反复贴满幅并落帧（静态图语义：按指针命中 `image_cache`）：
+    ///    不含上传，只剩「一次落帧的固定开销」（msaa 全幅清底 + 全幅 resolve + 合成）。
+    /// 3. `steady_small` —— 同 `steady` 但只贴 1/4 边长矩形、纹理命中缓存：与 `steady` 之差 =
+    ///    composite 趟 scissor 收窄真正省下的量（注意 msaa/resolve 两趟仍是全幅，见
+    ///    [`WgpuRender::composite_scissor`] 的口径）。用 `HYGUI_GPU_COMPOSITE_SCISSOR=0` 复跑可
+    ///    对照关闭收窄后的差异。
+    /// 4. `stream` —— 每帧一个新 `Arc`、上一帧即弃（摄像头/视频的真实语义），同时统计
+    ///    不同指针数与 `image_cache` 条目数，用于观察「按 Arc 指针做缓存键」在流式帧下的行为，
+    ///    并在循环末尾回读像素核对是否被旧地址的**陈旧纹理**顶掉（末帧像素 vs 期望值）。
+    /// 5. `stream_small` —— 同流式，但只贴 1/4 边长的矩形：区分「上传量」（由源分辨率决定）
+    ///    与「合成量」（随显示矩形缩小）。
+    #[test]
+    #[ignore = "GPU 取证工装：需可用适配器，手动 --ignored 跑"]
+    fn perf_probe_gpu_frame_path() {
+        use std::time::Instant;
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        // 顺带记录多平面纹理能力：video_advice.md 的 NV12 路线以此为准，不靠依赖版本猜测。
+        // ⚠ 分两列打印：`adapter 支持`（硬件/驱动能力）与 `device 已申请`（`request_device` 传了
+        // 才为 true）——`headless_ctx` 用默认 DeviceDescriptor，故后者通常为 false 只说明没申请。
+        let probe = pollster::block_on(
+            crate::instance_from_env().request_adapter(&wgpu::RequestAdapterOptions::default()),
+        )
+        .ok();
+        let (nv12_adapter, name) = match &probe {
+            Some(a) => (a.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12), a.get_info().name.clone()),
+            None => (false, "<no adapter>".to_string()),
+        };
+        eprintln!(
+            "[gpu-probe] backend={} format={:?} NV12(adapter支持)={} NV12(device已申请)={}",
+            name,
+            ctx.format,
+            nv12_adapter,
+            ctx.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12),
+        );
+
+        const FRAMES: usize = 12;
+        for &(w, h) in &[(1280u32, 720u32), (1920u32, 1080u32), (3840u32, 2160u32)] {
+            let px = w as usize * h as usize * 4;
+            let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+            render.set_scale_factor(1.0);
+            render.set_clear_color(0, 0, 0, 255);
+
+            // 1) 纯上传（绕缓存）：6 次。CPU 段（staging 分配 + 行 memcpy + 建纹理/视图/绑定）
+            //    与 GPU 段（submit + poll 等搬运完成）分开计时，用于判定瓶颈归属。
+            let mut cpu: Vec<f64> = Vec::with_capacity(6);
+            let mut gpu: Vec<f64> = Vec::with_capacity(6);
+            let mut keep: Vec<Arc<ImageEntry>> = Vec::with_capacity(6);
+            for i in 0..6usize {
+                let data = opaque_frame((i as u8).wrapping_mul(37), px);
+                let t = Instant::now();
+                keep.push(render.acquire_texture(&data, w, h, true, 255));
+                cpu.push(t.elapsed().as_secs_f64() * 1000.0);
+                render.ctx.queue.submit([]);
+                let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+                gpu.push(t.elapsed().as_secs_f64() * 1000.0 - cpu[i]);
+            }
+            keep.clear();
+
+            // 2) 稳态（同 Arc 跨帧命中缓存）
+            let stable = Arc::new(opaque_frame(0x5A, px));
+            let mut steady: Vec<f64> = Vec::with_capacity(FRAMES);
+            for _ in 0..FRAMES {
+                let t = Instant::now();
+                render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                    Arc::clone(&stable),
+                    w,
+                    h,
+                    0.0,
+                    0.0,
+                    w as f32,
+                    h as f32,
+                )));
+                render.flush_shapes();
+                let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+                steady.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+
+            // 先自证管线：稳态（同 Arc 满幅贴 0x5A）后回读画布中心，应当读到 90。
+            // 这一步是「回读口径是否成立」的对照——若这里就不是 90，后面的陈旧判定就无从谈起。
+            let (sr, _sg, sb) = {
+                let src = render.frame_texture();
+                let d = readback(&ctx, &src, w, h);
+                px_rgb(&d, (w * 4).next_multiple_of(256), w / 2, h / 2)
+            };
+
+            // 3) 流式（每帧新 Arc，旧帧即弃）
+            // 顺带取「本段新建了几块纹理」：§10 步 1 / M101·G5 的验收判据就是这里应接近 0
+            //（稳态下同尺寸帧从复用池原地覆盖，不再 create_texture）。
+            let creations_before = render.image_texture_stats().0;
+            let mut stream: Vec<f64> = Vec::with_capacity(FRAMES);
+            let mut ptrs: Vec<usize> = Vec::with_capacity(FRAMES);
+            for i in 0..FRAMES {
+                let frame = Arc::new(opaque_frame((i as u8).wrapping_mul(41), px));
+                ptrs.push(Arc::as_ptr(&frame) as usize);
+                let t = Instant::now();
+                render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                    frame,
+                    w,
+                    h,
+                    0.0,
+                    0.0,
+                    w as f32,
+                    h as f32,
+                )));
+                render.flush_shapes();
+                let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+                stream.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            // 段 3 结束即取样，确保这个数只反映「满幅流式」而不掺后续小窗/静态段的新建。
+            let created_stream = render.image_texture_stats().0 - creations_before;
+            // 4) 流式 + 小显示区（4K 源只贴 1/4 边长的矩形）：用于分离「上传量」与「合成量」——
+            //    上传由**源分辨率**决定，与显示尺寸无关；合成/裁剪才随显示矩形缩小。
+            let mut small: Vec<f64> = Vec::with_capacity(FRAMES);
+            for i in 0..FRAMES {
+                let frame = Arc::new(opaque_frame((i as u8).wrapping_mul(53), px));
+                let t = Instant::now();
+                render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                    frame,
+                    w,
+                    h,
+                    0.0,
+                    0.0,
+                    (w / 4) as f32,
+                    (h / 4) as f32,
+                )));
+                render.flush_shapes();
+                let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+                small.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+
+            ptrs.sort_unstable();
+            ptrs.dedup();
+
+            // —— 回读核对（必须排在第 5 段之前：keeper 会覆盖小窗取样点）——
+            // 满幅流式末帧（填充 0..11 × 41）：中心点只可能被 stream 循环写过（小窗仅覆盖
+            // 1/4 矩形），读到非末帧值即证明缓存命中了被释放后复用的旧 Arc 地址（画的是旧帧）。
+            let last_stream = ((FRAMES - 1) as u8).wrapping_mul(41);
+            // 小窗流式末帧（填充 0..11 × 53）：取样点落在 1/4 矩形内；窗外对照点用于排除
+            // 「整幅被同一值涂满」这种取样失效假象。
+            let last = ((FRAMES - 1) as u8).wrapping_mul(53);
+            let (tr, _tg, tb, r, _g, b, or_, _og, ob) = {
+                let src = render.frame_texture();
+                let d = readback(&ctx, &src, w, h);
+                let rb = (w * 4).next_multiple_of(256);
+                let (c0, c1, c2) = px_rgb(&d, rb, w / 2, h / 2);
+                let (s0, _s1, s2) = px_rgb(&d, rb, w / 8, h / 8);
+                let (o0, _o1, o2) = px_rgb(&d, rb, w * 3 / 4, h * 3 / 4);
+                (c0, c1, c2, s0, _s1, s2, o0, _o1, o2)
+            };
+
+            // 5) 静态源 + 小显示区（同一个 Arc 反复贴 1/4 矩形）：纹理按指针命中缓存、不重传，
+            //    剩下的就是「一次落帧的固定开销」——msaa 全幅清底 + 全幅 resolve + 收窄后的合成。
+            //    与 `steady`（满幅）之差即 damage-rect 收窄真正省下的部分。
+            let keeper = Arc::new(opaque_frame(0x3C, px));
+            let mut steady_small: Vec<f64> = Vec::with_capacity(FRAMES);
+            for _ in 0..FRAMES {
+                let t = Instant::now();
+                render.draw_shape(Shape::Image(ImageData::new_premultiplied(
+                    Arc::clone(&keeper),
+                    w,
+                    h,
+                    0.0,
+                    0.0,
+                    (w / 4) as f32,
+                    (h / 4) as f32,
+                )));
+                render.flush_shapes();
+                let _ = render.ctx.device.poll(wgpu::PollType::wait_indefinitely());
+                steady_small.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            // keeper 是本轮**新建**的 Arc，却可能落在前面某帧释放后的地址上 → 贴出来的仍是
+            // 那帧的旧纹理（实测会读到 53 系列/41 系列的值而非 0x3C）。这是残影的直接形态。
+            let kr = {
+                let src = render.frame_texture();
+                let d = readback(&ctx, &src, w, h);
+                px_rgb(&d, (w * 4).next_multiple_of(256), w / 8, h / 8).0
+            };
+            drop(keeper);
+
+            let stale_stream = tr != last_stream || tb != last_stream;
+            let stale_small = r != last || b != last;
+            let stale_keeper = kr != 0x3C;
+            let stale = stale_stream || stale_small || stale_keeper;
+
+            eprintln!(
+                "[gpu-probe] {w}x{h} ({} MB/帧): upload_cpu={:.2}ms upload_submit={:.2}ms steady={:.2}ms steady_small={:.2}ms stream={:.2}ms stream_small={:.2}ms | 流式 {} 帧不同指针={} image_cache={}",
+                px / (1024 * 1024),
+                median_ms(&cpu),
+                median_ms(&gpu),
+                median_ms(&steady),
+                median_ms(&steady_small),
+                median_ms(&stream),
+                median_ms(&small),
+                FRAMES,
+                ptrs.len(),
+                render.image_cache.len(),
+            );
+            let (creations, pool_n, pool_bytes, cache_bytes) = render.image_texture_stats();
+            eprintln!(
+                "[gpu-probe]   纹理复用: 满幅流式 {FRAMES} 帧新建纹理={created_stream}（步1 验收：稳态应为 0~2）| 收尾合计 新建={creations} 复用池={pool_n}条/{}MB 缓存={}MB",
+                pool_bytes / (1024 * 1024),
+                cache_bytes / (1024 * 1024),
+            );
+            // 回读自证：稳态贴不透明 0x5A→期望 (90,90)；满幅流式末帧→期望 ({last_stream})；
+            // 小窗流式末帧→期望 ({last})；keeper（新建 Arc、贴同一小窗）→期望 60；
+            // 窗外对照点应仍是满幅流式末帧值 ({last_stream})。
+            eprintln!(
+                "[gpu-probe]   回读: 稳态=({sr},{sb})期望90 | 满幅流式末帧=({tr},{tb})期望{last_stream}{} | 小窗末帧=({r},{b})期望{last}{} | keeper={kr}期望60{} | 窗外=({or_},{ob}){}",
+                if stale_stream { " ←陈旧" } else { "" },
+                if stale_small { " ←陈旧" } else { "" },
+                if stale_keeper { " ←陈旧" } else { "" },
+                if stale { " ⇒ 存在陈旧命中" } else { " ⇒ 本轮无陈旧命中" },
+            );
+        }
     }
 }

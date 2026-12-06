@@ -18,6 +18,7 @@ use crate::common::global::Mouse;
 use crate::event::{Event, EventType, InnerEvent, KeyMods, Pos, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::Window;
+use huiyu_gui_graphics::render::StreamSurface;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
@@ -1472,9 +1473,12 @@ impl Application {
                     // 即 drop 会破坏 softbuffer 的 age/内容记账，使 present() 的 age()!=1 全量兜底失效，
                     // 表现为增量提交把脏矩形拷进一块实际已黑的 buffer → 鼠标移动时大面积黑屏。
                     // OS 屏幕面丢失（最小化/遮挡恢复）改由 WindowEvent::Occluded 触发一次全量 draw() 处理。
-                    let frame_reusable = {
+                    let (frame_reusable, stream_pending) = {
                         let win = window.lock().unwrap();
-                        win.render.can_reuse_frame()
+                        // 流层守卫：层里有待提交的新帧 / 新矩形时，本帧即便 UI 零脏也必须走到
+                        // `present()`——否则静止页面上的视频会定格（`Window::stream_has_pending`）。
+                        // 不支持流层的表面恒 false，本行的额外成本只有一次 `is_some_and`。
+                        (win.render.can_reuse_frame(), win.stream_has_pending())
                     };
 
                     // 常驻层（Rail）为独立视图/独立 registry：其 active/hover 变更标的是 rail 自身的脏位，
@@ -1495,7 +1499,7 @@ impl Application {
                                 .unwrap_or(false)
                         });
 
-                    if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render && frame_reusable && !rail_dirty {
+                    if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render && frame_reusable && !rail_dirty && !stream_pending {
                         // tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
                         return;
                     }
@@ -2137,6 +2141,34 @@ impl Application {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
             }
         }
+    }
+
+    /// 取「当前活跃窗口」呈现面的**流层注册表**（高频视频 / 摄像头帧的独立呈现通道，
+    /// 语义见 [`Window::stream_hub`]）。
+    ///
+    /// 为什么门面开在这里而不是让应用自己碰 `Window`：窗口表藏在应用单例里、`Window` 是 core
+    /// 内部结构，而视频 / 推流模块通常只握着一个 `Application`；把「按锁序取窗口」这件极易写错
+    /// 的事集中一次，比让每个应用抄一遍 20 行安全。
+    ///
+    /// 返回 `None` 的三种情形（都不算错误，调用方回退 `Surface` 组件通路即可）：应用尚未启动、
+    /// 窗口表正被导航的写锁占用（故用 `try_read`，绝不 park）、当前呈现面不支持流层
+    /// （非 wgpu 后端走 trait 默认实现）。
+    pub fn stream_surface(&self) -> Option<Arc<dyn StreamSurface>> {
+        Self::get_current_window_id().and_then(Self::stream_surface_of_window)
+    }
+
+    /// 取**指定窗口**呈现面的流层注册表，语义同 [`Application::stream_surface`]（多窗按 id 精确取）。
+    pub fn stream_surface_of_window(window_id: u64) -> Option<Arc<dyn StreamSurface>> {
+        // 锁序铁律（见 [`Application::get_window_id_by_view_id`] 注释）：持 `windows` 读锁只摘句柄、
+        // 立即释放，再 lock 窗口；反过来（持读锁去 lock 窗口）会与「持窗口锁、等 windows 写锁」的
+        // 渲染线程构成 ABBA 死锁。
+        let windows = Self::peek_windows()?;
+        let window = {
+            let guard = windows.try_read().ok()?;
+            guard.get(&window_id).cloned()
+        }?;
+        let win = window.lock().ok()?;
+        win.stream_hub()
     }
 
     /// 局部更新当前窗口视图中的某个插槽区域（不刷新 header/左侧等其它区域）。

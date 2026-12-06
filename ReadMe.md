@@ -58,99 +58,100 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 | 分类 | 标签 | 子节点 | 说明 | 分文档                                                                |
 |------|------|--------|------|--------------------------------------------------------------------|
-| 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/button.md)                         |
-| 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/link.md)                             |
-| 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/label.md)                           |
-| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/image.md)                           |
-| 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/divider.md)                       |
-| 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/tooltip.md)                       |
-| 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/badge.md)                           |
-| 基础 | `MenuBar` | `Menu` / `MenuItem` | 顶部菜单栏 | [menu_bar.md](huiyu-gui/documents/menu_bar.md)                     |
-| 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/tool_bar.md)                     |
-| 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/container.md)                   |
-| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/container.md)                   |
-| 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md)                 |
-| 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/path_layout.md)                 |
-| 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/swipe_layout.md)               |
-| 布局 | `Splitter` | `SplitterPanel` | 可拖拽分隔的多面板容器（N 面板 / 逐面板 px 下限 / 双击复位 / 条上折叠 / 横竖混排靠嵌套） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
-| 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
-| 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
-| 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
-| 表单 | `InputNumber` | — | 数字输入（`Input` 别名；范围 / 步进与失焦归一化） | [input_number.md](huiyu-gui/documents/input_number.md)             |
-| 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md)                     |
-| 表单 | `RichEditor` | — | 富文本编辑（自绘工具栏与样式模型，别名 `RichText`） | [richtext.md](huiyu-gui/documents/richtext.md)                     |
-| 表单 | `Code` | — | 代码编辑器（语法高亮 rust/ui/toml、行号、只读；**默认只读**，等宽字体） | [code.md](huiyu-gui/documents/code.md)                     |
-| 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
-| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
-| 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
-| 表单 | `ColorPicker` | — | 颜色选择（调色面板，`@change` 值 = hex 串） | [color_picker.md](huiyu-gui/documents/color_picker.md)             |
-| 表单 | `Cascader` | — | 级联选择（多列面板，`@change` 值 = 各级 value 以 `/` 连接） | [cascader.md](huiyu-gui/documents/cascader.md)                     |
-| 表单 | `TreeSelect` | — | 下拉树勾选多选（数据与 Tree 同构） | [tree_select.md](huiyu-gui/documents/tree_select.md)               |
-| 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/switch.md)                         |
-| 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/slider.md)                         |
-| 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/upload.md)                         |
-| 数据 | `List` | `ListItemLayout` | 模板化数据列表（可 `sort-by` / `filter-by` 排序过滤代理） | [list.md](huiyu-gui/documents/list.md)                             |
-| 数据 | `GridView` | `GridItemLayout` | 模型驱动网格（`columns` / `min-cell-width`，虚拟可视区间） | [grid_view.md](huiyu-gui/documents/grid_view.md)                   |
-| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/table.md)                           |
-| 数据 | `Pagination` | — | 分页（总条数 / 页码 / 每页条数） | [pagination.md](huiyu-gui/documents/pagination.md)                 |
-| 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/tree.md)                             |
-| 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/collapse.md)                     |
-| 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/progress.md)                     |
-| 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/loading.md)                       |
-| 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/calendar.md)                     |
-| 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/date_picker.md)               |
-| 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/carousel.md)                     |
-| 数据 | `Chart` | — | 图表（19 种类型，组件内自包含渲染） | [chart.md](huiyu-gui/documents/chart.md)                           |
-| 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/canvas.md)                         |
-| 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/video.md)                           |
-| 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/audio.md)                           |
-| 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/html.md)） | [html.md](huiyu-gui/documents/html.md)                       |
-| 数据 | `Preview` | — | 文档预览（把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图上屏，与 Image/Video 同源软件渲染；feature `preview`，默认关闭，仅桌面真出图、其余端占位） | [preview.md](huiyu-gui/documents/preview.md)                     |
-| 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/mouse_area.md)                         |
-| 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
-| 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
-| 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/breadcrumb.md)                 |
-| 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/steps.md)                           |
-| 浮层 | `Mask` | — | 半透明遮罩 / 聚光灯镂空（scrim） | [mask.md](huiyu-gui/documents/mask.md)                             |
-| 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/dialog.md)                         |
-| 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/drawer.md)                         |
-| 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/popup.md)                           |
-| 浮层 | `FloatLayout` | 内容子组件 | 非模态悬浮窗（拖拽/缩放/吸边/悬浮球） | [float_layout.md](huiyu-gui/documents/float_layout.md)             |
-| 浮层 | `SpeedDial` | `SpeedDialItem` | 悬浮按钮 FAB + 快捷动作子项 | [speed_dial.md](huiyu-gui/documents/speed_dial.md)                 |
-| 浮层 | `ContextMenu` | `ContextMenuItem` / `ContextMenuSeparator` | 右键菜单（支持级联），经 `@contextmenu` 弹出 | [context_menu.md](huiyu-gui/documents/context_menu.md)             |
-| 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/notification.md)             |
-| 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/file_dialog.md)               |
-| 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/message_dialog.md)         |
-| 浮层 | `ProgressDialog` | — | 阻塞式进度（`min` / `max` / `progress`） | [progress_dialog.md](huiyu-gui/documents/progress_dialog.md)       |
-| 浮层 | `AnimalDialog` | `AnimalOption` | 示例封装弹窗 | [animal_dialog.md](huiyu-gui/documents/animal_dialog.md)           |
-| 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/sprite_animation.md)     |
-| 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/frame_animation.md)       |
-| 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/property_animation.md) |
-| 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/path_animation.md)         |
-| 动画 | `BehaviorAnimation` | — | 行为联动动画（滚动 / 手势驱动目标属性） | [behavior_animation.md](huiyu-gui/documents/behavior_animation.md) |
+| 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/zh/button.md)                         |
+| 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/zh/link.md)                             |
+| 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/zh/label.md)                           |
+| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/zh/image.md)                           |
+| 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/zh/divider.md)                       |
+| 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/zh/tooltip.md)                       |
+| 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/zh/badge.md)                           |
+| 基础 | `MenuBar` | `Menu` / `MenuItem` | 顶部菜单栏 | [menu_bar.md](huiyu-gui/documents/zh/menu_bar.md)                     |
+| 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/zh/tool_bar.md)                     |
+| 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/zh/container.md)                   |
+| 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/zh/container.md)                   |
+| 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/zh/scrollview.md)                 |
+| 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/zh/path_layout.md)                 |
+| 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/zh/swipe_layout.md)               |
+| 布局 | `Splitter` | `SplitterPanel` | 可拖拽分隔的多面板容器（N 面板 / 逐面板 px 下限 / 双击复位 / 条上折叠 / 横竖混排靠嵌套） | [splitter.md](huiyu-gui/documents/zh/splitter.md)                     |
+| 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/zh/tab.md)                               |
+| 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/zh/form.md)                             |
+| 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/zh/input.md)                           |
+| 表单 | `InputNumber` | — | 数字输入（`Input` 别名；范围 / 步进与失焦归一化） | [input_number.md](huiyu-gui/documents/zh/input_number.md)             |
+| 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/zh/textarea.md)                     |
+| 表单 | `RichEditor` | — | 富文本编辑（自绘工具栏与样式模型，别名 `RichText`） | [richtext.md](huiyu-gui/documents/zh/richtext.md)                     |
+| 表单 | `Code` | — | 代码编辑器（语法高亮 rust/ui/toml、行号、只读；**默认只读**，等宽字体） | [code.md](huiyu-gui/documents/zh/code.md)                     |
+| 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/zh/checkbox.md)                     |
+| 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/zh/radio.md)                           |
+| 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/zh/select.md)                         |
+| 表单 | `ColorPicker` | — | 颜色选择（调色面板，`@change` 值 = hex 串） | [color_picker.md](huiyu-gui/documents/zh/color_picker.md)             |
+| 表单 | `Cascader` | — | 级联选择（多列面板，`@change` 值 = 各级 value 以 `/` 连接） | [cascader.md](huiyu-gui/documents/zh/cascader.md)                     |
+| 表单 | `TreeSelect` | — | 下拉树勾选多选（数据与 Tree 同构） | [tree_select.md](huiyu-gui/documents/zh/tree_select.md)               |
+| 表单 | `Switch` | — | 开关切换 | [switch.md](huiyu-gui/documents/zh/switch.md)                         |
+| 表单 | `Slider` | — | 拖动改变数值 | [slider.md](huiyu-gui/documents/zh/slider.md)                         |
+| 表单 | `Upload` | — | 文件上传（`max-files` / `accept`） | [upload.md](huiyu-gui/documents/zh/upload.md)                         |
+| 数据 | `List` | `ListItemLayout` | 模板化数据列表（可 `sort-by` / `filter-by` 排序过滤代理） | [list.md](huiyu-gui/documents/zh/list.md)                             |
+| 数据 | `GridView` | `GridItemLayout` | 模型驱动网格（`columns` / `min-cell-width`，虚拟可视区间） | [grid_view.md](huiyu-gui/documents/zh/grid_view.md)                   |
+| 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/zh/table.md)                           |
+| 数据 | `Pagination` | — | 分页（总条数 / 页码 / 每页条数） | [pagination.md](huiyu-gui/documents/zh/pagination.md)                 |
+| 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/zh/tree.md)                             |
+| 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/zh/collapse.md)                     |
+| 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/zh/progress.md)                     |
+| 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/zh/loading.md)                       |
+| 数据 | `Calendar` | — | 月历视图 | [calendar.md](huiyu-gui/documents/zh/calendar.md)                     |
+| 数据 | `DatePicker` | — | 日期选择器 | [date_picker.md](huiyu-gui/documents/zh/date_picker.md)               |
+| 数据 | `Carousel` | `CarouselItem` | 轮播 | [carousel.md](huiyu-gui/documents/zh/carousel.md)                     |
+| 数据 | `Chart` | — | 图表（19 种类型，组件内自包含渲染） | [chart.md](huiyu-gui/documents/zh/chart.md)                           |
+| 数据 | `Canvas` | — | 自定义绘制 | [canvas.md](huiyu-gui/documents/zh/canvas.md)                         |
+| 数据 | `Surface` | — | 自绘曲面（仿 Android `SurfaceView` 的**命令**双缓冲，承接高频 / 自绘帧；⚠ 与呈现层 `PresentSurface` 无关，见 [§3.5](#35-分端渲染路径总览光栅--呈现层)） | [surface.md](huiyu-gui/documents/zh/surface.md)                         |
+| 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/zh/video.md)                           |
+| 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/zh/audio.md)                           |
+| 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/zh/html.md)） | [html.md](huiyu-gui/documents/zh/html.md)                       |
+| 数据 | `Preview` | — | 文档预览（把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图上屏，与 Image/Video 同源软件渲染；feature `preview`，默认关闭，仅桌面真出图、其余端占位） | [preview.md](huiyu-gui/documents/zh/preview.md)                     |
+| 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/zh/mouse_area.md)                         |
+| 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/zh/qr_code.md)                       |
+| 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/zh/barcode.md)                       |
+| 数据 | `Breadcrumb` | `BreadcrumbItem` | 路径导航 | [breadcrumb.md](huiyu-gui/documents/zh/breadcrumb.md)                 |
+| 数据 | `Steps` | `Step` | 流程步骤 | [steps.md](huiyu-gui/documents/zh/steps.md)                           |
+| 浮层 | `Mask` | — | 半透明遮罩 / 聚光灯镂空（scrim） | [mask.md](huiyu-gui/documents/zh/mask.md)                             |
+| 浮层 | `Dialog` | — | 模态对话框 | [dialog.md](huiyu-gui/documents/zh/dialog.md)                         |
+| 浮层 | `Drawer` | — | 侧滑抽屉（`placement` 贴边滑出） | [drawer.md](huiyu-gui/documents/zh/drawer.md)                         |
+| 浮层 | `Popup` | — | 浮层弹出面板 | [popup.md](huiyu-gui/documents/zh/popup.md)                           |
+| 浮层 | `FloatLayout` | 内容子组件 | 非模态悬浮窗（拖拽/缩放/吸边/悬浮球） | [float_layout.md](huiyu-gui/documents/zh/float_layout.md)             |
+| 浮层 | `SpeedDial` | `SpeedDialItem` | 悬浮按钮 FAB + 快捷动作子项 | [speed_dial.md](huiyu-gui/documents/zh/speed_dial.md)                 |
+| 浮层 | `ContextMenu` | `ContextMenuItem` / `ContextMenuSeparator` | 右键菜单（支持级联），经 `@contextmenu` 弹出 | [context_menu.md](huiyu-gui/documents/zh/context_menu.md)             |
+| 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/zh/notification.md)             |
+| 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/zh/file_dialog.md)               |
+| 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/zh/message_dialog.md)         |
+| 浮层 | `ProgressDialog` | — | 阻塞式进度（`min` / `max` / `progress`） | [progress_dialog.md](huiyu-gui/documents/zh/progress_dialog.md)       |
+| 浮层 | `AnimalDialog` | `AnimalOption` | 示例封装弹窗 | [animal_dialog.md](huiyu-gui/documents/zh/animal_dialog.md)           |
+| 动画 | `SpriteAnimation` | — | 逐帧图片 / 精灵图播放 | [sprite_animation.md](huiyu-gui/documents/zh/sprite_animation.md)     |
+| 动画 | `FrameAnimation` | — | 每帧 `@triggered` 驱动 | [frame_animation.md](huiyu-gui/documents/zh/frame_animation.md)       |
+| 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/zh/property_animation.md) |
+| 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/zh/path_animation.md)         |
+| 动画 | `BehaviorAnimation` | — | 行为联动动画（滚动 / 手势驱动目标属性） | [behavior_animation.md](huiyu-gui/documents/zh/behavior_animation.md) |
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
 | 组件 | 分文档 | 入口 |
 |------|--------|------|
-| 边框样式 | [border.md](huiyu-gui/documents/border.md) | 通用 `border` 属性 |
-| 主题色彩 | [color.md](huiyu-gui/documents/color.md) | `theme` / 颜色字面量 |
-| 摄像头采集 | [camera.md](huiyu-gui/documents/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
-| 麦克风采集 | [microphone.md](huiyu-gui/documents/microphone.md) | `global_api::microphone_*` 门面（原生 cpal / Web `getUserMedia`，`open` 为异步受理；设备枚举 + 实时电平/PCM + WAV 录音） |
-| 网卡与网络状态 | [network.md](huiyu-gui/documents/network.md) | `global_api::network_*` 门面（原生 if-addrs 接口枚举；Web 为浏览器视角虚拟接口 + `navigator.onLine`） |
-| USB 设备 | [usb.md](huiyu-gui/documents/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
-| 运行期权限 | [permissions.md](huiyu-gui/documents/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
-| 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
-| 表达式绑定 | [binding_expression.md](huiyu-gui/documents/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
-| 条件分支指令 | [conditional_branch.md](huiyu-gui/documents/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
-| 国际化 i18n | [i18n.md](huiyu-gui/documents/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
-| 设置持久化 Settings | [settings.md](huiyu-gui/documents/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
-| 命令行与单实例 | [app-args.md](huiyu-gui/documents/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
-| 文本测量 measure_text | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`；示例页：组件示例库（全部组件 `ac/all_components`）→「文本溢出 elide/测量」分类 |
-| 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility` |
-| 声明式 Action | [action.md](huiyu-gui/documents/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility` |
-| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页：组件示例库（全部组件 `ac/all_components`）→「状态机/隐式动画」分类（-V4） |
-| 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility` |
+| 边框样式 | [border.md](huiyu-gui/documents/zh/border.md) | 通用 `border` 属性 |
+| 主题色彩 | [color.md](huiyu-gui/documents/zh/color.md) | `theme` / 颜色字面量 |
+| 摄像头采集 | [camera.md](huiyu-gui/documents/zh/camera.md) | `global_api::camera_*` 门面（桌面 / Web / Android / iOS 四端各有采集后端，`open` 为异步受理）+ DSL `Surface` 承接上屏 |
+| 麦克风采集 | [microphone.md](huiyu-gui/documents/zh/microphone.md) | `global_api::microphone_*` 门面（原生 cpal / Web `getUserMedia`，`open` 为异步受理；设备枚举 + 实时电平/PCM + WAV 录音） |
+| 网卡与网络状态 | [network.md](huiyu-gui/documents/zh/network.md) | `global_api::network_*` 门面（原生 if-addrs 接口枚举；Web 为浏览器视角虚拟接口 + `navigator.onLine`） |
+| USB 设备 | [usb.md](huiyu-gui/documents/zh/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
+| 运行期权限 | [permissions.md](huiyu-gui/documents/zh/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
+| 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/zh/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
+| 表达式绑定 | [binding_expression.md](huiyu-gui/documents/zh/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
+| 条件分支指令 | [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
+| 国际化 i18n | [i18n.md](huiyu-gui/documents/zh/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
+| 设置持久化 Settings | [settings.md](huiyu-gui/documents/zh/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
+| 命令行与单实例 | [app-args.md](huiyu-gui/documents/zh/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
+| 文本测量 measure_text | [label.md](huiyu-gui/documents/zh/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`；示例页：组件示例库（全部组件 `ac/all_components`）→「文本溢出 elide/测量」分类 |
+| 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/zh/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility` |
+| 声明式 Action | [action.md](huiyu-gui/documents/zh/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility` |
+| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/zh/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页：组件示例库（全部组件 `ac/all_components`）→「状态机/隐式动画」分类（-V4） |
+| 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/zh/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility` |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -158,9 +159,13 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 `Canvas` 与 `Surface` 属**自绘组件**：内容不随数据绑定自动更新，何时重画 / 走哪条路径 / resize 后如何复原，全部由宿主视图在 `on_update` 里按契约实现。两者**共用同一套契约**（仅 Surface 无 `damage_rects` / `event-throttle` / `shape_count` 等 Canvas 专有 API）。
 
+> ⚠ 本节的 `Surface` 是**组件**，与呈现层 trait `PresentSurface`（[§3.5](#35-分端渲染路径总览光栅--呈现层)）只差一个词、机制毫无关系：
+> 前者的「双缓冲」换的是 `Vec<Shape>` **命令列表**，帧仍与相邻组件走同一条光栅与上屏通路；后者是「渲染帧 → 屏幕」的提交层，每窗一份。
+> 逐维度对照与两条常见误读见 [§3.5 · 命名易混](#35-分端渲染路径总览光栅--呈现层)。
+
 > 完整范式（渲染触发总纲、Resize 重绘 R-1/R-2、片段就绪首绘、全量 vs 增量、脏矩形、事件节流、分发与只读查询）见
-> [Canvas · 重绘与刷新范式](huiyu-gui/documents/canvas.md#重绘与刷新范式)，Surface 差异见
-> [Surface · 重绘与刷新范式](huiyu-gui/documents/surface.md#重绘与刷新范式与-canvas-共用契约)。
+> [Canvas · 重绘与刷新范式](huiyu-gui/documents/zh/canvas.md#重绘与刷新范式)，Surface 差异见
+> [Surface · 重绘与刷新范式](huiyu-gui/documents/zh/surface.md#重绘与刷新范式与-canvas-共用契约)。
 
 > **两条易踩的坑**（详见上述 canvas.md/surface.md）：
 > - **一次性脏标记被快速连点重建提前消耗**→ 切页自绘页永久空白：侧栏 List `@click` 每次都发，连点会排队多条 `update_region`，共享的 `dirty` 被首条渲染消耗置 false，后续重建的空白曲面不再补绘。修法：补绘条件叠加**只读探测** `WidgetFactory::any_surface_blank()`（不标脏）自愈，并从源头对切页回调做**页码去重**。
@@ -274,7 +279,8 @@ flowchart TD
     RSEL -->|"关（桌面/Android/iOS 默认，Web soft）"| TINY["tiny-skia CPU 光栅化<br/>持久 pixmap（预乘 RGBA8）"]
     RSEL -->|"开（Web 默认开，桌面 opt-in）"| WGPR["WgpuRender GPU 光栅化<br/>离屏 → 持久 framebuffer 帧纹理"]
     TINY --> SEL{"呈现表面选择（PresentSurface）"}
-    SEL -->|"桌面 win/mac/linux 默认"| SB1["SoftbufferSurface（core）<br/>GDI / CoreGraphics / X11 CPU 拷贝"]
+    SEL -->|"桌面 win/linux 默认（mac 见下表）"| SB1["SoftbufferSurface（core）<br/>GDI / X11 CPU 拷贝"]
+    SEL -->|"桌面 mac 默认"| MAC["MacSurface（core）<br/>CAMetalLayer 子层 drawable 上传"]
     SEL -->|"Android"| SB2["AndroidSurface（platform-android）<br/>present_rgba 零拷贝 + ANativeWindow 直写"]
     SEL -->|"iOS"| METAL["MetalSurface（platform-ios）<br/>CAMetalLayer drawable memcpy 后 present"]
     SEL -->|"Web soft"| WCV["WebCanvasSurface（platform-web）<br/>present_rgba 零拷贝 + 逐脏矩形 putImageData"]
@@ -283,12 +289,44 @@ flowchart TD
 
 | 端 | 光栅 | 呈现表面 | 上屏方式 | 备注 |
 |------|------|----------|----------|------|
-| 桌面（默认） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
+| 桌面（默认，win / linux） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
+| 桌面（默认，mac） | tiny-skia CPU | `MacSurface`（core，Metal） | `CAMetalLayer` 子层 drawable `replaceRegion` 整幅上传 | 绕开 softbuffer CG 后端每帧重建整幅 `CGImage` + WindowServer 整层重解码的 ~25ms 地板；构建失败或置 `HYGUI_SURFACE=softbuffer` 即回退上一行 |
 | 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
 | Android | tiny-skia CPU | `AndroidSurface`（platform-android） | 锁 `ANativeWindow` 缓冲后整幅 memcpy 写像素，guard 析构即 `unlockAndPost` | 无 GPU 路径；`present_rgba` 零拷贝取帧，省掉 softbuffer android 后端每帧的整幅转换 + 全幅分配 + 逐字节重排 |
 | Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
 | Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
 | iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化拿不到脏区收益 |
+
+**命名易混：`Surface`（组件）≠ `PresentSurface`（呈现层）**——两个名字只差一个词，却分处**视图层**与**提交层**、机制毫无关系，
+是「摄像头 / 视频帧该落在哪」这类选型问题上最常踩的坑。逐维度对照：
+
+| 维度 | `Surface`（自绘**组件**） | `PresentSurface`（**呈现层** trait） |
+|------|--------------------------|-------------------------------------|
+| 定义处 | `huiyu-gui-core/src/component/widget/surface.rs`（`.ui` 里写 `Surface { id: … }`，建件点在 `widget_trait.rs` 的 `create_widget`） | `huiyu-gui-graphics/src/render.rs`（与光栅层 `Render` 同文件、互为正交两层） |
+| 架构位置 | 视图树里的**一个节点**，与 `Canvas` 同属自绘件（见 [§2.3](#23-自绘组件重绘契约canvas--surface)） | **每窗一份**：`Window.surface: Box<dyn PresentSurface>`（`huiyu-gui-core/src/window/window.rs`），即上图的右半边 |
+| 「缓冲」指什么 | **命令**双缓冲 `Vec<Shape>`：`lock_canvas()` 清后备 → 画 → `unlock_canvas_and_post()` 换到前台并标脏 | **像素**目标缓冲：softbuffer 窗口后备缓冲 / wgpu swapchain 纹理 / `CAMetalLayer` drawable / `ANativeWindow` 缓冲 |
+| 一帧怎么到屏幕 | `render` 把前台 shape 裁剪到曲面矩形后逐条 `draw_shape` 压回**同一个** `Render`，与相邻组件一起光栅、一起提交 | 只负责最后一段「渲染帧 → 屏幕」：`resize` / `present`，按脏区局部或整幅提交；另有 `requires_main_thread_present()`（mac 旧同步档） |
+| 谁实作 | 框架内置，**四端同一份**，应用不可替换 | 后端各一份：`SoftbufferSurface` / `MacSurface` 在 core，`GpuPresent` 在 render-wgpu，`AndroidSurface` / `MetalSurface` / `WebCanvasSurface` 在三个 platform 成员 |
+| 应用怎么选 | 高频帧与自定义绘制的**默认载体**（摄像头预览即 `Surface` + `Shape::Image`，见 [camera.md](huiyu-gui/documents/zh/camera.md)） | **不由应用挑**：换呈现方式只能换 feature（`wgpu`）或换端；应用能主动用的是它的**能力扩展** `stream_hub`（见下） |
+
+两条核实过的推论，写在这里以免继续被误读：
+
+- **「`Surface` 有双缓冲 ⇒ 它是一块独立呈现面、视频帧不被 UI 重绘牵连」——不成立。** 桌面 / Web / iOS 上 `Surface` 组件换的只是一层
+  命令列表，帧照旧走 UI 的光栅与整幅上屏（wgpu 档即 msaa → resolve → 合成）。全仓唯一「直写平台表面」的是 **Android 的呈现面**
+  `AndroidSurface`（`huiyu-gui-platform-android/src/surface.rs`，锁 `ANativeWindow` 缓冲整幅拷贝）——⚠ 它是 `PresentSurface` 的实现，
+  **与 `Surface` 组件无关，只是文件名撞了**。
+- **要「高频帧不被 UI 重绘牵连」，落点在 `PresentSurface::stream_hub`（流层，M105），不在 `Surface` 组件。** 应用侧解码 / 采集线程经
+  `Application::stream_surface()` 拿到 `StreamSurface`，`acquire_layer` 申请一块**该层自持的纹理**，逐帧 `StreamHandle::push_frame`
+  交入预乘 RGBA8（生产者不碰 GPU、可在任意线程），**不进** UI 光栅通道，仅在 present 时与 UI 画面合成一次；层也可声明画在 UI 之下
+  （须 UI 侧对该矩形调 `Render::punch_transparent` 打洞，否则表现为不可见）。交帧后仍须自行唤醒一次重绘
+  （`Application::request_redraw_dirty()`）——层里没有定时器。目前**只有 `GpuPresent` 实作**，其余呈现面走 trait 默认 `None` ⇒ 取不到就应
+  自动回落 `Surface` 组件通路；`Camera` / `Video` 组件也**尚未**接线到流层（Roadmap M105·A3）。⚠ 这条**仍然不是硬件视频层**：
+  swapchain 每次 acquire 内容未定义，只要提交就得整幅重建可见画面——「独立」只落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**
+  三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/roadmap/RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)
+  与仓根 `video_advice.md` §6 推荐 4。
+
+> 同批代码里还有两个**同名但无关**的第三方类型：`softbuffer::Surface`（core 构造 `SoftbufferSurface` 时内部持有）与
+> wgpu 的 `SurfaceTarget`（Web 建窗把 `<canvas>` 构进去，见 §3.4）。
 
 **渲染分辨率封顶（`render_scale`）**：core `Window` 另持 `render_scale`（与 `scale_factor` 分离），
 把二者拆成两面——**呈现面恒为 OS 物理尺寸**，**渲染面 = 物理尺寸 × `render_scale`**，设备缩放用
@@ -590,7 +628,7 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 - **Video**：原生端解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
   自己的渲染通道；**Web(wasm32) 例外**——浏览器里跑不了 Rust 解码线程，由 `platform-web`
   叠加一个浏览器原生 `<video>`（本地 Blob / 远程 URL 直通 / `.m3u8`→hls.js / `.flv`→mpegts.js），
-  解码与上屏全交浏览器，见 [video.md](huiyu-gui/documents/video.md)。
+  解码与上屏全交浏览器，见 [video.md](huiyu-gui/documents/zh/video.md)。
 - **Surface**：持有独立的 Shape 命令双缓冲（back/front buffer，仿 Android SurfaceView），
   但提交后仍在同一管线回放，最终与其它组件一样按声明顺序合成。
 - **Canvas 静态层**：失效重烘焙时经 `rasterize_static_bitmap()` 把一批图元离屏光栅成
@@ -605,7 +643,7 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 >
 > `3d` feature 的 Scene3D 离屏合成不改变本节 2D 管线：它只发生在 wgpu 呈现层
 > `present()` 内（2D blit 之后同 pass 合成 3D 视口），详见
-> [scene3d.md](huiyu-gui/documents/scene3d.md)。
+> [scene3d.md](huiyu-gui/documents/zh/scene3d.md)。
 
 ### 3.7 视图生命周期回调
 
@@ -679,7 +717,7 @@ impl ZooModel {
 > 新开窗口导航（目标为 `Window` 根）走的是另一分支，**不会**对来源视图触发 `on_leave`/`on_destroy`，
 > 导航分派规则（`navigate_to_view` 按目标根标签分派 / `navigate_to_view_in_place` 强制原地 /
 > `navigate_to_view_in_window` 按窗口 id 定点原地）见
-> [application.md](huiyu-gui/documents/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
+> [application.md](huiyu-gui/documents/zh/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
 > （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
 > 而来源视图同样不被 leave/销毁。
 > **Android 单窗口**：winit 的 Android 后端只有一个由 Activity 提供的窗口，core 依
@@ -690,7 +728,7 @@ impl ZooModel {
 ### 3.8 常驻导航层（PersistentLayer / Rail）
 
 面向「跨视图恒在的导航 / 工具条带」（典型如 IDE 左侧 Activity Bar）的**框架级原语**：
-一个或多个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/widget_factory.md) 不销毁**的常驻子视图，
+一个或多个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/zh/widget_factory.md) 不销毁**的常驻子视图，
 停靠窗口四边通长条带、某个角落块，或以**覆盖式（overlay）自由矩形**悬浮于内容之上；贴边/角落型
 主内容视图布局自动内缩让位，覆盖型不让位、事件走命中优先；渲染均在内容层之后叠加。
 
@@ -1038,15 +1076,15 @@ VLayout {
 
 #### 浮层组件的百分比与 `position`
 
-浮层组件不参与父容器排布，其 `width` / `height` 百分比基准为**窗口**尺寸，并专属支持 `position` 九宫格定位。完整取值表、默认落位口径与示例见 [弹框与浮层组件总览 · §4](huiyu-gui/documents/popup_components.md#4-百分比尺寸与-position-定位)。
+浮层组件不参与父容器排布，其 `width` / `height` 百分比基准为**窗口**尺寸，并专属支持 `position` 九宫格定位。完整取值表、默认落位口径与示例见 [弹框与浮层组件总览 · §4](huiyu-gui/documents/zh/popup_components.md#4-百分比尺寸与-position-定位)。
 
 ### 4.2 通用属性（由 `Widget` trait 统一解析）
 
-> **完整清单**：[通用属性权威清单](huiyu-gui/documents/universal_attributes.md)以 `catalog::UNIVERSAL_ATTRS` 为准，逐项列出全部 48 项通用属性、历轮新增属性与定案用法；[布局属性 layout](huiyu-gui/documents/layout.md) 单独成页（尺寸 / 间距 / 两轴对齐 / 主轴分配 / 偏移 / 浮层定位，附简短代码）；[English reference](huiyu-gui/documents/universal_attributes_en.md) 为同一清单的英文版。每份组件文档末尾的 `XXX Attributes` 章节也内嵌了同一份**中英双语**速查表，选中组件查阅时无需跨文档翻找。
+> **完整清单**：[通用属性权威清单](huiyu-gui/documents/zh/universal_attributes.md)以 `catalog::UNIVERSAL_ATTRS` 为准，逐项列出全部 48 项通用属性、历轮新增属性与定案用法；[布局属性 layout](huiyu-gui/documents/zh/layout.md) 单独成页（尺寸 / 间距 / 两轴对齐 / 主轴分配 / 偏移 / 浮层定位，附简短代码）；[English reference](huiyu-gui/documents/en/universal_attributes.md) 为同一清单的英文版。每份组件文档末尾的 `XXX Attributes` 章节也内嵌了同一份**中英双语**速查表，选中组件查阅时无需跨文档翻找。
 
 | 属性 | 说明 |
 |------|------|
-| `x` / `y` | 流内子件＝相对布局落点的偏移（不占流位）；浮层 `position: custom` 下＝屏幕绝对坐标。两档语义与示例见 [layout.md](huiyu-gui/documents/layout.md) |
+| `x` / `y` | 流内子件＝相对布局落点的偏移（不占流位）；浮层 `position: custom` 下＝屏幕绝对坐标。两档语义与示例见 [layout.md](huiyu-gui/documents/zh/layout.md) |
 | `width` / `height` | 尺寸，支持 `px` / `50%`（百分比）/ `match_parent` / `wrap_content`（详见 [§4.1](#41-尺寸与单位)） |
 | `margin` | 外边距（像素） |
 | `padding` | 内边距（像素，容器类生效；1~4 值简写，写了任一边 `padding-*` 则整体不生效） |
@@ -1064,7 +1102,7 @@ VLayout {
 | `justify-content` | **主轴**剩余空间分配：`start`（缺省）/ `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`；`HLayout` / `VLayout` 与自绘容器的流式内容都消费，与 `weight` 互斥，容器 `wrap_content` 或有 `match_parent` 子件时自动退化 |
 | `hidden` | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，且**级联**整棵子树（与 `visible` 的区别见 [§7.7](#77-自绘容器的统一布局口径)） |
 | `visible` | 是否可见：`true` / `false`（保留实例，仅切换显示） |
-| `opacity` | 渲染层透明度系数（2026-11-20 交付）：`0.5`（≤1 按分数）/ `50%` 与 `"50%"`（两条路径同尺）/ `128`（>1 按 `0..255` 字节）三档归一，越界钳位、不可解析等价于没写（255）；**级联**整棵子树逐级相乘（父 `0.8` × 子 `0.5` ⇒ 子生效 `0.4`），`ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` / `Badge` 七类宿主的**内层子件各自独立生效**（与宿主系数相乘）；与 `hidden` 的根本区别是 `opacity: 0` **仍占布局空间、仍可点**（类比 CSS `opacity:0` 而非 `display:none`，刻意不做命中与焦点屏蔽）；它是纯渲染作用域而非组件字段 ⇒ 不进任何 `set_attr`、`get_attr` 读不到，伪类块 `:hover { opacity }` **不生效**。支持 `{{}}` 绑定、`VisualState` 覆盖/过渡/`ImplicitAnimation`、`PropertyAnimation` 与 `BehaviorAnimation` 的 `opacity` 目标；口径详见 [container.md](huiyu-gui/documents/container.md) 的 `opacity` 节与演示页 `ac/opacity` |
+| `opacity` | 渲染层透明度系数（2026-11-20 交付）：`0.5`（≤1 按分数）/ `50%` 与 `"50%"`（两条路径同尺）/ `128`（>1 按 `0..255` 字节）三档归一，越界钳位、不可解析等价于没写（255）；**级联**整棵子树逐级相乘（父 `0.8` × 子 `0.5` ⇒ 子生效 `0.4`），`ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` / `Badge` 七类宿主的**内层子件各自独立生效**（与宿主系数相乘）；与 `hidden` 的根本区别是 `opacity: 0` **仍占布局空间、仍可点**（类比 CSS `opacity:0` 而非 `display:none`，刻意不做命中与焦点屏蔽）；它是纯渲染作用域而非组件字段 ⇒ 不进任何 `set_attr`、`get_attr` 读不到，伪类块 `:hover { opacity }` **不生效**。支持 `{{}}` 绑定、`VisualState` 覆盖/过渡/`ImplicitAnimation`、`PropertyAnimation` 与 `BehaviorAnimation` 的 `opacity` 目标；口径详见 [container.md](huiyu-gui/documents/zh/container.md) 的 `opacity` 节与演示页 `ac/opacity` |
 
 ### 4.3 颜色
 
@@ -1150,11 +1188,11 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 > 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
 >
-> 分文档：[include.md](huiyu-gui/documents/include.md)。
+> 分文档：[include.md](huiyu-gui/documents/zh/include.md)。
 
 ### 4.5 浮层组件对比与选型
 
-框架中共有 **10 个浮层（悬浮）组件**（权威定义 `huiyu-gui-ui/src/tree/locate.rs` 的 `is_floating_component`），均不参与父容器排布、须声明在 `Window` 根部。**对比表（模态 / 显隐控制 / 内容形态 / 定位 / 用途）、命名命中两套口径、选型一句话、Tooltip 与 Notification 两个相关机制**统一见 [弹框与浮层组件总览](huiyu-gui/documents/popup_components.md)；各组件属性/事件见文末分文档索引。浮层合成的底层机制仍见 [§3.6](#36-2d-图层模型与渲染管线)。
+框架中共有 **10 个浮层（悬浮）组件**（权威定义 `huiyu-gui-ui/src/tree/locate.rs` 的 `is_floating_component`），均不参与父容器排布、须声明在 `Window` 根部。**对比表（模态 / 显隐控制 / 内容形态 / 定位 / 用途）、命名命中两套口径、选型一句话、Tooltip 与 Notification 两个相关机制**统一见 [弹框与浮层组件总览](huiyu-gui/documents/zh/popup_components.md)；各组件属性/事件见文末分文档索引。浮层合成的底层机制仍见 [§3.6](#36-2d-图层模型与渲染管线)。
 
 ---
 
@@ -1177,7 +1215,7 @@ Slider { fill-color: {{slider_fill}} }   # 绑定 String 字段
 `{{}}` 里可以写表达式而不只是字段名。求值是**单向纯函数**（表达式 → 值，无副作用、无依赖追踪），
 实现集中在 `huiyu-gui-ui/src/tree/interp.rs`（独立子词法器 + 递归下降 + 求值 + `render_template`，
 零新依赖）。完整口径（函数语义表、诊断矩阵、不做清单、设计器无损性）见
-[binding_expression.md](huiyu-gui/documents/binding_expression.md)，可运行演示见示例应用 `ac/binding_expression`。
+[binding_expression.md](huiyu-gui/documents/zh/binding_expression.md)，可运行演示见示例应用 `ac/binding_expression`。
 
 **语法域（一期定死）**：数字（f64，不支持指数与单位后缀）/ 单双引号字符串 / `true` `false`；
 视图 `pub` 字段名；一元 `-` `!`；二元 `+ - * / %`；比较 `< <= > >= == !=`；逻辑 `&& ||`（**短路**）；
@@ -1236,7 +1274,7 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 
 **值怎么上屏**：回调收尾是「三段 + 脏集」的最小回灌（① 标量绑定按字段快照只推变化过的字段
 ② 布局重排复用同一判据作前置门 ③ 行数据回灌按事件档位与脏集折 Skip / Only / Full），
-详见 [§6.12.4](#6124-渲染让路与补投决策-d3) 与 [widget_factory.md · §8](huiyu-gui/documents/widget_factory.md)。
+详见 [§6.12.4](#6124-渲染让路与补投决策-d3) 与 [widget_factory.md · §8](huiyu-gui/documents/zh/widget_factory.md)。
 `mark_dirty` 是**回灌节流工具，不是响应式属性系统**（与 QML 的 property change 通知不等价）；
 且自 M42 起它是节流的**唯一 opt-in 入口**——视图不曾调用它，集合类字段就照走全量回灌（见 §6.12.4）。
 
@@ -1261,7 +1299,7 @@ HLayout {
 （分支 k 的 `hidden = (C0)||…||(C_{k-1})||!(Ck)`，`else` 的 `hidden = (C0)||…`），命中语义交给运行期
 既有 `hidden` 布局通道（布局绑定 → `eval_binding_expr` → 重排 → `is_hidden_component` 级联截断）。
 **不新写第二个求值器**，locate / build / render / 事件 / 交互零改动。完整口径（分组规则、失败容错、
-作用域模型、Badge 限制）见 [conditional_branch.md](huiyu-gui/documents/conditional_branch.md)，可运行演示见
+作用域模型、Badge 限制）见 [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md)，可运行演示见
 示例应用 `ac/conditional_branch`。
 
 - **分组**：连续的指令兄弟构成一条链，中间插入无指令兄弟即断链；链首必须 `if`，`else` 后至多一条且
@@ -1315,7 +1353,7 @@ GridView {
 
 > 数据侧排序 / 过滤代理（`List` 的 `sort-by` / `sort-order` / `filter-by` / `filter-text`）走的是
 > **视图映射**、源 `Vec` 不重排 ⇒ 模板里 `$index` 报**视图行号**，而 `@click` 报**源下标**。
-> 口径见 [list.md · 排序与过滤代理](huiyu-gui/documents/list.md) 与 [grid_view.md](huiyu-gui/documents/grid_view.md)。
+> 口径见 [list.md · 排序与过滤代理](huiyu-gui/documents/zh/list.md) 与 [grid_view.md](huiyu-gui/documents/zh/grid_view.md)。
 
 ### 5.4 数据模型宏
 
@@ -1903,7 +1941,7 @@ async fn on_drop(&mut self, event: &Event) {
     在工作台尚未接通；该形态的**内容型 Tab** 版本已在示例页 `ac/tab` 实装，编辑区容器化后可直接复用一行回调；
   - **C3 残余**：常驻层换边只改锚位、**不做跨层吸附/嵌套停靠**；竖排条带拖到 `Top/Bottom` 需配套横排朝向的 `.ui`。
 
-> 跨切面语义（能力属性/事件族/自动接管/模型回写/OS 拖放）的组件文档口径见 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)。
+> 跨切面语义（能力属性/事件族/自动接管/模型回写/OS 拖放）的组件文档口径见 [拖拽与放置 dragDrop](huiyu-gui/documents/zh/drag_drop.md)。
 
 #### 6.11.6 实现链路（源码）
 
@@ -2482,10 +2520,10 @@ pub struct MouseAreaDemo {
   `arm_deadline(ms)`）：不必等看门狗阈值，到点折算成同一次取消、本轮在下一个让出点被丢弃。
   取消现场（断在哪一段、跑了几轮）可由 `current_cancel_handle()` 的 `last_phase()` / `rounds()` /
   `last_cancel()` **peek**（不取走）——与 `take_cancel_reports()` 是同一条队列的两个消费口。
-  四件套用法与边界详见 [background_task.md](huiyu-gui/documents/background_task.md)。
+  四件套用法与边界详见 [background_task.md](huiyu-gui/documents/zh/background_task.md)。
 - 后台任务：`background_task::Task::cancel(token)`（等价 `global_api::cancel_task`）摘归属 + 作废结果 +
   回投 `UiMessage::TaskCancelled`，done 段拿到 `TaskOutcome::Cancelled`；详见
-  [background_task.md](huiyu-gui/documents/background_task.md#取消m85)。
+  [background_task.md](huiyu-gui/documents/zh/background_task.md#取消)。
 
 **③ 做不到的：不可让出的同步死循环（A1）**。必须与第 ① 条同一段读，否则会误以为「判死即可救」：
 
@@ -2548,7 +2586,7 @@ Window {
 
 整个应用的顶层容器，可包含布局、组件，以及**浮层类组件**（`Popup` / `Dialog` 放在 `Window` 下，不随 ScrollView 滚动）。
 
-支持 `borderless: true`（别名 `frameless`）无边框属性（仅建窗时生效），配合 `Application::close_current_window` / `drag_current_window` 实现自绘标题栏的关窗与拖动：属性、API 与注意事项详见 [container.md](huiyu-gui/documents/container.md)，可运行演示见示例应用 `ac/borderless_window`。
+支持 `borderless: true`（别名 `frameless`）无边框属性（仅建窗时生效），配合 `Application::close_current_window` / `drag_current_window` 实现自绘标题栏的关窗与拖动：属性、API 与注意事项详见 [container.md](huiyu-gui/documents/zh/container.md)，可运行演示见示例应用 `ac/borderless_window`。
 
 ### 7.2 `HLayout` / `VLayout` / `BoxLayout` / `GridLayout`
 
@@ -2621,7 +2659,7 @@ Splitter {
 - **重建不丢态**：面板子件不在主 `widgets` 表内，故滚动位置 / `Tree` 展开态 / 嵌套分隔比例的快照采集与回注都**递归下钻** `Splitter` 面板（resize / 热重载后位置仍在，见 §7.6）；子件可按 id 跨层寻址（`find_widget_by_id` 深钻），数据绑定与 `set_widget_attr` 正常下达。**例外**：快照只存比例、**不存折叠态**——重建后几何仍停在折叠位，但箭头方向与“原路展开”能力丢失（需跨重建请用 `ratio`/`collapsible` 数据绑定）。
 - 配色：`background-color` 未设走主题 `surface_color`，`bar-color` 未设走主题 `border_color`，二者均可覆写；折叠箭头走 `theme.on_surface_color`、悬停 `theme.primary_color`。
 
-> 属性 / API / N 面板 / 嵌套 / 重建语义完整说明见 [splitter.md](huiyu-gui/documents/splitter.md)；可运行演示见示例应用「分割与分栏」页（`ac/divider`，含 S2 多面板、S4 三层嵌套与 ③ 面板折叠三段演示）。
+> 属性 / API / N 面板 / 嵌套 / 重建语义完整说明见 [splitter.md](huiyu-gui/documents/zh/splitter.md)；可运行演示见示例应用「分割与分栏」页（`ac/divider`，含 S2 多面板、S4 三层嵌套与 ③ 面板折叠三段演示）。
 
 ### 7.5 `Tab`（选项卡）
 
@@ -2647,9 +2685,9 @@ Tab {
 |------|----------|----------------|------|
 | `ScrollView` | 纵向 + 横向 | 内容超出可视区 | 通用滚动容器；最外层纵向滚动条挂窗口右边缘统一管理；支持嵌套 ScrollView（滚轮边界转发） |
 | `List` | 纵向 | 行总高超出组件高度 | 轨道/滑块色取 `theme.list_scrollbar_color`；支持滚轮与滑块拖拽 |
-| `GridView` | 纵向 | 单元行总高超出组件高度 | 新增：轨道/滑块同取 `theme.list_scrollbar_color`，滚轮/滑块拖拽/悬停全套接线；可视区间只调虚拟化基座 `visible_cell_range`，内容总高与可滚上限走同一条 `content_extent()` 算式（详见 [grid_view.md](huiyu-gui/documents/grid_view.md)）。**`height` 请写显式值**——布局层没有本件的 `wrap_content` 估算分支，写了只会拿到 0 高 |
+| `GridView` | 纵向 | 单元行总高超出组件高度 | 新增：轨道/滑块同取 `theme.list_scrollbar_color`，滚轮/滑块拖拽/悬停全套接线；可视区间只调虚拟化基座 `visible_cell_range`，内容总高与可滚上限走同一条 `content_extent()` 算式（详见 [grid_view.md](huiyu-gui/documents/zh/grid_view.md)）。**`height` 请写显式值**——布局层没有本件的 `wrap_content` 估算分支，写了只会拿到 0 高 |
 | `Tree` | 纵向 | 展开节点总高超出组件高度 | 同取 `theme.list_scrollbar_color` |
-| `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（详见 [table.md](huiyu-gui/documents/table.md)）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
+| `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（详见 [table.md](huiyu-gui/documents/zh/table.md)）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
 | `TextArea` | 纵向 | 文本行数超出可视高度 | 滚动条可拖拽（`scrollbar_geom` / `begin_scrollbar_drag`），滚轮亦可 |
 | `RichEditor` | 纵向 | 富文本内容超出可视高度 | 同 TextArea，滑块支持拖拽 |
 | `Tab` | 纵向（内容区）+ 横向（标签条） | 当前页内容总高超出内容区；标签总宽超出 Tab 宽度 | 内容区轨道/滑块为内置固定色（非主题键），支持滚轮滚动；标签条溢出时在条带底缘叠加一条**横向滚动条**（轨道色取 `theme.list_scrollbar_color`），滑块可拖拽、轨道可点跳；溢出时 `addable` 的 `+` 按钮**钉在条带右缘**不随标签滚出（同锁定列语义），标签可视区相应让出按钮宽；光标落在标签条上时滚轮**独占给标签条**横向推动（不再穿透外层 ScrollView），点击/新增标签自动滚入视口 |
@@ -2721,7 +2759,7 @@ VLayout {
 > **口诀**：属性写在**容器节点**上才生效。`padding-*` / `space` 写在 `VLayout`、`HLayout`、`BoxLayout`、`Form` 上，不是写在 `Dialog` / `Splitter` / `Tab` 自身。
 > 例外是 `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 的**多子隐式竖排**：那条流本身就是个容器，`gravity` / `justify-content` 写在宿主节点（`Dialog { … }` / `SplitterPanel { … }`）上即生效，`padding-*` / `space` 仍请外包一层 `VLayout`。
 
-三处**没有**交叉轴余量或主轴可分布，`gravity` / `h-align` / `v-align` / `justify-content` 在那里刻意**不适用**（不是静默躺着）：`Table` 的**列单元格模板**、`Splitter` 的**面板自身分配**（`panel_rect`）、`ScrollView` 内容模板里的 `GridLayout` / `PathLayout` 档。逐处的原因与等价写法见 [container.md · 不适用清单](huiyu-gui/documents/container.md#不适用清单m29g1b)。
+三处**没有**交叉轴余量或主轴可分布，`gravity` / `h-align` / `v-align` / `justify-content` 在那里刻意**不适用**（不是静默躺着）：`Table` 的**列单元格模板**、`Splitter` 的**面板自身分配**（`panel_rect`）、`ScrollView` 内容模板里的 `GridLayout` / `PathLayout` 档。逐处的原因与等价写法见 [container.md · 不适用清单](huiyu-gui/documents/zh/container.md#不适用清单)。
 
 四条容易踩的坑：
 
@@ -2730,7 +2768,7 @@ VLayout {
 - **`padding` 与 `padding-*` 不叠加**：只要写了任一边 `padding-*`，简写整体被忽略（不是逐边合并）；需要四边同值就只写 `padding`。
 - **`hidden` 之后无法按 id 命中**：隐藏子树不建件，`find_widget_by_id` 拿不到；需要保留实例只改可见性请用 `visible`。
 
-> 完整对照（四边回落优先级、各容器落点逐项说明、`ScrollView` 里 `weight` 的余量来源等）见 [container.md · 自绘容器的统一布局口径](huiyu-gui/documents/container.md#自绘容器的统一布局口径)。
+> 完整对照（四边回落优先级、各容器落点逐项说明、`ScrollView` 里 `weight` 的余量来源等）见 [container.md · 自绘容器的统一布局口径](huiyu-gui/documents/zh/container.md#自绘容器的统一布局口径)。
 
 ---
 
@@ -2764,7 +2802,7 @@ VLayout {
 | 事件回调执行 | **同一条 UI 线程**的并发任务（`callback_pump` 经 `spawn_ui` 起，见 §6.12） | 不再是泵内 inline `await`：回调 `await` 让出时泵与渲染照常轮询；同视图全序、跨视图并发 |
 | 动画帧的合成与 present | 同上（同一 Runtime 内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
 | winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on`（走**多线程桥接 Runtime**）在本线程执行全量 `draw()`；建窗 / resize 重建等必须同步做完的桥接调用同样走 `bridge` |
-| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制。**Web 例外**：Video 无 Rust 解码线程，浏览器 `<video>` 叠加层自解码（见 §3.6 与 [video.md](huiyu-gui/documents/video.md)） |
+| 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制。**Web 例外**：Video 无 Rust 解码线程，浏览器 `<video>` 叠加层自解码（见 §3.6 与 [video.md](huiyu-gui/documents/zh/video.md)） |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
 #### 动画组件注册与识别
@@ -2855,7 +2893,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 - **更高帧率 / 外部逐帧动画**（如 ECG）不要挤占该 30fps 节拍，应走 `update_all_canvases_incremental` + 自建消息投递（见 §6.7）。
 - **锁保护跨线程渲染**：窗口对象为 `Arc<Mutex<Window>>`，动画渲染（tokio worker）与系统重绘（winit 主线程）可能在不同线程触碰同一窗口，故锁序固定 window → widget_registry，避免 ABBA 死锁。
 
-> `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation` 三个动画组件的属性、事件与用法详见分文档：[sprite_animation.md](huiyu-gui/documents/sprite_animation.md)、[frame_animation.md](huiyu-gui/documents/frame_animation.md)、[property_animation.md](huiyu-gui/documents/property_animation.md)。注意：`@finished` 不经通用 `EventType` 分发，由动画组件按保存的方法名直接回调；`loop` 到终点会重置续播、不触发 finished。
+> `SpriteAnimation` / `FrameAnimation` / `PropertyAnimation` 三个动画组件的属性、事件与用法详见分文档：[sprite_animation.md](huiyu-gui/documents/zh/sprite_animation.md)、[frame_animation.md](huiyu-gui/documents/zh/frame_animation.md)、[property_animation.md](huiyu-gui/documents/zh/property_animation.md)。注意：`@finished` 不经通用 `EventType` 分发，由动画组件按保存的方法名直接回调；`loop` 到终点会重置续播、不触发 finished。
 
 ---
 
@@ -2867,7 +2905,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
 5. **弹窗 / 通知**：`Dialog` / `Popup` / `Drawer` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name` / `show_drawer_by_ui_name`（反操作 `hide_*`）；通知用 `Application::notification(...)`。
 6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片 / 精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
-7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）写在标了 `#[state]` 的视图字段上（不参与 DSL 绑定、类型不受 `FromStr + Display` 限制，见 §6.12.8），绘制走 Canvas 契约。可运行示例见 `huiyu-gui-example/assets/ui/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
+7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）写在标了 `#[state]` 的视图字段上（不参与 DSL 绑定、类型不受 `FromStr + Display` 限制，见 §6.12.8），绘制走 Canvas 契约。可运行示例见 `huiyu-gui-example/assets/ui/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/zh/mouse_area.md)）。
 
 ---
 
@@ -3250,7 +3288,7 @@ cargo build --release -p huiyu-gui-example --bin huiyu-gui-example
 - **运行时外部资源**：若应用 `.ui` 引用了 `assets/` 下的图片/视频等运行期资源（非字体），
   分发时需按相对路径携带对应目录（Web/Android 已内嵌则无需）。Web 端视频也可直接用远程
   `http(s)://` URL（mp4/webm 直通，`.m3u8`/`.flv` 经产物内播放器库），这类源不占产物体积，
-  但受 CORS 与混合内容约束（详见 [video.md](huiyu-gui/documents/video.md)）。
+  但受 CORS 与混合内容约束（详见 [video.md](huiyu-gui/documents/zh/video.md)）。
 - Linux/macOS 产物为裸二进制；如需 `.deb`/`.rpm`/`.app` 等格式，建议引入
   [`cargo-bundle`](https://github.com/burtonageo/cargo-bundle) 或 [`cargo-generate-tarball`](https://github.com/Aarond5/cargo-generate-tarball) 等外部工具包装（本仓库未内置）。
 
@@ -3345,7 +3383,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
      浏览器原生播放（Safari/iOS 可播），FLV 告警且不创建叠加层；
    - 远程流受 CORS / 混合内容约束（https 页面不能拉 http），有声自动播放需用户手势；本地
      `.flv` / `.m3u8` 仍按 Blob 直给 `<video>`、浏览器无法解码。详见
-     [video.md](huiyu-gui/documents/video.md)。
+     [video.md](huiyu-gui/documents/zh/video.md)。
 10. **传输层压缩（强烈建议，零代码改动）**：外置字体与 wasm 都是高压缩比资源，实测
     `assets/fonts/msyh.ttc` 18.79MB → brotli q5 10.81MB（57.5%）/ gzip9 11.87MB（63.2%），
     wasm 7.93MB → br q5 3.29MB（41.5%）；两者都开时首屏传输 26.7MB → **14.1MB**。
@@ -3616,7 +3654,7 @@ huiyu-gui = { version = "0.1", features = ["ios", "audio", "video"] }   # 叠加
 > 权威源码：A 通道 `huiyu-gui-core/src/ui/component_registry.rs`、B 通道 `huiyu-gui-core/src/ui/custom_widget.rs`、
 > 三通道共同收口 `huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `create_widget` / `create_widget_inner`。
 > 逐条语义（展开五步、两级查找、边界与门禁计数）见分文档
-> **[custom_component.md](huiyu-gui/documents/custom_component.md)**；活样板：A 通道
+> **[custom_component.md](huiyu-gui/documents/zh/custom_component.md)**；活样板：A 通道
 > [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui)（`ScoreCard` 模板 + 双实例）、
 > B 通道 [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)（`GaugeWidget` 仪表盘），
 > 两者在示例工程「自定义组件」页同屏对比（共用模型字段 `score` 驱动）。
@@ -3963,7 +4001,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 
 | 通道 | 能直接用 `@click` 等交互吗 | 做法 |
 |------|--------------------------|------|
-| **A 通道** | ✅ 可用 | 三种接法可同时使用（详见组件文档 [`custom_component.md`](huiyu-gui/documents/custom_component.md)「回调声明」节）：① 模板体内置元素上写 `@event: "handler"`，展开后走现成派发链（handler 需在使用处 View 存在，多实例路由同名 handler 区分不了实例）；② **回调形参**（推荐，对标 QML `onClicked`）：形参收 handler 名——`onTap: ""` + 体内 `@click: {{onTap}}` + 使用处 `onTap: "score_up"`，`@` 前缀属性同样参与形参替换（core 门禁⑬）；③ 使用处 tag 上直写 `@click: "handler"`，与非形参属性一同**透传插回实例根**（core 门禁⑭） |
+| **A 通道** | ✅ 可用 | 三种接法可同时使用（详见组件文档 [`custom_component.md`](huiyu-gui/documents/zh/custom_component.md)「回调声明」节）：① 模板体内置元素上写 `@event: "handler"`，展开后走现成派发链（handler 需在使用处 View 存在，多实例路由同名 handler 区分不了实例）；② **回调形参**（推荐，对标 QML `onClicked`）：形参收 handler 名——`onTap: ""` + 体内 `@click: {{onTap}}` + 使用处 `onTap: "score_up"`，`@` 前缀属性同样参与形参替换（core 门禁⑬）；③ 使用处 tag 上直写 `@click: "handler"`，与非形参属性一同**透传插回实例根**（core 门禁⑭） |
 | **B 通道** | ✅ 已接通（交付） | 组件自身覆写 `is_interactive()` 能力位 + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover` 三通用钩子后，注册表以本组件 id 派发 `@click` 回投声明处 handler（按下即派发、恒消费返 `true`；容器内命中由容器代转）；活样板 `GaugeWidget`（example 门禁⑪–⑬，`ScrollView` 内同验） |
 | **C 路径** | ✅ 可接（框架内部） | 在 `WidgetRegistry` 鼠标命中链（`handle_mouse_down` 的 `as_clickable` 分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件 |
 
@@ -4157,10 +4195,12 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 ## 12. Roadmap
 
-完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**。**当前在册章节（2026-12-05 清理批次后共 13 章）**：
+完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**。**当前在册章节（2026-12-05 清理批次后共 13 章，同日新增 M104 ⇒ 14 章，2026-12-06 再新增 M105 ⇒ 现 15 章）**：
 **M101 · CPU / GPU 双链路性能瓶颈评估与优化路线**（P1，2026-12-04 立项；在册 `[ ]` 的口径是「判据全项闭合」而非「做过一次实验」）、
 **M102 · 提交面优化**（2026-12-05 立项，基线与优化轮 1 已交付，余 `HYGUI_PAR_RASTER` 自适应默认档等待办）、
 **M103 · 回测期暴露的框架与工装缺口**（2026-12-05 自 M90 摘出的 6 条**真实缺口**，不随授权结清）、
+**M104 · 流媒体接入（拉流渲染 / 摄像头推流）**（P2，2026-12-05 立项，**框架不做编解码、不做协议栈**（用户定案），登记「接帧契约（NV12 + GPU 色转）/ 交帧即刷 / 拉流样例 / 采集帧出口 / 载体定案 / 端到端延迟实测」**六条待办**；立项时的第七条 **S1（GPU 纹理陈旧命中，已实测复现的画面正确性缺陷）已于 2026-12-06 交付并归档** → [RoadmapFinished · M104 S1](huiyu-gui/roadmap/RoadmapFinished.md#m104--流媒体接入s1-gpu-纹理陈旧命中修复2026-12-06-交付已交付部分)，M101·G5 未被顺带销项；实测与取证见 [video_advice.md](video_advice.md)）（[章](huiyu-gui/roadmap/Roadmap.md#m104--流媒体接入拉流渲染--摄像头推流p22026-12-05-立项)）、
+**M105 · 独立呈现面（视频 / 摄像头帧的流层旁路）**（P1，2026-12-06 依用户指令「PresentSurface 方案，实现支持」立项并**同日交付 P0**：能力挂在 `PresentSurface::stream_hub`（**不是** `Render`），层自持 ring 纹理、present 时在 swapchain 上与 UI 画面合成一次，其余五后端走 trait 默认 `None` ⇒ 零改动且 `None` 即能力探测；**这不是硬件视频层**（backbuffer 未定义 ⇒ 只要提交仍须整幅重建可见画面），「独立」落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**三点上。P0 与同批的 video_advice.md §10 步 1（纹理复用池 + 零拷贝，⇒ **M101·G5 转 `[~]`**）已归档 → [RoadmapFinished · M105 P0](huiyu-gui/roadmap/RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)，余 A1–A4（生产者直写纹理 / `below` 层自动打洞 / DSL 绑线与 `Camera`·`Video` 接线 / 多窗·高 DPI·多层真机复测）；**无头用例、三处负对照与四轮真机读数只登记在上面那一个归档章内**，Roadmap 与 video_advice.md 均只留指针）（[章](huiyu-gui/roadmap/Roadmap.md#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0)）、
 **M31 · 数据密集视图基座**（2026-11-21 交付 D1-D5：`component/virtual_view.rs` 成为全仓「滚动偏移 → 该渲染哪几行」的**唯一算式**，List / Tree 行循环上界改走该区间，**D4 新增 `GridView` 模型驱动网格、D5 为 `List` 接上排序过滤代理**；余判据 3·4·6 与 `GridView` 四项已登记缺口）、
 **M32 · 通用手势识别层**（待开工）、**M34 · 样式与视觉能力补齐**（待开工）、
 **M35 · 文本能力补齐**（2026-11-13 交付 P1/P2/P4，P3 RTL/bidi 因「零 C/FFI」铁律阻塞拆期）、
@@ -4224,11 +4264,11 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   空清单首条报错即根因、遮罩命中率 98.9%）；仅剩非阻塞的逐帧节奏基线（需可见前台浏览器跑探针页）
 - **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
   桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
-  iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/usb.md)、示例 `ac/usb`）
+  iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/zh/usb.md)、示例 `ac/usb`）
 - **M14 · 麦克风直播能力与网络详情（P1，已交付）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
   `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
-  网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
-  [`network.md`](huiyu-gui/documents/network.md)）
+  网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/zh/microphone.md) /
+  [`network.md`](huiyu-gui/documents/zh/network.md)）
 - **M15 · 拖拽体系与类 IDEA 交互（P2，已关闭）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
   与注册表拖拽总线基座（A 组）、List/Tree/Table 行拖拽重排 + Tab 四缘分屏 + 桌面文件拖入 +
   四个文本控件（TextArea/RichEditor/Input/Code）的文字选区拖拽（B 组）、容器内层子件能力位登记 +
@@ -4237,7 +4277,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   项目树四缘分屏含分屏态往返存活修复）与 B2 缺陷修复（`drop-into`）均已交付；
   实机手感清单随 2026-11-09 关闭结清，OS 拖出/跨层吸附维持不做（见 §6.11.5）；
   分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
-  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
+  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/zh/drag_drop.md)
 - **M16 · Splitter 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
   `ratio` 数据绑定、样式走主题派生；详见
@@ -4308,7 +4348,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   **M26 / M27 / M33 已于 2026-12-05 授权批次结清并整章归档**）。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
   [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
-- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿；实机项 `[~]` **已随 2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭并移入文末指针清单。交付正文见 [RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
+- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿；实机项 `[~]` **已随 2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭并移入文末指针清单。交付正文见 [RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/zh/visual_state.md)
 - **M27 · Loader 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
   `Loader { source / active / as / on-loaded / on-unloaded }`，`source` 与 `active` 走 M25 `eval_binding_expr`
   单一出口，三形态属性抽取统一在 `loader.rs::decl_of`——引号串含 `{{` 也算绑定、`Expression` 必须包回 `{{}}`）、
@@ -4327,7 +4367,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   **判据 4 的真机 `callback=` 长尾读数未取** ⇒ 该 `[~]` 项已随 **2026-12-05 授权批次结清（非真机取证）**、归集于 M90 桌面腿，整章就此关闭。
   交付正文与偏差登记见 [RoadmapFinished · M27（已交付 2026-11-20）](huiyu-gui/roadmap/RoadmapFinished.md#m27--loader-动态装载与按需实例化p0已交付2026-11-20)、
   [RoadmapFinished · M27（L1-L5 与判据明细）](huiyu-gui/roadmap/RoadmapFinished.md#m27--loader-动态装载与按需实例化p0已完成l1-l5-与判据-1235-已交付-2026-11-20)
-  与 [loader.md](huiyu-gui/documents/loader.md)
+  与 [loader.md](huiyu-gui/documents/zh/loader.md)
 - **M28 · 自定义组件对外契约（P2，2026-11-20 明确不做）**：~~`signal` / `required property` / `property alias`
   三项对外契约（信号原拟复用 `invoke_callback` 而不新建第二条派发链）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
   S1-S4 四档与判据 1-5 整体作废，**不需重开 M22 登记的「不做」边界**（该边界就此成为长期定案），批次内三条
@@ -4413,9 +4453,9 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   [RoadmapFinished · M31（D1-D3）](huiyu-gui/roadmap/RoadmapFinished.md#m31--数据密集视图基座p1已交付部分d1-d32026-11-21)
   、[RoadmapFinished · M31（D4-D5）](huiyu-gui/roadmap/RoadmapFinished.md#m31--数据密集视图基座p1已交付部分d4-gridview-与-d5-代理接线2026-11-21)
   与 [RoadmapFinished · M93 与桌面腿第八批](huiyu-gui/roadmap/RoadmapFinished.md#m93--性能对照夹具页与-m92h51-现场2026-11-21-交付已交付部分)，
-  组件侧口径见 [list.md · 虚拟可视区间](huiyu-gui/documents/list.md#虚拟可视区间m31d2) /
-  [list.md · 排序与过滤代理](huiyu-gui/documents/list.md) 与
-  [tree.md · 虚拟可视区间](huiyu-gui/documents/tree.md#虚拟可视区间m31d3)、[grid_view.md](huiyu-gui/documents/grid_view.md)
+  组件侧口径见 [list.md · 虚拟可视区间](huiyu-gui/documents/zh/list.md#虚拟可视区间) /
+  [list.md · 排序与过滤代理](huiyu-gui/documents/zh/list.md) 与
+  [tree.md · 虚拟可视区间](huiyu-gui/documents/zh/tree.md#虚拟可视区间)、[grid_view.md](huiyu-gui/documents/zh/grid_view.md)
 - **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
   互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
   ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
@@ -4456,7 +4496,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   演示页注册测。**判据 1-6 已随 B1-B6（2026-11-13）交付并进常驻门禁 ⇒ 交付正文依维护规则第 4 条归档**；
   演示页真机走查 `[~]` 已随 **2026-12-05 授权批次结清（非真机取证）** ⇒ **整章关闭**、进入「已关闭里程碑（指针）」清单。见
   [RoadmapFinished · M39](huiyu-gui/roadmap/RoadmapFinished.md#m39--条件分支指令-if--else-if--elsep1已交付部分b1-b62026-11-13)
-  与 [conditional_branch.md](huiyu-gui/documents/conditional_branch.md)
+  与 [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md)
 - **M40 · 常驻层按窗口实例化（rail per-window）（P2，待拍板）**：A 档「窗口级显示门控 + resize 串扰修复」已于
   2026-11-15 交付（提交 `dbb13c6`），B 档即本条——把常驻 rail 从**进程单例**改为**每窗一份实例**
   （`PersistentLayer` 加 `window`/`win_w`/`win_h`、新增 `built_for(window)` 过滤入口、五个读取入口换集合来源、
@@ -4490,7 +4530,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   X4 触发器 `icon` 变体口径、X5 文档 API 签名与实签不符、X6 判据 1/2/6 无常驻断言、X7 演示页形态偏离、
   X8 `command` 借 `ContextMenuItem.shortcut` 字段）**⇒ 不得按「已按立项交付」引用**。D1-D7 交付实况与偏差依据归档见
   [RoadmapFinished · M43](huiyu-gui/roadmap/RoadmapFinished.md#m43--dropdown-下拉菜单p2已交付部分d1-d7-一期2026-11-16)，
-  见 [Roadmap.md · M43](huiyu-gui/roadmap/Roadmap.md#m43--dropdown-下拉菜单p2进行中) 与 [dropdown.md](huiyu-gui/documents/dropdown.md)
+  见 [Roadmap.md · M43](huiyu-gui/roadmap/Roadmap.md#m43--dropdown-下拉菜单p2进行中) 与 [dropdown.md](huiyu-gui/documents/zh/dropdown.md)
 - **M44–M69 · advice 驱动批次（P2，进行中）**：由外部业务工程 ecg-mis 的 `advice` 台账驱动的框架补丁——
   第二批已交付、真机走查已取证、§31 衍生两缺口已修；在册仅剩台账**编号对账**与**业务侧回退收尾**一项 `[ ]`
   （⚠ 该章两条 `[~]` **不是真机回测项**，故不随 2026-12-05 授权批次结清）。见
@@ -4502,8 +4542,9 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
 - **M101 · CPU / GPU 双链路性能瓶颈评估与优化路线（P1，2026-12-04 立项，进行中）**：两条链路各一张瓶颈表 + 一份优化路线——
   CPU 侧 C0–C7（热点已从「少数巨兽图元」转移到**全量帧触发 + 行带重复工作 + 动态文本 miss + 提交带宽**），
   GPU 侧 G0–G8（瓶颈在 **CPU 提交：逐图元/逐字形 draw call、每 flush 的 MSAA/合成 pass、overlay 全幅纹理 copy**）；
-  在册 13 条 `[ ]` 的口径是「**判据全项闭合**」而非「做过一次实验」（既有读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，
-  C2′ / C3 / C6 三条已交付并归档）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。
+  在册 12 条 `[ ]` 的口径是「**判据全项闭合**」而非「做过一次实验」（既有读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，
+  C2′ / C3 / C6 三条已交付并归档；**G5 于 2026-12-06 随 M105 P0 同批转 `[~]`**——纹理复用池 + 零拷贝已落地，
+  预乘下沉 shader 与 4K ≤12ms 仍未达）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。
   **2026-12-05 微基准收口**：同页 A/B 复测与「行带并行 vs 顺序」的精度全貌已补入该报告 §2.4（复测与交付轮
   同向、幅度普遍低 2~13pp ⇒ 微基准百分比一律按**区间**引用），取证工装 `ab_m101_bench` / `diag_par_diff`
   随即删除，常跑等价性门禁保留（见该报告 §2.4.4）。见
@@ -4514,12 +4555,12 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   目标：mac `perf|present.surface` 的 `submit` 不再随窗口面积线性增长（~25ms → 1~3ms）。见
   [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化cpu-提交链路softbuffergdi--macos-iosurface2026-12-05-立项)
 - **M103 · 回测期暴露的框架与工装缺口（P1，2026-12-05 自 M90 摘出）**：6 条**已证伪的真实缺口**
-  （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 · G5 脚本不入版本 · G6 演示用例名不副实）——
+  （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 · G5 取证脚本已不可恢复（原「不入版本」，2026-12-05 清理 `target/` 后本机副本亦已丢失）· G6 演示用例名不副实）——
   依维护规则第 7 条**不随授权结清批次关闭**，留册待新一轮测试复现后按新 bug 立项修复。见
   [Roadmap.md · M103](huiyu-gui/roadmap/Roadmap.md#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出)
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
-[`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
+[`huiyu-gui/documents/zh/SUMMARY.md`](huiyu-gui/documents/zh/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
 
 ```powershell
 cargo install mdbook --locked   # 一次性安装

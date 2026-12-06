@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::shape::Shape;
 
 /// 脏矩形（物理像素），供上层 `present_with_damage` 做局部提交。
@@ -511,6 +513,108 @@ pub trait PresentSurface: Send {
     fn requires_main_thread_present(&self) -> bool {
         false
     }
+
+    /// 本表面是否承接**独立流层**（视频 / 摄像头帧绕过 UI 光栅通道的呈现路径）。
+    ///
+    /// 默认 `None`：绝大多数呈现面（softbuffer、Metal、Android、Web 软渲）要么没有可旁路的
+    /// 光栅通道，要么旁路后无法保证与 UI 画面的合成次序。返回 `Some` 表示本面愿意承接
+    /// [`StreamSurface`]：应用侧的解码 / 采集线程可经 [`StreamSurface::acquire_layer`] 申请一块
+    /// **属于该层自己的纹理**，逐帧把像素交进来，由本面在每次 present 时与 UI 画面合成。
+    ///
+    /// 为什么这个能力落在 `PresentSurface` 而**不是** [`Render`]（论证与旧口径见仓根
+    /// `video_advice.md` §6.4、§11.4）：「不被 UI 重绘牵连」发生在**提交阶段**——谁拥有那块
+    /// 纹理、什么时候写进去、与 UI 画面按什么次序合成，都与光栅器画什么无关。挂在 `Render`
+    /// 上会让 CPU 光栅后端（tiny-skia / vello-cpu）背上一个它兑现不了的承诺：它们的画面就是
+    /// 一张 CPU 位图，任何图层都必须由它们自己先合成再上屏。
+    ///
+    /// 返回的是 `Arc`：句柄要能被**生产者线程长期持有**，而 `Window.surface` 本身是
+    /// `Box<dyn PresentSurface>`（随窗口存活、不可借用）。
+    fn stream_hub(&self) -> Option<Arc<dyn StreamSurface>> {
+        None
+    }
+
+    /// 本表面是否有「**只因为流层里有待提交的东西**」而必须刷一次 [`present`](Self::present) 的理由
+    /// （新帧到达、或某层的显示矩形变了）。
+    ///
+    /// 为什么单列一条、而不是让上层去 `stream_hub()` 再问：core 的**渲染门**每帧都要问一次
+    /// 「UI 零脏区能不能干脆不提交」，而「层里有新帧」同样是不能不提交的理由——否则静止页面上的
+    /// 视频会定格在上一层帧，独立呈现面也就失去意义（`app.rs` 的 `render_dirty_window` 早退判定）。
+    /// 放在每帧一次的位置上，`stream_hub()` 那条默认实现会白白 `clone` 一个 `Arc`，故有
+    /// hub 的表面（`GpuPresent`）直接覆写成本地原子读，默认实现只兜住「不支持流层」的少数派。
+    fn stream_has_pending(&self) -> bool {
+        self.stream_hub().is_some_and(|hub| hub.has_pending())
+    }
+}
+
+/// **流层注册表**：[`PresentSurface`] 的能力扩展，承接高频视频 / 摄像头帧的独立呈现通道。
+///
+/// 务必与 `Surface` **组件**区分（两者只差一个词、机制完全不同）：`Surface` 组件在桌面只是
+/// **命令双缓冲**——换一层 `Shape` 命令，帧照样走 UI 的 msaa→resolve→composite 光栅与整幅上屏；
+/// 本接口承接的帧**不进**光栅通道，落在层自持的纹理里，仅在 present 时与 UI 画面合成一次。
+/// 于是「UI 一动 hover 就重画整页 + 顺带重传视频纹理」这条链被切断（对应
+/// `video_advice.md` §4.3 改点①③、§6.4 指出的真正落点）。
+///
+/// 交接契约（P0，当前实现）：生产者线程 [`StreamHandle::push_frame`] 把 CPU 像素放进槽位并递增
+/// 序号，present 时发现序号变化才 `write_texture`。于是
+/// - 生产者**永不触碰 GPU**，可在任意线程、任意节拍调用，不需要 device 归属；
+/// - 未被消费的旧槽位被新帧直接覆盖 —— 视频语义「最新帧优先、允许跳帧」，天然不会积压；
+/// - 代价是每次交帧一次 CPU 拷贝（`P1` 计划：生产者线程直写 GPU 纹理 + NV12 多平面，见
+///   `video_advice.md` §10 步 4）。
+pub trait StreamSurface: Send + Sync {
+    /// 取得（或首次创建）一个流层。
+    ///
+    /// - `id`：稳定标识。**同 `id` 重复申请返回同一句柄**（纹理不重建），便于组件重挂载、
+    ///   页面原地导航后继续吃同一块显存；
+    /// - `below_ui`：合成次序。`false`（默认）画在 UI 画面之上；`true` 画在 UI 之下——后者
+    ///   需要 UI 侧在该矩形调用过 [`Render::punch_transparent`] 打洞，否则会被不透明画面盖住
+    ///   （表现为不可见，不报错、不崩）。
+    ///
+    /// 返回 `None`：层数已达后端上限、或 `id` 已存在但 `below_ui` 与首次声明不一致（拒绝
+    /// 语义相反的复用，免得调用方以为拿到了 UI 之下的层）。
+    fn acquire_layer(&self, id: &str, below_ui: bool) -> Option<Arc<dyn StreamHandle>>;
+
+    /// 释放一个流层（其 GPU 纹理随最后一个句柄 drop 而回收）。幂等：`id` 不存在时静默返回。
+    fn drop_layer(&self, id: &str);
+
+    /// 是否有任何一层存在「本帧必须提交」的理由：收到过尚未写进纹理的新帧，或显示矩形变过。
+    ///
+    /// 语义边界（与 `stream` 模块的计数口径一致，别与「有内容的层数」混为一谈）：
+    /// - 只反映**待提交的变化**，不反映层里有没有画面——建了层但一帧没交 ⇒ `false`；
+    /// - 每次 present 的 `upload + prepare` 之后应回到 `false`（含「矩形退化所以什么都没画」
+    ///   这类早退路径），否则上层拿它做的「无脏区也别跳过提交」判定会永久为真，把整窗的
+    ///   damage-skip 优化作废；
+    /// - 必须是**廉价**调用（每帧一次，走原子/短锁，不得分配）。
+    ///
+    /// 默认 `false`：只用于能力扩展，没有流层概念的后端零改动。
+    fn has_pending(&self) -> bool {
+        false
+    }
+}
+
+/// 单个流层的句柄：生产者线程唯一需要认识的类型。`Send + Sync`，可跨线程长期持有。
+pub trait StreamHandle: Send + Sync {
+    /// 交一帧**预乘 alpha 的 RGBA8** 像素（`rgba.len() >= width * height * 4`，stride =
+    /// `width * 4`）。与 [`Render::draw_image`] 的预乘口径一致，合成时无需二次折算。
+    ///
+    /// 返回 `false` = 未受理（尺寸为 0、像素不足、层已释放或超后端上限），调用方据此回退到
+    /// `Surface` 组件通路即可，不必担心半帧。本方法**不阻塞、不触碰 GPU**，可从采集 / 解码线程
+    /// 直接调用。
+    ///
+    /// 交帧后需自行唤醒一次重绘（core 侧 `Application::request_redraw_dirty`）：**框架不会自己
+    /// 攒出一次唤醒**（层里没有定时器、也不持事件循环句柄）。但唤醒之后不必担心「UI 一个字没变
+    /// 会不会被整窗的零脏早退吃掉」——渲染门会问一次 [`PresentSurface::stream_has_pending`]，
+    /// 层里有待提交帧即放行提交。两步缺一的后果分别是：少唤醒 = 画面等到下次 UI 变动才动（像卡死）；
+    /// 只唤醒不看层 = 静止页面上的视频定格在上一层帧。
+    fn push_frame(&self, rgba: &[u8], width: u32, height: u32) -> bool;
+
+    /// 设置该层在窗口内的显示矩形（**逻辑像素**，与组件坐标同域；present 时按 scale factor
+    /// 换算成物理像素）。窗口缩放、布局变化后重调本方法即可，**不必**重交帧——层里的画面与
+    /// 显示位置是两件事。
+    fn set_rect(&self, x: f32, y: f32, width: f32, height: f32);
+
+    /// 已受理的帧数。既是诊断口径（「生产者到底有没有在交帧」），也是回归钉子的判据：
+    /// 测试据此断言「交了两帧 ⇒ 序号推进 2」「层被 drop 后交帧 ⇒ 序号不动」。
+    fn seq(&self) -> u64;
 }
 
 // ============================ 行带并行的「页面适配」 ============================
@@ -841,5 +945,82 @@ mod alpha_stack_tests {
         assert_eq!(blend_alpha(204, 128), 102); // 0.8×0.5
         assert_eq!(blend_alpha(1, 1), 0, "极小值乘算塌到 0 是既定口径（如实钉住，非缺陷）");
         assert_eq!(blend_alpha(255, 0), 0);
+    }
+}
+
+/// 流层能力扩展的**默认实现**钉子。
+///
+/// 六个后端里目前只有 wgpu 的 `GpuPresent` 覆写了 `stream_hub` / `stream_has_pending`，其余
+/// 五个全靠这里的默认值同时过编译与过语义。「trait 默认实现 = 新增后端零改动」是本模块的
+/// 核心承诺，而它一旦被人误改（例如把 `stream_has_pending` 的默认写成 `true`，或把
+/// `has_pending` 的默认写成 `true`），后果是**五个后端同时**在静止页面上空转提交、
+/// 把 damage-skip 整窗作废，且没有任何编译错误提示。故必须有无头钉子。
+#[cfg(test)]
+mod stream_capability_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 只实现两个必要方法的假表面（代表 softbuffer / Metal / Android / Web 那一类）。
+    struct NoopSurface;
+    impl PresentSurface for NoopSurface {
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn present(&mut self, _render: &mut dyn Render) {}
+    }
+
+    /// 可控的假注册表：用来验默认 `stream_has_pending` 是否**如实转发** hub 的答复。
+    struct FakeHub(AtomicBool);
+    impl StreamSurface for FakeHub {
+        fn acquire_layer(&self, _id: &str, _below_ui: bool) -> Option<Arc<dyn StreamHandle>> {
+            None
+        }
+        fn drop_layer(&self, _id: &str) {}
+        fn has_pending(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    /// 支持流层的表面：只覆写 `stream_hub`，`stream_has_pending` 留默认。
+    struct WithHub(Arc<FakeHub>);
+    impl PresentSurface for WithHub {
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn present(&mut self, _render: &mut dyn Render) {}
+        fn stream_hub(&self) -> Option<Arc<dyn StreamSurface>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// 既不覆写 `stream_hub` 也不覆写 `has_pending` 的注册表（最省事的后端形态）。
+    struct BareHub;
+    impl StreamSurface for BareHub {
+        fn acquire_layer(&self, _id: &str, _below_ui: bool) -> Option<Arc<dyn StreamHandle>> {
+            None
+        }
+        fn drop_layer(&self, _id: &str) {}
+    }
+
+    #[test]
+    fn surface_without_hub_reports_no_stream_capability_at_all() {
+        let s = NoopSurface;
+        assert!(s.stream_hub().is_none(), "默认必须报「不支持」，否则五后端会被当成有流层");
+        assert!(!s.stream_has_pending(), "无 hub ⇒ 绝不该产生「因层而必须提交」的理由（零回归前提）");
+        // 同一条默认链上的既有能力探测也须保持原口径（present 是否必须回主线程）。
+        assert!(!s.requires_main_thread_present());
+    }
+
+    #[test]
+    fn default_stream_has_pending_forwards_the_hub_answer() {
+        let hub = Arc::new(FakeHub(AtomicBool::new(false)));
+        let s = WithHub(hub.clone());
+        assert!(!s.stream_has_pending(), "hub 说没待提交帧，表面就不能放行");
+        hub.0.store(true, Ordering::Relaxed);
+        assert!(
+            s.stream_has_pending(),
+            "hub 说有新帧就必须放行，否则静止页面上的视频会定格在上一层帧"
+        );
+    }
+
+    #[test]
+    fn hub_without_has_pending_defaults_to_false() {
+        assert!(!BareHub.has_pending(), "注册表未表态时默认「无待提交」，不得默认放行提交");
     }
 }

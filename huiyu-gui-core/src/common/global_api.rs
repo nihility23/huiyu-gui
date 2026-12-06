@@ -785,6 +785,28 @@ where
     WidgetFactory::with_widget_by_id_in_view::<T, F>(view_id, id, f)
 }
 
+/// 按 DSL 字符串 `id` **只读**取一个组件并求值（转发 [`WidgetFactory::peek_widget_by_id`]）。
+///
+/// 与 [`with_widget_by_id`] 的分工就在「只读」二字：那条**命中即自动标脏宿主 widget**（改完属性
+/// 当然要重画），本条**不标脏、不改状态、不逼出一次重绘**。于是「每帧都要查一次几何、但又不该
+/// 每帧都把页面画脏」的场景有了正确入口——最典型的是给流层 / 3D 视口登记显示矩形：每帧读某容器
+/// 的实际落位喂给它，若用 `with_widget_by_id` 就会把该容器永久标脏，把整窗的零脏早退优化作废
+/// （实测症状：`perf|render.incr` 每帧 `dirty=1/N`，看着像"页面在动"，其实是查询自己制造的脏）。
+///
+/// 逐视图注册表查找、首个命中即返回（寻址口径与 [`with_widget_by_id`] 一致，宿主内部件同样可命中）。
+/// 返回 `None` = 未命中（会打一次去重告警）。
+/// ```ignore
+/// // 只想知道舞台控件现在落在哪，不想因此重画它
+/// let rect = global_api::peek_widget_by_id::<Label, _, _>("stage", |w| (w.x, w.y, w.width, w.height));
+/// ```
+pub fn peek_widget_by_id<T, R, F>(id: &str, f: F) -> Option<R>
+where
+    T: crate::component::widget::widget_trait::Widget + 'static,
+    F: Fn(&T) -> R,
+{
+    WidgetFactory::peek_widget_by_id::<T, R, _>(id, f)
+}
+
 // ==================== 进程内事件注入 ====================
 
 /// 把 `.ui` 里写的字符串 `id:` 换成事件派发用的**数值 widget id**

@@ -17,15 +17,18 @@
    **未完成 `[ ]` 项**、触发来源、优先级依据与「边界与不做」。
 4. M90 章内的**非测评类真实缺口不随授权关闭** ⇒ 摘出另立 [M103](#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出)
    （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 ·
-   G5 脚本不入版本 · G6 演示用例名不副实）。
+   G5 取证脚本已不可恢复（原口径为「不入版本」，2026-12-05 清理 `target/` 旧 scratch 后连本机副本也已丢失）·
+   G6 演示用例名不副实）。
 
-**在册里程碑**（合计 **54** 条未完成 `[ ]`；状态口径见文末[维护规则](#维护规则)）：
+**在册里程碑**（合计 **63** 条未完成 `[ ]`；状态口径见文末[维护规则](#维护规则)）：
 
 | 章节 | 优先级 | 状态 | 未完成 `[ ]` |
 |---|---|---|---|
 | [M102 · 提交面优化](#m102--提交面优化cpu-提交链路softbuffergdi--macos-iosurface2026-12-05-立项) | P1 | 待排期（T1/T3 需 macOS 真机取证） | 4 |
-| [M101 · CPU / GPU 双链路性能瓶颈评估与优化路线](#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期) | P1 | 进行中（C2′ / C3 / C6 已交付并归档） | 13 |
+| [M101 · CPU / GPU 双链路性能瓶颈评估与优化路线](#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期) | P1 | 进行中（C2′ / C3 / C6 已交付并归档；**G5 已部分交付**，随 M105 P0 同批） | 12 |
 | [M103 · 回测期暴露的框架与工装缺口](#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出) | P1 | 新立（自 M90 摘出的真实缺口） | 6 |
+| [M104 · 流媒体接入（拉流渲染 / 摄像头推流）](#m104--流媒体接入拉流渲染--摄像头推流p22026-12-05-立项) | P2 | 进行中（**S1 已交付并归档**，余 S2–S7） | 6 |
+| [M105 · 独立呈现面（视频 / 摄像头帧的流层旁路）](#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0) | P1 | 进行中（**P0 与 §10 步 1 已交付并归档**，余 A1–A4） | 4 |
 | [对照 QML 盘点立项批次](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工) | P1–P3 | 批次登记，开工顺序待点名 | 0 |
 | [M31 · 数据密集视图基座](#m31--数据密集视图基座p1进行中d1-d5-与对照页已交付判据-346-未闭合) | P1 | 进行中（判据 3·4·6 未闭合） | 2 |
 | [M32 · 通用手势识别层](#m32--通用手势识别层p1待开工) | P1 | 待开工 | 7 |
@@ -89,15 +92,15 @@
 
 | 链路 | 代码路径 | 终点 |
 |---|---|---|
-| **A · CPU 软栅格**（桌面默认；Web 可 `--features tiny-skia`） | DSL 解析 / `locate` 布局 → `WidgetFactory::render_tree_for_view_sync` 或 `WidgetRegistry::render_dirty_widgets` → `Shape` 缓冲进 `Layer` → `TinySkiaRender::rasterize_layers`（顺序 / `hy-par-raster` 行带并行）→ 持久 `pixmap` → `render_to_buffer` 写 RGBA→0RGB → softbuffer / macOS `MetalSurface` `cpu_buf` 上屏 | `huiyu-gui-core/src/app/app.rs:1421` → `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs:1040/1266/3955` → `huiyu-gui-core/src/window/window.rs:162` |
-| **B · GPU 直出**（Web 默认；桌面 `--features wgpu` opt-in） | 同一套树/脏件渲染 → `WgpuRender::draw_shape` 立即 lyon 剖分并入延迟流 → `render_pass` 上传 vbo/ibo/ubo、逐命令 draw → MSAA→resolve→合成进持久 framebuffer → `GpuPresent` 整幅 copy 到 swapchain | `huiyu-gui-render-wgpu/src/wgpu_render.rs:774/1112` → `huiyu-gui-render-wgpu/src/gpu_present.rs:280` |
+| **A · CPU 软栅格**（桌面默认；Web 可 `--features tiny-skia`） | DSL 解析 / `locate` 布局 → `WidgetFactory::render_tree_for_view_sync` 或 `WidgetRegistry::render_dirty_widgets` → `Shape` 缓冲进 `Layer` → `TinySkiaRender::rasterize_layers`（顺序 / `hy-par-raster` 行带并行）→ 持久 `pixmap` → `render_to_buffer` 写 RGBA→0RGB → softbuffer / macOS `MetalSurface` `cpu_buf` 上屏 | `huiyu-gui-core/src/app/app.rs:1422`（`render_dirty_window`） → `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs:1040/1266/3955` → `huiyu-gui-core/src/window/window.rs:162` |
+| **B · GPU 直出**（Web 默认；桌面 `--features wgpu` opt-in） | 同一套树/脏件渲染 → `WgpuRender::draw_shape` 立即 lyon 剖分并入延迟流 → `render_pass` 上传 vbo/ibo/ubo、逐命令 draw → MSAA→resolve→合成进持久 framebuffer → `GpuPresent` 整幅 copy 到 swapchain | `huiyu-gui-render-wgpu/src/wgpu_render.rs:1919`（`draw_shape`）/ `:1322`（`render_pass`）→ `huiyu-gui-render-wgpu/src/gpu_present.rs:436`（`present`）+ 整幅 copy `:488-516` |
 
 **上游共用**：`render_dirty_window` 是全量/增量、overlay、常驻层（rail）、通知五路的分流点；两条链路共用同一份「要不要重画、重画哪些件」的决策。**该决策比后端像素成本更全局**，故 §1 与 §3 单列，不归到任何一条后端。
 
 ### 1. 已有基础（避免重复造轮子 / 重复立项）
 
-- 插桩：`huiyu-gui-core/src/common/perf.rs` 的 `HYGUI_PERF` 门控；`perf|render.full` / `render.incr` (`app.rs:1565/1741`)、`perf|present.surface` (`window.rs:219`，含 `buffer_mut/raster_copy/submit/raster/swizzle` 四段)、RasterProfile 的 `raster cost …` / `slow shapes:` (`tiny_skia_render.rs:4121`)。**wgpu 与 vello-cpu 两个 crate 内零 `perf::` 调用**（本轮 grep 确认）——GPU 链路目前只有总时长，无分相。
-- 已交付且不应回退：整窗渐变 1024 级 LUT 直填（`tiny_skia_render.rs:3230`）、clip mask 三槽 LRU + 跨带共享注册表（`:240/285`）、文本位图/宽度双缓存 + 行带两趟法（`:95/103/2692`）、滚动 `blit_scroll` 原地 memmove（`:3859`）、脏区并集 60% 判整幅（`:3977`）、行带并行与页面适配（`huiyu-gui-graphics/src/render.rs:626`）、macOS `MetalSurface` 常驻 `cpu_buf`（`huiyu-gui-core/src/window/mac_surface.rs:161`）、wgpu 持久 vbo/ibo/ubo 与字形 atlas（`wgpu_render.rs:230/143`）。
+- 插桩：`huiyu-gui-core/src/common/perf.rs` 的 `HYGUI_PERF` 门控；`perf|render.full` / `render.incr`（`app.rs:1570` / `:1746`）、`perf|present.surface` (`window.rs:197` 的 `present` / 节点名 `:261`，含 `buffer_mut/raster_copy/submit/raster/swizzle` 四段)、RasterProfile 的 `raster cost …` / `slow shapes:` (`tiny_skia_render.rs:4121`)。**wgpu 与 vello-cpu 两个 crate 内零 `perf::` 调用**（本轮 grep 确认，但**该口径偏严**，见 §4 G1 的 2026-12-06 更正）——`GpuPresent::present` 早在 M105 之前就有 `flush/acquire/copy/submit/present_api` 分相（`gpu_present.rs:531/580/710`），只是走 crate 内局部的 `perf_enabled()`（`:59`）而非 core 的 `perf::` 出口，所以 grep 匹配不到；**`wgpu_render.rs`（绘制 / 上传 / pass 编排）确实仍零分相**，GPU 链路主体此前只有总时长。
+- 已交付且不应回退：整窗渐变 1024 级 LUT 直填（`tiny_skia_render.rs:3230`）、clip mask 三槽 LRU + 跨带共享注册表（`:240/285`）、文本位图/宽度双缓存 + 行带两趟法（`:95/103/2692`）、滚动 `blit_scroll` 原地 memmove（`:3859`）、脏区并集 60% 判整幅（`:3977`）、行带并行与页面适配（`huiyu-gui-graphics/src/render.rs:650` 起的 `PAR_RASTER_*` 常量与 `:768` 的 `target_bands`）、macOS `MetalSurface` 常驻 `cpu_buf`（`huiyu-gui-core/src/window/mac_surface.rs:161`）、wgpu 持久 vbo/ibo/ubo 与字形 atlas（`wgpu_render.rs:292` 的 `PersistentBuffer` / `:193` 的 `Atlas`）。
 - 虚拟化已解决「数据量进循环上界」：万行 List 深滚 `walked=6~7/10000`、5 050 叶 Tree `walked=8`、2 000 项 GridView `walked=4`，`perf|render.incr` 与 100 行参照档同量级（p50 1.54~1.73ms，p95 最高 5.47ms 为首屏建件长尾）——出处 [RoadmapFinished · M90 桌面腿第八批](RoadmapFinished.md#m90--真机测评桌面腿第八批销项m93-对照页与-m92h51-现场2026-11-21)。**本轮不以「行数多」为瓶颈，也不得把 `render.incr` 当帧率。**
 
 ### 2. CPU 链路：瓶颈评定
@@ -105,7 +108,7 @@
 | # | 瓶颈 | 代码证据 | 影响与量级（引用 / 静态推定） |
 |---|---|---|---|
 | C1 | **行带并行把整页图元在每条带重画一遍**：各带对 `lr` 全量 `draw_one`，只靠目标 pixmap 高度裁掉像素，路径构建 / 渐变 shader / 文本 blit 的 CPU 工作仍 ×带数 | `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs:1336-1346`；对照 `huiyu-gui-render-vello-cpu/src/render/vello_cpu_render.rs:182/556` 已按行区间过滤 | 历史 4 带并行对首帧 `raster` 仅 −16%（30.5→25.7ms，[M19](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) T3⑥）；几何密集页收益被重复工作吃掉 |
-| C2 | **全量帧触发面宽**：`needs_full_render` / `!frame_reusable` / overlay 增、删、hover / rail 脏 / 通知，任一命中即整树重渲或整幅背景快照 | `app.rs:1506/1535/1580/1628/1659/1677`；`widget_factory.rs:5080/9137` | 整树递归 + 全窗渐变 + 全量 swizzle 一起付；Retina 2160×1440 稳态 `present` 17~25ms（M19 T3④ 后），首帧中位 33.3ms |
+| C2 | **全量帧触发面宽**：`needs_full_render` / `!frame_reusable` / overlay 增、删、hover / rail 脏 / 通知，任一命中即整树重渲或整幅背景快照 | `app.rs:1502/1510/1584/1632/1663/1681`（早退门 + 五个 `else if` 分流点）；`widget_factory.rs:5080/9137` | 整树递归 + 全窗渐变 + 全量 swizzle 一起付；Retina 2160×1440 稳态 `present` 17~25ms（M19 T3④ 后），首帧中位 33.3ms |
 | C3 | **脏粒度是「整个控件」**：`render_dirty_widgets` 只按 widget id 调 `widget.render`，Table/Code/Tree 一动即整件重画 | `widget_trait.rs:4688-4708` | 小脏帧 p50 1.5~1.8ms 已不错，但 `list_big_top` p95 5.47ms 首屏长尾（M90 第八批），大控件局部更新无路可走 |
 | C4 | **文本缓存按整段内容做 key**：动态文本（时间、计数、输入中文字）每帧 miss，重付 shaping + swash + 超采样盒式降采样；缓存无容量闸，仅 `resize` 清 | `tiny_skia_render.rs:2496-2548/2555-2679` | 首帧 62 个文本图元 shaping 桶 14.9~22.2ms（M19 T0/T3⑤）；静态文本预热后 2.5~3.6ms ⇒ 动态文本每帧都在付首帧价 |
 | C5 | **边缘裁剪仍走 tiny-skia mask blitter**：完整落在 clip 内已免遮罩，被视口切到的图元仍要逐像素「读 u8 遮罩 + 混合」≈10ns/px | `tiny_skia_render.rs:2010-2175/3001-3230`；量级见 [M19](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) T3④ 根因 | 卡片/表格被视口切边密集时，慢图元重新上榜 |
@@ -118,30 +121,28 @@
 
 > 预期均指**同页 A/B 的 p50 / p95 变化**，区间为估算（不确定度约 ±50%），以 §6 的新读数为准；先做 C0 插桩，再按 C1→C2→C4/C5→C3→C6 顺序推进。
 >
-> **性能文档已收敛为一份**：[CpuPerfReport.md](CpuPerfReport.md)（原 CpuPerfOnePager / M101PlanAndValidation / CpuPerfRealMachineReport / CpuPerfImplementation / CpuPerfComparison / CpuLinkBaselineReport 六份已全部合入并删除）。该文档含：优化项目清单（M101 C0–C6 + M102 T0.0/T1.1.3）与全量旋钮表、优化前后 CPU 链路真机对比（hover 全帧 1814 次归零、进程总 CPU −94%）、提交段拆相与判定门结论、标定收口（swizzle 带宽墙 / C2 滚动不放行 / DXGI 暂缓）、剩余杠杆与逐项回退预案。
->
-> **落地与实测速览（详见 CpuPerfReport.md）**：在册各条的既有读数为 C1 −86.9%、C2（假全量形态）−96.8%、
-> C5 −16.1%、C4 shaping 缓存 −17.6%（均逐位一致）——**读数存在不等于该条已销项**，本文件仍按 `[ ]` 登记的
-> 是「**判据全项闭合**」而非「做过一次实验」。**C2′ / C3 / C6 三条已交付并整条归档**
+> **性能读数的唯一出处是 [CpuPerfReport.md](CpuPerfReport.md)**（原六份性能文档已合入并删除）：优化项目清单
+> 与全量旋钮表 §1、真机对比与提交段拆相 §2.1–§2.3、**交付轮 + 2026-12-05 复测轮的同页 A/B 全表** §2.4.1、
+> 逐字节比对 §2.4.2、行带并行精度全貌 §2.4.3、工装保留清单与重建路径 §2.4.4、标定收口与剩余杠杆 §3 起。
+> ⚠ **本文件不重复登记实测读数**（各条的「预期」是立项预测，不在此列）：此处原有一段「速览」把两轮读数
+> 合并成 −86.9% / −16.1% / −17.6% 这类
+> **无轮次标注**的单点值，与报告两档读数均不符 ⇒ 2026-12-06 整理时删除；百分比区间**只在各条条目内登记一次**，
+> 且**读数存在不等于该条已销项**——本文件按 `[ ]` 登记的是
+> 「**判据全项闭合**」而非「做过一次实验」。取证工装 `ab_m101_bench` / `diag_par_diff`（`#[ignore]`）
+> 已随 2026-12-05 批次删除，常跑门禁不受影响（重建路径见该报告 §2.4.4）。
+> **C2′ / C3 / C6 三条已交付并整条归档**
 > → [RoadmapFinished · 已关闭项的外移归档（2026-12-05 清理批次）· 附 M101 §3 三条](RoadmapFinished.md#roadmapmd-已关闭项的外移归档2026-12-05-清理批次)。
->
-> **2026-12-05 微基准收口**：同页 A/B 已复测一次，连同「行带并行 vs 顺序」的精度全貌补入
-> [CpuPerfReport.md](CpuPerfReport.md) §2.4.1–§2.4.3。复测与交付轮**同向但幅度普遍低 2~13pp**
-> （C5 差距最大：−17.4% → −4.4%；C4 容量闸在常态页测不出收益）⇒ 上列百分比今后按**区间**引用，
-> 不得再当单点结论。取证用的 `ab_m101_bench` / `diag_par_diff` 两个 `#[ignore]` 临时工装已随本批删除，
-> 常跑门禁不受影响（保留清单与重建路径见该报告 §2.4.4）。
 
 - [ ] **C0 · 补齐归因（P0）**：在 `rasterize_bands` 记录每带「实际绘制图元数 / 总图元数 / 带内被裁掉的字节数」，在 `draw_text_shape` 记录 `text_cache hit/miss`（含 miss 的文本 hash），把两者汇入 `HYGUI_PERF` 单行；延续 M19 教训——**「无 bail 日志」不等于「走快路」，成功路径也要打命中日志**。验收：同一夹具页可输出 `band_drawn/total`、`text hit ratio`，可直接进采样表。
 - [ ] **C1 · 带级图元裁剪（P0，最大单点）**：在 `draw_shape` 入层时给 `Shape` 附逻辑包围盒（含描边宽度 + 1px AA 余量），`rasterize_bands` 第一趟按 `[y0-margin, y0+h+margin)` 过滤后再派发；全高背景等跨带图元只允许命中带绘制，避免 vello 那套「行区间」在 tiny-skia 缺席。预期：几何/渐变密集页 `raster` **−25~40%**（4 带理论上可压掉约 3/4 的重复几何工作，保守折算），首帧 17~33ms → 10~20ms。验收：开/关 `HYGUI_PAR_RASTER` 两路截图逐像素比对（容差 0），`band_drawn/total` 在视口页 < 0.5。
 - [ ] **C2 · 静态底 / 背景缓存层（P0）**：把整窗背景、固定装饰等不随交互变化的图元栅格化为独立持久层，小脏帧直接复用；对 `damage_bounds` 超 60% 的「包围盒假全量」再拆成多矩形提交，而不是整幅 swizzle。预期：overlay 开关、rail hover 等「全量帧」**−30~50%**，稳态 17~25ms → 10~17ms。验收：同一交互序列 `perf|render.full` 次数下降、`present.surface.swizzle` 不再每帧出现整幅值。
 
-- [ ] **C4 · 文本两级缓存 + 容量闸（P1）**：在整段位图缓存之前加 `(family,size,weight,style,sf,flags,max_width)` 的 shaping/布局缓存，动态内容变更只重排受影响行；`text_bitmap_cache` 加 LRU 上限（建议 512 条，超限淘汰最久未用）与命中日志。预期：动态文本桶 15~25ms → **2~4ms（5~10×）**，文本密集页整帧 10~20%。验收：输入/时钟夹具页连续 60 帧 `text miss` 为 0 或仅新字符首次出现一次。**2026-12-04 阻断已解除**：整表清空改为帧代际 LRU 后，700 条夹具 p50 4 655→5 013µs（噪声区）、p95 −1.6%，命中率保持 700/700；新增 shaping 缓存（颜色逐帧变化页 −18.0% p50，shape hit 40/40）。详见 [CpuPerfReport.md](CpuPerfReport.md) §1/§3。
-   **2026-12-05 复测补充**：容量闸在 700 段动态文本夹具上**测不出收益**（+16.5%，且 off/on 两档 hit 均 1.00
-   ⇒ 夹具未触发淘汰路径），它的价值只在「阻断整表清空」，**禁止**引用成提速项；shaping 缓存复测 −13.2%。
-   读数全表见 [CpuPerfReport.md](CpuPerfReport.md) §2.4.1。
+- [ ] **C4 · 文本两级缓存 + 容量闸（P1）**：在整段位图缓存之前加 `(family,size,weight,style,sf,flags,max_width)` 的 shaping/布局缓存，动态内容变更只重排受影响行；`text_bitmap_cache` 加 LRU 上限（建议 512 条，超限淘汰最久未用）与命中日志。预期：动态文本桶 15~25ms → **2~4ms（5~10×）**，文本密集页整帧 10~20%。验收：输入/时钟夹具页连续 60 帧 `text miss` 为 0 或仅新字符首次出现一次。**2026-12-04 阻断已解除**：整表清空改为帧代际 LRU 后回到噪声区、命中率保持 700/700；新增 shaping 缓存（`shape hit 0→40/40`）。两轮 A/B 全表见 [CpuPerfReport.md](CpuPerfReport.md) §2.4.1，机制与旋钮见 §1/§3。
+   **2026-12-05 复测补充**：容量闸在 700 段动态文本夹具上**测不出收益**（off/on 两档 `text hit` 均 1.00
+   ⇒ 夹具未触发淘汰路径），它的价值只在「阻断整表清空」，**禁止**引用成提速项；shaping 缓存引用区间取 **−13~18%**。
 - [ ] **C5 · 免遮罩判定泛化（P1）**：把「包围盒完整落在 clip ∩ canvas 内 ⇒ clip=None」从圆角矩形扩到 stroke 路径、图像、`blit_cached_text` 的边界裁剪；被视口边缘切到的几何继续走既有「裁几何」路线。预期：`raster` 再 **−10~20%**，视口切边页慢图元榜清空。验收：clip mask 访问计数下降、像素逐位一致。
-   **2026-12-05 复测**：同夹具 p50 **−4.4%**（交付轮 −17.4%），`hoist` 计数 0→148 两档稳定 ⇒ 机制成立、
-   幅度对缓存热度与 CPU 调频敏感，引用区间取 **−4~17%**；默认档保持开。见 CpuPerfReport.md §2.4.1。
+   **2026-12-05 复测**：`hoist` 计数 0→148 两档相同 ⇒ 机制成立，但幅度对缓存热度与 CPU 调频敏感，
+   **引用区间取 −4~17%**（两轮读数见 [CpuPerfReport.md](CpuPerfReport.md) §2.4.1）；默认档保持开。
 
 **CPU 链路合计预期**：几何/文本密集全量帧 **1.5~2.5×**（更大改动需 C1+C2+C4 全部落地）；常态小脏帧 **1.2~1.8×**；首屏长尾可压到 3ms 档。**不承诺 60fps 结论**：`perf|render.incr` 不是帧间隔（M90 口径限制继续生效）。
 
@@ -149,14 +150,19 @@
 
 | # | 瓶颈 | 代码证据 | 影响与量级 |
 |---|---|---|---|
-| G1 | **零分相插桩**：wgpu / vello-cpu crate 内没有任何 `perf::` 调用，只有 core 层 `render.incr` 总数 | `huiyu-gui-render-wgpu/src/*.rs` 与 `huiyu-gui-render-vello-cpu/src/*.rs` grep 无命中 | 目前**无法**把「CPU 编码 / draw call / GPU pass / present」分开，任何 GPU 优化都无法验收 |
-| G2 | **一图元一 draw call、一字形一 draw call**：`DrawCmd`/`TextCmd`/`ImageCmd` 逐条 `set_pipeline`+`set_vertex_buffer`+`set_index_buffer`+`set_scissor_rect`+`set_bind_group`+`draw_indexed`；`DrawUniform` 224B 逐图元占一个动态 offset 槽 | `wgpu_render.rs:62-93/816-844/1246-1286`；`pipeline.rs:15-38`；`wgpu_render.rs:1510-1517` | 典型页 173 图元（M19 行带日志）+ 数百字形 ⇒ 每 flush 数百至上千 draw；overlay 路径一帧多次 flush（`app.rs:1542/1652/1693`）⇒ 翻倍。**瓶颈在 CPU 提交，不在像素着色** |
-| G3 | **每段文字每帧重做 shaping**：`draw_text` 每次 `Buffer::new` + `set_text(Shaping::Advanced)` + `shape_until_scroll`；只有 `text_width_cache` 与 `glyph_cache`，没有 layout 缓存 | `wgpu_render.rs:1353-1392/1412-1448/1473-1518` | CPU 侧重复付 cosmic-text shaping；静态文本滚动时尤其不值；文本预热的收益只落在 atlas，不落在布局 |
-| G4 | **每 flush 一组全屏 MSAA×4 → resolve → 全屏合成 pass**：`SAMPLE_COUNT=4`；msaa 每趟 Clear，合成整幅 quad 写 framebuffer；叠加 overlay 时多组 | `pipeline.rs:15`；`wgpu_render.rs:1112-1146/1289-1310` | 显存与带宽约 4× 单采样；全屏 quad 至少 1 次/flush；纯文本/图片页用不上几何 AA 也照付 |
-| G5 | **overlay 背景快照与滚动 blit 都是整幅纹理 copy**：`save_background` / `restore_background` 全尺寸 copy 且 restore 置 `full_damage`；滚动还需 `scratch_texture` 两趟 copy | `wgpu_render.rs:2019-2087/2164-2225` | hover / 下拉 / 模态开关帧付 2~3 次全幅纹理拷贝 + 全量提交；2160×1440 单幅约 12MB |
-| G6 | **瞬态图像逐帧建纹理**：视频帧等非缓存图像每帧 CPU 预乘（逐像素整数除法）+ `create_texture` + `create_view` + `create_bind_group` + `write_texture` | `wgpu_render.rs:969-1068/1073-1107` | Web 上每帧新建 `GPUBuffer`/纹理对象，是 GC / 驱动抖动源；视频密集页 CPU 与显存分配双高 |
-| G7 | **呈现面整幅 copy 是设计约束，不是 bug**：`GpuPresent` 把持久 framebuffer 整幅 `copy_texture_to_texture` 到 swapchain，因为 acquire 的 backbuffer 内容未定义，局部搬会造成 hover 黑屏 | `gpu_present.rs:285-336` | 每帧一次全幅纹理 copy；**不要**按 CPU 脏区口径直接改成局部 copy（会引入黑屏回归） |
+| G1 | **零分相插桩**：wgpu / vello-cpu crate 内没有任何 `perf::` 调用，只有 core 层 `render.incr` 总数<br>⚠ **2026-12-06 更正**：本行的 grep 口径**偏严**。`GpuPresent::present` 的 `flush/acquire/copy/submit/present_api` 分相**在本批（M105 P0）之前就已存在**（`git show HEAD:` 证实），只是走 crate 内局部的 `perf_enabled()` / `perf_now()` / `perf_us()`（`gpu_present.rs:59`），不经过 core 的 `perf::` 出口 ⇒ 用 `grep perf::` 判定「零分相」会**漏检**。M105 P0 只在该行追加了 `,layers=` 与 `damage=skip+stream` 标记，**没有新建插桩** | `huiyu-gui-render-wgpu/src/*.rs` 与 `huiyu-gui-render-vello-cpu/src/*.rs` grep **`perf::` 字面**无命中（`gpu_present.rs` 的 present 段除外） | 目前**无法**把「CPU 编码 / draw call / GPU pass / present」分开，任何 GPU 优化都无法验收 —— 更正后口径：**present 段（`gpu_present.rs`）已可分相**，缺的是 **`wgpu_render.rs` 的编码 / pass / 上传段**，故 G0 主体待办不变 |
+| G2 | **一图元一 draw call、一字形一 draw call**：`DrawCmd`/`TextCmd`/`ImageCmd` 逐条 `set_pipeline`+`set_vertex_buffer`+`set_index_buffer`+`set_scissor_rect`+`set_bind_group`+`draw_indexed`；`DrawUniform` 224B 逐图元占一个动态 offset 槽 | 三类命令结构体 `wgpu_render.rs:63-93`；三路逐条派发 `:1459-1493`；`DrawUniform` `pipeline.rs:19-35` + `uniform_stride` `wgpu_render.rs:1906`（打包点 `:1366`） | 典型页 173 图元（M19 行带日志）+ 数百字形 ⇒ 每 flush 数百至上千 draw；overlay 路径一帧多次 flush（`app.rs:1546/1656/1697`）⇒ 翻倍。**瓶颈在 CPU 提交，不在像素着色** |
+| G3 | **每段文字每帧重做 shaping**：`draw_text` 每次 `Buffer::new` + `set_text(Shaping::Advanced)` + `shape_until_scroll`；只有 `text_width_cache` 与 `glyph_cache`，没有 layout 缓存 | `draw_text` `wgpu_render.rs:1689-1822`（`Buffer::new` `:1707` / `shape_until_scroll` `:1724`）；测宽路 `measure_text_width` `:1643-1687`（`:1653` / `:1672`） | CPU 侧重复付 cosmic-text shaping；静态文本滚动时尤其不值；文本预热的收益只落在 atlas，不落在布局 |
+| G4 | **每 flush 一组全屏 MSAA×4 → resolve → 全屏合成 pass**：`SAMPLE_COUNT=4`；msaa 每趟 Clear，合成整幅 quad 写 framebuffer；叠加 overlay 时多组 | `pipeline.rs:13`（`SAMPLE_COUNT`，被 `:148` 的 `multisample.count` 与 `wgpu_render.rs:699` 消费）；msaa 清底 `wgpu_render.rs:1343-1356`、合成全幅 quad `:1506-1530` | 显存与带宽约 4× 单采样；全屏 quad 至少 1 次/flush；纯文本/图片页用不上几何 AA 也照付 |
+| G5 | **overlay 背景快照与滚动 blit 都是整幅纹理 copy**：`save_background` / `restore_background` 全尺寸 copy 且 restore 置 `full_damage`；滚动还需 `scratch_texture` 两趟 copy | `save_background` `wgpu_render.rs:2456-2487`；`restore_background` `:2489-2518` | hover / 下拉 / 模态开关帧付 2~3 次全幅纹理拷贝 + 全量提交；2160×1440 单幅约 12MB |
+| G6 | **瞬态图像逐帧建纹理**：视频帧等非缓存图像每帧 CPU 预乘（逐像素整数除法）+ `create_texture` + `create_view` + `create_bind_group` + `write_texture`<br>⚠ **2026-12-06 起本行前半已缓解**：逐帧 `create_texture` 被纹理复用池消掉（**G5 部分交付**），剩「CPU 预乘」仍在 | 上传三段 `wgpu_render.rs:1092-1105`（`acquire_texture`）/ `:1106-1134`（`create_image_texture`）/ `:1149-1217`（`write_image_pixels`，预乘臂 `:1199-1214`）；`queue_image` `:1283-1317` | Web 上每帧新建 `GPUBuffer`/纹理对象，是 GC / 驱动抖动源；视频密集页 CPU 与显存分配双高（分配那半已归零） |
+| G7 | **呈现面整幅 copy 是设计约束，不是 bug**：`GpuPresent` 把持久 framebuffer 整幅 `copy_texture_to_texture` 到 swapchain，因为 acquire 的 backbuffer 内容未定义，局部搬会造成 hover 黑屏 | `gpu_present.rs:488-516`（`copy_texture_to_texture` 在 `:496`） | 每帧一次全幅纹理 copy；**不要**按 CPU 脏区口径直接改成局部 copy（会引入黑屏回归）。⚠ 但**流层**（M105 P0）已在有层时把这条整幅 copy 换成单 pass 合成，见 `composite_2d` `:324` |
 | G8 | **已验证的巨大基础优势**：同机同页 2160×1440@2.0，软路径首帧 present 107 993µs vs wgpu 5 帧 1 724~9 012µs（中位 ≈4.8ms，12~63×） | [RoadmapFinished · M19 N1](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分) | GPU 链路**剩余**空间是命令/文本/ pass 编排，不是「换 GPU 光栅」；桌面默认仍 tiny-skia 是用户定案，本轮不改 |
+
+> ℹ **本表行号口径**：§0 / §1 / §2 / §4 里的 `app.rs` / `wgpu_render.rs` / `gpu_present.rs` / `pipeline.rs` 行号
+> 已按 **2026-12-06**（M104·S1 + M105·P0 之后）逐项实测复核，**只登记现行号**——需要改前旧值走 `git log -p`。
+> 图像上传链路的更细锚点见 [video_advice.md](../../video_advice.md) 附表，流层交付件的行号索引见
+> [RoadmapFinished · M105](RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)。
 
 **综合结论（GPU）**：GPU 直出已经把高 DPI 下 108ms 的首帧压到中位 4.8ms；当前瓶颈转移到 **CPU 侧 shaping + 逐图元/逐字形 draw call + 每 flush 的 MSAA/合成 pass + overlay 全幅纹理 copy**。物理 GPU 光栅本身没有明显结构性浪费。
 
@@ -169,7 +175,14 @@
 - [ ] **G2 · 文本布局缓存（P0）**：新增 `(content,family,size,weight,style,sf,max_width)` → glyph jobs 的缓存，命中直接跳到 `ensure_glyph` / 顶点生成；与既有 `glyph_cache`（atlas 落位）+ `text_width_cache` 形成三级缓存。预期：静态文本 shaping CPU **−80~95%**，文本密集页整帧 **20~40%**。验收：连续 60 帧 `Buffer::new` 调用次数为 0 或仅新文本首次出现时有。
 - [ ] **G3 · pass 与 MSAA 策略化（P1）**：同一帧基础层/overlay 尽量合并为一次 `render_pass`；`SAMPLE_COUNT` 做成策略——几何密集页 4×、文本/图片主导页 1×（必要时配合线宽/分辨率为观感补偿）；合成 pass 用 scissor 限定到本帧脏区。预期：带宽 **−30~60%**、GPU 时间 **10~25%**。验收：`pass_count` 在 overlay 帧不再翻倍；`WGPU_BACKEND=vulkan|gl|dx12` 三端截图通过（现有 59/59 矩阵保留）。
 - [ ] **G4 · overlay 背景快照局部化（P1）**：把 `backup_texture` 从全幅改为按 overlay bounds 的多槽局部快照；`restore_background` 只 copy 对应矩形，`full_damage` 改局部 damage；同时处理多 overlay / rail 覆盖的重叠口径。预期：overlay hover / 下拉开关帧 **−30~60%**。验收：同页 `upload/copy 字节数` 与 `full_damage` 次数下降，且无「收起后旧面板残影」回归（app.rs:1632-1638 那类历史 bug 的单测保留）。
-- [ ] **G5 · 图像上传池化 + 预乘下沉（P1）**：按尺寸建 transient 纹理环形池，复用 `Texture`/`View`/`BindGroup`；非预乘像素的逐整数除法挪到 staging 批量写或 shader 完成。预期：视频/图片密集帧 **30~60%**，Web 侧对象分配抖动消失。验收：连续 300 帧视频页 `create_texture` 次数为 0（稳态），CPU `upload_texture` 段不再进慢榜。
+- [~] **G5 · 图像上传池化 + 预乘下沉（P1）**：按尺寸建 transient 纹理环形池，复用 `Texture`/`View`/`BindGroup`；非预乘像素的逐整数除法挪到 staging 批量写或 shader 完成。预期：视频/图片密集帧 **30~60%**，Web 侧对象分配抖动消失。验收：连续 300 帧视频页 `create_texture` 次数为 0（稳态），CPU `upload_texture` 段不再进慢榜。
+  **2026-12-06 部分交付（随 [M105](#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0) P0 同批，故转 `[~]` 不销项）**：已做**空闲纹理复用池**（`wgpu_render.rs:1219-1251`，
+  入池门槛 `Arc::strong_count()==1`、上限 8 条 / 96MB）+ **零拷贝上传路**（预乘 & `alpha==255` & 行宽天然 256 对齐
+  ⇒ 源缓冲直喂 `write_texture`）+ 跨帧复用 `upload_scratch`；4K `stream` 42.3 → **21.54ms**（release 复跑，
+  读数与口径见 [RoadmapFinished · M105](RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)「真机读数」表后的第 3 点）。**仍未做**：① **预乘下沉 shader**
+  （预乘仍在 CPU，只是不再每帧重分配）；② 数值目标 **≤12ms 未达**，剩余大头是本表 **G4**
+  （同表 4K `steady` 无上传就要 11.24ms）；③ 判据原句的「连续 **300 帧**视频页」只在探针 12 帧/档间接闭合
+  （第 2 帧起恒复用），未在真机视频页复跑。
 - [ ] **G6 · 呈现面单 pass 直出实验（P2，可选）**：评估把「framebuffer→swapchain 全幅 copy」改为现有 3D 路径那种「单 swapchain pass + 2D blit 采样 framebuffer」，省掉一次全幅纹理 copy；须保持透明 punch 洞与预乘混合语义。预期：省一次 12~22MB 全幅 copy，帧时 **5~15%**；改动大，作为独立实验，**不通过就登记不做**，不得回退现网稳定性。
 - [ ] **不做（本轮）**：不把桌面默认后端从 tiny-skia 切 wgpu（2026-10-28 用户定案）；不把 `GpuPresent` 改成按 CPU 脏区局部 copy（backbuffer 未定义 ⇒ hover 黑屏）；不动 Scene3D 的 3D 合成链；不为优化拆掉 `host_content_children` 的坐标保护。
 
@@ -711,6 +724,183 @@
 
 **边界与不做**：不改 `.gitignore`（G5 只登记、等拍板）；不为 G4 引入外部截图依赖（与「零 C/FFI」取向冲突，
 要引须单独立项）；G2 若需改布局引擎主循环做回流，另立条目，不在本条顺带扩面。
+
+---
+
+
+## M104 · 流媒体接入（拉流渲染 / 摄像头推流）（P2，2026-12-05 立项）
+
+> **触发来源**：用户诉求（2026-12-05「服务端有推拉流服务器（RTMP / WebRTC / SRT），应用端需要拉流→解码→上屏、
+> 采集摄像头→编码→推流；**这不是 Video 组件的职责**，整体作为待办事项记入 Roadmap，本轮不实现」）。
+> **取证口径**：本章涉及的实测数字与缺陷证据**唯一出处**是仓库根的
+> [video_advice.md](../../video_advice.md)（§4.2 GPU 分段实测、§4.4 复跑命令、§4.5 陈旧命中、§6 载体选型）
+> ⇒ 本章**不重复登记读数**，只登记待办、复用关系与验收判据。
+> **职责边界（用户定案，不得越界）**：**框架不做编解码、不做协议栈**。ffmpeg / MediaCodec / AVFoundation /
+> WebCodecs 与 RTMP / WebRTC / SRT 会话全部由应用侧自行引入；框架只负责「接解码后的帧（RGBA8 / NV12 / …）
+> → 纹理 → 缩放 → 裁剪 → 合成 → 上屏」，以及「提供摄像头采集帧出口」。
+> **交付记录归档（维护规则第 4 条）**：**S1 · GPU 纹理陈旧命中修复**已于 **2026-12-06** 交付，
+> 落地明细 / 方案取舍（为何不走 `ImageData` 加 `gen`）/ 正确性论证 / **三层负对照**表 / 验收读数 /
+> 偏差登记五条已全部移入 →
+> **[RoadmapFinished · M104 已交付部分（S1）](RoadmapFinished.md#m104--流媒体接入s1-gpu-纹理陈旧命中修复2026-12-06-交付已交付部分)**。
+> 本段只留 **S2–S7**，S1 的判据与复跑命令以上述归档章为准。
+>
+> **优先级依据**：定 **P2** —— 拉流 / 推流是**新能力**而非已证伪缺陷，且强依赖应用侧解码库选型（未定）。
+> 其中 **S1** 立项时是**已实测复现的画面正确性缺陷**（GPU 纹理陈旧命中，18 组采样 7 组命中 ≈39%），
+> 故当时**建议随 M101·G5 提前处置、不必等本里程碑排期**；该条已于 2026-12-06 按此提前单独处置并归档
+> （依维护规则第 3 条在此留原因，改优先级与拆章处置均系用户指令「先执行 6 的推荐 Surface 组件优化」触发）。
+
+**与 M101 / M102 的复用关系（禁止重复立项）**
+
+| 本章条目 | 复用的在册项 | 不在 M101 另开一条的理由 |
+|---|---|---|
+| S2 接帧降本（同列的 S1 已交付并归档，见上指针） | M101 §5 **G5 · 图像上传池化 + 预乘下沉**（现 **`[~]`**：2026-12-06 随 [M105](#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0) P0 同批落地「纹理复用池 + 零拷贝上传」，验收「连续 300 帧视频页 `create_texture` 次数为 0」以探针 12 帧/档「仅新建 1 块」间接闭合；**预乘下沉 shader 仍未做**，且 4K `stream` **未达** video_advice.md §10 步 1 的 ≤12ms 目标，读数见本文件 §5 G5） | G5 的落点 `upload_texture`／现拆成 `acquire_texture` + `write_image_pixels`（`huiyu-gui-render-wgpu/src/wgpu_render.rs:1092/1149`）就是流媒体上屏的同一函数。⚠ **S1 没有替 G5 销项**：它只做到「持 `Weak` 判活 + 每 flush 回收 + 192MB 上限」；真正做池化的是 2026-12-06 的 M105 批 ⇒ G5 转 `[~]`，S2 剩余的降本（预乘下沉 + 4K 数值达标）仍落在它身上 |
+| S2 的色转 / 预乘下沉 shader、满幅落帧固定开销 | M101 §4 **G6 · 瞬态图像逐帧建纹理**、**G4 · 每 flush 全屏 MSAA→resolve→合成** | 两条已把 4K 高频上屏的根因登记在册；YUV 只是新增一条管线分支，**不动** pass 编排，不构成新瓶颈项 |
+| S3 交帧即刷 | core 现成入口 `Application::request_redraw_dirty()`（`huiyu-gui-core/src/app/app.rs:2136`，pub；**M105 P0 的交帧契约已在用它**） | 标脏通道**已存在**，本章只涉及**可见性与语义**（`request_redraw_dirty_for_view` 现为 `pub(crate)`，`app.rs:2109`），不是性能项 |
+| S5 采集帧出口 | M102 的提交面口径（present 段）不在本章范围 | 桌面 `Surface` 是命令双缓冲、非独立 scanout（video_advice.md §1 第 5 行）；独立呈现面已另行立项 **M105** 并交付 P0，见下「边界与不做」 |
+
+**条目**
+
+- ✅ **S1 · 先修 GPU 纹理陈旧命中** —— **已于 2026-12-06 交付并整条归档**（见上「交付记录归档」指针），
+  本文件不再重复登记判据与读数。一句话结论：**实际走的是第三条修法**——`image_cache` 的值改持源像素
+  `Weak`，命中须同时过 `strong_count() > 0` 判活闸，外加每 flush 批量回收与 192MB 容量上限；
+  立项时登记的两种（① 键里加内容版本 ② ＝G5 纹理池化）**均未采用**，故 **M101·G5 仍保持 `[ ]`**。
+- [ ] **S2 · 接帧像素格式契约扩展（NV12 + GPU 色转）**：框架现契约**只有 RGBA8**——`Rgba8Unorm` 硬编码
+  （`wgpu_render.rs:1113`，在 `create_image_texture` 内）、
+  `huiyu-gui-render-wgpu/src/render3d/texture.rs:32`），全仓 `render-wgpu` 内
+  **无任何 YUV/NV12 实现**（M105 P0 只在探针里加了能力探测：`wgpu_render.rs:3738/3746`），device 也未申请 `TEXTURE_FORMAT_NV12`（实测本机 adapter **支持**、device **未申请**）。
+  落地：新增 YUV 多平面纹理 + WGSL 色转分支（BT.601/709/2020 与 limited/full range 走 uniform，不再硬编码定点）；
+  **必须**运行时探测 `adapter.features().contains(TEXTURE_FORMAT_NV12)` 并保留 RGBA8 回退。
+  **验收**：4K 单帧上传量 33.2MB → **12.4MB**（1/2.67），`upload_cpu` 段中位相对 video_advice.md §4.2 基线
+  （15.2-24.2ms）下降 ≥40%；`WGPU_BACKEND=vulkan|dx12|gl` 三档与 RGBA8 回退档截图通过。
+- [ ] **S3 · 交帧即刷（把 33ms 轮询改成事件驱动）**：解码 / 采集线程交出帧后**不做任何主动通知**
+  （全仓 `video.rs` / `camera.rs` 零 `RenderDirtyRequest`），画面只能等下一个 `LoadingTick`
+  （`huiyu-gui-platform-desktop/src/lib.rs:139-147` 的 33ms 常量，**无对外旋钮**）⇒ 有效上屏 ≤30fps。
+  落地：把 `request_redraw_dirty_for_view`（`app.rs:2109`）提为 `pub` 并补多窗口路由文档
+  （现 `request_redraw_dirty()` 打的是**当前活跃窗口**），或提供「帧序号变化即标脏」的组件侧钩子。
+  **验收**：高帧率源在 GPU 档实测上屏帧率不再被 33ms 地板压住；且 `RenderDirtyRequest` 仍被
+  `coalesce_mouse_events`（`app.rs:394-518`）折叠为**至多一条**——**不得**退化成每帧一次全量重绘。
+  ℹ **M105 P0 已把「交帧即刷」在流层路径上做实**（`push_frame` 受理 → 显式 `request_redraw_dirty()` →
+  两级门放行，见[归档章「交帧契约」段](RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)与夹具页 `ui/ac/m105_stream_probe`），但 `Video` / `Camera` **组件**
+  仍靠 33ms `LoadingTick` 轮询、`_for_view` 可见性未开 ⇒ 本条**保持 `[ ]`**，可复用的部分是那条契约本身。
+- [ ] **S4 · 拉流 → 解码 → 上屏（配置面与样例）**：形态为「应用侧 SDK 拉流并解码 → 出 RGBA / NV12 帧 →
+  走 S6 载体上屏」。框架侧要定的**只有配置面**：拉流地址属性、断线重连 / 超时 / 暂停的事件回投口径，
+  以及与 `Video::src` 的职责分离（**不得复用 `Video` 组件承载拉流**；feature `sys-hls` 那条是「远程点播」，
+  语义亦不同）。**验收**：example 新增一页拉流演示（地址可填、可断线重连），预览档按 S6 的降采样口径跑通；
+  该页**不引入任何协议依赖**（协议在应用侧样例 crate 内自引）。
+- [ ] **S5 · 摄像头采集 → 编码 → 推流（帧出口与预览解耦）**：现 `Camera` 只出「预览帧」，缺**喂编码器的原始帧出口**
+  与「预览分辨率 ≠ 编码分辨率」的正式契约（现靠 `preview_target` + `downsample_rgba` 隐式实现，
+  `huiyu-gui-core/src/component/widget/camera.rs:876-889`）。落地：登记采集帧回调（含时间戳 / 序列号）、
+  把 `preview_target` 语义文档化。**编码与推流协议本身不在框架内。**
+  **验收**：同一摄像头源可同时驱动「UI 预览（降采样）」与「编码喂帧（原始分辨率）」，且后者不阻塞 UI 泵。
+- [ ] **S6 · 上屏载体定案回写组件文档**：结论已定（**`Surface` + `Shape::Image(ImageData::new_premultiplied)`
+  保持**；`Image` 组件**不可用**——`scaled_cache` 按 `(dst_w, dst_h)` 建键，内容换了键不变 ⇒ 高频帧必残影；
+  `Canvas::draw_image` 可行但要多付一次 CPU 预乘、且**不绕过**纹理缓存），见 video_advice.md §6。
+  待办是把它回写进 `huiyu-gui/documents/{zh,en}/camera.md`（并同步 `video.md` 的职责边界），
+  免得后来者按「`Image` 也能贴帧」写业务。**验收**：文档明写三条载体的可用性。**前置「必须先修 S1」已随
+  S1 交付而解除**（2026-12-06），故本条现在可直接开工；回写时须同时写明「GPU 纹理陈旧命中已修」这一新前提
+  （video_advice.md §4.5 / §6 已按修复后口径更新）。
+- [ ] **S7 · 端到端延迟与帧率实测（补本轮缺口）**：本轮只有渲染层分段计时，**没有**输入延迟实测
+  （video_advice.md §5.3 已诚实标注）。落地：把 `huiyu-gui-example/src/view/callback_stress.rs` 的计时器
+  改为「`CursorMoved` 进队列 → `render_dirty_window` 返回」，配合 `HYGUI_PERF` 的 `[PERF] full:` 读数，
+  在 4K / 1080p 两档持续帧压力下各取一组。**验收**：给出 click / hover 延迟上界实测表
+  （推算档 4K ~33-40ms、1080p ~7-10ms），数字回写 video_advice.md §5.1。
+
+**验收判据（章级）**
+
+1. **正确性优先于交付口径**：立项时的阻断「**S1 未销项前，S2 / S4 / S5 一律不得声称「4K 可交付」**」已随
+   **S1 于 2026-12-06 销项而解除**。但陈旧命中是**画面错误**（偶发残影 / 卡帧），不是掉帧 ⇒ 本判据留一条**长效约束**：
+   后续任何改动若移除 `image_cache` 的 `Weak` 判活机制（`wgpu_render.rs` 的 `CachedImage::src` 与
+   `image_entry` 的 `strong_count() > 0` 闸），该阻断**立即重新生效**，须先补回等价防护再谈 4K；
+2. 每条销项须附**同页 A/B 读数**或金标单测，遵守 M101 §6 第 3 条「估算不可当结论」；
+3. 门禁不得回退：`3d` 矩阵 59/59 与工作区单测基线保持，且所有读数须标明后端档（桌面默认仍是 tiny-skia）。
+
+**边界与不做**
+
+- **不**把 ffmpeg / 任何解码库 / RTMP·WebRTC·SRT 协议栈引入框架依赖（与仓内「零 C/FFI」取向一致，同 M35 / M36
+  的阻塞理由）；真要引，**另立里程碑单独拍板**，不在本章顺带扩面。
+- **不**改 `Video` 组件职责：它仍只播本地文件（MP4 / 裸 H.264）；**不**在 `Video` 上加拉流地址属性。
+- **不**做「视频 / 流独立呈现面（scanout）」：桌面 `Surface` 只是命令双缓冲，真落点是
+  `PresentSurface`（`huiyu-gui-graphics/src/render.rs:496`）+ 桌面新增独立纹理。
+  ⚠ **该条已另立项并交付 P0**：2026-12-06 用户拍板 ⇒ 见 [M105](#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0)
+  （挂在 `PresentSurface::stream_hub`，非独立 scanout）；本章 S4 / S5 的上屏载体**优先复用 M105 的流层**，
+  不再自行设计第二条通路。
+- **不**在本章内改桌面默认后端（tiny-skia 仍是用户定案）；`video_player` 的 `sleep(15ms)` **不改**
+  ——它是解码线程轮询粒度、与渲染后端无关（video_advice.md §3.3）。
+- S2 若探测到 adapter 不支持 NV12，**就地登记不做**并保留 RGBA8 路径；**不**为此新增 CPU 侧色转回退
+  （色转属于应用侧解码环节，不在框架职责内）。
+
+---
+
+## M105 · 独立呈现面（视频 / 摄像头帧的流层旁路）（P1，2026-12-06 立项并同日交付 P0）
+
+> **触发来源**：用户指令（2026-12-06「PresentSurface 方案，实现支持，并按照 10 的落地顺序开始执行具体实现」）
+> ⇒ [video_advice.md](../../video_advice.md) §11 第 4 条「视频独立呈现面是否立项」当场拍板。
+> **取证口径**：接口落点、交帧契约、合成次序、无头用例、**三处负对照**、四轮真机读数的**唯一出处**是下面
+> 的归档章 ⇒ 本章与 video_advice.md 都**不重复登记数字**，只留待办与边界。
+> **交付记录归档（维护规则第 4 条）**：**P0（RGBA8 交接 + 正确合成 + 两级门）与 §10 步 1（接帧降本）**
+> 已于 **2026-12-06** 同日交付，落地明细 / 方案取舍（为何挂 `PresentSurface` 不挂 `Render`）/
+> 负对照 / 验收读数 / 偏差登记七条已全部移入 →
+> **[RoadmapFinished · M105 独立呈现面（流层）P0 已交付部分](RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)**。
+>
+> **优先级依据**：定 **P1** 而非 M104 的 P2 —— 本章起点是**已实测的结构缺口**（视频帧必须借 UI 光栅通道
+> 才能上屏，`flush` 段 470us 全是 UI 替视频重栅格的代价），且 P0 已落地、余项是小步推进；
+> 调整优先级系用户指令触发（维护规则第 3 条）。
+>
+> **一句话边界（必须说在前面）**：**这不是硬件视频层**。swapchain 每次 acquire 内容未定义
+> （M101 §4 **G7** 铁律），本帧只要提交仍须**整幅重建可见画面**；「独立」落在**纹理所有权 +
+> 更新相位 + 绕过 UI 光栅通道**三点上，**不**落在「只刷自己那块区域」上。
+
+**与其他在册项的复用关系（禁止重复立项）**
+
+| 本章条目 | 复用的在册项 | 不在本章另开一条的理由 |
+|---|---|---|
+| A1 的上传侧进一步降本 | M101 §5 **G5 · 图像上传池化 + 预乘下沉**（现 `[~]`：池化与零拷贝已交付，**预乘下沉 shader 仍未做**） | 同一条上传链路的同一函数（`write_image_pixels`），拆两处只会互相引用 |
+| **NV12 多平面 + WGSL 色转 + 能力探测回退** | M104 **S2** | 已明写在册，P0 只是把探测口径接进探针（`NV12(adapter支持)/NV12(device已申请)` 两列），**本章不重复立项** |
+| A3 的组件侧口径 | M104 **S5**（采集帧出口）/ **S6**（载体定案回写文档） | 组件契约与文档回写归 S5/S6，本章只负责提供层这条新通路 |
+| 端到端输入延迟实测 | M104 **S7** / video_advice.md §10 步 5 | 同一件缺口，只在 S7 推进 |
+
+**条目**
+
+- [ ] **A1 · 生产者线程直写 GPU 纹理**：现每次 `push_frame` 有一次 CPU 拷贝进层槽位（`RING_DEPTH=2`），
+  换来的是「生产者不碰 GPU、任意线程任意节拍可调」——这是 P0 有意付的代价。高码率（4K/60）下应由生产者
+  持队列直接 `write_texture`。**前置**：需要把 `GpuContext` 的 queue 安全交到非 UI 线程，并定义跨线程的
+  ring 所有权（谁持、谁回收）。**验收**：探针 `perf_probe_gpu_frame_path` 的 4K `stream` 相对 P0 现状
+  （基线读数见本文件 §5 **G5** 与归档章偏差登记第 2 条）再降，且**必须保留 CPU 槽回退档**（非 wgpu 后端与生产者不便持
+  GPU 的场合仍可用）；新增「直写路径与槽位路径同帧不产生内容撕裂」的像素级钉子。
+- [ ] **A2 · `below` 层由框架自动打洞**：现状是**静默失败面**——`below` 层要穿透可见，UI 侧必须在该矩形
+  调过 `Render::punch_transparent`，漏调只是「看不见」，不报错、不崩（归档章「合成次序」段同注）。
+  落地：`prepare()` 阶段登记层的 punch 需求，由 UI 光栅或 present 统一执行；或至少在拿不到洞时**告警一次**。
+  **验收**：夹具新增 `below` 层，**不写** `punch_transparent` 也能穿透；
+  `below_and_above_composite_independently` 补上该断言（现只测「z 序互不干扰」）。
+- [ ] **A3 · DSL 绑线与组件接线**：`Surface` 组件新增 `stream` 属性（拿得到 hub 时自动建层 / 跟随布局改矩形 /
+  交帧即唤醒，拿不到时**回退命令双缓冲**）；`Camera` / `Video` 按归档章「交帧契约」的两步契约接上流层。
+  **验收**：example 摄像头页在 `--features wgpu` 档真走层路径（日志见 `layers>=1` 且 `dirty=0/…`）、
+  tiny-skia 档仍走原路径，两档截图对照；⚠ **默认路径不得改变**——不支持的后端 / 拿不到 hub / 层数超限
+  三种情况都必须无声回退到现状，绝不让既有应用因为开了流层而画错。
+- [ ] **A4 · P0 余项真机复测**：P0 只在 **wgpu 单后端 + 单窗口**取过证（依归档章偏差登记第 5 条）。待复测：
+  多窗口路由（`Application::stream_surface_of_window(id)`）、窗口 resize 后层矩形与 `scale` 重算、
+  高 DPI 档、多层压力（`MAX_LAYERS=8` 上限与超限回退）、其余五后端 `None` 回退路径的实际观感。
+  **验收**：逐项留 `HYGUI_PERF` 读数或截图，缺一项不得声称「跨端可用」。
+
+**验收判据（章级）**
+
+1. 每条销项须附**同页 A/B 读数**或像素级金标钉子，遵守 M101 §6 第 3 条「估算不可当结论」；
+2. 两级门（core 渲染门 `app.rs:1502` 的 `&& !stream_pending` + `present()` 内 `stream_dirty`）**同口径不得回退**，
+   任何改动若让二者判定分叉，须先补「门放行了但 present 又自己跳过」的空转帧钉子再谈交付；
+3. 门禁基线不得回退：`cargo check --workspace --all-targets` 零告警、`3d` 矩阵与工作区单测基线保持
+   （P0 交付轮的四组读数见归档章「门禁」段）；
+4. **无层页面必须零回归**：`active_count()==0` 时 present 仍走原整幅 `copy_texture_to_texture`
+   （7-8us），不得为流层能力给静态页面加一次合成 pass。
+
+**边界与不做**
+
+- **不**把它做成硬件视频层 / 独立 scanout 平面：桌面 `Surface` 与 wgpu swapchain 都没有这种平面，
+  backbuffer 未定义 ⇒ 整幅重提交省不掉（M101·G7）；
+- **不**在框架内引入解码库 / 协议栈（与 M104「边界与不做」同一条，不重复展开）；
+- **不**为流层改桌面默认后端（tiny-skia 仍是用户定案），也**不**在本章实现其余五后端的 `stream_hub`
+  （真要做时按同一 trait 补实现，Android 的 `ANativeWindow` 直写是另一条既有通路，不在本章）；
+- **不**动 `image_cache` 的 `Weak` 判活机制（M104·S1 的正确性地基）；层的 ring 纹理**刻意不借**
+  `image_cache`，别把它「统一」回去。
 
 ---
 
