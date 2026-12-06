@@ -10,9 +10,26 @@
 //!   绘制命令写入「后备缓冲」，调用 [`Surface::unlock_canvas_and_post`] 提交后才
 //!   交换到「前台缓冲」并标脏重绘，从而避免半帧撕裂；并显式管理
 //!   `created / changed / destroyed` 生命周期，销毁后不再输出内容。
+//!
+//! **高频刷新（视频 / 摄像头）**：在 wgpu 后端可叠加 GPU **流层**通道
+//! （[`StreamSurface`](huiyu_gui_graphics::render::StreamSurface)）——DSL 里加一行
+//! `stream: "true"`，`set_frame_premultiplied` 的像素即改走层自持纹理，仅在
+//! present 时与 UI 合成一次，完全绕过 UI 光栅通道；同时提供
+//! [`Surface::stream_handle`] 让**生产者线程**（解码 / 采集）长期持有句柄、
+//! **脱离 widget `Arc<Mutex<..>>` 锁** 直送帧，天然匹配 30/60/120 FPS 高频提交。
+//! 后端不支持流层时（tiny-skia / vello_cpu / wasm / ios / android）自动回落到
+//! CPU 双缓冲通路，行为与升级前完全一致，业务代码无需分支。
+//!
+//! **能力上限（无需配置）**：Surface 本身按调用节拍原样提交每一帧，节流与合批由
+//! 生产者自行决定——
+//! - **CPU 后端**：单格 1080p → 单元格双线性缩放约 1-2ms + 增量脏区 present ≈ 20ms，
+//!   33ms 预算富余，稳扛 30 FPS；多格并发达标需按每格分辨率再打折（720p 以下同样 30）。
+//! - **GPU 后端**（wgpu + `stream: "true"` 挂接成功）：`push_frame` 只做一次
+//!   CPU memcpy 到 ring slot，present 门按 `stream_has_pending` 独立放行，
+//!   实际帧率受屏 vsync 封顶（60Hz 屏 → 60 FPS，120Hz 屏 → 120 FPS）。
 
 use crate::component::widget::widget_trait::Widget;
-use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::render::{Render, StreamHandle};
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -21,9 +38,11 @@ use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::polyline::Polyline;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use std::sync::Arc;
 
 /// 曲面生命周期状态（对应 Android `SurfaceHolder.Callback` 的三种回调时机）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +53,34 @@ pub enum SurfaceState {
     Created,
     /// 曲面已销毁，缓冲被释放，不再输出任何内容
     Destroyed,
+}
+
+/// 图像/视频帧在曲面上的适配模式（决定 [`Surface::set_frame`] 的缩放与对齐）；
+/// 语义与 CSS `object-fit` 一致，可经 DSL `fit: "contain"` 等设定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SurfaceFit {
+    /// 等比缩放至**完全可见**（长边贴边、短边留白居中）——摄像头/视频预览默认。
+    #[default]
+    Contain,
+    /// 等比缩放至**完全覆盖**曲面（可能裁掉超出部分），中心对齐。
+    Cover,
+    /// 非等比拉伸铺满曲面（改变宽高比）。
+    Fill,
+    /// 按源像素尺寸居中显示，**不缩放**（可能溢出被裁剪到曲面矩形）。
+    None,
+}
+
+impl SurfaceFit {
+    /// 解析 DSL / 命令式字符串（大小写不敏感、支持首尾空白）；未知值返回 `None`。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "contain" => Some(Self::Contain),
+            "cover" => Some(Self::Cover),
+            "fill" => Some(Self::Fill),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
 }
 
 /// 曲面控件
@@ -57,6 +104,24 @@ pub struct Surface {
     /// 本框架为单渲染通道，实际叠放次序由 `.ui` 声明顺序决定；此字段作为
     /// 支持独立曲面后端的合成提示保留，可经运行时属性 `z-order-on-top` 更新。
     pub z_order_on_top: bool,
+    /// 图像帧适配模式：影响 [`Surface::set_frame`] 系列的缩放与对齐；
+    /// DSL 里通过 `fit: "contain|cover|fill|none"` 声明，默认 `contain`。
+    #[bind(skip)]
+    pub fit: SurfaceFit,
+    /// **GPU 流层句柄**（可选）：挂接后，[`Surface::set_frame_premultiplied`] 的像素
+    /// 直接经 [`StreamSurface::acquire_layer`] 交给 wgpu 呈现面自持的纹理，仅在
+    /// present 时与 UI 画面合成一次——**绕过 UI 的 msaa→resolve→composite 光栅通道**，
+    /// 于是「一次 hover 触发整页重画 + 顺带重传视频纹理」这条链被切断，天然适配
+    /// 30/60 FPS 视频/摄像头高频刷新。后端不支持（tiny-skia / vello_cpu / wasm）或
+    /// 未挂接时为 `None`，`set_frame*` 回落到下方 CPU 双缓冲通路，行为完全兼容。
+    ///
+    /// 挂接入口：DSL 声明 `stream: "true"`，或运行时 `global_api::attach_surface_stream(id)`。
+    #[bind(skip)]
+    stream_layer: Option<Arc<dyn StreamHandle>>,
+    /// DSL 声明的流层意图（`stream: "true"`）；实际挂接需等 id 就绪且窗口已呈现，
+    /// `set_size` 首次拿到有效尺寸时会自动重试。
+    #[bind(skip)]
+    stream_wanted: bool,
     /// 当前生命周期状态
     #[bind(skip)]
     state: SurfaceState,
@@ -96,6 +161,9 @@ impl Surface {
             border_width: None,
             border_radius: 0.0,
             z_order_on_top: false,
+            fit: SurfaceFit::default(),
+            stream_layer: None,
+            stream_wanted: false,
             // 构造即视为曲面已创建（对应 SurfaceView 被添加到窗口时触发 surfaceCreated）
             state: SurfaceState::Created,
             locked: false,
@@ -152,12 +220,20 @@ impl Surface {
     }
 
     /// 销毁曲面（对应 Android `surfaceDestroyed`）：释放双缓冲、退出锁定态，
-    /// 之后 render 不再输出曲面内容。
+    /// 之后 render 不再输出曲面内容。已挂接的 GPU 流层同时释放（避免残留纹理）。
     pub fn destroy(&mut self) {
         self.state = SurfaceState::Destroyed;
         self.locked = false;
         self.back_buffer.clear();
         self.front_buffer.clear();
+        if self.stream_layer.is_some() {
+            if let Some(hub) = crate::app::app::Application::peek_stream_surface() {
+                if !self.id.is_empty() {
+                    hub.drop_layer(&self.id);
+                }
+            }
+            self.stream_layer = None;
+        }
         self.destroyed_count += 1;
         self.dirty = true;
     }
@@ -319,6 +395,217 @@ impl Surface {
         self.mark_paint_origin();
         self.back_buffer.push(shape);
     }
+
+    // ===== 一等「图像 / 视频曲面」入口 =====
+    //
+    // 手写 `lock_canvas → clear → add_shape(Shape::Image(..)) → unlock_canvas_and_post`
+    // 的四步样板 + 手工算 contain 缩放 + 居中，对**每 tick 都要贴帧**的实时视频/摄像头
+    // 场景既易错又难复用；下面这组方法把这四步封成一次调用，同时把「帧缓冲所有权」
+    // 交给 `Arc<Vec<u8>>`——上层若要**零拷贝 / 环形缓冲提交**（如 SRS WebRTC 每帧到达
+    // 都要贴到 `rtc_cell_*` 曲面），只要维护固定容量的 `Arc<Vec<u8>>` 池、每帧仅
+    // clone 一次 Arc 而非整幅像素即可（Arc 引用计数递增是 O(1)，不涉及 buffer 内容拷贝）。
+
+    /// 用一帧 RGBA 图像替换曲面内容（**未预乘**版）：内部完成
+    /// `lock_canvas → clear → add_shape → unlock_canvas_and_post` 的四步样板，
+    /// 按 [`Surface::fit`] 计算目标矩形（`contain`/`cover`/`fill`/`none`）并居中；
+    /// 传入 `Arc<Vec<u8>>` 让帧缓冲所有权随 Arc 移交，避免每帧整幅拷贝。
+    ///
+    /// 数据契约：`rgba.len() == fw * fh * 4`（RGBA8）；曲面处于 `Destroyed`/
+    /// `Uncreated` 或尚未测得有效尺寸时为无害 no-op。
+    pub fn set_frame(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
+        self.set_frame_inner(rgba, fw, fh, false);
+    }
+
+    /// [`Surface::set_frame`] 的**已预乘**变体：跳过内部按 alpha 逐像素预乘转换，
+    /// 直接把 `premultiplied=true` 交给渲染后端。视频/摄像头帧 alpha 常恒为 255，
+    /// 此时源像素与预乘结果**完全相同**，走此入口可为每帧省下数 MB 的整幅转换开销。
+    pub fn set_frame_premultiplied(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
+        self.set_frame_inner(rgba, fw, fh, true);
+    }
+
+    /// 强制 `contain` 语义的一次贴帧（临时覆盖 [`Surface::fit`]，不影响后续帧）。
+    pub fn set_frame_contain(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
+        let prev = self.fit;
+        self.fit = SurfaceFit::Contain;
+        self.set_frame_inner(rgba, fw, fh, false);
+        self.fit = prev;
+    }
+
+    /// 强制 `cover` 语义的一次贴帧（临时覆盖 [`Surface::fit`]）。
+    pub fn set_frame_cover(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
+        let prev = self.fit;
+        self.fit = SurfaceFit::Cover;
+        self.set_frame_inner(rgba, fw, fh, false);
+        self.fit = prev;
+    }
+
+    /// 强制 `fill` 语义的一次贴帧（非等比拉伸铺满；临时覆盖 [`Surface::fit`]）。
+    pub fn set_frame_fill(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
+        let prev = self.fit;
+        self.fit = SurfaceFit::Fill;
+        self.set_frame_inner(rgba, fw, fh, false);
+        self.fit = prev;
+    }
+
+    /// 共享实现：区分 `premul` 标记选择 `ImageData::new` vs `new_premultiplied`。
+    ///
+    /// **通路优先级**：
+    /// 1. 已挂接 GPU 流层且像素已预乘（视频/摄像头帧常见）——直接 `push_frame` 交给
+    ///    呈现面自持纹理，跳过 `lock/clear/add_shape/post` 四步与后续 UI 光栅；渲染门
+    ///    按 `PresentSurface::stream_has_pending` 放行一次 present，UI 帧本身零脏。
+    /// 2. 否则走 CPU 双缓冲：`lock_canvas → clear → add_shape(Image) → unlock_and_post`。
+    ///
+    /// **不做节流**：Surface 按调用节拍原样提交每一帧；生产者按业务节拍（30/60/120 FPS）
+    /// 直接调用，需要合批/丢帧请在采集或解码侧处理。
+    fn set_frame_inner(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32, premul: bool) {
+        // 首选通路：已挂流层 + 已预乘 → GPU 直传，跳过 CPU 双缓冲。
+        let mut used_stream = false;
+        if premul {
+            if let Some(layer) = self.stream_layer.as_ref() {
+                if layer.push_frame(&rgba[..], fw, fh) {
+                    crate::app::app::Application::request_redraw_dirty_static();
+                    used_stream = true;
+                }
+                // 层被拒（后端异常/尺寸非法）：静默回落到 CPU 双缓冲，行为等同未挂接。
+            }
+        }
+        if !used_stream {
+            if !self.lock_canvas() {
+                return;
+            }
+            self.clear();
+            if self.width > 0.0 && self.height > 0.0 && fw > 0 && fh > 0 {
+                let (dw, dh) = match self.fit {
+                    SurfaceFit::Fill => (self.width, self.height),
+                    SurfaceFit::None => (fw as f32, fh as f32),
+                    SurfaceFit::Contain => {
+                        let s = (self.width / fw as f32).min(self.height / fh as f32);
+                        (fw as f32 * s, fh as f32 * s)
+                    }
+                    SurfaceFit::Cover => {
+                        let s = (self.width / fw as f32).max(self.height / fh as f32);
+                        (fw as f32 * s, fh as f32 * s)
+                    }
+                };
+                let dx = self.x + (self.width - dw) / 2.0;
+                let dy = self.y + (self.height - dh) / 2.0;
+                let img = if premul {
+                    ImageData::new_premultiplied(rgba, fw, fh, dx, dy, dw, dh)
+                } else {
+                    ImageData::new(rgba, fw, fh, dx, dy, dw, dh)
+                };
+                self.add_shape(Shape::Image(img));
+            }
+            self.unlock_canvas_and_post();
+        }
+    }
+
+    // ===== 高频刷新：GPU 流层接入（StreamSurface 桥）=====
+    //
+    // 「Surface 组件」在 CPU 后端只是**命令双缓冲**——每帧照样走 UI 的
+    // msaa→resolve→composite 光栅与整幅上屏；wgpu 后端额外提供
+    // [`StreamSurface`] 通道，帧落在层自持的纹理里、仅在 present 时与 UI 合成一次。
+    // 这组方法把该通道桥进 Surface，让「高频视频/摄像头帧」能一键从 CPU 双缓冲
+    // 升级到 GPU 直传，业务代码只需多写一句 `stream: "true"`（DSL）或
+    // `attach_surface_stream(id)`（运行时）。挂接失败（后端不支持 / 窗口未起）
+    // 时，`set_frame*` 会自动回落到上方双缓冲路径，行为与升级前完全一致。
+
+    /// 挂接 GPU 流层（若后端支持）。成功返回 `true`，此后 `set_frame_premultiplied`
+    /// 直接走 `push_frame` 通道；返回 `false` = 后端不支持 / id 未就绪 / 层数已达上限，
+    /// `set_frame*` 继续走 CPU 双缓冲。
+    ///
+    /// **需要 Surface 已完成 DSL id 回填且窗口已呈现**——DSL 里 `stream: "true"`
+    /// 只置意图位，实际挂接由 `set_size`（首次布局完成）时自动重试；命令式调用可显式
+    /// 触发。同 `id` 重复调用是幂等的（复用同一层，纹理不重建）。
+    pub fn attach_stream(&mut self) -> bool {
+        if self.stream_layer.is_some() {
+            self.stream_wanted = true;
+            return true;
+        }
+        if self.id.is_empty() {
+            // id 还没回填：记下意图，等 DSL 或 set_size 再来。
+            self.stream_wanted = true;
+            return false;
+        }
+        let Some(hub) = crate::app::app::Application::peek_stream_surface() else {
+            // 后端不支持流层：保留意图（切后端/重建窗口时可再试），回落 CPU 通路。
+            self.stream_wanted = true;
+            return false;
+        };
+        let Some(layer) = hub.acquire_layer(&self.id, false) else {
+            return false;
+        };
+        layer.set_rect(self.x, self.y, self.width, self.height);
+        self.stream_layer = Some(layer);
+        self.stream_wanted = true;
+        // 挂接后清空 CPU 前台缓冲，避免与流层双份显示；背景/边框仍由 render 走 UI 通路。
+        self.front_buffer.clear();
+        self.dirty = true;
+        true
+    }
+
+    /// 解挂 GPU 流层；后续 `set_frame*` 回到 CPU 双缓冲通路。幂等：未挂接时无害 no-op。
+    pub fn detach_stream(&mut self) {
+        if self.stream_layer.is_some() {
+            if let Some(hub) = crate::app::app::Application::peek_stream_surface() {
+                if !self.id.is_empty() {
+                    hub.drop_layer(&self.id);
+                }
+            }
+            self.stream_layer = None;
+            self.dirty = true;
+        }
+        self.stream_wanted = false;
+    }
+
+    /// 当前是否已挂接 GPU 流层（高频帧走 GPU 直传，不走 UI 光栅）。
+    pub fn is_stream_attached(&self) -> bool {
+        self.stream_layer.is_some()
+    }
+
+    /// 取出流层句柄的**独立拷贝**：视频生产者线程 clone 一份即可**长期持有、脱离 UI 锁**
+    /// 交帧——直接调 `layer.push_frame(&pixels, w, h)` +
+    /// `Application::get_instance().request_redraw_dirty()`，后续帧不再触碰
+    /// Surface widget 所在的 `Arc<Mutex<dyn Widget>>`。未挂接返回 `None`。
+    ///
+    /// 该入口是「高频刷新」的正解：UI tick 只负责查询几何 / 处理输入，帧本身由
+    /// 采集线程按原生节拍（30/60/120 FPS）直送 GPU，中间不再有 widget 锁竞争与
+    /// Shape 队列重建。挂接前的探测请走 [`Surface::peek_stream_ready`]。
+    pub fn stream_handle(&self) -> Option<Arc<dyn StreamHandle>> {
+        self.stream_layer.as_ref().map(Arc::clone)
+    }
+
+    /// 只读探测：流层是否可用（已挂接即 `true`）。用于视图层判断能否省掉 CPU 双缓冲
+    /// 兜底逻辑；不做任何挂接动作，也不标脏。
+    pub fn peek_stream_ready(&self) -> bool {
+        self.stream_layer.is_some()
+    }
+
+    /// 直接从 Surface 侧向流层推一帧**已预乘** RGBA8：若已挂接则交给层并唤醒一次
+    /// 脏渲染；未挂接 / 后端不支持返回 `false`（调用方可回落到 `set_frame_premultiplied`
+    /// 走 CPU 通路）。相较 [`Surface::stream_handle`] 省一次 `Arc::clone`，但要求调用方
+    /// 已握有 widget 引用（在 UI 线程 / tick 回调里方便用）；**生产线程应优先**
+    /// [`Surface::stream_handle`] 拿句柄后脱离 widget 锁交帧。
+    pub fn push_stream_frame(&self, rgba: &[u8], fw: u32, fh: u32) -> bool {
+        if let Some(layer) = self.stream_layer.as_ref() {
+            if layer.push_frame(rgba, fw, fh) {
+                crate::app::app::Application::request_redraw_dirty_static();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 同步流层的显示矩形到当前 `x/y/width/height`；未挂接为 no-op。
+    ///
+    /// `set_position` / `set_size` 内部会自动调用，业务侧一般无需手动触发；例外是
+    /// 「父容器手动移动 Surface 而没走 set_position」这类绕过布局的路径，可显式调用
+    /// 本方法补一次同步。`set_rect` 内部比对同值不置脏，重复调用不制造多余提交。
+    pub fn sync_stream_rect(&self) {
+        if let Some(layer) = self.stream_layer.as_ref() {
+            layer.set_rect(self.x, self.y, self.width, self.height);
+        }
+    }
 }
 
 impl Widget for Surface {
@@ -368,6 +655,10 @@ impl Widget for Surface {
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
+        // 流层挂接时同步矩形，让 GPU 直传的画面跟着布局移动；未挂接为 no-op。
+        if let Some(layer) = self.stream_layer.as_ref() {
+            layer.set_rect(self.x, self.y, self.width, self.height);
+        }
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
@@ -375,6 +666,13 @@ impl Widget for Surface {
         if (width - self.width).abs() > 0.01 || (height - self.height).abs() > 0.01 {
             self.width = width;
             self.height = height;
+            if let Some(layer) = self.stream_layer.as_ref() {
+                layer.set_rect(self.x, self.y, self.width, self.height);
+            } else if self.stream_wanted && !self.id.is_empty() {
+                // DSL 声明了 stream: "true" 但初次挂接时机未到（窗口/尺寸未就绪）：
+                // 首次拿到有效宽高时补一次挂接尝试；后端不支持则再次静默回落。
+                self.attach_stream();
+            }
             self.notify_changed();
         }
     }
@@ -416,11 +714,106 @@ impl Widget for Surface {
                 if value == "true" { self.destroy(); }
                 return;
             }
+            "fit" => {
+                if let Some(f) = SurfaceFit::parse(value) {
+                    self.fit = f;
+                    self.dirty = true;
+                }
+                return;
+            }
+            "stream" => {
+                // DSL 开关：`stream: "true"` 声明走 GPU 流层（wgpu 后端），
+                // `stream: "false"` 或未写则维持默认 CPU 双缓冲通路。
+                // 挂接时机——id 已回填则立即挂接；否则记下意图，`set_size` 首次
+                // 拿到有效尺寸时再试（后端不支持时会永久静默回落 CPU）。
+                let want = value.eq_ignore_ascii_case("true");
+                if want {
+                    self.stream_wanted = true;
+                    if !self.id.is_empty() {
+                        self.attach_stream();
+                    }
+                } else {
+                    self.detach_stream();
+                }
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 新建 Surface 的默认状态：CPU 双缓冲通路、无流层挂接、fit 默认 contain。
+    #[test]
+    fn surface_defaults_to_cpu_pipeline() {
+        let s = Surface::new(0.0, 0.0, 320.0, 180.0);
+        assert!(!s.is_stream_attached(), "默认不应挂接流层");
+        assert!(!s.stream_wanted, "默认不应有流层意图");
+        assert_eq!(s.fit, SurfaceFit::Contain, "默认 fit 应为 contain");
+        assert_eq!(s.state(), SurfaceState::Created);
+    }
+
+    /// DSL `stream: "true"` 在无 Application 单例（未起窗）时**记下意图但不挂接**，
+    /// 且不改变 set_frame 的 CPU 行为——为「业务在 CPU 后端也照写不误」铺路。
+    #[test]
+    fn dsl_stream_true_marks_intent_only_when_backend_absent() {
+        let mut s = Surface::new(0.0, 0.0, 320.0, 180.0);
+        s.set_dsl_id("probe_cell");
+        s.set_attr("stream", "true");
+        assert!(s.stream_wanted, "声明 stream=true 后意图位应置起");
+        // 无 wgpu 呈现面时 attach 失败回落：stream_layer 保持 None。
+        assert!(!s.is_stream_attached(), "无后端时应静默回落 CPU 通路");
+    }
+
+    /// `detach_stream` 幂等：未挂接时也是 no-op（不 panic、不置脏之外的副作用）。
+    #[test]
+    fn detach_stream_is_idempotent() {
+        let mut s = Surface::new(0.0, 0.0, 320.0, 180.0);
+        s.set_dsl_id("probe_cell2");
+        s.detach_stream();
+        s.detach_stream();
+        assert!(!s.is_stream_attached());
+        assert!(!s.stream_wanted);
+    }
+
+    /// `set_frame_premultiplied` 在无流层挂接时应走 CPU 双缓冲：post 一次后
+    /// `has_content() == true` 且 dirty 置起（旧行为完全保留，非回归）。
+    #[test]
+    fn set_frame_premultiplied_falls_back_to_cpu_when_no_stream() {
+        let mut s = Surface::new(10.0, 20.0, 320.0, 180.0);
+        s.set_dsl_id("probe_cell3");
+        let px = Arc::new(vec![0u8; 16 * 9 * 4]);
+        s.set_frame_premultiplied(px, 16, 9);
+        assert!(s.has_content(), "CPU 通路下 set_frame 应产出前台缓冲");
+        assert!(s.dirty, "post 后应标脏");
+        assert!(!s.is_stream_attached());
+    }
+
+    /// `SurfaceFit::parse` 覆盖四种 CSS object-fit 关键字，大小写/空白容错。
+    #[test]
+    fn surface_fit_parse_covers_all_variants() {
+        assert_eq!(SurfaceFit::parse("contain"), Some(SurfaceFit::Contain));
+        assert_eq!(SurfaceFit::parse(" COVER "), Some(SurfaceFit::Cover));
+        assert_eq!(SurfaceFit::parse("Fill"), Some(SurfaceFit::Fill));
+        assert_eq!(SurfaceFit::parse("none"), Some(SurfaceFit::None));
+        assert_eq!(SurfaceFit::parse("nonsense"), None);
+    }
+
+    /// `destroy` 后不应残留流层引用（避免纹理泄漏）；本用例在无后端下校验状态位。
+    #[test]
+    fn destroy_clears_stream_layer_reference() {
+        let mut s = Surface::new(0.0, 0.0, 100.0, 100.0);
+        s.set_dsl_id("probe_cell4");
+        // 即便 attach 失败（stream_layer=None），destroy 也不应 panic。
+        s.destroy();
+        assert_eq!(s.state(), SurfaceState::Destroyed);
+        assert!(!s.is_stream_attached());
     }
 }

@@ -325,6 +325,13 @@ impl Application {
         }
     }
 
+    /// **零 panic** 判据：应用单例是否已 `new()` 起。headless 单测 / 无 UI 嵌入 / 采集线程
+    /// 早于 `App::new()` 到达时返回 `false`，供 `Surface` / `Camera` 一类需要「有 UI 才唤醒、
+    /// 无 UI 就静默」的组件路径提前判空，避免 `get_instance().unwrap()` 打死线程。
+    pub fn is_up() -> bool {
+        unsafe { APP.is_some() }
+    }
+
     /// 获取窗口映射表的克隆引用
     pub fn get_windows() -> WindowMap {
         Self::get_instance().windows.clone()
@@ -2157,6 +2164,24 @@ impl Application {
         Self::get_current_window_id().and_then(Self::stream_surface_of_window)
     }
 
+    /// [`Application::stream_surface`] 的**静态、零 panic** 变体：不需要 `&self`、不在
+    /// 应用未起时 `unwrap` 打死线程。`Surface::attach_stream` 一类组件路径每帧可能触到，
+    /// 用本入口保证「无 UI 时静默返回 None、业务自动回落 CPU 通路」。
+    pub fn peek_stream_surface() -> Option<Arc<dyn StreamSurface>> {
+        Self::get_current_window_id().and_then(Self::stream_surface_of_window)
+    }
+
+    /// [`Application::request_redraw_dirty`] 的**静态、零 panic** 变体：headless 单测 /
+    /// 应用未起时静默不发。同 [`Application::peek_stream_surface`]，供组件路径在无 `&self`
+    /// 上下文里唤醒一次脏渲染（视频帧提交后的标准唤醒步骤）。
+    pub fn request_redraw_dirty_static() {
+        if let Some(sender) = Self::get_ui_sender() {
+            if let Some(window_id) = Self::get_current_window_id() {
+                let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
+            }
+        }
+    }
+
     /// 取**指定窗口**呈现面的流层注册表，语义同 [`Application::stream_surface`]（多窗按 id 精确取）。
     pub fn stream_surface_of_window(window_id: u64) -> Option<Arc<dyn StreamSurface>> {
         // 锁序铁律（见 [`Application::get_window_id_by_view_id`] 注释）：持 `windows` 读锁只摘句柄、
@@ -2225,10 +2250,14 @@ impl Application {
     /// 旧实现固定取 `windows.keys().next()`，多窗口并存（尤其原地导航后残留视图仍挂在别的窗口）
     /// 时，无上下文的手动重绘会被投递到非活跃窗口、目标窗口不刷新。改为优先焦点窗口后，
     /// [`Application::request_redraw`] / [`Application::request_redraw_dirty`] 打在用户正在交互的窗口上。
+    ///
+    /// **零 panic**：headless 单测 / 应用未启动时经 [`Application::peek_windows`] 拿 `None` 直接返回，
+    /// 不再 `get_instance().unwrap()` 打死调用线程——`stream_surface()` 一类探测型入口明确
+    /// 把「应用未启动」列为合法 `None` 分支，本函数与之口径一致。
     pub fn get_current_window_id() -> Option<u64> {
         Self::get_focused_window_id().or_else(|| {
-            let windows = Self::get_instance().windows.try_read().ok()?;
-            windows.keys().next().copied()
+            let windows = Self::peek_windows()?;
+            windows.try_read().ok()?.keys().next().copied()
         })
     }
 
@@ -2350,7 +2379,11 @@ impl Application {
     /// 同线程调用（如 draw/回调链触发 request_redraw）」时自死锁，或与他线程构成 ABBA 死锁；
     /// 改为原子量后彻底消除该锁面，任意上下文皆可直接调用。
     pub fn get_focused_window_id() -> Option<u64> {
-        let id = Self::get_instance().focused_window.load(std::sync::atomic::Ordering::Relaxed);
+        let id = unsafe {
+            APP.as_ref()?
+                .focused_window
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
         if id == 0 { None } else { Some(id) }
     }
 

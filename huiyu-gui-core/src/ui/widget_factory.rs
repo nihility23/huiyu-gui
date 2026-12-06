@@ -2488,6 +2488,113 @@ impl WidgetFactory {
         count
     }
 
+    /// **定向更新单个 Surface**：按 DSL `id` 精确命中一个曲面并回调，只标脏**该**曲面
+    /// （走增量重绘、**不**登记 `needs_full_render`），避免 [`update_all_surfaces`] 那种
+    /// 「一次 tick 遍历全应用所有曲面」的成本；随 UI 变重不再线性变贵。
+    ///
+    /// 寻址走 [`Self::with_widget_by_id`] 的 O(1) `dsl_index` 主路径，同时兼容插槽
+    /// ScrollView / Tab / Splitter / Dialog 等宿主内部件（容器递归下钻），业务不必再
+    /// 按 `surface.id.strip_prefix("…")` 字符串匹配定位。空 `id` 直接返回 `false`。
+    /// 返回是否命中；命中即已标脏，回调结束后框架自动 `render_dirty_window` 一次干净重绘。
+    /// ```ignore
+    /// // 只更新一格视频：从采集队列取一帧贴上去
+    /// global_api::update_surface("rtc_cell_0", |s| s.set_frame_premultiplied(frame, w, h));
+    /// ```
+    pub(crate) fn update_surface<F>(id: &str, f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface),
+    {
+        Self::with_widget_by_id::<crate::component::widget::surface::Surface, _>(id, f)
+    }
+
+    /// [`update_surface`] 的**多 id 版**：按给定 id 列表逐个命中并回调，命中即各自标脏走
+    /// 增量重绘；用于「同时更新 6 格视频 + 1 屏共享」这类**少量目标 + 高频 tick**的场景。
+    /// 返回实际命中数量——为 0 时可据此回退 [`update_all_surfaces`] 全量兜底。
+    pub(crate) fn update_surfaces<F>(ids: &[&str], mut f: F) -> usize
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface),
+    {
+        let mut count = 0usize;
+        for id in ids {
+            if Self::update_surface(id, &mut f) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// [`update_surface`] 的**限定视图**变体：只在 `view_id` 对应视图注册表内查找，规避
+    /// 多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
+    pub(crate) fn update_surface_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+    where
+        F: FnMut(&mut crate::component::widget::surface::Surface),
+    {
+        Self::with_widget_by_id_in_view::<crate::component::widget::surface::Surface, _>(view_id, id, f)
+    }
+
+    /// 便捷门面：按 DSL `id` 命中一个 Surface 并贴上一帧 RGBA 图像（**未预乘**），
+    /// 缩放模式取该曲面 DSL 声明的 `fit`（未声明默认 `contain`）。命中即自动标脏、
+    /// 走增量重绘，无需再手触 `request_redraw`。返回是否命中；配套 API 见
+    /// [`Surface::set_frame`](crate::component::widget::surface::Surface::set_frame)。
+    /// ```ignore
+    /// // 应用采集线程把一帧画面直接甩给曲面：无 lock/clear/add_shape/post 四步样板
+    /// global_api::set_surface_frame("preview", std::sync::Arc::new(rgba), w, h);
+    /// ```
+    pub(crate) fn set_surface_frame(id: &str, rgba: std::sync::Arc<Vec<u8>>, fw: u32, fh: u32) -> bool {
+        Self::update_surface(id, move |s| s.set_frame(rgba.clone(), fw, fh))
+    }
+
+    /// [`set_surface_frame`] 的**已预乘**变体：跳过每帧整幅 alpha 转换（视频/摄像头帧
+    /// alpha 常恒为 255，源像素即预乘结果）。参见
+    /// [`Surface::set_frame_premultiplied`](crate::component::widget::surface::Surface::set_frame_premultiplied)。
+    pub(crate) fn set_surface_frame_premultiplied(id: &str, rgba: std::sync::Arc<Vec<u8>>, fw: u32, fh: u32) -> bool {
+        Self::update_surface(id, move |s| s.set_frame_premultiplied(rgba.clone(), fw, fh))
+    }
+
+    // ===== Surface 高频刷新（GPU 流层桥）=====
+    //
+    // 见 [`Surface::attach_stream`] 的注释：wgpu 后端下把视频帧从 CPU 双缓冲升级到
+    // 层自持纹理直传，绕过 UI 光栅；其他后端静默回落 CPU，业务代码不分叉。
+
+    /// 按 DSL `id` 挂接一个 Surface 的 GPU 流层（转发
+    /// [`Surface::attach_stream`](crate::component::widget::surface::Surface::attach_stream)）。
+    /// 返回 `true` = 命中且挂接成功；`false` = id 未命中或后端不支持（后者会自动回落
+    /// CPU 双缓冲，`set_surface_frame_premultiplied` 依然有效）。同 id 幂等。
+    /// 常见调用时机：`on_create` 后手动挂接；也可由 DSL `stream: "true"` 自动触发。
+    pub(crate) fn attach_surface_stream(id: &str) -> bool {
+        let mut ok = false;
+        let hit = Self::update_surface(id, |s| {
+            ok = s.attach_stream();
+        });
+        hit && ok
+    }
+
+    /// 按 DSL `id` 解挂一个 Surface 的 GPU 流层；后续 `set_surface_frame*` 回到
+    /// CPU 双缓冲通路。幂等：未挂接时为无害 no-op。
+    pub(crate) fn detach_surface_stream(id: &str) -> bool {
+        Self::update_surface(id, |s| s.detach_stream())
+    }
+
+    /// 按 DSL `id` **只读**取出 Surface 的 GPU 流层句柄拷贝（不标脏、不逼出重绘）。
+    /// 视频/摄像头生产者线程据此 `Arc::clone` 后即可**脱离 UI 锁**长期持有：
+    /// 每帧直接 `layer.push_frame(&pixels, w, h)` +
+    /// `Application::get_instance().request_redraw_dirty()`，无需再走
+    /// `with_widget_by_id`/`update_surface` 那条要拿 widget 互斥锁的路径。
+    /// 未挂接 / 后端不支持返回 `None`（调用方回落到 `set_surface_frame_premultiplied` 即可）。
+    pub(crate) fn surface_stream_handle(
+        id: &str,
+    ) -> Option<std::sync::Arc<dyn huiyu_gui_graphics::render::StreamHandle>> {
+        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.stream_handle())
+            .flatten()
+    }
+
+    /// 按 DSL `id` 只读探测：该 Surface 是否已挂接 GPU 流层。可用于业务在 tick 里判断
+    /// 「走 GPU 直传成功」还是「回落 CPU」。未命中 id / 未挂接均返回 `false`。
+    pub(crate) fn is_surface_stream_attached(id: &str) -> bool {
+        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
+            .unwrap_or(false)
+    }
+
     /// 只读探测：当前所有视图中是否存在「已创建但前台缓冲为空（尚未成功提交一帧）」的 Surface。
     ///
     /// 用途：宿主（如 `all_components` 的 `on_update`）用它判断**是否需要补绘**，而不是仅依赖

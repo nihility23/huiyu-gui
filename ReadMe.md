@@ -325,6 +325,8 @@ flowchart TD
   三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/roadmap/RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)
   与仓根 `video_advice.md` §6 推荐 4。
 
+> 上表只对照了本框架内两个同名概念。与 Android 官方 `SurfaceView` 的**功能级差异**（是否走硬件合成、能否跨线程 `lockCanvas`、`z-order-on-top` 是否真实生效、尺寸变化时旧帧处理路径）见 [surface.md · 与 Android SurfaceView 的差异](huiyu-gui/documents/zh/surface.md#与-android-surfaceview-的差异)——本框架的 `Surface` **仿的是 API 语义、不是硬件模型**，同名不等于同机制。
+
 > 同批代码里还有两个**同名但无关**的第三方类型：`softbuffer::Surface`（core 构造 `SoftbufferSurface` 时内部持有）与
 > wgpu 的 `SurfaceTarget`（Web 建窗把 `<canvas>` 构进去，见 §3.4）。
 

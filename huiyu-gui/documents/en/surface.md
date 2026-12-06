@@ -17,6 +17,119 @@ Differences from [Canvas](canvas.md):
   widget dirty, avoiding half-frame tearing. It explicitly manages `created / changed / destroyed`
   lifecycle and **outputs nothing after destruction** (not even background or border).
 
+## Differences from Android's SurfaceView
+
+Huiyu GUI's `Surface` only follows the **API semantics** of Android `SurfaceView` (the three-state
+lifecycle plus `lockCanvas` / `unlockCanvasAndPost`); it does **not** follow its **hardware model**.
+What is double-buffered here is a **command list**, not a **pixel buffer**, and each frame still
+travels through the same `Render` and the same whole-surface commit as neighbouring widgets (source
+anchor: `huiyu-gui-core/src/component/widget/surface.rs`).
+
+| Aspect | Android `SurfaceView` | Huiyu GUI `Surface` | Difference |
+|--------|-----------------------|---------------------|------------|
+| Composition | SurfaceFlinger **independent hardware layer**; the app window and this surface are composed separately by the system compositor | Shares the **same `Render`** with neighbouring widgets and the same whole-window commit (`render()` uses `push_clip` + `draw_shape` to push commands back into the UI pipeline) | ⚠ Any UI repaint still drags the surface along |
+| Buffer type | `BufferQueue` (**pixel** buffer, producer / consumer) | `Vec<Shape>` (**command** double buffer; only the “atomic commit” semantics match Android) | Fundamentally different: Android accepts bitmaps per frame, this framework accepts draw commands |
+| Threading | `SurfaceHolder#lockCanvas` is safe from any thread; drawing does not occupy the UI thread | `lock_canvas(&mut self)` — the borrow itself is exclusive, so only the host thread may call it | No cross-thread drawing; background threads must re-post to the host |
+| Z-order | `setZOrderOnTop(true)` really places the surface above normal Views | `z-order-on-top` is only a **compositing hint**; real stacking follows `.ui` declaration order | The field is **inert** in the current implementation |
+| Lifecycle trigger | Fired by the system (Activity switch / View attach / window state change) | Driven by the app via `create()` / `destroy()`; `set_size` calls `notify_changed()` automatically on resize | No system callbacks; the application drives state transitions |
+| Resize behaviour | BufferQueue is rebuilt and old frames are dropped | `notify_changed()` only bumps `changed_count` and marks dirty; **`front_buffer` is not cleared** | Already-committed content still shows at the new size, may overflow or leave gaps |
+| Frame cadence | System vsync drives SurfaceFlinger commits, decoupled from the app main loop | After `post`, follows `request_redraw_dirty` and the UI main loop | Frame rate is bound to the UI loop; a stalled UI stalls the video |
+| Transparency | `PixelFormat.TRANSLUCENT` (independent surface alpha that blends with the window) | Achieved through `background-color` alpha and the premultiplied alpha of `Shape::Image` | No independent surface alpha; blending happens inside the UI raster stage |
+| Handle model | `SurfaceView` + `SurfaceHolder` + `Surface` are three decoupled layers; `lockCanvas` comes from the holder | Directly on `&mut Surface` with `lock_canvas`; no holder layer | API looks similar but the semantic layering differs |
+
+### Three pitfalls
+
+1. **“Double buffer” name collision**: Android means a **pixel** double buffer (producer / consumer
+   threads alternating framebuffer access); here it is a **command** double buffer (`Vec<Shape>`
+   front / back swap). Both avoid half-frame tearing, but only Android's version lets “UI repaints
+   without touching the video frame”. In this framework that capability lives on
+   `PresentSurface::stream_hub` ([ReadMe §3.5](../../../ReadMe-en.md)), **not** on the `Surface` widget.
+2. **`z-order-on-top` is currently inert**: the field is reserved for a future independent
+   compositing layer. Today the only way to place content above other widgets is to **declare it
+   last in `.ui`** (single render pass ⇒ z-order equals declaration order).
+3. **`notify_changed()` does not clear `front_buffer`**: Android rebuilds the buffer on resize and
+   naturally drops stale frames; here it only marks dirty, so `render` still paints the previous
+   frame under the new size (may overflow or leave blanks). After a resize the app must run
+   `lock → draw → post` again — see [Canvas · redraw and refresh pattern](canvas.md).
+
+### Selection guide
+
+| Requirement | Recommended path |
+|-------------|------------------|
+| Medium / low-frequency self-drawing with sub-region dirty rects, event throttling, or static + overlay layers | `Canvas` (`damage_rects` / `event-throttle` / `truncate_shapes`) |
+| High-frequency frames (30~60fps video / camera) that may share the UI layer | `Surface` widget (the Camera preview already uses this) |
+| High-frequency frames that must **bypass the UI raster pipeline** so UI repaints do not disturb the video | `PresentSurface::stream_hub` (M105 stream layer, **only implemented by `GpuPresent`**) |
+| One-shot static bitmaps (report rendering, thumbnails; outside the widget tree) | Offscreen API `huiyu_gui::render_offscreen` (facade crate) |
+
+## Application scenarios and selection boundary
+
+### Scenarios already wired in the repo
+
+| # | Scenario | Wiring point | Cadence | Notes |
+|---|----------|--------------|---------|-------|
+| 1 | **Live camera preview** | `Camera::bind_surface` + `Camera::tick_paint_all` (`huiyu-gui-core/src/component/widget/camera.rs`) | `LoadingTick` 33ms | Capture thread produces RGBA → host thread posts `Shape::Image` into the `Surface` double buffer; the DSL side declares `Surface { id: cam_surface … }` in `assets/ui/ac/camera.ui`. **The only framework-driven scenario in the repo** |
+| 2 | **Example-page self-drawing** (wave curve, scatter grid) | `all_components.rs::AcSurface` + `assets/ui/ac/surface.ui` | Committed once on page switch (R-2 recovery) | Demonstrates the `lock_canvas → draw_* → unlock_canvas_and_post` three-step; host `on_update` calls `paint_all()` |
+
+### Scenarios encouraged by module semantics
+
+The module header (`surface.rs`) positions `Surface` for “high-frequency / custom drawing regions” whose rendering is isolated from neighbouring widgets:
+
+1. **Live curves** (ECG, oscilloscope, stock K-line) — sample updates trigger a full-frame redraw; no sub-region dirty rects needed.
+2. **Animation frame carriers** (frame bitmaps / sprite sheets / video-like pictures) — `Shape::Image` swaps in per frame without reshuffling the shape list.
+3. **One-shot static pictures** (first-screen heat map, report cover) — the `create → lock → draw → post → destroy` unidirectional lifecycle fits naturally.
+4. **Areas that need “atomic commit” to avoid half-frame tearing** — Canvas outputs as soon as commands enqueue; Surface only swaps to front on `post`.
+
+### Surface vs Canvas boundary
+
+Both are “self-drawn widgets” sharing the same redraw contract, yet their sweet spots differ:
+
+| Need | Pick | Reason |
+|------|------|--------|
+| Mouse-heavy interaction (drag / hover with throttling) | **Canvas** | Provides `damage_rects` / `event-throttle` / `shape_count` / `truncate_shapes` primitives for static + overlay layering |
+| High-frequency whole-frame replacement, no sub-region dirty rects | **Surface** | Double-buffer commit semantics; no letterbox residue (`render` paints background first, then clips the front buffer) |
+| Multiple `draw_*` calls per frame, only the final result matters | **Surface** | Uncommitted back-buffer content never shows, avoiding intermediate-state flicker |
+| Incremental drawing across several calls | **Canvas** | `lock_canvas()` **clears the back buffer**, so Surface only offers a one-frame window |
+| Erase content but keep the surface alive | **Canvas** (`clear_shapes`) or Surface (`clear_and_post()`) | Surface’s `clear_and_post` commits an empty frame |
+| Nothing renders after destruction (not even background / border) | **Surface** | After `destroy()`, `render` returns immediately; Canvas has no equivalent state |
+
+### Scenarios Surface is **not** suitable for
+
+- ❌ **“Independent hardware layer video, UI repaints do not disturb it”** — `Surface` swaps a `Vec<Shape>` command list; frames still travel through the same `Render` and the same whole-window commit as Canvas. The **correct** path is `PresentSurface::stream_hub` (M105 stream layer, currently only implemented by `GpuPresent`; `Camera` / `Video` wiring pending in Roadmap M105·A3).
+- ❌ **Overlay that must truly sit on top** — `z-order-on-top` is only a hint; the real stacking follows `.ui` declaration order.
+- ❌ **Drawing from a non-host thread** — `lock_canvas(&mut self)` is exclusive by borrow semantics; cross-thread requires your own lock and a re-post to the host (no such usage today).
+- ❌ **High-frequency mouse events with throttling** — `Surface` has an event whitelist (`catalog.rs:332`) but no `event-throttle`; every mouse event passes through and triggers a redraw. Use `Canvas` for this.
+- ❌ **Sub-region erasing / dirty-rect optimisation** — `Surface` has no `damage_rects`, every `post` repaints the whole region; large content with sparse changes does not fit.
+
+### Typical wiring templates (inside the host view’s `on_update`)
+
+```rust
+// Scenario A: first draw on page switch (matches AcSurface in ac/surface.ui)
+// The two read-only probes `surface_resize` and `any_surface_blank` guard against
+// “rapid repeated clicks consuming `dirty` too early”
+if (self.surface_dirty || surface_resize || global_api::any_surface_blank()) && AcSurface::paint_all() {
+    self.surface_dirty = false;
+}
+
+// Scenario B: driven by an external data source (matches Camera::tick_paint_all)
+// Triggered by LoadingTick or a background thread pushing a new frame sequence;
+// only hits the target surface and does not register a full-window rebuild
+global_api::update_all_surfaces(|surface| {
+    if surface.id == "my_surface" { paint_frame(surface); }
+});
+
+// Scenario C: low-frequency one-shot drawing (single hit, no auto redraw)
+// Fits reports and first-screen static pictures: filter by id inside
+// `update_all_surfaces`; only the hit surface is marked dirty
+global_api::update_all_surfaces(|surface| {
+    if surface.id != "report_cover" { return; }
+    if !surface.lock_canvas() { return; }
+    // ... drawing ...
+    surface.unlock_canvas_and_post();
+});
+```
+
+> Full references: `huiyu-gui-example/src/view/all_components.rs::AcSurface` (first draw on page switch), `huiyu-gui-core/src/component/widget/camera.rs::tick_paint_all` (per-frame driving).
+
 ## Code example
 
 ### Declaring a surface in UI

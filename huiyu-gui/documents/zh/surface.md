@@ -11,6 +11,103 @@
 - **Canvas** 是「命令录制型」画布，调用 `draw_*` 即入队，`render` 时直接输出；
 - **Surface** 采用 Android SurfaceView 的**双缓冲 + lock/post** 模型：绘制命令写入「后备缓冲」，调用 `unlock_canvas_and_post()` 提交后才交换到「前台缓冲」并标脏重绘，从而避免半帧撕裂；并显式管理 `created / changed / destroyed` 生命周期，**销毁后不再输出任何内容**（连背景与边框也不绘制）。
 
+## 与 Android SurfaceView 的差异
+
+Huiyu GUI 的 `Surface` **只仿了 Android `SurfaceView` 的 API 语义**（三态生命周期 + `lockCanvas` / `unlockCanvasAndPost`），**并未仿它的硬件模型**：换的是**命令列表**而不是**像素缓冲**，帧仍走同一条 `Render` 与整幅上屏。九维对照如下（源码锚点：`huiyu-gui-core/src/component/widget/surface.rs`）：
+
+| 维度 | Android `SurfaceView` | Huiyu GUI `Surface` | 差异 |
+|------|----------------------|--------------------|------|
+| 合成方式 | SurfaceFlinger **独立硬件层**，App 窗口与该 Surface 由系统合成器分别合成 | 与相邻组件同走**同一个 `Render`**、同一次整幅上屏（`render()` 里 `push_clip` + `draw_shape` 逐条压回 UI 通道） | ⚠ UI 一动帧仍被牵连重画 |
+| 缓冲类型 | `BufferQueue`（**像素**缓冲，生产者/消费者模型） | `Vec<Shape>`（**命令**双缓冲，仅「提交原子性」语义与 Android 等价） | 完全不同：Android 交的是位图，本框架交的是绘制命令 |
+| 线程模型 | `SurfaceHolder#lockCanvas` 可跨线程调用，绘制不占 UI 主线程 | `lock_canvas(&mut self)` 借用语义即独占，只能宿主线程持有 | 无跨线程绘制能力，后台线程需自行回投 |
+| Z-order | `setZOrderOnTop(true)` 真正把 Surface 层置顶（穿透普通 View） | `z-order-on-top` 仅是**合成提示**，实际叠放由 `.ui` 声明顺序决定 | 当前实现下该字段**不生效** |
+| 生命周期触发方 | 系统触发（Activity 切换 / View 挂载 / Window 状态变化） | 应用手动 `create()` / `destroy()`；`set_size` 尺寸变化时自动 `notify_changed()` | 无系统级自动回调，需应用自驱动 |
+| 尺寸变化行为 | 系统重建 BufferQueue，旧帧丢弃 | `notify_changed()` 仅 `changed_count += 1` + 标脏，**不清空 `front_buffer`** | 已提交内容按新尺寸需应用自己重画一帧 |
+| 帧节拍 | 系统 vsync 驱动 SurfaceFlinger 提交，与 App 主循环解耦 | 提交后走 `request_redraw_dirty`，跟 UI 主循环节拍 | 帧率被 UI 循环绑死，UI 卡则视频卡 |
+| 透明度 | `PixelFormat.TRANSLUCENT`（独立 surface alpha，可与窗口背景混合） | 通过 `background-color` 的 alpha 通道 + `Shape::Image` 的预乘 alpha | 无独立 surface alpha，混合发生在 UI 光栅阶段 |
+| 句柄模型 | `SurfaceView` + `SurfaceHolder` + `Surface` 三层解耦，`lockCanvas` 从 holder 拿 | 直接在 `&mut Surface` 上 `lock_canvas`，无 holder 层 | API 表面看相似，语义层次不同 |
+
+### 三条易踩点
+
+1. **「双缓冲」名字撞车**：Android 是**像素双缓冲**（生产者/消费者线程交替访问 framebuffer），这里是**命令双缓冲**（`Vec<Shape>` 前后景互换）。两者都能避免半帧撕裂，但只有前者能做到「UI 一动不牵连视频帧」——本框架该能力落在 `PresentSurface::stream_hub`（[ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)），**不在** `Surface` 组件。
+2. **`z-order-on-top` 当前不生效**：它是为将来接入独立合成层保留的字段。目前让某块内容「盖在其他组件之上」的唯一做法，是把该组件在 `.ui` 里**声明在末尾**（单渲染通道下 z 序 = 声明序）。
+3. **`notify_changed()` 不清空 `front_buffer`**：Android 尺寸变会重建 buffer、旧帧自然丢弃；本框架只标脏，`render` 仍会把旧一帧按新尺寸画出来（可能溢出或留白）。resize 后**必须应用自己 `lock → draw → post` 一帧**，参见 [Canvas · 重绘与刷新范式](canvas.md#重绘与刷新范式)。
+
+### 选型指引
+
+| 需求 | 推荐通路 |
+|------|---------|
+| 中低频自绘 + 需要子区脏矩形 / 事件节流 / 静态层+叠加层 | `Canvas`（`damage_rects` / `event-throttle` / `truncate_shapes`） |
+| 高频帧（30~60fps 视频 / 摄像头）与 UI 同层可接受 | `Surface` 组件（当前 Camera 预览即用此路） |
+| 高频帧需要**绕过 UI 光栅通道**、UI 一动视频不牵连 | `PresentSurface::stream_hub`（M105 流层，**仅 `GpuPresent` 实装**；见 [ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)） |
+| 一次性静态位图（报告出图、缩略图，不进组件树） | 离屏 API `huiyu_gui::render_offscreen`（见门面 crate） |
+
+## 应用场景与选型边界
+
+### 仓内已实际接线的场景
+
+| # | 场景 | 接线位置 | 驱动节拍 | 说明 |
+|---|------|---------|---------|------|
+| 1 | **摄像头实时预览上屏** | `Camera::bind_surface` + `Camera::tick_paint_all`（`huiyu-gui-core/src/component/widget/camera.rs`） | `LoadingTick` 33ms | 采集线程产 RGBA 帧 → 主线程把 `Shape::Image` 提交到 `Surface` 双缓冲；DSL 侧 `Surface { id: cam_surface … }` 声明在 `assets/ui/ac/camera.ui`。**这是仓内唯一由框架自动驱动的场景** |
+| 2 | **示例页自绘演示**（波形曲线、网格散点） | `all_components.rs::AcSurface` + `assets/ui/ac/surface.ui` | 切页时提交一次（R-2 复原） | 演示 `lock_canvas → draw_* → unlock_canvas_and_post` 三段式；宿主 `on_update` 里调 `paint_all()` |
+
+### 文档语义上鼓励的场景
+
+模块注释（`surface.rs` 顶部）把 `Surface` 定位为「高频 / 自定义绘制区域」，与相邻普通组件的绘制彼此隔离：
+
+1. **实时曲线**（ECG、示波器、股票 K 线）——每次采样点变化整帧重画，帧内不需子区脏矩形。
+2. **动画帧承载**（逐帧位图 / 精灵图 / 类视频画面）——`Shape::Image` 逐帧替换，不需每帧重排 shape 列表。
+3. **一次性绘制的静态图**（首屏热力图、报表封面）——`create → lock → 绘制 → post → destroy` 单向生命周期。
+4. **需要「提交原子性」避免半帧撕裂**的自绘区——Canvas 是命令入队即出，Surface 是 `post` 才换前台。
+
+### Surface vs Canvas 选型边界
+
+两者同属「自绘件」、共用同一套重绘契约，但适用面不同：
+
+| 需求 | 选哪个 | 原因 |
+|------|--------|------|
+| 鼠标交互密集（拖拽 / 悬停节流） | **Canvas** | 有 `damage_rects` / `event-throttle` / `shape_count` / `truncate_shapes` 静态层+叠加层原语 |
+| 高频帧整帧替换、无子区脏矩形 | **Surface** | 双缓冲提交语义、letterbox 无残影（`render` 先铺背景再裁前台） |
+| 单帧内多次 `draw_*`、只关心最终结果 | **Surface** | 未 `post` 的后备内容不会出现在前台，避免中间态闪烁 |
+| 跨多次调用累积绘制（增量绘制路径） | **Canvas** | `lock_canvas()` 会**清空后备缓冲**，Surface 只有一帧窗口 |
+| 擦除内容但保留曲面 | **Canvas**（`clear_shapes`）或 Surface（`clear_and_post()`） | Surface 的 `clear_and_post` 提交空帧 |
+| 销毁后不输出任何内容（连背景/边框都不画） | **Surface** | `destroy()` 后 `render` 直接 `return`；Canvas 无对应态 |
+
+### 不适用的场景（重要边界）
+
+- ❌ **「独立硬件层视频，UI 一动不牵连」**——`Surface` 换的是 `Vec<Shape>` 命令列表，帧仍走同一条 `Render` 与整幅上屏，与 Canvas 同管线。**正解**是 `PresentSurface::stream_hub`（M105 流层，目前仅 `GpuPresent` 实装，`Camera` / `Video` 尚未接线，见 Roadmap M105·A3）。
+- ❌ **需要真实置顶的浮层**——`z-order-on-top` 只是合成提示，实际叠放顺序由 `.ui` 声明顺序决定。
+- ❌ **非宿主线程绘制**——`lock_canvas(&mut self)` 借用语义即独占，跨线程需自行加锁并回投主线程（当前无该用法）。
+- ❌ **高频鼠标交互 + 事件节流**——`Surface` 有事件白名单（`catalog.rs:332`），但未实装 `event-throttle`，高频鼠标事件会直接透传触发重绘；该场景需回到 `Canvas`。
+- ❌ **需要局部擦除 / 子区脏矩形优化**——`Surface` 无 `damage_rects`，每次 `post` 都整体重画；内容大、只变少部分的场景不适合。
+
+### 典型接线模板（宿主视图 `on_update`）
+
+```rust
+// 场景 A：切页首绘（对应 ac/surface.ui 的 AcSurface）
+// resize 与 any_surface_blank 两个只读探测兼容“快速连点提前消耗 dirty”场景
+if (self.surface_dirty || surface_resize || global_api::any_surface_blank()) && AcSurface::paint_all() {
+    self.surface_dirty = false;
+}
+
+// 场景 B：外部数据源驱动（对应 Camera 的 tick_paint_all）
+// 由 LoadingTick 或后台线程推帧序号变化触发；只命中目标曲面、不登记全量渲染
+global_api::update_all_surfaces(|surface| {
+    if surface.id == "my_surface" { paint_frame(surface); }
+});
+
+// 场景 C：低频局部刷新（一次命中、无自动重绘）
+// 适用于报表、首屏静态图：`update_all_surfaces` 中按 id 命中，命中后才标脏
+global_api::update_all_surfaces(|surface| {
+    if surface.id != "report_cover" { return; }
+    if !surface.lock_canvas() { return; }
+    // ... 绘制 ...
+    surface.unlock_canvas_and_post();
+});
+```
+
+> 完整模板参考：`huiyu-gui-example/src/view/all_components.rs::AcSurface`（切页首绘）、`huiyu-gui-core/src/component/widget/camera.rs::tick_paint_all`（逐帧驱动）。
+
 ## 代码演示
 
 ### 在 UI 中声明曲面
