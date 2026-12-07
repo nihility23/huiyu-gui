@@ -2,28 +2,21 @@
 
 ## 概述
 
-本里程碑交付无障碍的**数据面最小集**：三个可访问性属性 + 一个把视图源组件树投影成
-**无障碍树**的查询门面。**只做数据、不接平台原生桥**（UIA / macOS AX / ATK 显式不做，属 roadmap 边界）。
+`A11yNode` 是**无障碍树的节点**——把某个视图的源组件树投影成一份**只读的可访问性快照**（每节点带 `role` /
+`name` / `enabled` / `visible` / `children`）。**只做数据、不接平台原生桥**（UIA / macOS AX / ATK 显式不做），
+故不驱动屏幕阅读器，仅供无头测试断言与后续桥接层消费。
 
-```qml
-VLayout {
-    Button { text: "提交" }                          // role=button, name 回退取 text「提交」
-    Input  { accessible-name: "邮箱地址" }           // role=textbox, name=「邮箱地址」
-    Image  { accessible-role: "img"; accessible-name: "公司 Logo" }
-    Divider { accessible-hidden: true }              // 装饰件：整节点不进无障碍树
-}
+**构建链路（一眼看懂）**：
+
+```
+源组件树快照 focus_source
+  └─ build_a11y_nodes（前序遍历、按 accessible-* 三属性投影）   # widget_trait.rs
+       └─ Vec<A11yNode>（节点结构）                              # a11y.rs
+            └─ global_api::query_accessibility_tree(view_id)     # 对外门面
+                 └─ 消费方：无头单测 / ac/focus_accessibility 演示页
 ```
 
-```rust
-// 查询（view_id 为当前视图）
-let tree: Vec<A11yNode> = global_api::query_accessibility_tree(view_id);
-```
-
-- 节点结构：`huiyu-gui-core/src/component/widget/a11y.rs`（`A11yNode`）。
-- 遍历构建：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`build_a11y_nodes` / `default_a11y_role` /
-  `WidgetRegistry::query_accessibility_tree`，读本视图源树快照 `focus_source`）。
-- 门面：`huiyu-gui-core/src/common/global_api.rs`（`query_accessibility_tree(view_id) -> Vec<A11yNode>`）。
-- 可运行演示：示例应用 `ac/focus_accessibility` 的 ④ 分区（把树读数绑定展示）。
+DSL 里怎么写三属性、投影规则如何，见下文 §1–§4；各文件落点见 §7。
 
 ---
 
@@ -37,6 +30,15 @@ let tree: Vec<A11yNode> = global_api::query_accessibility_tree(view_id);
 
 三属性进 `catalog::UNIVERSAL_ATTRS`；`guess_kind`：`accessible-hidden`→`Bool`、`accessible-role`/`accessible-name`→`Text`。
 消费点均在 `widget_trait::build_a11y_nodes`（读三者的字面量）⇒ 满足门禁⑭。
+
+```qml
+VLayout {
+    Button { text: "提交" }                          // role=button，name 回退取 text「提交」
+    Input  { accessible-name: "邮箱地址" }           // role=textbox，name=「邮箱地址」
+    Image  { accessible-role: "img"; accessible-name: "公司 Logo" }
+    Divider { accessible-hidden: true }              // 装饰件：整节点连同子树不进树
+}
+```
 
 ## 2. 角色（role）
 

@@ -2,33 +2,22 @@
 
 ## Overview
 
-This milestone delivers the **minimal data plane** for accessibility: three accessibility
-attributes plus a query facade that projects a view's source component tree into an
-**accessibility tree**. It is **data only — no native platform bridge** (UIA / macOS AX / ATK are
-explicitly out of scope and recorded as roadmap boundaries).
+`A11yNode` is a node of the **accessibility tree** — a **read-only snapshot** projecting a view's
+source component tree (each node carries `role` / `name` / `enabled` / `visible` / `children`). It is
+**data only — no native platform bridge** (UIA / macOS AX / ATK are explicitly out of scope), so it
+does **not drive a screen reader**; it feeds headless test assertions and future bridge layers.
 
-```qml
-VLayout {
-    Button { text: "Submit" }                          // role=button, name falls back to text "Submit"
-    Input  { accessible-name: "Email address" }        // role=textbox, name="Email address"
-    Image  { accessible-role: "img"; accessible-name: "Company logo" }
-    Divider { accessible-hidden: true }                // decorative: the whole node is excluded
-}
+**Build chain (at a glance)**:
+
+```
+source-tree snapshot focus_source
+  └─ build_a11y_nodes (pre-order, projects the accessible-* attrs)  # widget_trait.rs
+       └─ Vec<A11yNode> (node struct)                              # a11y.rs
+            └─ global_api::query_accessibility_tree(view_id)       # public facade
+                 └─ consumers: headless tests / ac/focus_accessibility demo
 ```
 
-```rust
-// Query (view_id is the current view)
-let tree: Vec<A11yNode> = global_api::query_accessibility_tree(view_id);
-```
-
-- Node structure: `huiyu-gui-core/src/component/widget/a11y.rs` (`A11yNode`).
-- Traversal build: `huiyu-gui-core/src/component/widget/widget_trait.rs` (`build_a11y_nodes`,
-  `default_a11y_role`, `WidgetRegistry::query_accessibility_tree`, reading the view's source-tree
-  snapshot `focus_source`).
-- Facade: `huiyu-gui-core/src/common/global_api.rs`
-  (`query_accessibility_tree(view_id) -> Vec<A11yNode>`).
-- Runnable demo: section 4 of the example app's `ac/focus_accessibility` (binds and displays the
-  tree).
+How to write the three attributes and the projection rules are in §1–§4; file locations in §7.
 
 ---
 
@@ -43,6 +32,15 @@ let tree: Vec<A11yNode> = global_api::query_accessibility_tree(view_id);
 All three are in `catalog::UNIVERSAL_ATTRS`; `guess_kind` maps `accessible-hidden` to `Bool` and
 `accessible-role` / `accessible-name` to `Text`. All consumers are in
 `widget_trait::build_a11y_nodes` (which reads their literals), satisfying catalog gate 14.
+
+```qml
+VLayout {
+    Button { text: "Submit" }                          // role=button, name falls back to text "Submit"
+    Input  { accessible-name: "Email address" }        // role=textbox, name="Email address"
+    Image  { accessible-role: "img"; accessible-name: "Company logo" }
+    Divider { accessible-hidden: true }                // decorative: node and its subtree excluded
+}
+```
 
 ## 2. Roles
 

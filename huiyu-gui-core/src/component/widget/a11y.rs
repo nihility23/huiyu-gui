@@ -1,6 +1,6 @@
 //!  无障碍**数据面**（仅树查询，不做平台桥接）。
 //!
-//! 提供 [`A11yNode`] 结构体——[`WidgetRegistry::query_accessibility_tree`] /
+//! 提供 [`A11yNode`] 结构体——[`crate::component::widget::WidgetRegistry::query_accessibility_tree`] /
 //! [`crate::common::global_api::query_accessibility_tree`] 从视图源组件树遍历产出的节点形态。
 //! 消费点在 `widget_trait.rs`（遍历 builder `build_a11y_nodes`），属性口径见该处与
 //! `documents/zh/accessibility.md`。

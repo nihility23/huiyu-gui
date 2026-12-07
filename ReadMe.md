@@ -61,7 +61,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 基础 | `Button` | — | 常见操作按钮 | [button.md](huiyu-gui/documents/zh/button.md)                         |
 | 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/zh/link.md)                             |
 | 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/zh/label.md)                           |
-| 基础 | `Image` | — | 图片容器，多种填充模式 | [image.md](huiyu-gui/documents/zh/image.md)                           |
+| 基础 | `Image` | — | 图片容器，多种填充模式；`src` 支持本地/内嵌路径与远程 `http://` URL（原生端走内置零依赖 HTTP 取图，无 TLS） | [image.md](huiyu-gui/documents/zh/image.md)                           |
 | 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/zh/divider.md)                       |
 | 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/zh/tooltip.md)                       |
 | 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/zh/badge.md)                           |
@@ -3048,13 +3048,12 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | | `android-camera` | Android NDK Camera2 采集后端（另需 `camera`）；部分 ROM 缺 libcamera2ndk.so 会**启动即闪退**，故默认关 | 否 |
 | | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
-| | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；**隐式开启 `video`**，仅桌面/Android 原生目标有意义 | 否 |
 | | `preview` | 文档预览（`Preview` 组件：把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图，与 Image/Video 同源软件渲染）；下辖子开关 `preview-pdf`（zpdf）/ `preview-office`（docboss+betteroffice-xlsx）/ `preview-markdown`（pulldown-cmark）；重型排版/字体依赖仅桌面引入，Web/Android/iOS 或未开时退化为占位 | 否 |
 | | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
 | **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 
 > 使用方式见本节末 [§10.5 库发布](#105-库发布cratesio)：桌面直接用 `default`，其余平台
-> `default-features = false` + 对应平台 feature；需要摄像头/音视频/GPU/3D/webview/HLS/并行光栅时额外叠加对应开关。
+> `default-features = false` + 对应平台 feature；需要摄像头/音视频/GPU/3D/webview/并行光栅时额外叠加对应开关。
 
 ### 10.0 通用前置
 
@@ -4578,7 +4577,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   W1-W4 四档整体作废，不再讨论、不再进开工队列；原「 命名空间须重开 M22 边界」那条待拍板随本体作废，
   命名空间前缀回到 M22 定案「全仓不做」。**下游结清**：M33 判据 5 的执行手段 `test_driver` 永不实现 ⇒ 结清为
   「登记不做」（见上条）；M29 判据 1 已于 2026-11-13 以脚本 + 四宿主等值图证交付，不依赖 W4 ⇒ 不受影响。
-  替代面：长连业务走应用层（`network.rs` 只给连通性探测、`hls_http.rs` 只给 HLS 取分片，均不扩）；
+  替代面：长连业务走应用层（`network.rs` 只给连通性探测、`common/http_fetch.rs` 只给远程图源取字节，均不扩）；
   进度/取消走已交付的 `Upload` 组件 + `background_task::Task`（M85 可取消后台任务）；组件库版本化走 crate
   版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；UI 自动化走 `scripts/hy_gui_probe.ps1` 的
   「真实光标 + 真实按键 + 日志读数」取证配方，不公开 `test_driver` 门面。
