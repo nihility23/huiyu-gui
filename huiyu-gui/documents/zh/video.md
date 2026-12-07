@@ -18,8 +18,8 @@ H.264 解码用 [`rust_h264`](https://crates.io/crates/rust_h264)，MP4 解封�
 
 ```toml
 huiyu-gui = { version = "0.1", features = ["video"] }
-# 要声音再叠 "audio"；HLS(M3U8) 远程点播开 "hls"（它隐式开启 video）
-huiyu-gui = { version = "0.1", features = ["video", "audio", "hls"] }
+# 要声音再叠 "audio"
+huiyu-gui = { version = "0.1", features = ["video", "audio"] }
 ```
 
 Web(wasm32) 端播放的是浏览器原生 `<video>`，**不受该开关影响**（那里本就没有 Rust 解码线程）。
@@ -189,8 +189,8 @@ global_api::video_command("pause");
   `@time`/`@ended` 暂不回传（与 Html `@evalresult` 同源缺口）；切页/关闭叠加层时会先销毁
   hls.js/mpegts.js 实例并释放 objectURL，不会后台继续拉流或出声，同一句柄换 `src` 也是先
   释放旧源再挂新源。仅**远程** `.m3u8`/`.flv` 会分派到播放器库；本地 `.flv`/`.m3u8` 仍按
-  Blob 直给 `<video>`，浏览器无法解码（这两个格式请用远程 URL 或原生端，原生端 `.flv`/`.m3u8`
-  由 Rust 解码器直接支持）。Web 端只认浏览器可解的容器（mp4/webm/ogg/mov），裸 H.264
+  Blob 直给 `<video>`，浏览器无法解码（这两个远程格式靠浏览器端播放器库；原生端仅 `.flv` 由
+  Rust 解码器直接支持，`.m3u8` 原生端不支持）。Web 端只认浏览器可解的容器（mp4/webm/ogg/mov），裸 H.264
   （`.h264`/`.264`/`.avc`）本地文件不支持。
 
 ## 相关组件

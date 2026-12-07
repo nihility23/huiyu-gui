@@ -8,11 +8,10 @@
 //! - 非分片 MP4(H.264/AVC，含 AAC 音轨)：从容器读取真实 PTS、关键帧表，音视频同步播放；
 //! - FLV(H.264/AVC + AAC)：`flv_demux` 解封装，视频/音频皆与 MP4 同构，复用同一 H.264+AAC 解码链；
 //! - 裸 H.264(Annex-B，`.h264`/`.264`/`.avc`)：无容器无音轨，按固定帧率播放。
-//! - HLS(M3U8)：仅 `sys-hls` feature 下（默认关）——`hls_http`/`hls_playlist`/`ts_demux` 一次性预取
-//!   并解封装远程 VOD 分片为 Annex-B H.264(等价裸流解码) + ADTS AAC，仅明文 http、不含直播/加密。
 //!
 //! MKV/WebM 容器（`mkv_demux` 抽轨）内的 VP9 由常驻 `rusty_vp9`、MJPEG 由常驻 `rusty_jpeg`
 //! 解码；三者（H.264/MJPEG/VP9）皆纯 Rust「rusty」家系，默认构建即可播放（已无 oximedia）。
+//! 远程 HLS(M3U8) 点播不在框架内建（编解码/流媒体解析非 GUI 职责），交由宿主页面/应用侧取流。
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +24,8 @@ use crate::common::time_compat::Instant;
 use rusty_h264::{Decoder, YuvFrame};
 
 use crate::component::widget::audio_host::{AudioDecoder, AudioPlayer};
-use crate::component::widget::mp4_demux::{self, Mp4Sample};
-use crate::component::widget::flv_demux::FlvSample;
+use crate::media::mp4_demux::{self, Mp4Sample};
+use crate::media::flv_demux::FlvSample;
 
 /// rusty_vp9 纯 Rust VP9 解码（常驻，接管原 oximedia VP9 路径）。
 use rusty_vp9::{DecodedFrame, Vp9Decoder};
@@ -76,17 +75,6 @@ pub enum VideoCmd {
         auto_play: bool,
         fps: f64,
         /// 音频输出句柄；无音频设备时为 None（此时仅播放画面、按墙钟同步）
-        player: Option<Arc<AudioPlayer>>,
-    },
-    /// HLS(M3U8) 远程点播：在工作线程内同步取流(fetch playlist + 逐分片)并一次性解封装
-    /// 建表（避免阻塞 UI 线程）。仅 `sys-hls` feature 下存在。
-    #[cfg(feature = "sys-hls")]
-    LoadUrl {
-        url: String,
-        r#loop: bool,
-        volume: f32,
-        auto_play: bool,
-        /// 音频输出句柄；无音频设备时为 None
         player: Option<Arc<AudioPlayer>>,
     },
     Play,
@@ -174,14 +162,6 @@ enum Mode {
     /// **不依赖 oximedia**（默认构建即可放）；MJPEG 无帧间依赖，seek/restart 从头重解丢弃（等价 Raw）。
     Mjpeg {
         frames: Vec<(i64, Vec<u8>)>,
-    },
-    /// HLS(M3U8) 远程点播（仅 `sys-hls`）：一次性预取各 TS 分片 → `ts_demux` 拼接为整段 Annex-B
-    /// H.264 视频 sample 序列（pts 毫秒，in-band SPS/PPS，直喂 `rusty_h264` 的 Annex-B 路径，等价 `Raw`）。
-    /// 音频为一路连续 ADTS AAC，存于 `pb.load_data`，`attach_audio` 经 `decode_aac_to_pcm` 的 ADTS 支路复用 rusty_aac。
-    #[cfg(feature = "sys-hls")]
-    Hls {
-        samples: Vec<(i64, Vec<u8>)>,
-        has_audio: bool,
     },
 }
 
@@ -334,23 +314,6 @@ fn apply_cmd(cmd: &VideoCmd, pb: &mut Playback, shared: &Arc<Mutex<VideoShared>>
                 s.playing = true;
             }
         }
-        #[cfg(feature = "sys-hls")]
-        VideoCmd::LoadUrl { url, r#loop, volume, auto_play, player } => {
-            pb.player = player.clone();
-            pb.r#loop = *r#loop;
-            pb.volume = *volume;
-            pb.audio_attached = false;
-            pb.load_data = None;
-            load_hls(pb, url, shared);
-            if *auto_play {
-                pb.playing = true;
-                pb.play_instant = Instant::now();
-                pb.seek_offset_secs = 0.0;
-                attach_audio(pb);
-                let mut s = shared.lock().unwrap();
-                s.playing = true;
-            }
-        }
         VideoCmd::Play => {
             if !pb.playing {
                 pb.playing = true;
@@ -420,7 +383,7 @@ fn load_source(pb: &mut Playback, data: &[u8], raw_fps: f64, shared: &Arc<Mutex<
 
     // FLV 容器：按 magic 'FLV'(0..3) 识别，命中即走与 MP4 同构的 H.264(AVCC)+AAC 链，随后返回。
     if data.len() >= 3 && &data[0..3] == b"FLV" {
-        match crate::component::widget::flv_demux::demux(data) {
+        match crate::media::flv_demux::demux(data) {
             Ok(track) => match parse_avc_config(&track.avcc) {
                 Some((length_size, sps_pps)) => {
                     // 预喂参数集：把 avcC 内嵌 SPS/PPS 拼成 Annex-B AU 解一次(仅入参数集表)。
@@ -462,7 +425,7 @@ fn load_source(pb: &mut Playback, data: &[u8], raw_fps: f64, shared: &Arc<Mutex<
     // VP9 优先（常驻 mkv_demux::demux_vp9 + rusty_vp9），无 V_VP9 轨则回退 MJPEG（常驻 rusty_jpeg）。
     if data.len() >= 4 && &data[0..4] == &[0x1A, 0x45, 0xDF, 0xA3] {
         // 1) 优先尝试 VP9 解封装（WebM/MKV）；命中 V_VP9 轨即走常驻 rusty_vp9 的 Mode::Vp9。
-        if let Ok(tr) = crate::component::widget::mkv_demux::demux_vp9(data) {
+        if let Ok(tr) = crate::media::mkv_demux::demux_vp9(data) {
             let base = tr.frames.iter().map(|(t, _)| *t).min().unwrap_or(0);
             let end = tr.frames.iter().map(|(t, _)| *t).max().unwrap_or(0);
             pb.vp9_decoder = Some(Vp9Decoder::new());
@@ -476,7 +439,7 @@ fn load_source(pb: &mut Playback, data: &[u8], raw_fps: f64, shared: &Arc<Mutex<
         }
 
         // 2) 无 V_VP9 轨 → 回退 MJPEG（mkv_demux 抽 V_MJPEG 轨，逐帧无状态 rusty_jpeg 解码）。
-        match crate::component::widget::mkv_demux::demux_mjpeg(data) {
+        match crate::media::mkv_demux::demux_mjpeg(data) {
             Ok(tr) => {
                 let base = tr.frames.iter().map(|(t, _)| *t).min().unwrap_or(0);
                 let end = tr.frames.iter().map(|(t, _)| *t).max().unwrap_or(0);
@@ -552,94 +515,6 @@ fn load_source(pb: &mut Playback, data: &[u8], raw_fps: f64, shared: &Arc<Mutex<
         let dur = slice_count as f64 / fps;
         shared.lock().unwrap().duration_secs = dur;
     }
-}
-
-/// HLS(M3U8) 远程点播加载（仅 `sys-hls`）：在工作线程内同步完成「取播放列表 → 逐分片取流 →
-/// 一次性 TS 解封装」，落入 `Mode::Hls`。**VOD 一次性预取**（需 #EXT-X-ENDLIST）；直播、https、
-/// 加密分片一律诚实报错降级。任一步失败即置 `shared.error` 并返回（上层黑底显示错误文字）。
-#[cfg(feature = "sys-hls")]
-fn load_hls(pb: &mut Playback, url: &str, shared: &Arc<Mutex<VideoShared>>) {
-    use crate::component::widget::{hls_http, hls_playlist, ts_demux};
-    let fail = |msg: String| {
-        let mut s = shared.lock().unwrap();
-        s.ready = false;
-        s.error = Some(msg);
-    };
-    {
-        let mut s = shared.lock().unwrap();
-        s.ready = false;
-        s.error = None;
-        s.ended = false;
-        s.position_secs = 0.0;
-        s.duration_secs = 0.0;
-    }
-    pb.decoder = Some(Decoder::new());
-    reset_stream(pb);
-    pb.keyframes.clear();
-
-    // 1) 取并解析最外层 playlist。
-    let bytes = match hls_http::http_get(url) {
-        Ok(b) => b,
-        Err(e) => return fail(format!("HLS 取列表失败: {e}")),
-    };
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    let playlist = match hls_playlist::parse(&text, url) {
-        Ok(p) => p,
-        Err(e) => return fail(format!("m3u8 解析失败: {e}")),
-    };
-
-    // 2) 归一为媒体列表：master → 取最高带宽变体再 fetch+parse 一层。
-    let (segments, is_vod) = match playlist {
-        hls_playlist::Playlist::Media { segments, is_vod, .. } => (segments, is_vod),
-        hls_playlist::Playlist::Master(variants) => {
-            let (_, media_url) = variants.into_iter().next().unwrap();
-            let mb = match hls_http::http_get(&media_url) {
-                Ok(b) => b,
-                Err(e) => return fail(format!("HLS 取变体列表失败: {e}")),
-            };
-            let mtext = String::from_utf8_lossy(&mb).to_string();
-            match hls_playlist::parse(&mtext, &media_url) {
-                Ok(hls_playlist::Playlist::Media { segments, is_vod, .. }) => (segments, is_vod),
-                Ok(hls_playlist::Playlist::Master(_)) => {
-                    return fail("不支持嵌套主播放列表".to_string())
-                }
-                Err(e) => return fail(format!("m3u8 变体解析失败: {e}")),
-            }
-        }
-    };
-    if !is_vod {
-        return fail("暂不支持直播流（无 #EXT-X-ENDLIST）".to_string());
-    }
-    if segments.is_empty() {
-        return fail("HLS 媒体列表无分片".to_string());
-    }
-
-    // 3) 逐分片取流，拼接为单一连续 TS 缓冲（188B 定长包直接相连即为合法 TS）。
-    let mut ts: Vec<u8> = Vec::new();
-    for seg in &segments {
-        match hls_http::http_get(seg) {
-            Ok(b) => ts.extend_from_slice(&b),
-            Err(e) => return fail(format!("HLS 分片取流失败({seg}): {e}")),
-        }
-    }
-
-    // 4) 一次性解封装：单一 PTS 归一器跨段给出单调递增时间线。
-    let track = match ts_demux::demux_ts(&ts) {
-        Ok(t) => t,
-        Err(e) => return fail(format!("MPEG-TS 解封装失败: {e}")),
-    };
-    let ts_demux::TsTrack { video, audio_adts } = track;
-
-    let has_audio = !audio_adts.is_empty();
-    pb.load_data = Some(Arc::new(audio_adts));
-    pb.timescale = 1000; // TS pts 归一后为毫秒
-    pb.base_pts = video.iter().map(|a| a.pts_ms).min().unwrap_or(0);
-    pb.end_pts = video.iter().map(|a| a.pts_ms).max().unwrap_or(0);
-    pb.keyframes = video.iter().enumerate().filter(|(_, a)| a.is_key).map(|(i, _)| i).collect();
-    let samples: Vec<(i64, Vec<u8>)> = video.into_iter().map(|a| (a.pts_ms, a.annexb)).collect();
-    pb.mode = Mode::Hls { samples, has_audio };
-    let dur = pb.duration_secs();
-    shared.lock().unwrap().duration_secs = dur;
 }
 
 /// 解析 avcC(AVCDecoderConfigurationRecord, ISO 14496-15) 盒 payload：
@@ -748,8 +623,6 @@ fn attach_audio(pb: &mut Playback) {
     let has_audio = match &pb.mode {
         Mode::Mp4 { has_audio, .. } => *has_audio,
         Mode::Flv { has_audio, .. } => *has_audio,
-        #[cfg(feature = "sys-hls")]
-        Mode::Hls { has_audio, .. } => *has_audio,
         _ => false,
     };
     let Some(player) = pb.player.clone() else { return };
@@ -786,8 +659,6 @@ fn seek_to(pb: &mut Playback, secs: f64) {
         Raw,
         Vp9,
         Mjpeg,
-        #[cfg(feature = "sys-hls")]
-        Hls { start: usize },
         None,
     }
     let plan = match &pb.mode {
@@ -818,19 +689,6 @@ fn seek_to(pb: &mut Playback, secs: f64) {
         Mode::Raw { .. } => SeekPlan::Raw,
         Mode::Vp9 { .. } => SeekPlan::Vp9,
         Mode::Mjpeg { .. } => SeekPlan::Mjpeg,
-        #[cfg(feature = "sys-hls")]
-        Mode::Hls { samples, .. } => {
-            let target_pts = pb.base_pts + (secs * pb.timescale as f64) as i64;
-            let mut start = 0usize;
-            for &kf in &pb.keyframes {
-                if samples[kf].0 <= target_pts {
-                    start = kf;
-                } else {
-                    break;
-                }
-            }
-            SeekPlan::Hls { start }
-        }
         Mode::Empty => SeekPlan::None,
     };
 
@@ -861,14 +719,6 @@ fn seek_to(pb: &mut Playback, secs: f64) {
         SeekPlan::Mjpeg => {
             reset_stream(pb);
             discard_before(pb, secs);
-        }
-        // HLS：Annex-B 且 in-band SPS/PPS（每个 IDR AU 自带参数集），故 seek 到关键帧只需
-        // 重建解码器、定位 feed_idx 到最近关键帧，无需预喂 avcc。
-        #[cfg(feature = "sys-hls")]
-        SeekPlan::Hls { start } => {
-            pb.decoder = Some(Decoder::new());
-            reset_stream(pb);
-            pb.feed_idx = start;
         }
         SeekPlan::None => {}
     }
@@ -1167,27 +1017,6 @@ fn feed_one(pb: &mut Playback) -> bool {
             }
             true
         }
-        // HLS：视频 sample 已是完整 Annex-B AU（含 in-band SPS/PPS），直喂 rusty_h264（等价 Mp4 出帧、无 avcc 预喂）。
-        #[cfg(feature = "sys-hls")]
-        Mode::Hls { samples, .. } => {
-            if pb.feed_idx >= samples.len() {
-                // rusty_h264 按解码序每 AU 同步出帧(1:1、无内部输出延迟)，无需 flush 尾帧
-                pb.finished = true;
-                return false;
-            }
-            let pts = samples[pb.feed_idx].0;
-            let au = samples[pb.feed_idx].1.clone();
-            pb.feed_idx += 1;
-            pb.pending_pts.push_back(pts);
-            if let Some(dec) = &mut pb.decoder {
-                if let Ok(Some(frame)) = dec.decode(&au) {
-                    if let Some(pts) = pb.pending_pts.pop_front() {
-                        insert_reorder(&mut pb.reorder, &mut pb.end_pts, pts, Decoded::H264(Arc::new(frame)));
-                    }
-                }
-            }
-            true
-        }
         Mode::Empty => false,
     }
 }
@@ -1330,7 +1159,7 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_vp9() {
-        use crate::component::widget::mkv_demux;
+        use crate::media::mkv_demux;
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ws = manifest.parent().unwrap();
         let input = ws.join("target/oxi_dump/oceans_vp9.webm");
@@ -1376,7 +1205,7 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_mjpeg() {
-        use crate::component::widget::mkv_demux;
+        use crate::media::mkv_demux;
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ws = manifest.parent().unwrap();
         let input = ws.join("target/oxi_dump/oceans_mjpeg.mkv");

@@ -208,12 +208,6 @@ hot-reload = ["dep:notify"]
 # wry——真实 webview 实现由平台 backend（desktop/iOS 用 wry、web 用 iframe）注入。
 # 默认关闭：不开启时 Html 组件退化为占位色块，零回归、不引入任何重型依赖。
 sys-webview = []
-# HLS(M3U8) 远程点播：手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 +
-# MPEG-TS 解封装，复用既有 rusty_h264/rusty_aac 解码链。默认关（零回归）；
-# 依赖仅 std::net，wasm32 目标不可用（std::net 在 wasm32-unknown-unknown 调用即 panic），
-# 故仅桌面/Android 构建按需开启；隐式开启 `video`（HLS 复用视频引擎的解码线程与 h264 解码器），
-# 声音仍需 `audio`（否则仅画面）。
-sys-hls = ["video"]
 # 3D 渲染能力（Scene3D 组件 + GpuPresent 3D 合成）：render3d PBR 子系统与视口收集器已
 # 外迁至 render-wgpu（本 feature 透传开启 `huiyu-gui-render-wgpu/3d` 并 re-export 为
 # `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。

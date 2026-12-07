@@ -22,8 +22,8 @@ silent.
 
 ```toml
 huiyu-gui = { version = "0.1", features = ["video"] }
-# Add "audio" for sound; "hls" for remote HLS(M3U8) VOD (it implicitly enables video)
-huiyu-gui = { version = "0.1", features = ["video", "audio", "hls"] }
+# Add "audio" for sound
+huiyu-gui = { version = "0.1", features = ["video", "audio"] }
 ```
 
 Web (wasm32) plays the browser's native `<video>` and is **not affected by this switch** (there is
@@ -154,8 +154,9 @@ global_api::video_command("pause");
   release object URLs, so no background streaming or sound continues, and swapping `src` on the
   same handle releases the old source first. Only **remote** `.m3u8` / `.flv` go to player
   libraries; local `.flv` / `.m3u8` are handed to `<video>` as a Blob, which browsers cannot decode
-  (use a remote URL or the native target for those formats, where Rust decoders support them
-  directly). Web only accepts browser-decodable containers (mp4 / webm / ogg / mov); raw H.264
+  (these remote formats rely on the browser-side player libraries; on the native target only `.flv`
+  is supported by the Rust decoders, `.m3u8` is not). Web only accepts browser-decodable containers
+  (mp4 / webm / ogg / mov); raw H.264
   (`.h264` / `.264` / `.avc`) local files are unsupported.
 
 ## Related components

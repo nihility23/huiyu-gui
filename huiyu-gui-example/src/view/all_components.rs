@@ -2140,9 +2140,6 @@ impl AllComponents {
                 ("视频 (MP4/H.264)", &["mp4", "h264", "264", "avc"][..]),
                 ("FLV (H.264/AAC)", &["flv"][..]),
                 ("WebM/MKV (VP9/MJPEG)", &["webm", "mkv"][..]),
-                // HLS 点播：仅远程 URL；原生端需 `sys-hls` feature，Web 端自动交宿主页 hls.js
-                //（无需 feature；本地 .m3u8 文件两端都不收）。
-                ("M3U8 (HLS 点播, 仅远程)", &["m3u8"][..]),
             ][..],
         )
         .await;

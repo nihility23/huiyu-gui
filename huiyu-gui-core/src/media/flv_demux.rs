@@ -2,7 +2,7 @@
 //!
 //! **专用于抽取单条 H.264(AVC) 视频轨 + 一路 AAC 音频轨**：视频逐 tag 输出一个
 //! AVCC(4 字节长度前缀 NAL)载荷 + 呈现时间戳(pts，毫秒)，与 MP4 的 AVC sample 完全同构，
-//! 故上层直接复用 [`super::video_player`] 里既有的 `parse_avc_config`/`avcc_to_annexb` +
+//! 故上层直接复用 [`crate::component::widget::video_player`] 里既有的 `parse_avc_config`/`avcc_to_annexb` +
 //! `rusty_h264` 解码链；音频抽取 `AudioSpecificConfig`(ASC) + 裸 AAC access unit(无 ADTS)，
 //! 与 MP4 esds 轨同构，复用 `rusty_aac`。
 //!

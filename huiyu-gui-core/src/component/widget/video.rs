@@ -140,25 +140,8 @@ impl Video {
         self.src = Some(path.to_string());
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // HLS 远程点播：`sys-hls` 开启且源为 http:// 或 .m3u8 时，交给工作线程内 fetch 取流
-            // （避免阻塞 UI 线程）；本地 .flv/.mp4 仍走下方 read_media_bytes + Load。
-            #[cfg(feature = "sys-hls")]
-            {
-                let lower = path.to_ascii_lowercase();
-                if lower.starts_with("http://") || lower.ends_with(".m3u8") {
-                    self.ensure_engine();
-                    if let Some(engine) = &self.engine {
-                        engine.send(VideoCmd::LoadUrl {
-                            url: path.to_string(),
-                            r#loop: self.loop_play,
-                            volume: self.volume,
-                            auto_play: self.autoplay,
-                            player: self.player.clone(),
-                        });
-                    }
-                    return;
-                }
-            }
+            // 本地 .flv/.mp4/.webm 等：读字节交给内建 VideoEngine 解码线程。
+            // （远程 HLS/M3U8 点播不在框架内建，交由宿主页面/应用侧自行取流。）
             let bytes = match read_media_bytes(path) {
                 Some(b) => b,
                 None => {

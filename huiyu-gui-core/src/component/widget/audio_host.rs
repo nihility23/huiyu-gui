@@ -72,7 +72,7 @@ fn decode_aac_to_pcm(data: &[u8]) -> Result<(u16, u32, Vec<f32>), String> {
 
     if is_flv {
         // FLV：经 flv_demux 抽 esds 等价的 AudioSpecificConfig + 裸 AAC AU 序列。
-        let track = crate::component::widget::flv_demux::demux(data)
+        let track = crate::media::flv_demux::demux(data)
             .map_err(|e| format!("FLV 音轨解封装失败: {e}"))?;
         let asc = track.asc.ok_or("FLV 无 AAC 音频配置(ASC)")?;
         let mut dec = AacDecoder::with_config_bytes(&asc)
@@ -85,7 +85,7 @@ fn decode_aac_to_pcm(data: &[u8]) -> Result<(u16, u32, Vec<f32>), String> {
             }
         }
     } else if is_mp4 {
-        let track = crate::component::widget::mp4_demux::demux_audio(data)
+        let track = crate::media::mp4_demux::demux_audio(data)
             .map_err(|e| format!("MP4 音轨解封装失败: {e}"))?;
         let mut dec = AacDecoder::with_config_bytes(&track.asc)
             .map_err(|e| format!("AudioSpecificConfig 解析失败: {e}"))?;

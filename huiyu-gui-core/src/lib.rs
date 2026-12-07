@@ -33,6 +33,8 @@ pub mod app;
 pub mod event;
 pub mod component;
 pub mod ui;
+/// 媒体容器解封装器（MP4/MKV/FLV，纯 Rust）：视频引擎与 AAC 音频解码共用，与 `ui`/`event` 平级。
+pub mod media;
 pub mod theme;
 pub mod platform;
 ///  组件元数据注册表（catalog）：工具箱/属性面板派生元数据 + 一致性门禁。
