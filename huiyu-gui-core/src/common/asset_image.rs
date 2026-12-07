@@ -206,6 +206,9 @@ fn decode_svg_rgba(bytes: &[u8]) -> Option<(Arc<Vec<u8>>, u32, u32)> {
 ///
 /// 命中 [`DECODE_CACHE`] 时直接复用已解码像素（仅克隆 Arc），跳过文件读取与解码。
 ///
+/// `path` 为 `http(s)://` 时走框架内置 [`http_fetch`](super::http_fetch) 取远端字节（仅原生 target，
+/// 明文 `http://`），同样按 URL 为键进 [`DECODE_CACHE`]；wasm 下远程取图降级为加载失败。
+///
 /// **空路径（含纯空白）按「未指定图片」静默处理**：绑定字段尚未有值时（如未截屏的
 /// `src: {{screenshot_path}}`、无 icon 的按钮）为空是合法状态而非错误，不得向 AssetProvider
 /// 发问也不得记日志，否则每帧渲染都会刷一条 `资源图片加载失败 ''`。
@@ -218,11 +221,24 @@ pub fn load_rgba(path: &str) -> Option<DecodedRgba> {
     if path.trim().is_empty() {
         return None;
     }
-    let bytes = match asset::global_provider().load(path) {
-        Ok(b) => b,
-        Err(e) => {
-            note_failure(path, "加载", &e);
-            return None;
+    // 远程 http(s) 图源：走框架内置的纯 Rust HTTP GET 取字节（原生 target 真取流；wasm 下
+    // http_get 恒 Err 降级，远程图请交宿主页面）。刻意绕开 AssetProvider——它只识本地/内嵌
+    // 资源，对 `http://…` 必然 miss。取回的原始字节与本地文件同路走下方 SVG/位图解码。
+    let bytes = if crate::common::http_fetch::is_remote_url(path) {
+        match crate::common::http_fetch::http_get(path) {
+            Ok(b) => b,
+            Err(e) => {
+                note_failure(path, "远程取图", &e);
+                return None;
+            }
+        }
+    } else {
+        match asset::global_provider().load(path) {
+            Ok(b) => b,
+            Err(e) => {
+                note_failure(path, "加载", &e);
+                return None;
+            }
         }
     };
     let decoded: Option<(Arc<Vec<u8>>, u32, u32)> = if is_svg_source(path, &bytes) {
@@ -572,5 +588,38 @@ mod tests {
         assert!(WARNED_PATHS.lock().unwrap().contains(missing));
         invalidate(missing);
         assert!(!WARNED_PATHS.lock().unwrap().contains(missing), "失效应连带清掉告警去重登记");
+    }
+
+    /// 端到端钉住「`src` 写远程 `http://` 图源」这条链路：走内置 HTTP 客户端取字节 → 与本地
+    /// 文件同一条解码管线 → 按 URL 为键进同一份全局缓存。用一次性回环服务器，不依赖外网。
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_rgba_fetches_remote_http_url() {
+        let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let body = png_bytes([12, 34, 56, 255]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("回环端口 bind");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut sink = [0u8; 512];
+                let _ = stream.read(&mut sink); // 请求头读完即可，内容不参与判定
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}/remote.png");
+        let d = load_rgba(&url).expect("http 图源应取回字节并解码成功");
+        assert_eq!((d.width, d.height), (2, 2), "与本地 PNG 同一条解码管线");
+        assert_eq!(&d.data[..4], &[12, 34, 56, 255], "首像素应为回环服务器给的那张图");
+        assert!(cached_paths().contains(&url), "远程图同样按 URL 串为键进解码缓存");
+        assert!(peek_rgba(&url).is_some(), "第二次应命中缓存而不再取流");
+
+        invalidate(&url);
     }
 }

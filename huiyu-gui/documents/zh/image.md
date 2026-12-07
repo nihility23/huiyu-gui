@@ -44,7 +44,7 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| src | 图片路径 | string | — | — |
+| src | 图片路径；写 `http://` 远程 URL 时由框架内置的原生 HTTP 客户端取图（见下文「远程 http 图源」） | string | — | — |
 | fit | 缩放填充模式 | string | 见下表 | fill |
 | border-radius | 圆角半径 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
@@ -137,6 +137,24 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 若确实要让底色一直存在（例如相框式描边容器），显式写 `background-color` 即可，不受本改动影响。
 
 门禁测试：`image.rs` 的 `decoded_image_does_not_paint_default_backdrop`（五档形状计数）。
+
+## 远程 http 图源
+
+除本地/内嵌资源路径外，`src` 还支持写一个远程 `http://` URL。框架用自带的极简纯 Rust
+HTTP/1.1 GET 客户端（`common::http_fetch`，零依赖）取回字节，再走与本地文件完全相同的
+SVG / 位图解码管线；解码结果按 URL 串为键进进程级解码缓存。
+
+能力边界（为保持框架纯 Rust、严禁 C 库而有意收敛）：
+
+- **仅明文 `http://`**。`https://` 因无 TLS 后端（rustls 默认加密后端含 C）会诚实报错为加载
+  失败。远程图请用 `http://` 下发，或改内嵌。
+- **仅原生端**（桌面 / Android / iOS）。Web(wasm32) 无可用 `std::net`，远程 URL 在该端降级为
+  加载失败——Web 端远程图请交宿主页面处理。
+- 取流跑在 `Image` 控件的后台解码线程上，慢服务不会阻塞 UI；到位前显示 `Loading...`，取到后自动换。
+
+```qml
+Image { src: "http://192.168.1.10:8099/uploads/avatar.png" fit: cover }
+```
 
 ## 图片缓存与热替换
 

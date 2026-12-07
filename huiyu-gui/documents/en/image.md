@@ -45,7 +45,7 @@ Image { src: "assets/image/a.jpg" fit: none }   # original size, centred, croppe
 
 | Attribute | Description | Type | Accepted values | Default |
 |-----------|-------------|------|-----------------|---------|
-| `src` | Image path | string | — | — |
+| `src` | Image path; a plain `http://` URL is fetched by the built-in native HTTP client (see "Remote http sources") | string | — | — |
 | `fit` | Scaling / fill mode | string | see below | fill |
 | `border-radius` | Corner radius | number (px) | — | — |
 | `border-color` | Border colour | string | colour value | — |
@@ -84,6 +84,26 @@ decodes**, so large-image swaps do not flash the parent background. If a permane
 wanted (for example a framed container), declare `background-color` explicitly.
 
 Gate test: `decoded_image_does_not_paint_default_backdrop` in `image.rs` (five shape-count cases).
+
+## Remote http sources
+
+`src` accepts a remote `http://` URL in addition to a local / embedded resource path. The framework
+fetches the bytes with its own minimal pure-Rust HTTP/1.1 GET client (`common::http_fetch`, no
+dependencies) and then runs the exact same SVG / bitmap decode pipeline as a local file; the decoded
+bitmap is cached in the process-level decode cache keyed by the URL string.
+
+Limits (deliberate, to keep the framework C-free):
+
+- **Plain `http://` only.** `https://` has no TLS backend here (rustls' default crypto implies C),
+  so it is honestly reported as a load failure. Serve remote images over `http://`, or embed them.
+- **Native targets only** (desktop / Android / iOS). On Web (wasm32) there is no usable `std::net`,
+  so a remote URL degrades to a load error there — ship remote images through the host page instead.
+- The fetch runs on the `Image` widget's background decode thread, so a slow server never blocks the
+  UI; the widget shows `Loading...` until bytes arrive, then swaps in.
+
+```qml
+Image { src: "http://192.168.1.10:8099/uploads/avatar.png" fit: cover }
+```
 
 ## Image cache and hot replacement
 
