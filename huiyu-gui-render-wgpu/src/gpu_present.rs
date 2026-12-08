@@ -25,7 +25,7 @@
 //! ring 纹理**里（不进 `WgpuRender` 的 image_cache、不参与 msaa→resolve），present 时按显示矩形贴进
 //! UI 画面之上 / 之下。于是「UI 一动就把整页连同视频重栅格」这条链被切断，UI 无脏区时层也能单独
 //! 刷一帧（见下方 `stream_dirty` 守卫）。注意它**不是**硬件视频层：backbuffer 未定义的铁律不变，
-//! 本帧只要提交仍须整幅重建可见画面（差别与代价的完整论证见 `stream` 模块头与仓根 §6.4）。
+//! 本帧只要提交仍须整幅重建可见画面（差别与代价的完整论证见 `stream` 模块头与 `roadmap/RoadmapFinished.md` 的 M105 章）。
 
 // `Cow`/`Arc` 不再只服务 `3d`：blit 管线（2D 有流层时也要用它做带混合的 blit）与流层注册表
 // 在两种形态下都存在，故两个 import 都提到无条件段。
@@ -50,41 +50,12 @@ use crate::wgpu_render::WgpuRender;
 // `present_api`（queue.present 上屏）、`damage`（skip/full/<n>rects/<px>px）、`mode`
 // （wgpu-2d/wgpu-3d）、`layers`（本帧被合成的流层数，仅 2D 形态记录：0 = 仍走廉价整幅 copy）。
 
-/// `HYGUI_PERF` 门控——统一走 [`huiyu_gui_common::knob::perf_enabled`]（框架唯一总门，
-/// 口径对齐 core/tiny-skia：`0`/`false`/`off`/`no`/空 ⇒ 关；wasm 恒关）。
-#[cfg(not(target_arch = "wasm32"))]
-pub use huiyu_gui_common::knob::perf_enabled;
-
-#[cfg(target_arch = "wasm32")]
-fn perf_enabled() -> bool {
-    false
-}
-
-/// 门控秒表起点（门关恒 `None`，热路径不触碰时钟）。
-#[cfg(not(target_arch = "wasm32"))]
-fn perf_now(on: bool) -> Option<std::time::Instant> {
-    if on {
-        Some(std::time::Instant::now())
-    } else {
-        None
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn perf_now(_on: bool) -> Option<()> {
-    None
-}
-
-/// 起点到当前的微秒（起点 `None`（门关）恒 0）。
-#[cfg(not(target_arch = "wasm32"))]
-fn perf_us(start: &Option<std::time::Instant>) -> u128 {
-    start.map(|t| t.elapsed().as_micros()).unwrap_or(0)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn perf_us(_start: &Option<()>) -> u128 {
-    0
-}
+/// `HYGUI_PERF` 门控 + 门控秒表三件套。
+///
+/// 原是本文件的私有复刻，M101·G0 起统一上移到 [`gpu_perf`](crate::gpu_perf)（与
+/// `wgpu_render` 的绘制段共用同一总门口径：`0`/`false`/`off`/`no`/空 ⇒ 关；wasm 恒关），
+/// 此处仅保留原名 re-export，既有调用点零改动。
+pub use crate::gpu_perf::{perf_enabled, perf_now, perf_us};
 
 /// damage 附加字段：`skip`（无脏区可跳过）/ `full`（全幅形态）/ `<n>rects/<px>px`（局部形态）。
 ///

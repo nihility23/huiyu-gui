@@ -3,7 +3,7 @@
 //! ## 本页要证明的那一件事
 //! 高频帧（视频 / 摄像头）从「生产者线程」到屏幕，**不再经过 UI 的光栅通道**：
 //! 层自持 ring 纹理、present 时在 swapchain 上直接与 UI 画面合成（实现见
-//! `huiyu-gui-render-wgpu/src/stream.rs`，设计论证见仓根 `video_advice.md` §6.4 / §11.4）。
+//! `huiyu-gui-render-wgpu/src/stream.rs`，设计论证见 `huiyu-gui/roadmap/RoadmapFinished.md` 的 M105 章）。
 //! 无头侧已有 16 条像素级用例钉住合成正确性；本页补的是**运行时接线**这一环——
 //! `Application → Window → PresentSurface::stream_hub → StreamHub` 这条取用链在真机上是否
 //! 真的通、以及「UI 零脏区时层仍能上屏」在真人眼里是否成立。
@@ -206,7 +206,7 @@ impl M105StreamProbe {
 
     /// 33ms 推帧腿：已建层才交帧；未建层时是一次空判返回（不改字段 ⇒ 不标脏）。
     ///
-    /// 这里是 `video_advice.md` §10 步 2 的**契约示范**：交帧 + 显式唤醒一次，两步缺一不可。
+    /// 这里是 M105·P0 交帧契约的**示范**：交帧 + 显式唤醒一次，两步缺一不可。
     /// 少了唤醒 ⇒ 层等到下一次 UI 变动才动（看着像卡死）；只唤醒不看层 ⇒ 零脏早退把 present 吃掉
     /// （渲染门已按 `PresentSurface::stream_has_pending` 放行，故本行的唤醒在页面完全静止时也有效）。
     #[callback]

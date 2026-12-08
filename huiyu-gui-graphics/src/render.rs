@@ -18,7 +18,325 @@ pub struct DamageRect {
     pub height: u32,
 }
 
-/// Canvas 静态层离屏光栅化缓存。
+/// 单帧从 CPU 缓冲搬到驻留纹理的**上传矩形数预算**（M102 · T3）。
+///
+/// 为什么要有预算：每次 `replaceRegion` 都是一次驱动调用（参数校验 + 内部 staging），固定开销
+/// 与像素数无关。脏区碎到几十条时，「N 次小上传」会反超「一次整幅上传」——上传成本的主体从来
+/// 不是字节数。超限即退回整幅，让碎矩形自己证明它们值得逐条搬。
+pub const MAX_UPLOAD_REGIONS: usize = 16;
+
+/// 脏区**面积合计**占画布面积达该千分比即按整幅上传。
+///
+/// 与渲染侧「脏区并集 >60% 判整幅」的既有口径同数（tiny-skia 的假全量判定），两处保持同值，
+/// 免得「渲染侧认为该整幅、提交侧认为该局部」互相打脸。
+pub const UPLOAD_FULL_DAMAGE_PERMILLE: u64 = 600;
+
+/// 把渲染层报告的脏矩形折算成「本帧需要上传的矩形集合」（M102 · T3 驻留纹理通路）。
+///
+/// 返回值口径与 [`Render::take_present_damage`] 对齐：
+/// - `None` = **按整幅上传**——渲染层报了满脏（入参 `None`）、脏区面积合计已达
+///   [`UPLOAD_FULL_DAMAGE_PERMILLE`]‰、碎矩形数超 [`MAX_UPLOAD_REGIONS`]、或合并前就多于预算的 4 倍；
+/// - `Some(rects)` = 只搬这些矩形（已钳到缓冲边界、零面积已剔除、同带相邻已合并）；
+/// - `Some(vec![])` 只在 `width`/`height` 为 0 时出现（调用方本就该早退）。
+///
+/// **为什么放在 graphics 而不是各平台 crate**：mac（core）与 iOS（platform-ios）两份 Metal 呈现
+/// 面近乎同构，这套「碎脏区 → 少量上传矩形」的折算是它们唯一需要一致的决策；一处实现、一处
+/// 单测，否则两条链路的降级判据会各自漂移。纯函数、不碰任何对象，故可在宿主直接单测。
+pub fn upload_regions(damage: Option<&[DamageRect]>, width: u32, height: u32) -> Option<Vec<DamageRect>> {
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    let Some(damage) = damage else {
+        return None;
+    };
+    // 碎到这个数量就别合并了——排序 + 两两试探本身已成负担，直接整幅。
+    if damage.len() > MAX_UPLOAD_REGIONS * 4 {
+        return None;
+    }
+    // 1. 逐条钳到缓冲边界并剔除零面积（渲染层的矩形可能按逻辑像素算出越界尾数）。
+    let mut rects: Vec<DamageRect> = Vec::with_capacity(damage.len());
+    for r in damage {
+        if r.x >= width || r.y >= height {
+            continue;
+        }
+        let (w, h) = (r.width.min(width - r.x), r.height.min(height - r.y));
+        if w == 0 || h == 0 {
+            continue;
+        }
+        rects.push(DamageRect { x: r.x, y: r.y, width: w, height: h });
+    }
+    if rects.is_empty() {
+        return Some(rects);
+    }
+    // 2. 先按面积合计粗判：本帧要搬的像素已占大半画布，后面再怎么合并也不值得逐条搬。
+    if upload_permille(&rects, width, height) >= UPLOAD_FULL_DAMAGE_PERMILLE {
+        return None;
+    }
+    // 3. 合并 y 区间相交（或恰好相接）且 x 区间相邻/重叠的矩形——滚动帧的典型形态是「同一条带
+    //    上若干行各自脏」，不合并就是每行一次驱动调用。
+    let merged = merge_bands(rects);
+    if merged.len() > MAX_UPLOAD_REGIONS {
+        return None;
+    }
+    // 4. 合并会把两条之间的**干净像素**也裹进上传，故占比要在合并后重算一次再定档。
+    if upload_permille(&merged, width, height) >= UPLOAD_FULL_DAMAGE_PERMILLE {
+        return None;
+    }
+    Some(merged)
+}
+
+/// 一组矩形的**两两粗合并**：按 (y, x) 排序后，把 y 区间相交/相接且 x 区间相邻（留 1px 容差，
+/// 让紧挨的两条并成一条）的矩形并成一个。
+///
+/// 只做单趟「与已有结果试探」，不做迭代收敛——迭代到不动点在最坏情况下是 O(n³)，而这里的目标
+/// 只是把「同一条带内的若干行」压成一条，单趟已足够。
+fn merge_bands(mut rects: Vec<DamageRect>) -> Vec<DamageRect> {
+    rects.sort_unstable_by_key(|r| (r.y, r.x));
+    let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+    for r in rects {
+        let hit = out.iter_mut().find(|m| {
+            let y_touch = r.y <= m.y + m.height && m.y <= r.y + r.height;
+            let x_near = r.x as i64 <= (m.x + m.width) as i64 + 1
+                && m.x as i64 <= (r.x + r.width) as i64 + 1;
+            y_touch && x_near
+        });
+        if let Some(m) = hit {
+            let x1 = (m.x + m.width).max(r.x + r.width);
+            let y1 = (m.y + m.height).max(r.y + r.height);
+            m.x = m.x.min(r.x);
+            m.y = m.y.min(r.y);
+            m.width = x1 - m.x;
+            m.height = y1 - m.y;
+        } else {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// 一组矩形的**面积合计**占画布面积的千分比（空集合返回 0）。
+///
+/// 口径说明（有意如此）：
+/// - 用「面积合计」而不是「精确并集」——上传成本的主体就是「这帧要搬多少像素」，合计直接对上
+///   驱动调用真正搬走的字节数；重叠矩形被重复计入，方向上同样是**只会更倾向判整幅**，安全。
+/// - 精确并集要扫描线，而本函数每帧每表面至多跑两次，不值。
+fn upload_permille(rects: &[DamageRect], width: u32, height: u32) -> u64 {
+    let canvas = width as u64 * height as u64;
+    if canvas == 0 {
+        return 0;
+    }
+    let mut area = 0u64;
+    for r in rects {
+        area = area.saturating_add(r.width as u64 * r.height as u64);
+    }
+    area.saturating_mul(1000) / canvas
+}
+
+/// 只把 damage 矩形覆盖的 XRGB 像素补成不透明 BGRA（C6）。
+///
+/// 未脏区像素上一帧已经补过 alpha，本帧不会重写；首帧/resize 的 full damage 仍覆盖全幅。
+/// 矩形越界部分钳到缓冲边界，空矩形自然跳过。
+///
+/// 从 core 的 `window::window` 上移到此（M102 · T3）：mac（core）与 iOS（platform-ios）两份
+/// Metal 呈现面都要用它，而跨 crate 拿不到 `pub(crate)`；与 [`upload_regions`] 同域同处单测，
+/// 「提交前只碰脏区」这两条规则今后要改一起改，不在两条链路上各自漂移。
+pub fn force_opaque_in_damage(buf: &mut [u32], width: u32, height: u32, damage: &[DamageRect]) {
+    let w = width as usize;
+    let h = height as usize;
+    for r in damage {
+        let x0 = (r.x as usize).min(w);
+        let y0 = (r.y as usize).min(h);
+        let x1 = x0.saturating_add(r.width as usize).min(w);
+        let y1 = y0.saturating_add(r.height as usize).min(h);
+        for y in y0..y1 {
+            let row = y * w;
+            for px in &mut buf[row + x0..row + x1] {
+                *px |= 0xFF00_0000;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod force_opaque_tests {
+    use super::*;
+
+    const W: u32 = 1920;
+    const H: u32 = 1080;
+
+    /// C6：只扫 damage 而不是整幅（未脏区上一帧已补过 alpha、本帧也不重写）。
+    #[test]
+    fn c6_opaque_fixup_touches_only_damage_rects() {
+        let mut buf = vec![0x0011_2233u32; 12];
+        let damage = [
+            DamageRect { x: 1, y: 0, width: 2, height: 1 },
+            DamageRect { x: 0, y: 1, width: 1, height: 1 },
+            DamageRect { x: 99, y: 99, width: 5, height: 5 },
+        ];
+        force_opaque_in_damage(&mut buf, 4, 3, &damage);
+        assert_eq!(buf[0], 0x0011_2233);
+        assert_eq!(buf[1], 0xFF11_2233);
+        assert_eq!(buf[2], 0xFF11_2233);
+        assert_eq!(buf[3], 0x0011_2233);
+        assert_eq!(buf[4], 0xFF11_2233);
+        assert_eq!(buf[5], 0x0011_2233);
+    }
+
+    /// 与整幅扫描逐位等价（局部化的正确性钉子：同 damage 下两种补法结果必须一致）。
+    #[test]
+    fn c6_damage_fixup_equals_full_scan_on_dirty_pixels() {
+        let mut a = vec![0x00AB_CDu32; 64];
+        let mut b = a.clone();
+        let damage = [DamageRect { x: 0, y: 2, width: 8, height: 2 }];
+        force_opaque_in_damage(&mut a, 8, 8, &damage);
+        for px in b.iter_mut() {
+            *px |= 0xFF00_0000;
+        }
+        // damage 内的像素两种补法必须同值；damage 外整幅扫描多补的那些，在真实帧里上一帧已补过。
+        for (i, (x, y)) in (0..8u32).flat_map(|y| (0..8u32).map(move |x| (x, y))).enumerate() {
+            if (2..4).contains(&y) {
+                assert_eq!(a[i], b[i], "脏区内应等价: ({x},{y})");
+            } else {
+                assert_eq!(a[i], 0x00AB_CD, "脏区外不该被本帧改动: ({x},{y})");
+            }
+        }
+    }
+
+    /// C6 收益量测（默认 `--ignored`，与 core 侧历史口径一致，需 `cargo test -- --ignored`）。
+    #[test]
+    #[ignore]
+    fn c6_opaque_damage_bench() {
+        let mut full = vec![0x0011_2233u32; (W * H) as usize];
+        let mut partial = full.clone();
+        let damage = [DamageRect { x: 20, y: 20, width: 320, height: 240 }];
+        let n = 300;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            for px in &mut full {
+                *px |= 0xFF00_0000;
+            }
+            std::hint::black_box(&full);
+        }
+        let full_us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..n {
+            force_opaque_in_damage(&mut partial, W, H, &damage);
+            std::hint::black_box(&partial);
+        }
+        let partial_us = t1.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!(
+            "==> C6 alpha fixup: full {full_us:.1} -> damage {partial_us:.1} us ({:+.1}%), damage=320x240",
+            (partial_us - full_us) * 100.0 / full_us
+        );
+    }
+}
+
+#[cfg(test)]
+mod upload_regions_tests {
+    use super::*;
+
+    fn r(x: u32, y: u32, width: u32, height: u32) -> DamageRect {
+        DamageRect { x, y, width, height }
+    }
+
+    /// 千分比口径直读（钉住「600‰ 恰好判整幅」这条边界，防止阈值被顺手改小）。
+    fn cover(rects: &[DamageRect], w: u32, h: u32) -> u64 {
+        upload_permille(rects, w, h)
+    }
+
+    #[test]
+    fn m102_none_damage_means_full_upload() {
+        assert!(upload_regions(None, 100, 50).is_none());
+    }
+
+    #[test]
+    fn m102_zero_sized_buffer_yields_empty_set() {
+        let d = [r(0, 0, 10, 10)];
+        assert!(upload_regions(Some(&d), 0, 10).unwrap().is_empty());
+        assert!(upload_regions(Some(&d), 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn m102_clips_out_of_bounds_and_drops_empty() {
+        // 右/下越界被钳回边界；完全在画布外的与零面积的都被剔除。
+        let d = [r(90, 40, 50, 50), r(200, 0, 10, 10), r(10, 10, 0, 5)];
+        let got = upload_regions(Some(&d), 100, 50).unwrap();
+        assert_eq!(got.len(), 1, "只剩第一条: {got:?}");
+        assert_eq!((got[0].x, got[0].y, got[0].width, got[0].height), (90, 40, 10, 10));
+    }
+
+    #[test]
+    fn m102_all_input_clipped_away_yields_empty_set() {
+        let d = [r(500, 500, 10, 10)];
+        assert!(upload_regions(Some(&d), 100, 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn m102_full_cover_degrades_to_single_upload() {
+        // 单条就盖满画布 ⇒ 判整幅（None），不产生「一条等于整幅的局部上传」。
+        let d = [r(0, 0, 100, 50)];
+        assert!(upload_regions(Some(&d), 100, 50).is_none());
+        // 达 600‰ 的同理（60×50 = 3000 / 5000 = 600‰）。
+        let d2 = [r(0, 0, 60, 50)];
+        assert_eq!(cover(&d2, 100, 50), 600);
+        assert!(upload_regions(Some(&d2), 100, 50).is_none());
+    }
+
+    #[test]
+    fn m102_small_dirty_rect_survives() {
+        let d = [r(10, 10, 20, 8)];
+        let got = upload_regions(Some(&d), 100, 50).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].x, got[0].y, got[0].width, got[0].height), (10, 10, 20, 8));
+    }
+
+    #[test]
+    fn m102_merges_same_band_rows_into_one_upload() {
+        // 滚动帧形态：同一条带内三行各自脏、x 区间对齐 ⇒ 并成一条。
+        let d = [r(0, 10, 40, 4), r(0, 14, 40, 4), r(0, 18, 40, 4)];
+        let got = upload_regions(Some(&d), 200, 100).unwrap();
+        assert_eq!(got.len(), 1, "同行带应合并: {got:?}");
+        assert_eq!((got[0].x, got[0].y, got[0].width, got[0].height), (0, 10, 40, 12));
+    }
+
+    #[test]
+    fn m102_keeps_distant_bands_apart() {
+        // 两条 y 区间不相交的窄条（相隔甚远）不得被并成一个巨大的外包矩形。
+        let d = [r(0, 0, 30, 6), r(0, 90, 30, 6)];
+        let got = upload_regions(Some(&d), 200, 100).unwrap();
+        assert_eq!(got.len(), 2, "远带不合并: {got:?}");
+    }
+
+    #[test]
+    fn m102_too_many_scattered_rects_degrade_to_full() {
+        // 超出合并预算（16 条上限，且不超过 4 倍粗判线）⇒ 退回整幅。
+        let d: Vec<DamageRect> = (0..20).map(|i| r(i * 3, i * 4, 2, 2)).collect();
+        assert!(upload_regions(Some(&d), 200, 200).is_none());
+    }
+
+    #[test]
+    fn m102_absurd_fragmentation_degrades_without_sorting() {
+        // 合并前的粗筛：条数 > 预算×4 直接整幅，不付排序与两两试探的成本。
+        let d: Vec<DamageRect> = (0..(MAX_UPLOAD_REGIONS * 4 + 1) as u32)
+            .map(|i| r(i % 90, i % 190, 2, 2))
+            .collect();
+        assert!(upload_regions(Some(&d), 200, 200).is_none());
+    }
+
+    #[test]
+    fn m102_merge_rechecks_coverage_after_expanding() {
+        // 阶梯形四条：各自很小（合计 160‰ ⇒ 放行），但合并会把条间干净像素裹进来
+        // （并成 77×80 = 616‰ ⇒ 必须判整幅）。第 4 步的重算就是为这一形态存在的。
+        let (w, h) = (100u32, 100u32);
+        let d = [r(0, 0, 20, 20), r(19, 20, 20, 20), r(38, 40, 20, 20), r(57, 60, 20, 20)];
+        assert!(cover(&d, w, h) < UPLOAD_FULL_DAMAGE_PERMILLE, "合并前必须放行局部上传");
+        let merged = merge_bands(d.to_vec());
+        assert_eq!(merged.len(), 1, "阶梯应并成一条: {merged:?}");
+        assert_eq!((merged[0].x, merged[0].y, merged[0].width, merged[0].height), (0, 0, 77, 80));
+        assert!(cover(&merged, w, h) >= UPLOAD_FULL_DAMAGE_PERMILLE, "合并后裹入干净像素");
+        assert!(upload_regions(Some(&d), w, h).is_none());
+    }
+}
 ///
 /// 由 [`Render::rasterize_static_bitmap`] 一次性产出：把一批**预平移**到画布局部坐标
 /// （原点 (0,0)、尺寸 `logical_w×logical_h`）的矢量图元光栅化为一张 `width×height`（物理
@@ -521,9 +839,9 @@ pub trait PresentSurface: Send {
     /// [`StreamSurface`]：应用侧的解码 / 采集线程可经 [`StreamSurface::acquire_layer`] 申请一块
     /// **属于该层自己的纹理**，逐帧把像素交进来，由本面在每次 present 时与 UI 画面合成。
     ///
-    /// 为什么这个能力落在 `PresentSurface` 而**不是** [`Render`]（论证与旧口径见仓根
-    /// `video_advice.md` §6.4、§11.4）：「不被 UI 重绘牵连」发生在**提交阶段**——谁拥有那块
-    /// 纹理、什么时候写进去、与 UI 画面按什么次序合成，都与光栅器画什么无关。挂在 `Render`
+    /// 为什么这个能力落在 `PresentSurface` 而**不是** [`Render`]（立项论证见 `roadmap/RoadmapFinished.md`
+    /// 的 M105 章，原仓根那份流媒体建议文档已于 2026-12-08 删除）：「不被 UI 重绘牵连」发生在**提交阶段**——
+    /// 谁拥有那块纹理、什么时候写进去、与 UI 画面按什么次序合成，都与光栅器画什么无关。挂在 `Render`
     /// 上会让 CPU 光栅后端（tiny-skia / vello-cpu）背上一个它兑现不了的承诺：它们的画面就是
     /// 一张 CPU 位图，任何图层都必须由它们自己先合成再上屏。
     ///
@@ -590,15 +908,15 @@ pub const DEFAULT_STREAM_MAX_LAYERS: usize = 8;
 /// 务必与 `Surface` **组件**区分（两者只差一个词、机制完全不同）：`Surface` 组件在桌面只是
 /// **命令双缓冲**——换一层 `Shape` 命令，帧照样走 UI 的 msaa→resolve→composite 光栅与整幅上屏；
 /// 本接口承接的帧**不进**光栅通道，落在层自持的纹理里，仅在 present 时与 UI 画面合成一次。
-/// 于是「UI 一动 hover 就重画整页 + 顺带重传视频纹理」这条链被切断（对应
-/// `video_advice.md` §4.3 改点①③、§6.4 指出的真正落点）。
+/// 于是「UI 一动 hover 就重画整页 + 顺带重传视频纹理」这条链被切断（M105·P0 落实的
+/// 正是这个落点，论证见 `roadmap/RoadmapFinished.md` 的 M105 章）。
 ///
 /// 交接契约（P0，当前实现）：生产者线程 [`StreamHandle::push_frame`] 把 CPU 像素放进槽位并递增
 /// 序号，present 时发现序号变化才 `write_texture`。于是
 /// - 生产者**永不触碰 GPU**，可在任意线程、任意节拍调用，不需要 device 归属；
 /// - 未被消费的旧槽位被新帧直接覆盖 —— 视频语义「最新帧优先、允许跳帧」，天然不会积压；
 /// - 代价是每次交帧一次 CPU 拷贝（`P1` 计划：生产者线程直写 GPU 纹理 + NV12 多平面，见
-///   `video_advice.md` §10 步 4）。
+///   `roadmap/Roadmap.md` 的 M105·A1 与 M104·S2）。
 pub trait StreamSurface: Send + Sync {
     /// 取得（或首次创建）一个流层。
     ///

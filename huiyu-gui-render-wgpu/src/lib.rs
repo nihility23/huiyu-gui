@@ -36,6 +36,7 @@
 //! `unsafe impl Send + Sync`（桌面原生类型 auto impl 仍生效，不覆盖）。
 
 pub mod gpu_context;
+pub mod gpu_perf;
 pub mod gpu_present;
 pub mod pipeline;
 pub mod stream;

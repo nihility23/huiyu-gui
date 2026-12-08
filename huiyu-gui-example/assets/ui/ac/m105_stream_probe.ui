@@ -1,7 +1,7 @@
 # M105 真机腿夹具页（独立呈现面 / 流层 P0）
 #
 # 取证对象：`PresentSurface::stream_hub` 这条**绕过 UI 光栅通道**的第二条上屏路
-# （设计论证见仓根 `video_advice.md` §6.4 / §11.4，落地序 §10）。
+# （设计论证与落地序见 `huiyu-gui/roadmap/RoadmapFinished.md` 的 M105 章）。
 # 模型见 `src/view/m105_stream_probe.rs`（M105StreamProbe）。
 #
 # 根必须是 `Window`（platform-desktop 的 load_ui 硬断言），首帧直落：

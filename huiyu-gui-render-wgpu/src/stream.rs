@@ -5,8 +5,8 @@
 //! [`GpuPresent`](crate::gpu_present::GpuPresent) 是它在 wgpu 上的实现。高频视频帧要摆脱的是
 //! 「每帧都得被 UI 重栅格一遍才上屏」这条链——而这条链的最后一环正是 present：谁持有纹理、
 //! 什么时候写像素、与 UI 画面按什么次序合成，都发生在这里。故本模块作为 `GpuPresent` 的能力
-//! 扩展（`PresentSurface::stream_hub`），而不是 `Render`/`WgpuRender` 的新接口（论证见仓根
-//! `video_advice.md` §6.4、§11.4；旧「用 `Surface` 组件就够了」的口径由 §6 已改为命令双缓冲）。
+//! 扩展（`PresentSurface::stream_hub`），而不是 `Render`/`WgpuRender` 的新接口（立项论证见
+//! `roadmap/RoadmapFinished.md` 的 M105 章；旧「用 `Surface` 组件就够了」的口径已改为命令双缓冲）。
 //!
 //! ## 与 UI 通路的关键差异
 //! - **不进 msaa→resolve→composite 那条光栅通道**：层自持一张（ring 深度 2 的）纹理，
@@ -28,7 +28,7 @@
 //! （Scene3D `z-order=below` 同规则），否则被不透明画面盖住——表现为不可见，不报错。
 //!
 //! ## 尚未做（P1）
-//! 生产者线程直写 GPU 纹理、NV12 多平面 + WGSL 色转（`video_advice.md` §10 步 4）、
+//! 生产者线程直写 GPU 纹理、NV12 多平面 + WGSL 色转（`roadmap/Roadmap.md` M105·A1）、
 //! 框架侧自动为 `below` 层打洞。（`Surface` 组件绑线与 DSL `stream` / `fit` 属性已接通：
 //! DSL 静态写法经 `create_widget` 工厂臂落到 `set_attr`，`fit` 由 `attach_stream` 登记到层上，
 //! 见 `advice §4.3 / §6.3`。）

@@ -9,34 +9,10 @@ use std::thread::{self, ThreadId};
 use once_cell::sync::Lazy;
 use crate::common::time_compat::Instant;
 use winit::window::Window as WinitWindow;
-#[cfg(any(target_os = "macos", test))]
-use huiyu_gui_graphics::render::DamageRect;
 use huiyu_gui_graphics::render::Render;
 use crate::ui::{WidgetFactory, ViewId};
 use huiyu_gui_ui::tree::locate::WindowConfig;
 use huiyu_gui_ui::tree::tokenizer::Component;
-
-/// C6：只把 damage 矩形覆盖的 XRGB 像素补成不透明 BGRA。
-///
-/// 未脏区像素上一帧已经补过 alpha，本帧不会重写；首帧/resize 的 full damage 仍覆盖全幅。
-/// 矩形越界部分钳到缓冲边界，空矩形自然跳过。
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn force_opaque_in_damage(buf: &mut [u32], width: u32, height: u32, damage: &[DamageRect]) {
-    let w = width as usize;
-    let h = height as usize;
-    for r in damage {
-        let x0 = (r.x as usize).min(w);
-        let y0 = (r.y as usize).min(h);
-        let x1 = x0.saturating_add(r.width as usize).min(w);
-        let y1 = y0.saturating_add(r.height as usize).min(h);
-        for y in y0..y1 {
-            let row = y * w;
-            for px in &mut buf[row + x0..row + x1] {
-                *px |= 0xFF00_0000;
-            }
-        }
-    }
-}
 
 /// 「render_scale 不被当前后端支持」的告警去重标记（多窗口共享，只需提示一次）。
 static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
@@ -155,6 +131,29 @@ pub fn cursor_enter_dedup_ms() -> u64 {
     *MS.get_or_init(|| {
         huiyu_gui_common::knob::env_parsed::<u64>("HYGUI_CURSOR_ENTER_DEDUP_MS").unwrap_or(200)
     })
+}
+
+/// Metal **驻留纹理**通路（M102 · T3）的档位：环境变量 `HYGUI_METAL_RESIDENT`。
+///
+/// 通路本身：CPU 只把本帧脏区 `replaceRegion` 进自建的常驻纹理（双/三重缓冲轮换），再用一条
+/// blit **整幅**拷进 `nextDrawable` 取回的 drawable 后提交。为什么不是直接对 drawable 做局部
+/// 上传：drawable 是池化的、内容未定义，只更新脏区等于把上一手的残留留在屏上。收益在 submit 段
+/// ——旧通路每帧整幅 `replaceRegion`（2160×1440 约 12MB 直写），新通路只搬脏区。
+///
+/// 缺省档 **关**（依 [`huiyu_gui_common::knob`] 的约定：改变帧时语义的新路默认关）：本仓开发机是
+/// Windows，`presentsWithTransaction=false` 下的撕裂 / vsync 对齐 / 像素对照三条验收判据都要
+/// mac 与 iOS 真机取证，本机无法坐实（见 Roadmap M102 验收判据）。真机三场景通过后把
+/// [`TriKnob::with_default`] 翻成开即可，旧直写通路长期保留作回退。
+///
+/// 每帧读一次（一次 relaxed 原子 load），故进程内 `set` 能即时切档——A/B 取证要求 before/after
+/// 落在同一进程。mac（core 的 `MacSurface`）与 iOS（platform-ios 的 `MetalSurface`）共用本档位，
+/// 两端口径一致。
+///
+/// [`TriKnob::with_default`]: huiyu_gui_common::knob::TriKnob::with_default
+pub fn metal_resident_enabled() -> bool {
+    static KNOB: huiyu_gui_common::knob::TriKnob =
+        huiyu_gui_common::knob::TriKnob::new("HYGUI_METAL_RESIDENT");
+    KNOB.get()
 }
 
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
@@ -1212,47 +1211,6 @@ mod tests {
     }
 
     /// 没写这条属性时不得凭空产生底色（回落主题，旧行为逐位不变）。
-    #[test]
-    fn c6_opaque_fixup_touches_only_damage_rects() {
-        let mut buf = vec![0x0011_2233u32; 12];
-        let damage = [
-            DamageRect { x: 1, y: 0, width: 2, height: 1 },
-            DamageRect { x: 0, y: 1, width: 1, height: 1 },
-            DamageRect { x: 99, y: 99, width: 5, height: 5 },
-        ];
-        force_opaque_in_damage(&mut buf, 4, 3, &damage);
-        assert_eq!(buf[0], 0x0011_2233);
-        assert_eq!(buf[1], 0xFF11_2233);
-        assert_eq!(buf[2], 0xFF11_2233);
-        assert_eq!(buf[3], 0x0011_2233);
-        assert_eq!(buf[4], 0xFF11_2233);
-        assert_eq!(buf[5], 0x0011_2233);
-    }
-
-    #[test]
-    #[ignore]
-    fn c6_opaque_damage_bench() {
-        const W: u32 = 1920;
-        const H: u32 = 1080;
-        let mut full = vec![0x0011_2233u32; (W * H) as usize];
-        let mut partial = full.clone();
-        let damage = [DamageRect { x: 20, y: 20, width: 320, height: 240 }];
-        let n = 300;
-        let t0 = Instant::now();
-        for _ in 0..n {
-            for px in &mut full { *px |= 0xFF00_0000; }
-            std::hint::black_box(&full);
-        }
-        let full_us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
-        let t1 = Instant::now();
-        for _ in 0..n {
-            force_opaque_in_damage(&mut partial, W, H, &damage);
-            std::hint::black_box(&partial);
-        }
-        let partial_us = t1.elapsed().as_secs_f64() * 1e6 / n as f64;
-        println!("==> C6 alpha fixup: full {full_us:.1} -> damage {partial_us:.1} us ({:+.1}%), damage=320x240", (partial_us - full_us) * 100.0 / full_us);
-    }
-
     #[test]
     fn absent_background_color_keeps_theme_fallback() {
         let cfg = window_cfg(r#"Window { title: "主窗" width: 400px height: 300px }"#);

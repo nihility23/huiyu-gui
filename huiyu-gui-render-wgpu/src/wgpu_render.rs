@@ -57,6 +57,7 @@ use cosmic_text::{
 use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
 
 use crate::gpu_context::GpuContext;
+use crate::gpu_perf::{self, GpuBatchPerf};
 use crate::pipeline::{self, DrawUniform, TextVertex, TextureVertex, MAX_STOPS};
 
 /// 一条已剖分绘制命令：索引区间 + uniform 槽 + scissor（物理像素）。
@@ -112,7 +113,7 @@ struct ImageEntry {
 ///
 /// ⚠ **单靠本键不足以保证正确性**：地址会在源帧释放后被分配器复用（摄像头/视频每帧
 /// 一个新 `Arc`，复用是常态而非边角），命中必须同时过 [`CachedImage::src`] 的判活闸，
-/// 否则会画出历史帧。论证与实测见仓根 `video_advice.md` §4.5。
+/// 否则会画出历史帧（结论与负对照实测见 `roadmap/RoadmapFinished.md` 的 M104·S1 章）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ImageKey(usize, u32, u32, bool, u8);
 
@@ -442,7 +443,7 @@ pub struct WgpuRender {
     image_cache_bytes: usize,
     /// 本帧瞬态图像（`draw_image(&[u8])` 动态内容：不缓存、逐帧上传，flush 后释放）。
     transient_images: Vec<Arc<ImageEntry>>,
-    /// **空闲纹理复用池**（M101·G5 / video_advice §10 步 1）：源像素已释放的缓存条目与 flush 后的
+    /// **空闲纹理复用池**（M101·G5 / M105·P0 同批落地）：源像素已释放的缓存条目与 flush 后的
     /// 瞬态纹理进这里，下一张同尺寸图像直接 `write_texture` 原地覆盖，不再 `create_texture`。
     ///
     /// 为什么必须「按尺寸精确匹配 + 只此一份所有权」：两块 GPU 纹理若同时被两张仍在使用的图像
@@ -454,9 +455,13 @@ pub struct WgpuRender {
     recycled_bytes: usize,
     /// 非零拷贝上传路径的行对齐暂存（跨帧复用容量；对齐 [`PersistentBuffer`] 的免分配思路）。
     upload_scratch: Vec<u8>,
-    /// 取证计数：至今为图像**新建**过多少次 GPU 纹理（复用命中不计）。既是 §10 步 1 的验收判据
+    /// 取证计数：至今为图像**新建**过多少次 GPU 纹理（复用命中不计）。既是 M105·P0 的验收判据
     /// （流式页稳态下应不再增长），也供 `HYGUI_PERF` 与单测直接读取，故不能只挂在 `cfg(test)`。
     image_texture_creations: u64,
+    /// **M101·G0 分相累加器**（`HYGUI_PERF` 门控读数，见 [`gpu_perf`]）：本批落帧的 draw 数 /
+    /// 上传字节 / 字形重栅 / shaping 次数。计数无条件累加（原子加，代价远低于紧随的 GPU 调用），
+    /// 但每次 `render_pass` 末尾 `take()` 归零、`clear()` 亦归零 ⇒ 字段恒表「本批」而非累计。
+    perf: GpuBatchPerf,
     /// 自上次落帧后是否有新图元待绘。
     pending: bool,
     /// 本帧是否已有一次 render pass 落帧（决定后续 flush 用 Clear 还是 Load）。
@@ -656,6 +661,7 @@ impl WgpuRender {
             recycled_bytes: 0,
             upload_scratch: Vec::new(),
             image_texture_creations: 0,
+            perf: GpuBatchPerf::default(),
             pending: false,
             rendered: false,
             frame_reusable: false,
@@ -1056,7 +1062,7 @@ impl WgpuRender {
     fn image_entry(&mut self, key: Option<ImageKey>, src: Option<&Arc<Vec<u8>>>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
         if let Some(k) = key {
             // 命中需同时满足「键相同」与「源仍存活」：后者排除了地址复用导致的陈旧纹理，
-            // 这正是摄像头/视频预览偶发卡历史帧的根因（见 video_advice.md §4.5）。
+            // 这正是摄像头/视频预览偶发卡历史帧的根因（M104·S1 修复的正是它）。
             let live = self.image_cache.get(&k).is_some_and(|c| c.src.strong_count() > 0);
             if live {
                 return self.image_cache[&k].entry.clone();
@@ -1064,7 +1070,7 @@ impl WgpuRender {
             if let Some(dead) = self.image_cache.remove(&k) {
                 self.image_cache_bytes -= dead.bytes;
                 // 同键但源已换（地址复用）：尺寸/格式必然一致，旧纹理正好原地覆盖新像素——
-                // 这是 §10 步 1 对流式帧的主命中路径，比走复用池更快一步。
+                // 这是 M105·P0 对流式帧的主命中路径，比走复用池更快一步。
                 self.recycle_texture(dead.entry);
             }
         }
@@ -1130,6 +1136,9 @@ impl WgpuRender {
             ],
         });
         self.image_texture_creations += 1;
+        // G0 取证：本批新建纹理数（与 `image_texture_creations` 同源，但按批归零，
+        // 便于直接看「连续流式帧稳态下是否还在涨」——G5 验收判据）。
+        self.perf.bump_tex_created();
         ImageEntry { texture, _view: view, bind_group, width, height }
     }
 
@@ -1157,6 +1166,9 @@ impl WgpuRender {
             rows_per_image: Some(height),
         };
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        // G0 取证：两条上传臂都把 `need` 字节整幅喂给 `write_texture`（零拷贝臂源缓冲同样长），
+        // 故在分支点之前一次性记账，不必担心漏掉某条路。
+        self.perf.add_tex_upload(need as u64);
         let target = wgpu::TexelCopyTextureInfo {
             texture: &entry.texture,
             mip_level: 0,
@@ -1242,7 +1254,7 @@ impl WgpuRender {
     ///
     /// 只按 `(width, height)` 匹配、不看格式：本渲染器的图像纹理只有 `Rgba8Unorm` 一种
     /// （见 [`create_image_texture`](Self::create_image_texture)）；将来若加 NV12 多平面
-    /// （§10 步 4），格式必须进匹配键，否则会拿 RGBA8 去接 YUV 写。
+    /// （M105·A1），格式必须进匹配键，否则会拿 RGBA8 去接 YUV 写。
     fn take_recycled(&mut self, width: u32, height: u32) -> Option<Arc<ImageEntry>> {
         let idx = self.recycled.iter().position(|e| e.width == width && e.height == height)?;
         let entry = self.recycled.remove(idx);
@@ -1271,7 +1283,7 @@ impl WgpuRender {
 
     /// 取证入口：`(图像纹理累计新建次数, 复用池条数, 复用池字节, 缓存占用字节)`。
     ///
-    /// 存在的理由有两层：单测要断言「连续流式帧不再新建纹理」（§10 步 1 / M101·G5 验收），
+    /// 存在的理由有两层：单测要断言「连续流式帧不再新建纹理」（M105·P0 / M101·G5 验收），
     /// 以及这几个字段都是生产代码在写的计数，只有读侧在 `cfg(test)` 里会触发 dead_code 告警。
     pub fn image_texture_stats(&self) -> (u64, usize, usize, usize) {
         (self.image_texture_creations, self.recycled.len(), self.recycled_bytes, self.image_cache_bytes)
@@ -1320,6 +1332,12 @@ impl WgpuRender {
     /// ② 合成趟把 resolve 1:1 src-over 绘进**持久 framebuffer**（首趟 `Clear` 铺底色、后续 `Load` 叠加）。
     /// framebuffer 是真源画布：`copy_texture_to_texture`（save/restore/滚动/resize）与 present 均作用其上。
     fn render_pass(&mut self) {
+        // —— M101·G0 分相插桩：本批 = 一次落帧（两条 pass + 一次 submit）——
+        // 门关时 `perf_now` 返回 None ⇒ 不触碰时钟、也不出日志（口径见 `gpu_perf` 模块头）。
+        let perf_on = gpu_perf::perf_enabled();
+        // 编码段起点：建 encoder → 三段上传 → 逐条派发 → 合成趟，全部是 **CPU 侧**提交工作
+        // （GPU 实际执行异步、无栅栏读不到，故本数只回答「CPU 为这一批付了多少」）。
+        let t_encode = gpu_perf::perf_now(perf_on);
         // framebuffer 合成 load：本帧首趟铺底色（Clear）、后续趟叠加（Load）——与旧 msaa 语义同。
         let fb_load = if self.rendered {
             wgpu::LoadOp::Load
@@ -1356,9 +1374,18 @@ impl WgpuRender {
             });
 
             if !self.cmds.is_empty() {
-                let has_shape = self.cmds.iter().any(|c| matches!(c, StreamCmd::Shape(_)));
-                let has_image = self.cmds.iter().any(|c| matches!(c, StreamCmd::Image(_)));
-                let has_text = self.cmds.iter().any(|c| matches!(c, StreamCmd::Text(_)));
+                // G0 取证：一次遍历数出三类命令各多少条 draw（顺带替掉原来的三趟 `iter().any`，
+                // 命令流长时这是净收益）。`draws_text` 逐字形一条，正是 G1 合批要压下的那个数。
+                let (mut n_shape, mut n_image, mut n_text) = (0u32, 0u32, 0u32);
+                for c in &self.cmds {
+                    match c {
+                        StreamCmd::Shape(_) => n_shape += 1,
+                        StreamCmd::Image(_) => n_image += 1,
+                        StreamCmd::Text(_) => n_text += 1,
+                    }
+                }
+                self.perf.add_draws(n_shape, n_image, n_text);
+                let (has_shape, has_image, has_text) = (n_shape > 0, n_image > 0, n_text > 0);
 
                 // 图元数据仅在有 shape 命令时上传：否则空 uniforms 会让 ubo 退化为 4B 占位，
                 // 而 shape bind group 要绑 304B——会触发 “binding would overflow buffer size” 验证错。
@@ -1376,18 +1403,23 @@ impl WgpuRender {
                         self.uniform_bytes[off..off + draw_size]
                             .copy_from_slice(bytemuck::bytes_of(u));
                     }
+                    // G0 取证：三段 `write_buffer` 的字节量都记进 `upload_bytes`（G1 合批后
+                    // 顶点量不变、但提交次数下降，故本字段配合 `draws` 才读得出收益落点）。
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.vertices[..]));
                     self.stream_vbo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
                         "huiyu-wgpu-stream-vbo",
                         bytemuck::cast_slice(&self.vertices),
                     );
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.indices[..]));
                     self.stream_ibo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
                         "huiyu-wgpu-stream-ibo",
                         bytemuck::cast_slice(&self.indices),
                     );
+                    self.perf.add_upload(need as u64);
                     let recreated = self.stream_ubo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
@@ -1420,12 +1452,14 @@ impl WgpuRender {
 
                 // 图像顶点/索引仅在有 image 命令时上传。
                 if has_image {
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.image_vertices[..]));
                     self.stream_img_vbo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
                         "huiyu-wgpu-stream-img-vbo",
                         bytemuck::cast_slice(&self.image_vertices),
                     );
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.image_indices[..]));
                     self.stream_img_ibo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
@@ -1436,12 +1470,14 @@ impl WgpuRender {
 
                 // 文字顶点/索引仅在有 text 命令时上传（atlas bind group 为全帧静态、无需重建）。
                 if has_text {
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.text_vertices[..]));
                     self.stream_text_vbo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
                         "huiyu-wgpu-stream-text-vbo",
                         bytemuck::cast_slice(&self.text_vertices),
                     );
+                    self.perf.add_upload(gpu_perf::slice_bytes(&self.text_indices[..]));
                     self.stream_text_ibo.upload(
                         &self.ctx.device,
                         &self.ctx.queue,
@@ -1501,6 +1537,8 @@ impl WgpuRender {
         // framebuffer load 用 `fb_load`：本帧首趟铺底色、后续趟在既有画面上叠加。
         // 增量帧收窄到本批 scissor 并集（见 [`WgpuRender::composite_scissor`]）：并集之外
         // resolve 恒为透明、src-over 合成是恒等变换，收窄与全屏绘制逐位一致。
+        // 取到块外而非块内调用：G0 要把「本批是否真收窄了」记进 `cs=` 字段（纯读，无副作用）。
+        let csc = self.composite_scissor();
         {
             let bind = self.composite_bind_group.as_ref().unwrap();
             let mut cpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1517,12 +1555,28 @@ impl WgpuRender {
             cpass.set_vertex_buffer(0, self.composite_vbo.slice(..));
             cpass.set_index_buffer(self.composite_ibo.slice(..), wgpu::IndexFormat::Uint32);
             cpass.set_bind_group(0, bind, &[]);
-            if let Some((x, y, w, h)) = self.composite_scissor() {
+            if let Some((x, y, w, h)) = csc {
                 cpass.set_scissor_rect(x, y, w, h);
             }
             cpass.draw_indexed(0..6, 0, 0..1);
         }
+        // —— G0 分相落账：编码段到此结束（CPU 侧把两条 pass 与全部上传记录进 encoder 的耗时），
+        // submit 段单独计时（wgpu 提交本身也是 CPU 工作，GPU 执行异步不计）——
+        let encode_us = gpu_perf::perf_us(&t_encode);
+        let t_submit = gpu_perf::perf_now(perf_on);
         self.ctx.queue.submit(std::iter::once(encoder.finish()));
+        let submit_us = gpu_perf::perf_us(&t_submit);
+        // `take()` **无条件**执行（门关时同样要归零，否则计数跨批累积、下一批的读数就把上一批
+        // 的 draw/字节算进来，比没有读数更误导）；只有格式化与出日志受门控。
+        // 两条 pass = msaa 光栅 + 合成（G3 判据「overlay 帧 `pass_count` 不再翻倍」的基线）。
+        let counts = self.perf.take();
+        if perf_on {
+            tracing::info!(
+                "perf|gpu.raster|{}|{}",
+                encode_us + submit_us,
+                counts.extra(encode_us, submit_us, 2, pipeline::SAMPLE_COUNT, csc.is_some(), self.window_id)
+            );
+        }
 
         self.vertices.clear();
         self.indices.clear();
@@ -1648,6 +1702,9 @@ impl WgpuRender {
         let sf = self.scale_factor.max(f32::MIN_POSITIVE);
         let physical_font_size = font_size * sf;
         let metrics = Metrics::new(physical_font_size, physical_font_size * 1.2);
+        // G0 取证：缓存命中已在上面 return，走到这里就是**真做了一次 CPU shaping**
+        // （G2 判据「连续 60 帧 `Buffer::new` 次数为 0」的测宽路段）。
+        self.perf.bump_shape_calls();
         let logical_width = {
             let mut font_system = self.font_system.lock().unwrap();
             let mut buffer = Buffer::new(&mut font_system, metrics);
@@ -1700,6 +1757,9 @@ impl WgpuRender {
         };
 
         // —— 阶段1：布局收集字形任务，块内释放 font_system 可变借用 ——
+        // G0 取证：走到这里必然要付一次 CPU shaping（`Buffer::new` + `shape_until_scroll`），
+        // 它是 G2「文本布局缓存」的直接对象（判据：连续 60 帧本计数为 0 或仅新文本首现时有）。
+        self.perf.bump_shape_calls();
         let jobs: Vec<(CacheKey, i32, i32)> = {
             let physical_font_size = text.font.size * sf;
             let metrics = Metrics::new(physical_font_size, physical_font_size * 1.2);
@@ -1759,12 +1819,19 @@ impl WgpuRender {
         let mut dminy = i32::MAX;
         let mut dmaxx = i32::MIN;
         let mut dmaxy = i32::MIN;
+        // G0 取证累计（循环内拿不到 `self`，先攒本地、循环后批量入账）：
+        // `new_glyphs` = 字形位图缓存未命中次数；`atlas_bytes` = 这些字形写进 atlas 的覆盖度字节。
+        let mut new_glyphs = 0u32;
+        let mut atlas_bytes = 0u64;
 
         for (key, origin_x, origin_y) in jobs {
             let cached = glyph_cache.get(&key).copied();
             let info = match cached {
                 Some(i) => i,
                 None => {
+                    // 未命中即已付 CPU 光栅代价（`get_image_uncached` 先跑，空字形/atlas 溢出
+                    // 才回 None），故计数挂在分支入口而非成功路径——漏掉失败的那批会低估。
+                    new_glyphs += 1;
                     let rasterized = {
                         let mut fs = font_system.lock().unwrap();
                         let mut swash = swash_cache.lock().unwrap();
@@ -1772,6 +1839,8 @@ impl WgpuRender {
                     };
                     match rasterized {
                         Some(info) => {
+                            // atlas 写入量 = 行按 256 对齐的 R8 缓冲（与 `ensure_glyph` 同式）。
+                            atlas_bytes += (info.w.next_multiple_of(256) * info.h) as u64;
                             glyph_cache.insert(key, info);
                             info
                         }
@@ -1806,6 +1875,8 @@ impl WgpuRender {
             text_indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             cmds.push(StreamCmd::Text(TextCmd { first_index, index_count: 6, scissor }));
         }
+        self.perf.add_glyph_new(new_glyphs);
+        self.perf.add_atlas_upload(atlas_bytes);
         self.pending = true;
         // 文字实际写入区（字形包围盒并集 ∩ scissor）登记为脏区。
         if dmaxx > dminx && dmaxy > dminy {
@@ -2186,6 +2257,8 @@ impl Render for WgpuRender {
         self.text_indices.clear();
         self.transient_images.clear();
         self.clip_stack.clear();
+        // G0：上一批未落帧的分相登记一并作废（本帧从空累加器开始，读数不会跨帧串味）。
+        self.perf.reset();
     }
 
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
@@ -2337,6 +2410,10 @@ impl Render for WgpuRender {
             return true;
         }
 
+        // G0 取证：滚动复用的两趟全幅跳板 copy。`ensure_copy_texture` 也在计时段内——首次
+        // 滚动会新建一块 framebuffer 同尺寸的 scratch，那笔显存分配同样是本帧付出去的钱。
+        let perf_on = gpu_perf::perf_enabled();
+        let t_copy = gpu_perf::perf_now(perf_on);
         Self::ensure_copy_texture(&mut self.scratch_texture, &self.ctx.device, self.ctx.format, self.width, self.height);
         let scratch = self.scratch_texture.as_ref().unwrap();
         let mut enc = self
@@ -2375,7 +2452,21 @@ impl Render for WgpuRender {
             },
             wgpu::Extent3d { width: sw as u32, height: sh as u32, depth_or_array_layers: 1 },
         );
+        let encode_us = gpu_perf::perf_us(&t_copy);
+        let t_submit = gpu_perf::perf_now(perf_on);
         self.ctx.queue.submit(std::iter::once(enc.finish()));
+        let submit_us = gpu_perf::perf_us(&t_submit);
+        // `bytes` = 两趟 copy 各搬一次搬运区（趟①进 scratch、趟②回 framebuffer）。
+        if perf_on {
+            tracing::info!(
+                "perf|gpu.copy|{}|kind=scroll_blit,encode_us={encode_us},submit_us={submit_us},bytes={},moved={}x{},dy={pdy},win={}",
+                encode_us + submit_us,
+                (sw as u64 * sh as u64 * 4) * 2,
+                sw,
+                sh,
+                self.window_id,
+            );
+        }
         true
     }
 
@@ -2467,6 +2558,9 @@ impl Render for WgpuRender {
             .ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("huiyu-wgpu-save-bg") });
+        // G0 取证（G4 的直接对象）：overlay 帧为快照付的一次**全幅**纹理 copy。
+        let perf_on = gpu_perf::perf_enabled();
+        let t_copy = gpu_perf::perf_now(perf_on);
         enc.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.framebuffer_texture,
@@ -2482,12 +2576,31 @@ impl Render for WgpuRender {
             },
             wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
         );
+        let encode_us = gpu_perf::perf_us(&t_copy);
+        let t_submit = gpu_perf::perf_now(perf_on);
         self.ctx.queue.submit(std::iter::once(enc.finish()));
+        let submit_us = gpu_perf::perf_us(&t_submit);
+        if perf_on {
+            tracing::info!(
+                "perf|gpu.copy|{}|kind=save_bg,encode_us={encode_us},submit_us={submit_us},bytes={},frame={}x{},win={}",
+                encode_us + submit_us,
+                self.width as u64 * self.height as u64 * 4,
+                self.width,
+                self.height,
+                self.window_id,
+            );
+        }
     }
 
     /// 恢复快照背景：把备份纹理整幅 copy 回 framebuffer，画面全变需全量提交。
     fn restore_background(&mut self) {
+        // G0 取证（G4）：收起 overlay 时把备份**整幅**回写 framebuffer，并连带置 `full_damage`
+        // ⇒ 本行的 `bytes` 与紧随其后的那条 `present.surface` 全幅提交是同一笔钱的两半。
+        // 字段与 `save_bg` 逐一对应（`encode_us` 记建 encoder + copy 命令记录、`submit_us` 记
+        // `queue.submit`）；无备份纹理时不出行——「没付钱」不该在日志里表现为「付了 0 微秒」。
+        let perf_on = gpu_perf::perf_enabled();
         let copied = if let Some(backup) = self.backup_texture.as_ref() {
+            let t_copy = gpu_perf::perf_now(perf_on);
             let mut enc = self
                 .ctx
                 .device
@@ -2507,7 +2620,20 @@ impl Render for WgpuRender {
                 },
                 wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
             );
+            let encode_us = gpu_perf::perf_us(&t_copy);
+            let t_submit = gpu_perf::perf_now(perf_on);
             self.ctx.queue.submit(std::iter::once(enc.finish()));
+            let submit_us = gpu_perf::perf_us(&t_submit);
+            if perf_on {
+                tracing::info!(
+                    "perf|gpu.copy|{}|kind=restore_bg,encode_us={encode_us},submit_us={submit_us},bytes={},frame={}x{},full_damage=1,win={}",
+                    encode_us + submit_us,
+                    self.width as u64 * self.height as u64 * 4,
+                    self.width,
+                    self.height,
+                    self.window_id,
+                );
+            }
             true
         } else {
             false
@@ -3360,8 +3486,8 @@ mod readback_tests {
         d
     }
 
-    /// 流式帧**不得**吃到陈旧纹理（`video_advice.md` §4.5 缺陷的回归钉子，亦即 §6 推荐
-    /// 「摄像头预览走 `Surface`」的前置条件）。
+    /// 流式帧**不得**吃到陈旧纹理（M104·S1 已修缺陷的回归钉子，亦即「摄像头预览走
+    /// `Surface`」这一推荐的前置条件）。
     ///
     /// 场景按摄像头/视频的真实语义构造：每帧一个**新建** `Arc<Vec<u8>>`、上一帧即弃。分配器
     /// 几乎必然把新帧放回刚释放的地址，旧实现按 `Arc` 地址建键 → 命中上一帧的纹理 → 画历史帧
@@ -3517,7 +3643,7 @@ mod readback_tests {
         assert_eq!(render.image_cache_bytes, 0, "回收后字节记账须归零");
     }
 
-    /// 流式帧**不得每帧新建纹理**（`video_advice.md` §10 步 1 / M101·G5 的验收钉子）：
+    /// 流式帧**不得每帧新建纹理**（M105·P0 同批 / M101·G5 的验收钉子）：
     /// 同尺寸帧连续上屏时，`create_texture` 只该发生在第一帧，其后全部从
     /// [`recycled`](WgpuRender::recycled) 复用池原地覆盖。
     ///
@@ -3699,7 +3825,7 @@ mod readback_tests {
         }
     }
 
-    /// **视频/摄像头帧上屏路径实测**（`#[ignore]` 取证工装，数据归档在仓根 `video_advice.md` §2）。
+    /// **视频/摄像头帧上屏路径实测**（`#[ignore]` 取证工装，历史读数曾归档于仓根建议文档、现已删除）。
     ///
     /// 手动跑（四端任一有 GPU 的机器）：
     /// `cargo test -p huiyu-gui-render-wgpu --release -- --ignored --nocapture perf_probe_gpu_frame_path`
@@ -3727,7 +3853,7 @@ mod readback_tests {
     fn perf_probe_gpu_frame_path() {
         use std::time::Instant;
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
-        // 顺带记录多平面纹理能力：video_advice.md 的 NV12 路线以此为准，不靠依赖版本猜测。
+        // 顺带记录多平面纹理能力：M104 的 NV12 路线以此为准，不靠依赖版本猜测。
         // ⚠ 分两列打印：`adapter 支持`（硬件/驱动能力）与 `device 已申请`（`request_device` 传了
         // 才为 true）——`headless_ctx` 用默认 DeviceDescriptor，故后者通常为 false 只说明没申请。
         let probe = pollster::block_on(
@@ -3797,7 +3923,7 @@ mod readback_tests {
             };
 
             // 3) 流式（每帧新 Arc，旧帧即弃）
-            // 顺带取「本段新建了几块纹理」：§10 步 1 / M101·G5 的验收判据就是这里应接近 0
+            // 顺带取「本段新建了几块纹理」：M105·P0 / M101·G5 的验收判据就是这里应接近 0
             //（稳态下同尺寸帧从复用池原地覆盖，不再 create_texture）。
             let creations_before = render.image_texture_stats().0;
             let mut stream: Vec<f64> = Vec::with_capacity(FRAMES);
