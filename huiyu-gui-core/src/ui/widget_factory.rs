@@ -733,6 +733,9 @@ impl ViewRegistry {
     pub fn unregister(&mut self, id: ViewId) -> Option<ViewInfo> {
         if let Some(view_info) = self.views.remove(&id) {
             self.ui_name_map.remove(view_info.get_ui_name());
+            // 视图没了，它欠的那笔键入回写也就无人补做——摘掉条目，别让它占着表
+            // （`view_id` 会被复用，留着更会让下一个拿到该 id 的页面凭空继承旧快照）。
+            drop_pending_input_sync(id);
             return Some(view_info);
         }
         None
@@ -776,6 +779,10 @@ impl ViewRegistry {
     }
 
     pub fn clear(&mut self) {
+        // 整表清空 ⇒ 各视图欠下的键入回写快照一并作废（口径同 [`Self::unregister`]，
+        // 见 `PENDING_INPUT_SYNC` 的立项说明）。
+        PENDING_INPUT_SYNC.write().unwrap_or_else(|p| p.into_inner()).clear();
+        PENDING_INPUT_SYNC_ANY.store(false, std::sync::atomic::Ordering::Relaxed);
         self.views.clear();
     }
 
@@ -925,6 +932,146 @@ fn attr_text(map: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
         | Some(AttrValue::Expression(s)) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// DSL **严格档**旋钮（`HYGUI_STRICT_DSL=1`，`advice §4.2`）：把「只可能是写错」的构建期形态
+/// （`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为 **panic**。
+///
+/// 默认**关**：既有页面里可能已经躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的
+/// 取舍；要「写错就编不过」的项目自己开。用 `TriKnob`（`huiyu-gui-common::knob`）而非 `OnceLock`，是为了让常驻单测能在
+/// 同一进程里把默认档与严格档都跑一遍并复位（见 `WidgetFactory::set_strict_dsl`）。
+static STRICT_DSL_KNOB: huiyu_gui_common::knob::TriKnob =
+    huiyu_gui_common::knob::TriKnob::new("HYGUI_STRICT_DSL");
+
+// ==================== 7.1 键入回写让路后的无条件补做（advice §7.1） ====================
+
+/// 「上一次 widget→model 键入回写被渲染让路丢掉」的待补做表：`view_id → 最近一次全量快照`。
+///
+/// 台账原话（7.1）：让路失败的既有口径是「等下一次键入补上」，而用户**打完字就不再打了** ⇒
+/// 模型永久停在旧值，下一次低频回调收尾的全量重放还会把旧值盖回框里（即 7.2 的现场）。
+/// 现改为「让路即把快照记入 pending，下一轮（回调拿到视图锁的那一刻）**无条件**补一次」。
+///
+/// 存的是 [`WidgetRegistry::get_input_bindings`] 的**整表快照**而非增量：那条路径每次取的都是
+/// 组件当时的全量现值，故后一次记入天然覆盖前一次，每视图恒只有一条、恒为最新。
+///
+/// 锁序：本表是**叶子锁**——临界区内只碰 `HashMap`，绝不取 `VIEW_REGISTRY` / `view_ref` /
+/// `widget_registry`（补做的 `set_field` 在锁外做），故与任何既有锁嵌套都不构成反转。
+static PENDING_INPUT_SYNC: Lazy<RwLock<HashMap<ViewId, Vec<(String, String)>>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 「表里是否可能有条目」的原子旁路：常态为空 ⇒ 每轮回调只付一次 relaxed 读，不去抢表锁。
+/// 只有**曾让路过路**的视图才会把它置真，故零输入改动的页面完全不受本次改动影响。
+static PENDING_INPUT_SYNC_ANY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 记入一次让路失败的键入快照（同视图覆盖旧值）。空快照不建条目——该页根本没有可回写的
+/// 绑定输入件，绝大多数页面走这一支直接返回。
+fn note_pending_input_sync(view_id: ViewId, bindings: Vec<(String, String)>) {
+    if bindings.is_empty() {
+        return;
+    }
+    PENDING_INPUT_SYNC.write().unwrap_or_else(|p| p.into_inner()).insert(view_id, bindings);
+    PENDING_INPUT_SYNC_ANY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 回写**成功**即作废该视图的待补做：本轮推的是组件的全量现值，必然不比记着的快照旧。
+fn clear_pending_input_sync(view_id: ViewId) {
+    // 快速旁路：全局无条目时连读锁都不取（常态）。
+    if !PENDING_INPUT_SYNC_ANY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut table = PENDING_INPUT_SYNC.write().unwrap_or_else(|p| p.into_inner());
+    if table.remove(&view_id).is_some() && table.is_empty() {
+        PENDING_INPUT_SYNC_ANY.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 取走并清除某视图的待补做快照（补做现场）。无条目返回空 `Vec`。
+fn take_pending_input_sync(view_id: ViewId) -> Vec<(String, String)> {
+    if !PENDING_INPUT_SYNC_ANY.load(std::sync::atomic::Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let mut table = PENDING_INPUT_SYNC.write().unwrap_or_else(|p| p.into_inner());
+    let Some(taken) = table.remove(&view_id) else { return Vec::new() };
+    // 表空了就把旁路位收回，让后续所有回调重新回到「一次原子读」的剖面。
+    if table.is_empty() {
+        PENDING_INPUT_SYNC_ANY.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    taken
+}
+
+/// 视图注销时摘除条目（防 id 复用与无界增长）。由 [`ViewRegistry::unregister`] /
+/// [`ViewRegistry::clear`] 调用——那是视图生命周期的唯一收口。
+fn drop_pending_input_sync(view_id: ViewId) {
+    let mut table = PENDING_INPUT_SYNC.write().unwrap_or_else(|p| p.into_inner());
+    if table.remove(&view_id).is_some() && table.is_empty() {
+        PENDING_INPUT_SYNC_ANY.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 当前待补做的视图条数（常驻单测用；也供自检工具观察是否有条目泄漏）。
+pub fn pending_input_sync_len() -> usize {
+    PENDING_INPUT_SYNC.read().unwrap_or_else(|p| p.into_inner()).len()
+}
+
+// ==================== 7.2 绑定重放作用域（advice §7.2） ====================
+
+// 「当前正处于 `{{}}` 属性绑定重放」的深度计数（线程局部，先例同 [`CURRENT_PROP_STOP`]）。
+//
+// （本段故意用 `//` 而非 `///`：宏调用前的 doc 注释会被 rustdoc 丢弃并报 unused_doc_comments。）
+//
+// 为什么靠作用域而不是给 `set_widget_attr` 加一个 `from_replay` 参数：那条方法是全框架共用的
+// 属性下发出口（应用侧也在直接调），改签名会波及二十来处调用点；而「该不该尊重用户的编辑态」
+// 只与**调用来源**有关，与目标属性无关。故只给三条重放路径套作用域，其余调用点语义逐字不变
+// ——应用主动 `set_widget_attr` 仍能强制盖框（这正是需要强制归一时的逃生通道）。
+//
+// 用深度计数而非 `Cell<bool>` + prev 快照：支持任意嵌套（`apply_attr_bindings` 与视觉态覆盖
+// 会叠着调），且 Drop 天然还原，不会因中途 return 把标志漏在外层。
+//
+// ⚠ 作用域内**不得 `await`**（thread_local 会跨任务串味）。三条重放路径的取值与下发全程同步
+// （`lock_for_render` 是 `try_lock`），故成立；新增调用点若要在其中 await，必须改为把待推值
+// 收集到栈上、出作用域后再下发。
+thread_local! {
+    static ATTR_REPLAY_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 绑定重放作用域守卫。见 [`ATTR_REPLAY_DEPTH`]。
+pub(crate) struct AttrReplayScope;
+
+impl AttrReplayScope {
+    pub(crate) fn new() -> Self {
+        ATTR_REPLAY_DEPTH.with(|d| d.set(d.get() + 1));
+        AttrReplayScope
+    }
+}
+
+impl Drop for AttrReplayScope {
+    fn drop(&mut self) {
+        ATTR_REPLAY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// 当前是否处于绑定重放作用域内（供 `Input` / `TextArea` 的 `set_attr` 判护栏）。
+pub fn in_attr_replay() -> bool {
+    ATTR_REPLAY_DEPTH.with(|d| d.get() > 0)
+}
+
+/// 「焦点内正在编辑的框不被绑定重放盖回」护栏旋钮（`HYGUI_INPUT_EDIT_GUARD`，`advice §7.2`）。
+///
+/// 默认**开**：它修的是「用户刚打的字被陈旧模型值抹掉、光标跳走」这类静默丢输入，是护栏而非新语义。
+/// 需要逐字退回旧行为（每次重放一律覆盖文本并把光标移到末尾）时设 `=0`，或用进程内旁路切档
+/// （见 [`WidgetFactory::set_input_edit_guard`]）——常驻单测正是靠后者在同一进程里跑两档对照。
+static INPUT_EDIT_GUARD: huiyu_gui_common::knob::TriKnob =
+    huiyu_gui_common::knob::TriKnob::with_default("HYGUI_INPUT_EDIT_GUARD", true);
+
+/// 文本输入控件是否应在此刻**拒绝**一次 model→widget 的覆盖。
+///
+/// 三个条件缺一不可，各自挡掉一类误伤：
+/// - [`INPUT_EDIT_GUARD`] 关 ⇒ 一律放行（逃生阀，行为与改动前逐字一致）；
+/// - 不在重放作用域 ⇒ 应用主动 `set_widget_attr` / DSL 构建期初值一律照旧生效（零回归）；
+/// - 控件自报「焦点内且自上次推入后有过编辑」⇒ 才跳过（失焦即解除，见各控件 `set_focused`）。
+pub fn should_guard_text_edit(editing_and_focused: bool) -> bool {
+    editing_and_focused && in_attr_replay() && INPUT_EDIT_GUARD.get()
 }
 
 pub struct WidgetFactory;
@@ -1246,6 +1393,21 @@ impl WidgetFactory {
             let lock_wait = crate::common::time_compat::Instant::now();
             let mut view = view_ref.lock().await;
             let lock_wait_us = lock_wait.elapsed().as_micros();
+            // **advice §7.1**：上一轮键入的回写若因渲染让路被丢弃，此刻已确实持有视图锁 ⇒
+            // **无条件**补做一次，不再等「下一次键入」。必须排在回调体**之前**：
+            // ① 回调读到的应是「用户已经打进框里」的值（否则 `@input` 拿到的是旧文本）；
+            // ② 排在之后则本方法尾部的 model→widget 重放已先拿旧模型盖过框（`advice §7.2`）。
+            // 无待补做时这里只有一次原子读（`PENDING_INPUT_SYNC_ANY`），常态零成本。
+            let synced = take_pending_input_sync(view_id);
+            if !synced.is_empty() {
+                for (field_name, value) in &synced {
+                    view.set_field(field_name, value);
+                }
+                tracing::debug!(
+                    "Pending input sync flushed: view={view_id};handler={handler_name};fields={}",
+                    synced.len()
+                );
+            }
             // 拿到锁即转入「用户代码执行中」：回调体里所有的 await（fetch、sleep、别人的 future）
             // 全部算在这一档，停摆快照里看到 `phase=in-callback` 就表示卡点在用户侧而不是框架侧。
             crate::app::callback_pump::note_phase(view_id, crate::app::callback_pump::Phase::InCallback);
@@ -2593,6 +2755,24 @@ impl WidgetFactory {
     pub(crate) fn is_surface_stream_attached(id: &str) -> bool {
         Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
             .unwrap_or(false)
+    }
+
+    /// 列出当前呈现面上**在册**的 GPU 流层 id（转发 `StreamSurface::layer_ids`，
+    /// `advice §4.3` 要求的「枚举现存层」出口）。
+    ///
+    /// 用途是排查孤儿层：分支重建 / 切布局后，若某 id 仍出现在这里、而页面上已没有对应的
+    /// Surface，说明有 Surface 之外的代码（典型是视频生产者线程）还长期握着句柄——它仍在占
+    /// 名额。框架侧已把登记表改成弱持有、宿主 drop 即回收，因此本读数只反映**真实活着的**
+    /// 宿主；不为空就一定是应用自己养的，一眼能看清。后端不支持流层 / 未起窗返回空表。
+    pub(crate) fn stream_layers() -> Vec<String> {
+        crate::app::app::Application::peek_stream_surface().map(|hub| hub.layer_ids()).unwrap_or_default()
+    }
+
+    /// 当前后端愿意承接的最大流层数（`advice §6.3`：上限可配，读的是实际生效档位而非编译期
+    /// 常量）。与 [`stream_layers`] 配对即可判断「还能不能再挂一层」，不必靠申请失败来试错。
+    /// 返回 `0` = 后端不支持流层（与「支持但名额为 0」区分开：后者不存在，档位至少夹到 1）。
+    pub(crate) fn stream_layer_capacity() -> usize {
+        crate::app::app::Application::peek_stream_surface().map(|hub| hub.max_layers()).unwrap_or(0)
     }
 
     /// 只读探测：当前所有视图中是否存在「已创建但前台缓冲为空（尚未成功提交一帧）」的 Surface。
@@ -3994,6 +4174,10 @@ impl WidgetFactory {
             widget_registry.clear_binding_memo();
             if let Some(ref vr) = view_info.view_ref {
                 if let Some(v) = Self::lock_for_resync(vr) {
+                    // **advice §7.2**：整树重建后的属性回灌同属「绑定重放」——新建的 Input 实例
+                    // 不带编辑态（`editing` 恒 false），故本作用域对全新实例是空转；只有
+                    // 运行态快照回注把焦点与文本一起搬回来的那些件才可能触发护栏。
+                    let _replay = AttrReplayScope::new();
                     for (widget_id, attr_list) in &view_info.attr_bindings {
                         for (attr_name, expr) in attr_list {
                             // 重建重放必须与 `apply_attr_bindings` 走**同一条**求值出口。
@@ -5297,7 +5481,14 @@ impl WidgetFactory {
             // 就等于让泵 park 在回调持有的锁上，节拍指标直接不达标，故只能让路。
             // 后果有界：本函数每次都推送组件的**全量最新值**（非增量），下一次输入事件即把漏掉的
             // 那次回写一并补上，不存在「丢字符」，只可能「模型晚一拍反映最新输入」。
-            let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else { return; };
+            // ⚠ 上面那句「等下一次输入事件」在**用户打完字就走**时并不成立 —— 见 `advice §7.1`，
+            // 故让路分支不再裸 return，而是把刚取到的全量快照记入 pending 交下一轮回调补做。
+            let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else {
+                note_pending_input_sync(view_id, bindings);
+                return;
+            };
+            // 回写成功 ⇒ 作废该视图的待补做：本轮推的已是全量现值，补做旧快照只会往回退。
+            clear_pending_input_sync(view_id);
             for (field_name, value) in bindings {
                 v.set_field(&field_name, &value);
                 tracing::debug!("Synced binding: {} = {}", field_name, value);
@@ -5340,6 +5531,10 @@ impl WidgetFactory {
             // 都会重放**全部**绑定，被跳过的那次不会留下永久不一致。
             let Some(v) = Self::lock_for_render(view_id, &view_ref) else { return outcome; };
             let mut reg = widget_registry.lock().unwrap();
+            // **advice §7.2**：整段下发都在「绑定重放」作用域内 —— `Input` / `TextArea` 据此
+            // 对「焦点内且用户正改着」的文本框跳过覆盖（作用域外的 `set_widget_attr` 语义不变）。
+            // 本循环全程同步（无 `.await`），thread_local 作用域不会跨任务串味。
+            let _replay = AttrReplayScope::new();
 
             for (widget_id, attr_list) in &attr_bindings {
                 for (attr_name, expr) in attr_list {
@@ -5441,6 +5636,8 @@ impl WidgetFactory {
         let mut seen: Option<HashSet<(u64, String, String)>> = None;
         {
             let mut reg = widget_registry.lock().unwrap();
+            // **advice §7.2**：与全量重放同一个作用域口径（回调收尾每轮走的就是这一条）。
+            let _replay = AttrReplayScope::new();
             for (field, bindings) in &field_attrs {
                 let current = v.get_field(field);
                 // 快照语义：键不存在 = 没观测过 ⇒ 当作「已变」推一次（首轮即等价于全量）。
@@ -5819,17 +6016,77 @@ impl WidgetFactory {
         }
     }
 
+    /// 严格档开关（`HYGUI_STRICT_DSL=1`）——见 [`Self::report_conditional_error`] 与
+    /// 模块级 [`STRICT_DSL_KNOB`]（旋钮本体必须是模块级 static，否则单测无从复位）。
+    fn strict_dsl() -> bool {
+        STRICT_DSL_KNOB.get()
+    }
+
+    /// 进程内切换 DSL 严格档（单测与自检工具用；优先级高于环境变量，口径同 `TriKnob`）。
+    pub fn set_strict_dsl(on: bool) {
+        STRICT_DSL_KNOB.set(on);
+    }
+
+    /// 进程内切换「焦点内正在编辑的框不被绑定重放盖回」护栏（`advice §7.2`）。
+    ///
+    /// 缺省**开**；`false` 逐字退回旧行为（重放一律覆盖文本并把光标移到末尾）。
+    /// 与 `set_strict_dsl` 同理由用 `TriKnob` 的进程内旁路：常驻单测要在同一进程里跑两档对照。
+    pub fn set_input_edit_guard(on: bool) {
+        INPUT_EDIT_GUARD.set(on);
+    }
+
+    /// 当前编辑护栏档位（只读，供自检与文档示例核对）。
+    pub fn input_edit_guard() -> bool {
+        INPUT_EDIT_GUARD.get()
+    }
+
+    /// 「`else` 之后还有条件分支」的诊断文本（纯函数）——把措辞与可读标识的形态钉在这里，
+    /// 常驻单测据此断言「点名到 `.ui` 那一段」，无需订阅日志（`advice §4.2`）。
+    fn illegal_branch_msg(kind_kw: &str, component: &Component) -> String {
+        format!(
+            "条件分支 `{}`（{}）位于 `else` 之后：永不显示，请检查分支顺序（`else` 必须是最后一条）",
+            kind_kw,
+            Self::component_label(component)
+        )
+    }
+
+    /// 组件的**可读**标识：`标签名(dsl_id)`，未写 `id:` 时退回 `标签名`（`advice §4.2`）。
+    ///
+    /// 刻意**不用** `Component::id`（解析期自增计数器）——同一份 `.ui` 重解一次就换一个数，
+    /// 使用方对着日志根本找不回 `.ui` 里那一段；而 DSL `id:` 是 `Interpolation`/`Expression`
+    /// （运行期才定名）时同样只报标签，不做半吊子插值。口径同 `locate::warn_bound_wrap_once`。
+    fn component_label(component: &Component) -> String {
+        match component.attributes.get("id").or_else(|| component.attributes.get("name")) {
+            Some(AttrValue::String(s)) if !s.is_empty() => format!("{}(id: \"{}\")", component.tag, s),
+            _ => component.tag.clone(),
+        }
+    }
+
+    /// 「`else` 之后还有条件分支」这类**只可能是写错**的折叠形态的统一诊断出口
+    /// （`advice §4.2`：别静默永隐）。
+    ///
+    /// 折叠行为一字不改（仍置 `hidden: true`），只把「说什么 / 说到什么程度」收到一处：
+    /// - 消息由调用点带上 [`Self::component_label`] 的可读标识，日志能直接定位到 `.ui` 那一段；
+    /// - `HYGUI_STRICT_DSL=1` 时升级为 **panic**（构建期报错）。默认关——既有页面里可能已躺着
+    ///   一条无害的后置分支，为诊断把界面打崩不是框架该擅自做的取舍。
+    fn report_conditional_error(msg: String) {
+        tracing::warn!("{msg}");
+        if Self::strict_dsl() {
+            panic!("[HYGUI_STRICT_DSL] {msg}");
+        }
+    }
+
     /// 把某分支折叠成 `hidden` 表达式：剥离指令属性、写入 `hidden`。
     /// 与显式 `hidden` 并用 ⇒ 条件指令优先（覆盖）并告警一次；本 pass 每个视图仅在建窗时跑一遍，无刷屏。
-    fn apply_branch_hidden(component: &mut Component, hidden_src: String, kind_kw: &str, component_id: u64) {
+    fn apply_branch_hidden(component: &mut Component, hidden_src: String, kind_kw: &str) {
         component.attributes.remove("if");
         component.attributes.remove("else-if");
         component.attributes.remove("else");
         if component.attributes.contains_key("hidden") {
             tracing::warn!(
-                "条件分支 `{}`（组件 id={}）与显式 `hidden` 并用：条件优先，`hidden` 被覆盖，建议删除多余的一条",
+                "条件分支 `{}`（{}）与显式 `hidden` 并用：条件优先，`hidden` 被覆盖，建议删除多余的一条",
                 kind_kw,
-                component_id
+                Self::component_label(component)
             );
         }
         component.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src));
@@ -5853,9 +6110,9 @@ impl WidgetFactory {
                 for &idx in run {
                     if let Some((k, _)) = Self::conditional_of(&components[idx]) {
                         tracing::warn!(
-                            "条件分支 `{}` 缺少 `if` 前导（组件 id={}）：当普通组件照常渲染，请补上 `if` 或改用 `hidden`",
+                            "条件分支 `{}` 缺少 `if` 前导（{}）：当普通组件照常渲染，请补上 `if` 或改用 `hidden`",
                             kind_kw(k),
-                            components[idx].id
+                            Self::component_label(&components[idx])
                         );
                     }
                 }
@@ -5867,9 +6124,9 @@ impl WidgetFactory {
             if idx < head {
                 if let Some((k, _)) = Self::conditional_of(&components[idx]) {
                     tracing::warn!(
-                        "条件分支 `{}` 出现在 `if` 之前（组件 id={}）：当普通组件照常渲染",
+                        "条件分支 `{}` 出现在 `if` 之前（{}）：当普通组件照常渲染",
                         kind_kw(k),
-                        components[idx].id
+                        Self::component_label(&components[idx])
                     );
                 }
             }
@@ -5888,9 +6145,9 @@ impl WidgetFactory {
                         Some(c) => c,
                         None => {
                             tracing::warn!(
-                                "条件分支 `{}` 的取值无法识别为表达式（组件 id={}）：视为恒不成立",
+                                "条件分支 `{}` 的取值无法识别为表达式（{}）：视为恒不成立",
                                 kind_kw(kind),
-                                components[idx].id
+                                Self::component_label(&components[idx])
                             );
                             "false".to_string()
                         }
@@ -5902,16 +6159,13 @@ impl WidgetFactory {
                         comp.attributes.remove("else-if");
                         comp.attributes.remove("else");
                         comp.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
-                        tracing::warn!(
-                            "条件分支 `{}` 位于 `else` 之后（组件 id={}）：永不显示，请检查分支顺序",
-                            kind_kw(kind),
-                            components[idx].id
-                        );
+                        // `advice §4.2`：这条过去只有数字 id、且从不升级为报错，日志里根本
+                        // 认不出是哪一段 `.ui`。现统一走折叠期诊断出口（严格档可直接 panic）。
+                        Self::report_conditional_error(Self::illegal_branch_msg(kind_kw(kind), comp));
                     } else {
                         let hidden = Self::build_conditional_hidden(&preceding, Some(&own));
                         let comp = &mut components[idx];
-                        let cid = comp.id;
-                        Self::apply_branch_hidden(comp, hidden, kind_kw(kind), cid);
+                        Self::apply_branch_hidden(comp, hidden, kind_kw(kind));
                         preceding.push(own);
                     }
                 }
@@ -5923,13 +6177,15 @@ impl WidgetFactory {
                         comp.attributes.remove("else-if");
                         comp.attributes.remove("else");
                         comp.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
-                        tracing::warn!("条件分支出现重复 `else`（组件 id={}）：仅第一条 `else` 生效", components[idx].id);
+                        Self::report_conditional_error(format!(
+                            "条件分支出现重复 `else`（{}）：仅第一条 `else` 生效，其后这条永不显示",
+                            Self::component_label(comp)
+                        ));
                     } else {
                         else_seen = true;
                         let hidden = Self::build_conditional_hidden(&preceding, None);
                         let comp = &mut components[idx];
-                        let cid = comp.id;
-                        Self::apply_branch_hidden(comp, hidden, "else", cid);
+                        Self::apply_branch_hidden(comp, hidden, "else");
                     }
                 }
             }
@@ -12983,6 +13239,68 @@ mod conditional_branch_tests {
         assert!(matches!(comps[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
     }
 
+    /// `advice §4.2`：诊断必须**认得出是哪一段 `.ui`**。标识取 DSL `id:`（`name:` 兜底），
+    /// 没写就退回标签名——绝不拿解析期自增的 `Component::id` 当线索（重解一次就换数）。
+    #[test]
+    fn component_label_prefers_the_dsl_string_id() {
+        let mut with_id = Component::new("VLayout".to_string());
+        with_id.id = 7;
+        with_id.attributes.insert("id".to_string(), AttrValue::String("grid_l4x4".into()));
+        assert_eq!(WidgetFactory::component_label(&with_id), "VLayout(id: \"grid_l4x4\")");
+
+        let mut named = Component::new("Label".to_string());
+        named.attributes.insert("name".to_string(), AttrValue::String("title".into()));
+        assert_eq!(WidgetFactory::component_label(&named), "Label(id: \"title\")", "无 `id:` 时 `name:` 兜底");
+
+        // 未写 id / id 是绑定形态 ⇒ 只报标签，不做半吊子插值。
+        let bare = cond_label(1, "if", AttrValue::Expression("a > 0".into()));
+        assert_eq!(WidgetFactory::component_label(&bare), "Label");
+        let mut dyn_id = Component::new("Button".to_string());
+        dyn_id.attributes.insert("id".to_string(), AttrValue::Interpolation("the_id".into()));
+        assert_eq!(WidgetFactory::component_label(&dyn_id), "Button");
+    }
+
+    /// `advice §4.2`：后置 `else` 的告警文本必须带上可读标识（tag + DSL id），
+    /// 让使用方不必再靠「日志一切正常」反推分支顺序。判据抽成纯函数，不依赖日志订阅。
+    #[test]
+    fn illegal_branch_message_names_the_component() {
+        let mut late = Component::new("VLayout".to_string());
+        late.id = 42;
+        late.attributes.insert("id".to_string(), AttrValue::String("gallery".into()));
+        late.attributes.insert("else-if".to_string(), AttrValue::Expression("b > 0".into()));
+        let msg = WidgetFactory::illegal_branch_msg("else-if", &late);
+        assert!(msg.contains("else-if"), "要写清是哪条指令：{msg}");
+        assert!(msg.contains("VLayout(id: \"gallery\")"), "要点名到 .ui 里那一段：{msg}");
+        assert!(!msg.contains("42"), "不该把解析期计数器 id 塞进诊断：{msg}");
+    }
+
+    /// `advice §4.2`：默认档只 warn（不改变折叠行为），`HYGUI_STRICT_DSL` 开档才 panic。
+    /// 用 `TriKnob::set` 的进程内旁路切档，跑完务必复位——本文件其余用例都依赖默认档。
+    #[test]
+    fn strict_dsl_knob_escapes_illegal_branch_to_panic() {
+        let build = || vec![
+            cond_label(1, "if", AttrValue::Expression("a > 0".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+            cond_label(3, "else-if", AttrValue::Expression("b > 0".into())),
+        ];
+
+        // 默认档：照常折叠、绝不 panic（既有页面的既成行为，零回归）。
+        WidgetFactory::set_strict_dsl(false);
+        let mut comps = build();
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        assert!(matches!(comps[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+
+        // 严格档：同一条树必须炸出 panic，且消息里带着可读标识。
+        WidgetFactory::set_strict_dsl(true);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut c = build();
+            WidgetFactory::transform_conditional_branches(&mut c);
+        }))
+        .is_err();
+        WidgetFactory::set_strict_dsl(false);
+        assert!(panicked, "HYGUI_STRICT_DSL 开档时 `else` 之后的分支必须构建期报错");
+    }
+
     #[test]
     fn fold_recurses_into_container_children() {
         // 折叠须递归下探容器子树：嵌套层里的条件链同样折叠。
@@ -15954,4 +16272,207 @@ mod grid_delegate_e2e_tests {
         VIEW_REGISTRY.write().unwrap().unregister(gid_view);
     }
 
+}
+
+// ==================== 常驻单测：advice §7.1 / §7.2 ====================
+
+/// `advice §7.1` 的 pending 状态机与 `advice §7.2` 的重放作用域/护栏判据的金标。
+///
+/// 关于隔离：`PENDING_INPUT_SYNC` 是进程级全局、跨测试线程可见，故本模块只使用
+/// `[VIEW_LO, VIEW_HI]` 这一段保留 id（其余用例的 id 都来自 `register_view` 自增，量级远小于此，
+/// 不会撞）。即便如此，**总条数**仍可能被并发用例抬高，所以计数断言一律取「不小于」方向，
+/// 真正的收敛判据落在「按 id 复查条目是否已被摘走」上。
+///
+/// `AttrReplayScope` 是 thread_local，天然按测试线程隔离，可直接断言绝对值。
+#[cfg(test)]
+mod advice7_state_tests {
+    use super::*;
+
+    /// 本模块保留的 view_id 区间（见模块头「关于隔离」）。
+    const VIEW_LO: ViewId = u64::MAX - 99;
+    const VIEW_HI: ViewId = u64::MAX - 90;
+
+    /// 用完即清：把保留区间彻底排空，避免污染后续断言（也钉住「未记入的 id 查不到」这一侧）。
+    fn drain_reserved() {
+        for vid in VIEW_LO..=VIEW_HI {
+            drop_pending_input_sync(vid);
+        }
+    }
+
+    /// `advice §7.1`：让路记入 → 下一轮无条件取走 → 条目即清，不重复补做。
+    #[test]
+    fn note_then_take_flushes_once_and_converges() {
+        drain_reserved();
+        let vid = VIEW_LO;
+        note_pending_input_sync(vid, vec![("user_name".to_string(), "小林".to_string())]);
+        assert!(pending_input_sync_len() >= 1, "记入后必须能在表里查到");
+        assert_eq!(
+            take_pending_input_sync(vid),
+            vec![("user_name".to_string(), "小林".to_string())],
+            "补做拿到的应是让路那一刻的全量快照"
+        );
+        assert!(take_pending_input_sync(vid).is_empty(), "取走即清除：同一份快照不该补做两次");
+        assert!(PENDING_INPUT_SYNC.read().unwrap().get(&vid).is_none(), "条目必须真的被摘走");
+    }
+
+    /// `advice §7.1`：同视图后一次记入覆盖前一次 ⇒ pending 恒为该组件的**最新**全量现值，
+    /// 补做出来的模型不会比实际落后一帧以上（这是「存整表快照而非增量」的直接理由）。
+    #[test]
+    fn later_snapshot_overrides_earlier() {
+        drain_reserved();
+        let vid = VIEW_LO + 1;
+        note_pending_input_sync(vid, vec![("room".to_string(), "A101".to_string())]);
+        note_pending_input_sync(vid, vec![("room".to_string(), "A102".to_string())]);
+        assert_eq!(take_pending_input_sync(vid), vec![("room".to_string(), "A102".to_string())]);
+    }
+
+    /// `advice §7.1`：没有任何绑定输入件的页面**不该建条目**——它压根没有可回写的字段，
+    /// 记一条空快照只会让原子旁路白白置真、把零输入页面拖进抢表锁的慢路。
+    #[test]
+    fn empty_snapshot_creates_no_entry() {
+        drain_reserved();
+        let vid = VIEW_LO + 2;
+        note_pending_input_sync(vid, Vec::new());
+        assert!(PENDING_INPUT_SYNC.read().unwrap().get(&vid).is_none(), "空快照不得建条目");
+        assert!(take_pending_input_sync(vid).is_empty());
+    }
+
+    /// `advice §7.1`：回写**成功**即作废待补做。本轮推的已是全量现值，再补一遍旧快照只会把
+    /// 模型往回退（这是「晚一拍」升级成「回退一格」的唯一路径，必须钉住）。
+    #[test]
+    fn successful_sync_invalidates_pending() {
+        drain_reserved();
+        let vid = VIEW_LO + 3;
+        note_pending_input_sync(vid, vec![("q".to_string(), "旧值".to_string())]);
+        clear_pending_input_sync(vid);
+        assert!(take_pending_input_sync(vid).is_empty(), "成功回写后不该再补做旧快照");
+    }
+
+    /// `advice §7.1`：视图注销必须回收条目（防 id 复用串页 + 无界增长），且对不存在的 id 幂等。
+    #[test]
+    fn unregister_reclaims_entry_idempotently() {
+        drain_reserved();
+        let vid = VIEW_LO + 4;
+        note_pending_input_sync(vid, vec![("q".to_string(), "v".to_string())]);
+        drop_pending_input_sync(vid);
+        drop_pending_input_sync(vid); // 二次摘除不该 panic
+        assert!(PENDING_INPUT_SYNC.read().unwrap().get(&vid).is_none());
+        // 保留区间全空 ⇒ 旁路位应能收回（除非并发用例仍持有自己的条目，故只断言本区间干净）。
+        for probe in VIEW_LO..=VIEW_HI {
+            assert!(
+                PENDING_INPUT_SYNC.read().unwrap().get(&probe).is_none(),
+                "保留 id {probe} 不该留有条目"
+            );
+        }
+    }
+
+    /// `advice §7.2`：作用域必须支持嵌套且逐层还原——`apply_attr_bindings` 内层还会叠着调
+    /// 视觉态覆盖，用 `Cell<bool>` + prev 快照的写法在中途 `return` 时会把标志漏在外层。
+    #[test]
+    fn attr_replay_scope_nests_and_restores() {
+        assert!(!in_attr_replay(), "作用域外默认不在重放态");
+        let outer = AttrReplayScope::new();
+        assert!(in_attr_replay());
+        {
+            let inner = AttrReplayScope::new();
+            assert!(in_attr_replay(), "嵌套层内仍须在重放态");
+            drop(inner);
+            assert!(in_attr_replay(), "内层结束不得把外层一并清零");
+        }
+        drop(outer);
+        assert!(!in_attr_replay(), "最外层退出后必须回到非重放态");
+    }
+
+    /// `advice §7.2`：护栏三条件缺一不可。任一条件放宽都会造成误伤——不看「正在编辑」会盖掉
+    /// 用户刚打的字；不看「重放作用域」会让应用侧显式 `set_widget_attr` 的强制归一失效；
+    /// 不看旋钮则关掉逃生阀。
+    #[test]
+    fn guard_requires_all_three_conditions() {
+        // 本文件其它用例都依赖默认档，切档后务必立刻复位（口径同 `set_strict_dsl` 的用法）。
+        WidgetFactory::set_input_edit_guard(true);
+        assert!(WidgetFactory::input_edit_guard(), "缺省应为开：它修的是静默丢输入");
+        let scope = AttrReplayScope::new();
+        assert!(!should_guard_text_edit(false), "用户没编辑过 ⇒ 放行（零回归的主路径）");
+        assert!(should_guard_text_edit(true), "重放作用域内 + 正在编辑 ⇒ 拦下覆盖");
+        WidgetFactory::set_input_edit_guard(false);
+        assert!(!should_guard_text_edit(true), "旋钮关 ⇒ 逐字退回旧行为");
+        WidgetFactory::set_input_edit_guard(true);
+        drop(scope);
+        assert!(
+            !should_guard_text_edit(true),
+            "作用域外（DSL 构建期初值 / 应用显式 set_widget_attr）⇒ 照旧落笔"
+        );
+    }
+
+    /// `advice §7.1` 端到端：让路分支确实会把快照记进 pending，且视图注销即回收。
+    ///
+    /// 构造方式与真实让路同形——先 `try_lock` 取走 `view_ref` 的 guard 持住（模拟回调体在途跨
+    /// await 持锁），再调 [`WidgetFactory::sync_bindings_to_view`]：它走的是 `lock_for_render`
+    /// 的 `try_lock`，必然失败。id 一律走 [`next_test_view_id`]（见该处注释：写死基址会让并行
+    /// 用例互相顶掉 `ViewInfo`）。
+    #[tokio::test]
+    async fn lock_contention_notes_pending_and_unregister_reclaims() {
+        use crate::component::widget::input::Input;
+        use crate::component::widget::widget_trait::Widget;
+
+        let view_id = next_test_view_id();
+        let mut input = Input::new();
+        input.text = "刚打的字".to_string();
+        let mut reg = WidgetRegistry::new();
+        reg.insert(
+            7,
+            Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)),
+        );
+        // 该输入件把 `text` 绑定到模型字段 `nick`（`reverse_bindings` 是 widget→model 的唯一认路）
+        // ⇒ get_input_bindings 才会给出非空快照。
+        let mut rev = HashMap::new();
+        rev.insert(7u64, "nick".to_string());
+        reg.set_reverse_bindings(rev);
+
+        let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(
+            Box::new(ContentView::new("hy_ui/__test_pending_sync", String::new())) as Box<dyn View>
+        ));
+        let info = ViewInfo::new(
+            view_id,
+            "PendingSyncHost".to_string(),
+            "hy_ui/__test_pending_sync".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(reg)),
+        )
+        .with_view_data(Some(view_ref.clone()), HashMap::new(), HashMap::new(), Vec::new(), HashMap::new());
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        // ① 锁空闲：回写成功 ⇒ pending 应保持空（且顺手作废任何历史残留）。
+        WidgetFactory::sync_bindings_to_view(view_id).await;
+        assert!(
+            PENDING_INPUT_SYNC.read().unwrap().get(&view_id).is_none(),
+            "回写成功不该留下待补做"
+        );
+
+        // ② 持住视图锁 ⇒ 本次 sync 必然让路 ⇒ 必须把全量快照记入 pending。
+        let blocker = view_ref.try_lock().expect("预置：视图锁此刻应空闲");
+        WidgetFactory::sync_bindings_to_view(view_id).await;
+        assert_eq!(
+            PENDING_INPUT_SYNC.read().unwrap().get(&view_id).map(|v| v.clone()),
+            Some(vec![("nick".to_string(), "刚打的字".to_string())]),
+            "让路时必须把刚取到的全量快照记入 pending（advice §7.1 的核心断言）"
+        );
+
+        // ③ 下一轮拿到锁即无条件补做：取走后条目消失。
+        drop(blocker);
+        assert_eq!(
+            take_pending_input_sync(view_id),
+            vec![("nick".to_string(), "刚打的字".to_string())],
+            "补做拿到的应是让路那一刻的快照，且取走即清"
+        );
+
+        // ④ 视图注销 ⇒ 条目回收（防 id 复用串页）。这里重记一笔再注销，验证的是 unregister 那一臂。
+        note_pending_input_sync(view_id, vec![("nick".to_string(), "残留".to_string())]);
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+        assert!(
+            PENDING_INPUT_SYNC.read().unwrap().get(&view_id).is_none(),
+            "unregister 必须回收该视图的待补做条目"
+        );
+    }
 }

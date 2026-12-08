@@ -953,6 +953,17 @@ VLayout {
   点名 `warn`（`:` 前缀，键为「标签名 + `id`/`name` + 轴」）。要确定宽度请给子件写死 `width`/`max-width`，
   或由父容器按 `weight` / 百分比分配；**完整解未做**（需要「绑定值下发到布局期」的架构通道）。
 - **`flex-wrap` 写了没反应**：按顺序排查四种情形（都会静默退回单行、不报错）—— ① 没写 `flex-wrap: true`（缺省就是单行）；② 占流位的可见子件不足 2 件；③ 容器**主轴**方向无界（横排的 `width` / 竖排的 `height` 写成 `wrap_content` 或没写 ⇒ 没有「放不下」的参照系）；④ 任一子件在任一轴用了 `weight` 或 `match_parent`（v1 整容器判互斥，不做每行二次权重池）。另：`flex-wrap` 只对 `HLayout` / `VLayout` 生效，写在 `BoxLayout` / `GridLayout` 上完全不识别。
+- **子件累计高度（或宽度）超出容器，过去只能靠截图发现**（已解，`advice §4.5`）：`HLayout` / `VLayout`
+  定长那一轴上，子件累计主轴长度超出容器可用长度时，框架**既不裁剪也不报错**（裁不裁属应用侧
+  `ScrollView` / 容器职责），于是页面只表现出「最后一格被截了」。现在摆放循环收尾会按控件标识输出一条
+  `warn`：容器 `标签(id)`、溢出像素、**首个整件掉到框外的子件**、以及「主轴带 `weight` 时定长件已挤占
+  权重件份额（权重件按 0 剩余空间求解）」的提示。五道降噪闸门 —— ① 只认 `HLayout` / `VLayout`；
+  ② 容器该轴必须**有界**（`wrap_content` / 未写该轴时容器自己随内容长大，不存在超出）；
+  ③ `flex-wrap` 生效时不报（溢出已由分行消化，而游标照旧累加到「单行排完」的长度，少了这道闸门正常
+  换行的页面会被误判）；④ 溢出量 ≤ `max(1px, 该轴 2%)` 不报（`wrap_content` 子件的文字估宽误差、末件
+  `space` 累计都落在这一档）；⑤ 去重键 = 「容器标签名 + `id`/`name` + 轴」，同一站点进程内只报一次
+  （**不含**解析期计数器 `Component::id`，否则表无界增长、每帧刷屏）。常驻单测
+  `flow_overflow_names_the_container_that_overflows` 等 7 条。
 - **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
 ### 实现位置
@@ -961,6 +972,7 @@ VLayout {
 - 主引擎同源：`huiyu-gui-ui/src/tree/locate.rs`（`get_padding` / `is_hidden_component`）
 - 对齐与分布的**唯一出口**：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` / `justify_lead_gap` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
 - 换行：`huiyu-gui-ui/src/tree/locate.rs`（`flex_wrap_enabled` / `line_spacing` / `flow_wrap_plan` / `flow_wrap_active` / `flow_children` / `flow_line_uses`）—— 摆放（`calculate_children_layout`）与 `wrap_content` 尺寸估算（`content_size_with_context`）**共用同一份 `flow_wrap_plan`**，两条路径分行必一致，否则盒高与内容分叉即溢出
+- 主轴溢出可观测性（`advice §4.5`）：`huiyu-gui-ui/src/tree/locate.rs` 的 `flow_overflow_over_main`（阈值判据，纯函数）、`note_flow_straggler`（点名首个整件出界的子件）、`warn_flow_overflow_once` + `FLOW_OVERFLOW_WARNED`（去重表，键口径同 `warn_wrap_pool_once`）。调用点只有 `calculate_children_layout` 摆放循环收尾**一处**，**只诊断、不改任何几何量**：框架不替页面裁剪内容，要滚动请改用 `ScrollView`
 - `wrap_content` 子件贡献测量：`huiyu-gui-ui/src/tree/locate.rs` 的 `wrap_child_extent`（唯一取数入口，内含 `warn_wrap_pool_once` 去重告警）——容器臂四处子件测量均走它，**不得**再往里面传写死的可用尺寸
 - 百分比单次求解：`LayoutContext::slot_resolved`（只在流式摆放循环与 `calculate_box_layout` 置真）+ `is_percent_declared` + `calculate_position_and_size` 的槽位分支；其余入口一律 `false` ⇒ 逐位不变
 - 主轴 `weight` 比例化：`flow_child_size` 的 `width` → `Some(AttrValue::Number)` 零值分支（读 `child.attributes.get("weight")` 决定是否乘 `w / ΣN`），与纵轴 `height` 同名分支同式

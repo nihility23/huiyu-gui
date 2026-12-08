@@ -111,6 +111,34 @@ else（无自身条件）：                   hidden = (C0) || (C1) || … || (
 | 条件值无法识别为表达式 | `warn` + 视为恒不成立（`false`） |
 | 条件求值失败（语法错 / 未知字段 / 除零） | `warn_diag_once`（去重）+ 该 `hidden` 属性**保持原值不翻面**（定案 A 的属性级冻结），绝不 panic、绝不隐藏整页 |
 
+### 6.1 构建期诊断必须认得出是哪一段 `.ui`（`advice §4.2`）
+
+上表**前四行**都是构建期折叠判定，过去只报一个解析期数字 id——同一份 `.ui` 重解一次就换一个数，
+对着日志根本找不回写错的那一段。现在四条 `warn` 一律带**可读标识** `标签名(id: "...")`：
+`id` 缺失、或它的值是 `Interpolation`/`Expression`（运行期才定名）时退化为只报标签名，不做半吊子
+插值。刻意**不用** `Component::id`，口径与容器侧的越界告警（[container §常见问题](container.md)）一致。
+
+「`else` 之后再写 `if`/`else-if`」与「重复 `else`」这两行属**只可能是写错**的形态，统一走折叠期诊断
+出口 `WidgetFactory::report_conditional_error`——折叠行为一字不改（仍置 `hidden: true`），只把
+「说什么 / 说到什么程度」收到一处：
+
+| 档 | 触发方式 | 行为 |
+|---|---|---|
+| 默认 | — | 只 `warn`，界面照常建（既有页面里可能已躺着一条无害的后置分支，为诊断把界面打崩不是框架该擅自做的取舍） |
+| 严格 | 环境变量 `HYGUI_STRICT_DSL=1` | `warn` 后**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前 |
+
+进程内切换用 `WidgetFactory::set_strict_dsl(true)`（优先级高于环境变量，三态口径同
+`huiyu-gui-common` 的 `TriKnob`）；单测即据此在无 env 的情况下断言严格档行为。
+
+> 另外两行（孤立 `else-if`/`else`、条件值无法识别为表达式）**不在**严格档升级范围内：前者是
+> 「当普通组件渲染」的中性兜底、后者与运行期求值失败同源，都不值得打断构建。它们只是消息里
+> 补上了可读标识，行为与档位一字不变。
+
+::: warning 后置分支的「永不显示」不看日志就容易漏
+这两条非法形态**不会**让整块消失，只让写错的那一支静默永隐——表现与「条件恰好不成立」完全一样。
+排查时先看有没有这两条 `warn`；新建/重构页面建议直接开 `HYGUI_STRICT_DSL=1` 跑一遍。
+:::
+
 求值失败的口径与 [binding_expression §9「失败保持原值」](binding_expression.md) **完全同源**：条件折叠产物
 走的也是同一条 `hidden` 属性绑定通道，故失败时冻结的是**这一件的 `hidden` 值**（维持上一次成功求值的结果，
 首帧失败则维持 `.ui` 里声明的原值），**不额外强制「视为 false 从而翻到别的支」**。由此：
@@ -153,6 +181,9 @@ else（无自身条件）：                   hidden = (C0) || (C1) || … || (
 - 折叠 pass：`huiyu-gui-core/src/ui/widget_factory.rs`
   （`transform_conditional_branches` / `transform_conditional_siblings` / `resolve_conditional_run` /
   `build_conditional_hidden` / `apply_branch_hidden` / `conditional_of` / `condition_text`）。
+- 构建期诊断出口（`advice §4.2`）：同文件的 `component_label`（可读标识，纯函数）、
+  `illegal_branch_msg`（措辞，纯函数）、`report_conditional_error`（warn + 严格档 panic 的唯一出口）、
+  `strict_dsl` / `set_strict_dsl`，旋钮 `STRICT_DSL_KNOB: TriKnob`（模块级 static，便于单测复位）。
 - 唯一接线点：`register_view_with_box` 顶部（`build_widgets_recursive` 与 `ViewInfo::new` 之前）。
 - 行作用域烘值：`huiyu-gui-core/src/component/widget/repeater.rs`
   （`bake_attr_value` 的 `hidden` 表达式臂 + `bake_hidden_expression` + `gather_fields_node` 签名计入）。
@@ -161,6 +192,10 @@ else（无自身条件）：                   hidden = (C0) || (C1) || … || (
 - 常驻测试：`widget_factory.rs` 的 transform 单测（分组 / 短路 / 容错 / `else` 链 / 幂等 / 行作用域）
   + `repeater.rs` 的 Phase 1 行作用域测 + `huiyu-gui-example` 的 `conditional_branch_view_is_registered_and_layout_root`
   + `huiyu-gui-designer` 的 `d3_full_flow_roundtrip_is_lossless`（含 `conditional_branch.ui`）。
+- 诊断口径的常驻金标（`advice §4.2`）：`component_label_prefers_the_dsl_string_id`（`id` 优先、
+  非字面串退回标签名）、`illegal_branch_message_names_the_component`（告警文本点名到那一段）、
+  `strict_dsl_knob_escapes_illegal_branch_to_panic`（默认档不 panic、开档 panic，用
+  `set_strict_dsl` 切换并在结束时复位）。
 
 ---
 

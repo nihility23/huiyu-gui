@@ -546,6 +546,45 @@ pub trait PresentSurface: Send {
     }
 }
 
+/// 一次流层申请被拒的**原因**（`advice §6.3`）。
+///
+/// 只有两种，且都不含「后端不支持流层」——那种情况压根拿不到注册表
+/// （[`PresentSurface::stream_hub`] 返 `None`），是两个不同层次的问题，混进同一枚举反而
+/// 让调用方失去「该减层数还是该换通路」的判断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamReject {
+    /// 在册层数已达 [`StreamSurface::max_layers`] 上限：减层数，或调高 `HYGUI_STREAM_MAX_LAYERS`。
+    Capacity,
+    /// 同 `id` 已按相反的 `below_ui` 建过层：改 DSL / 调用侧的层序声明，复用无望。
+    Conflict,
+}
+
+impl StreamReject {
+    /// 面向日志与文档的短串（与变体名一致，避免两处词表漂移）。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            StreamReject::Capacity => "capacity",
+            StreamReject::Conflict => "conflict",
+        }
+    }
+}
+
+impl std::fmt::Display for StreamReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StreamReject::Capacity => "层数已达后端上限（可减层或调高 HYGUI_STREAM_MAX_LAYERS）",
+            StreamReject::Conflict => "同 id 的层已按相反的 below_ui 建过（层序声明冲突）",
+        })
+    }
+}
+
+/// 流层数上限的**缺省档**（wgpu 侧 `HYGUI_STREAM_MAX_LAYERS` 可覆盖，`advice §6.3`）。
+///
+/// 8 的来历不是显存（显存由单层边长上限与 ring 深度界定），而是 present 热路径上的固定开销：
+/// 每层每帧一次 `write_buffer` + 一次 draw call + 一次锁。放在 graphics 是为了让「trait 默认值」
+/// 与「后端实际档位」同源，不在两处各写一份 8。
+pub const DEFAULT_STREAM_MAX_LAYERS: usize = 8;
+
 /// **流层注册表**：[`PresentSurface`] 的能力扩展，承接高频视频 / 摄像头帧的独立呈现通道。
 ///
 /// 务必与 `Surface` **组件**区分（两者只差一个词、机制完全不同）：`Surface` 组件在桌面只是
@@ -571,7 +610,46 @@ pub trait StreamSurface: Send + Sync {
     ///
     /// 返回 `None`：层数已达后端上限、或 `id` 已存在但 `below_ui` 与首次声明不一致（拒绝
     /// 语义相反的复用，免得调用方以为拿到了 UI 之下的层）。
+    ///
+    /// ⚠ 想要**区分**这两种拒绝（决定「降级层数」还是「降级通路」）请用
+    /// [`try_acquire_layer`](Self::try_acquire_layer)（`advice §6.3`）；本方法保留 `Option`
+    /// 形态是为了不动既有调用点的读法。
     fn acquire_layer(&self, id: &str, below_ui: bool) -> Option<Arc<dyn StreamHandle>>;
+
+    /// 申请流层并说明**为什么没拿到**（`advice §6.3`）。
+    ///
+    /// 存在的理由：`acquire_layer` 返 `None` 时，应用侧分不清「再多给几个名额就有」与
+    /// 「这个 id 的层序声明冲突」，只能一律回落 CPU 通路——视频墙场景下这是**用错药**：
+    /// 超限该减层数，冲突该改 DSL，回落 CPU 只会把 GPU 省下的开销原样付回去。
+    /// 「后端压根不支持流层」不在本枚举内——那是 [`PresentSurface::stream_hub`] 返 `None`，
+    /// 两条信息本就该分头问（前者问注册表、后者问表面）。
+    ///
+    /// 默认实现委托 [`acquire_layer`](Self::acquire_layer) 并把所有失败统一报成
+    /// [`StreamReject::Capacity`]：没覆写的后端至少不会误报「冲突」。
+    fn try_acquire_layer(&self, id: &str, below_ui: bool) -> Result<Arc<dyn StreamHandle>, StreamReject> {
+        match self.acquire_layer(id, below_ui) {
+            Some(handle) => Ok(handle),
+            None => Err(StreamReject::Capacity),
+        }
+    }
+
+    /// 当前**在册**的层 id（申请顺序）。
+    ///
+    /// 这是「不用使用方自持一份名单与呈现面对账」的出口（`advice §4.3`）：切布局 / 分支重建后，
+    /// 宿主 widget 已消失而层还挂在注册表上时，本列表就是唯一能看出「有哪些孤儿层」的读数，
+    /// 也是 `global_api::stream_layers()` 的数据源。
+    ///
+    /// 默认返回空表：没有层概念的注册表零改动，且「空」与「无孤儿」在语义上一致。
+    fn layer_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// 本后端愿意承接的最大层数（诊断与文档用；`advice §6.3` 要求它**可配**而非硬编码）。
+    ///
+    /// 默认 [`DEFAULT_STREAM_MAX_LAYERS`]：覆写者（wgpu）按 `HYGUI_STREAM_MAX_LAYERS` 报实际档位。
+    fn max_layers(&self) -> usize {
+        DEFAULT_STREAM_MAX_LAYERS
+    }
 
     /// 释放一个流层（其 GPU 纹理随最后一个句柄 drop 而回收）。幂等：`id` 不存在时静默返回。
     fn drop_layer(&self, id: &str);
@@ -615,6 +693,19 @@ pub trait StreamHandle: Send + Sync {
     /// 已受理的帧数。既是诊断口径（「生产者到底有没有在交帧」），也是回归钉子的判据：
     /// 测试据此断言「交了两帧 ⇒ 序号推进 2」「层被 drop 后交帧 ⇒ 序号不动」。
     fn seq(&self) -> u64;
+
+    /// 登记**适配模式**（`advice §6.3`）：取值 `"contain"` / `"cover"` / `"fill"` / `"none"`，
+    /// 与 `Surface` 组件的 DSL `fit:` 及 CSS `object-fit` 同口径。
+    ///
+    /// 为什么需要这条：层的 quad 过去只会按矩形**拉伸**，而 CPU 通路的 `Surface` 默认是
+    /// `contain` 留白居中——于是挂层后使用方必须自己重算 contain 矩形，否则 16:9 的帧塞进
+    /// 非 16:9 的格子就变形（台账 6.3 实测的坑，且「每个使用方各算一遍、各自出错」）。
+    /// 现在由 `Surface::attach_stream` 把宿主 `fit` 一并登记进来，使用方无需再感知。
+    ///
+    /// 默认 no-op：后端没有 fit 概念时保持既有「按矩形拉伸」行为——这是能力缺省，不是回归。
+    fn set_fit(&self, fit: &str) {
+        let _ = fit;
+    }
 }
 
 // ============================ 行带并行的「页面适配」 ============================
@@ -1022,5 +1113,37 @@ mod stream_capability_tests {
     #[test]
     fn hub_without_has_pending_defaults_to_false() {
         assert!(!BareHub.has_pending(), "注册表未表态时默认「无待提交」，不得默认放行提交");
+    }
+
+    /// `advice §6.3`：新增的三条默认实现必须**如实保守**——说不出原因就说容量、没有层就报空表、
+    /// 不支持 fit 就静默 no-op。默认值写错会让其余五个后端在无人察觉的情况下改行为。
+    #[test]
+    fn new_stream_defaults_stay_conservative() {
+        // 拒绝原因：默认实现只能报 Capacity（它无从区分），且绝不 panic / 不得伪报成功。
+        assert_eq!(
+            BareHub.try_acquire_layer("v", false).err(),
+            Some(StreamReject::Capacity),
+            "`acquire_layer` 返 None 时默认须折算成 Capacity"
+        );
+        // 在册层：未覆写 ⇒ 空表（「空」与「无孤儿」同义，调用方据此对账不会误判）。
+        assert!(BareHub.layer_ids().is_empty());
+        // 上限：默认档与后端缺省同源（不得在别处再写一份 8）。
+        assert_eq!(BareHub.max_layers(), DEFAULT_STREAM_MAX_LAYERS);
+        assert_eq!(DEFAULT_STREAM_MAX_LAYERS, 8, "缺省档改动会同时影响 trait 默认值与 wgpu 档位，须显式确认");
+        // fit：默认 no-op，未覆写的后端仍按矩形拉伸（能力缺省 ≠ 回归）。
+        struct NoopHandle;
+        impl StreamHandle for NoopHandle {
+            fn push_frame(&self, _rgba: &[u8], _width: u32, _height: u32) -> bool { false }
+            fn set_rect(&self, _x: f32, _y: f32, _width: f32, _height: f32) {}
+            fn seq(&self) -> u64 { 0 }
+        }
+        let h = NoopHandle;
+        h.set_fit("cover");
+        assert_eq!(h.seq(), 0, "默认 set_fit 不得产生任何可观测副作用");
+        // 两种拒绝原因都得有可读文本（日志与文档共用，避免两处词表）。
+        assert_eq!(StreamReject::Capacity.as_str(), "capacity");
+        assert_eq!(StreamReject::Conflict.as_str(), "conflict");
+        let conflict = StreamReject::Conflict.to_string();
+        assert!(conflict.contains("below_ui"), "Display 要能自解释：{conflict}");
     }
 }

@@ -189,6 +189,22 @@ pub struct Input {
     /// 结果经主循环回投到 [`Input::apply_paste_result`）。桌面同步剪贴板不使用此位。
     #[bind(skip)]
     pub paste_pending: bool,
+    /// **advice §7.2**：用户是否「正在编辑」本框 —— 聚焦中，且自上一次被推入文本以来又改过内容。
+    ///
+    /// 判据刻意取「有过编辑动作」而不是「框内文本 ≠ 模型值」：后者在一次成功回写之后就失效，
+    /// 模型随后又被写回陈旧值时照样盖框（正是 7.2 描述的「输完自动刷回原来的名字」）。
+    ///
+    /// 生命周期（全部收在本文件内，无需应用侧配合）：
+    /// - **置位**：各编辑原语真正改到文本时（打字 / 退格 / 删除 / 剪切 / 粘贴 / IME 上屏 /
+    ///   清除按钮 / 数字步进）；
+    /// - **复位**：焦点进出（[`Input::set_focused`]，失焦即「用户说完了」这一释放阀）、
+    ///   以及一次**被接受**的文本推入（[`Input::set_attr`] 的 `text`/`value` 臂真的落了笔、
+    ///   或 [`Input::set_text`] 主动写入）；
+    /// - **消费**：仅在 `{{}}` 绑定重放的作用域内被读取（见
+    ///   [`crate::ui::widget_factory::should_guard_text_edit`]）——应用侧显式 `set_widget_attr`
+    ///   与 DSL 构建期初值一律照旧生效。
+    #[bind(skip)]
+    pub editing: bool,
     ///  残余：渲染期缓存的逐字符边界前缀像素宽（索引 0..=len，与 `display_before_cursor`
     /// 测量同源——密文态为圆点串宽）。供 DnD 总线在交互期无 render 反算「屏幕 x → 光标索引」；
     /// 空 = 尚未渲染、未就绪。与 TextArea `cached_layout` 同思路（单行只需一维前缀宽）。
@@ -291,6 +307,7 @@ impl Default for Input {
             minlength: None,
             text_on_focus: String::new(),
             paste_pending: false,
+            editing: false,
             dnd_char_x: RefCell::new(Vec::new()),
         }
     }
@@ -312,6 +329,24 @@ impl Input {
         }
         self.selection_start = None;
         self.selection_end = None;
+        // 这是一次**主动推入**且必然落笔（无早退），框内内容已与来者一致 ⇒ 编辑闩解除。
+        self.editing = false;
+    }
+
+    /// **advice §7.2**：记下「用户刚改过框内文本」（各编辑原语在真正落笔后调用，幂等）。
+    ///
+    /// 公开只读查询见 [`Input::is_editing`]；置位点全部收敛在本文件的编辑原语里，
+    /// 漏置一处只会退化成改动前的「照旧盖框」，不会引入新行为。
+    fn mark_edited(&mut self) {
+        self.editing = true;
+    }
+
+    /// 本框当前是否处于「用户正在编辑」态（焦点内且自上次推入后改过文本）。
+    ///
+    /// 应用侧可用 `global_api::peek_widget_by_id::<Input, _, _>("框的 id", |i| i.is_editing())`
+    /// 只读查询（不标脏、不逼出重绘），据此弃掉自己那套「上次同步值」快照逻辑（`advice §7.2`）。
+    pub fn is_editing(&self) -> bool {
+        self.is_focused && self.editing
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -337,6 +372,7 @@ impl Input {
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
         self.cursor += 1;
+        self.mark_edited();
     }
 
     pub fn backspace(&mut self) {
@@ -358,6 +394,7 @@ impl Input {
         let byte_idx = self.char_index_to_byte(self.cursor - 1);
         self.text.remove(byte_idx);
         self.cursor -= 1;
+        self.mark_edited();
     }
 
     pub fn delete(&mut self) {
@@ -379,6 +416,7 @@ impl Input {
 
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.remove(byte_idx);
+        self.mark_edited();
     }
 
     /// 是否存在「非空」选区（起终点均已是 Some 且不相等）。空选区（start==end）不算。
@@ -428,6 +466,8 @@ impl Input {
             let end_byte = self.char_index_to_byte(max);
             self.text.drain(start_byte..end_byte);
             self.cursor = min;
+            // 剪切（Ctrl+X）与拖拽搬运也走这里 ⇒ 有删即算用户改过（无选区时不置位）。
+            self.mark_edited();
         }
         self.selection_start = None;
         self.selection_end = None;
@@ -472,6 +512,7 @@ impl Input {
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert_str(byte_idx, &s);
         self.cursor += s.chars().count();
+        self.mark_edited();
     }
 
     /// 集中处理 Input 的键盘事件（含 Ctrl 组合键：全选/复制/剪切/粘贴），返回是否已处理（需重绘）。
@@ -928,6 +969,9 @@ impl Input {
         self.cursor = self.text.chars().count();
         self.selection_start = None;
         self.selection_end = None;
+        // 调用方只有 `apply_step`（点 +/- 按钮）与 `normalize_number`（失焦/提交归一），
+        // 都是用户动作引起的文本变化 ⇒ 计入编辑态（`advice §7.2`）。
+        self.mark_edited();
     }
 
     /// 步进：在当前值上加/减一个 step，钳制到 [min,max] 后写回。空值视为 0 起算。
@@ -962,6 +1006,7 @@ impl Input {
                     self.cursor = 0;
                     self.selection_start = None;
                     self.selection_end = None;
+                    self.mark_edited();
                 }
             }
         }
@@ -1404,6 +1449,8 @@ impl Input {
         self.scroll_offset = 0.0;
         self.selection_start = None;
         self.selection_end = None;
+        // 点清除按钮同样是用户动作：清空后模型若还留着旧值，不该把框再填满（`advice §7.2`）。
+        self.mark_edited();
     }
 
     /// 密码显隐切换图标（眼睛）的命中矩形 (x, y, size)；非密码模式、未开启 show-password-icon 或禁用时返回 None。
@@ -1604,6 +1651,10 @@ impl Input {
             // 失焦时隐藏光标
             self.cursor_visible.set(false);
         }
+        // **advice §7.2**：焦点进出是编辑闩的**唯一外部释放阀**——获焦 = 新一轮编辑开始
+        // （此刻框与模型一致，重放照常归一）；失焦 = 用户说完了（此后重放恢复覆盖，把回调
+        // 归一后的值落回框里）。放在函数末尾是为了盖过上面 `finalize_ime_preedit` 的上屏动作。
+        self.editing = false;
     }
 
 }
@@ -1849,6 +1900,11 @@ impl Widget for Input {
             // 与 `set_focused(true)` 同法重置闪烁相位，否则回注后光标可能长期停在「不可见」半周期
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
+            // **advice §7.2**：重建前若「聚焦着且框内文本已不同于获焦快照」，用户就是还在编辑，
+            // 把编辑闩一并搬过来——否则重建后第一轮重放就会拿陈旧模型值盖进框里，编辑态凭空丢一次。
+            // 快照里没有 `editing` 位是刻意的：它本可由「焦点 + 文本 vs 获焦快照」推出，多存一份
+            // 只会多一处会漂移的真相（且纯选区变化本就无需进快照）。
+            self.editing = self.text != self.text_on_focus;
         }
     }
 
@@ -1877,8 +1933,24 @@ impl Widget for Input {
                 {
                     return;
                 }
+                // **advice §7.2**：焦点内且用户自上次推入后又改过文本 ⇒ **绑定重放**不得把模型值
+                // 盖回框里（那正是「每输入完就自动刷回原来的名字、光标跳到末尾」的末端机制）。
+                // 三个条件缺一即放行，见 `widget_factory::should_guard_text_edit`：旋钮关 ⇒ 退回
+                // 旧行为；不在重放作用域（DSL 构建期初值、应用侧显式 `set_widget_attr`）⇒ 照旧落笔。
+                if crate::ui::widget_factory::should_guard_text_edit(self.is_editing()) {
+                    tracing::debug!(
+                        "Input#{}：跳过绑定重放对 text 的覆盖（模型值={value:?}，框内={:?}）——\
+                         焦点内且用户正在编辑（HYGUI_INPUT_EDIT_GUARD=0 可退回旧行为）",
+                        self.id,
+                        self.text
+                    );
+                    return;
+                }
                 self.text = value.to_string();
                 self.cursor = value.chars().count();
+                // 这次推入**被接受** ⇒ 框内内容与模型重新一致，编辑闩复位
+                // （`editing` 的定义就是「自上次被接受的 `set_attr` 以来是否又有键入」）。
+                self.editing = false;
                 return;
             }
             // 禁用时需连带清除焦点/悬停/按下态。
@@ -2222,5 +2294,125 @@ mod tests {
         unfocused.ime_preedit = Some("拼".to_string());
         unfocused.set_attr("text", "abc");
         assert_eq!(unfocused.text, "abc", "未聚焦时防吸收门不生效");
+    }
+}
+
+/// **advice §7.2** 的常驻金标：编辑闩的生命周期 + `set_attr` 重放护栏的三条放行边界。
+///
+/// 这里刻意把「拦住」与「必须放行」两侧都钉住——只断言拦住，将来有人为了「修好」一个显示
+/// 问题把护栏放宽成恒不覆盖，本文件其余用例（尤其 `set_attr_value_ignored_while_composing`
+/// 里「合成结束后照常落笔」那一串）也不会报警。
+#[cfg(test)]
+mod edit_guard_tests {
+    use super::*;
+    use crate::ui::widget_factory::{AttrReplayScope, WidgetFactory};
+
+    /// 造一个「用户已聚焦并敲过字」的框：返回 (控件, 用户敲出来的文本)。
+    fn dirty_focused(typed_extra: &str) -> (Input, String) {
+        let mut inp = Input::new();
+        inp.text = "张三".to_string();
+        inp.cursor = 2;
+        inp.set_focused(true);
+        for c in typed_extra.chars() {
+            inp.insert_char(c);
+        }
+        let snapshot = inp.text.clone();
+        (inp, snapshot)
+    }
+
+    /// 闩的置位/复位只跟着**编辑动作**与**焦点**走，与是否聚焦解耦。
+    #[test]
+    fn latch_follows_edits_and_focus() {
+        let mut inp = Input::new();
+        inp.insert_char('a');
+        assert!(inp.editing, "键入应置位闩");
+        assert!(!inp.is_editing(), "未聚焦 ⇒ 对外仍判「没在编辑」（护栏不该为此拦住）");
+
+        inp.set_focused(true);
+        assert!(!inp.is_editing(), "获焦瞬间复位：此刻框内还是模型原样，不能算「用户改过」");
+        inp.insert_char('b');
+        assert!(inp.is_editing());
+        inp.backspace();
+        assert!(inp.is_editing(), "退格同样是编辑");
+        inp.clear_text();
+        assert!(inp.is_editing(), "点清除按钮清空也是用户动作");
+        inp.set_text("程序化写入");
+        assert!(!inp.is_editing(), "主动推入必然落笔 ⇒ 闩复位");
+        assert_eq!(inp.text, "程序化写入");
+    }
+
+    /// 核心断言：绑定重放作用域内，旧模型值不得盖掉焦点内正在编辑的框。
+    #[test]
+    fn replay_keeps_hands_off_editing_input() {
+        let (mut inp, typed) = dirty_focused("三");
+        assert!(inp.is_editing());
+        let _scope = AttrReplayScope::new();
+        inp.set_attr("value", "李四");
+        assert_eq!(inp.text, typed, "重放不得盖掉焦点内正在编辑的框（advice §7.2）");
+        assert_eq!(inp.cursor, 3, "光标也不该被弹到模型值末尾");
+    }
+
+    /// 放行边界①：作用域外（DSL 构建期初值 / 应用侧显式 `set_widget_attr`）一律照旧落笔——
+    /// 这是「需要强制归一时仍然办得到」的逃生通道，也是零回归的主路径。
+    #[test]
+    fn outside_scope_still_overwrites() {
+        let (mut inp, dirty) = dirty_focused("!");
+        inp.set_attr("value", "李四");
+        assert_eq!(inp.text, "李四", "作用域外必须强制归一");
+        assert_ne!(inp.text, dirty);
+        assert!(!inp.editing, "被接受的推入应把闩复位");
+    }
+
+    /// 放行边界②：未聚焦 ⇒ 重放照旧覆盖（用户没在敲，盖回去本来就是对的）。
+    #[test]
+    fn unfocused_replay_still_overwrites() {
+        let mut inp = Input::new();
+        inp.text = "old".to_string();
+        let _scope = AttrReplayScope::new();
+        inp.insert_char('x');
+        assert!(inp.editing && !inp.is_editing(), "未聚焦：置位但不算正在编辑");
+        inp.set_attr("value", "new");
+        assert_eq!(inp.text, "new", "未聚焦时重放照旧覆盖（零回归）");
+    }
+
+    /// 放行边界③：失焦即「用户说完了」——下一轮重放必须能把模型值落回框里。
+    #[test]
+    fn blur_releases_guard() {
+        let (mut inp, _typed) = dirty_focused("!");
+        {
+            let _scope = AttrReplayScope::new();
+            inp.set_attr("value", "李四");
+            assert_eq!(inp.text, "张三!", "护栏生效中");
+        }
+        inp.set_focused(false);
+        let _scope = AttrReplayScope::new();
+        inp.set_attr("value", "王五");
+        assert_eq!(inp.text, "王五", "失焦即解除护栏");
+    }
+
+    /// 放行边界④：旋钮 `HYGUI_INPUT_EDIT_GUARD=0` ⇒ 行为逐字退回改动前。
+    /// 切档后务必立刻复位（进程级旋钮，本文件其余用例都依赖默认开档）。
+    #[test]
+    fn knob_off_restores_legacy_overwrite() {
+        WidgetFactory::set_input_edit_guard(true);
+        let (mut inp, _typed) = dirty_focused("!");
+        let _scope = AttrReplayScope::new();
+        WidgetFactory::set_input_edit_guard(false);
+        inp.set_attr("value", "旧模型");
+        WidgetFactory::set_input_edit_guard(true);
+        assert_eq!(inp.text, "旧模型", "旋钮关 ⇒ 逐字退回旧行为");
+    }
+
+    /// 「同值早退」刻意**不**清闩：清了会在「Timer 把现名又写回模型」这类场景里重新打开盖框
+    /// 漏洞（先推一个与框内一致的值把闩抹掉，紧接着推陈旧值就畅通无阻了）。
+    #[test]
+    fn equal_value_early_return_keeps_latch() {
+        let (mut inp, typed) = dirty_focused("!");
+        let _scope = AttrReplayScope::new();
+        let same = inp.text.clone();
+        inp.set_attr("value", &same);
+        assert!(inp.editing, "同值早退不得把编辑闩抹掉");
+        inp.set_attr("value", "李四");
+        assert_eq!(inp.text, typed, "同值早退之后，陈旧值的覆盖照样该被拦住");
     }
 }

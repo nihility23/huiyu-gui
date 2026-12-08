@@ -81,6 +81,18 @@ impl SurfaceFit {
             _ => None,
         }
     }
+
+    /// [`parse`](Self::parse) 的反向映射：把档位登记给 GPU 流层
+    /// （[`StreamHandle::set_fit`](huiyu_gui_graphics::render::StreamHandle::set_fit)）时用，
+    /// 两侧共用同一张词表，杜绝「这里写 cover、后端认不出」的静默失配（`advice §6.3`）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Contain => "contain",
+            Self::Cover => "cover",
+            Self::Fill => "fill",
+            Self::None => "none",
+        }
+    }
 }
 
 /// 曲面控件
@@ -462,6 +474,10 @@ impl Surface {
         let mut used_stream = false;
         if premul {
             if let Some(layer) = self.stream_layer.as_ref() {
+                // 每次交帧前把当前 fit 登记过去：`set_frame_contain` 一类「临时覆盖」入口
+                // 只改 `self.fit` 一帧，不同步到层就会按旧映射画（GPU 通路与 CPU 通路行为分叉）。
+                // 同值时后端内部比对后直接 no-op，不制造额外提交（`advice §6.3`）。
+                layer.set_fit(self.fit.as_str());
                 if layer.push_frame(&rgba[..], fw, fh) {
                     crate::app::app::Application::request_redraw_dirty_static();
                     used_stream = true;
@@ -511,7 +527,8 @@ impl Surface {
     // 时，`set_frame*` 会自动回落到上方双缓冲路径，行为与升级前完全一致。
 
     /// 挂接 GPU 流层（若后端支持）。成功返回 `true`，此后 `set_frame_premultiplied`
-    /// 直接走 `push_frame` 通道；返回 `false` = 后端不支持 / id 未就绪 / 层数已达上限，
+    /// 直接走 `push_frame` 通道；返回 `false` = 后端不支持 / id 未就绪 / 申请被拒
+    /// （超限或层序冲突——**被拒时留一条带原因的 warn**，`advice §6.3`），
     /// `set_frame*` 继续走 CPU 双缓冲。
     ///
     /// **需要 Surface 已完成 DSL id 回填且窗口已呈现**——DSL 里 `stream: "true"`
@@ -532,10 +549,20 @@ impl Surface {
             self.stream_wanted = true;
             return false;
         };
-        let Some(layer) = hub.acquire_layer(&self.id, false) else {
-            return false;
+        // 用带原因的入口（`advice §6.3`）：「层数超限」与「层序声明冲突」对使用方是不同的
+        // 处置（减层 / 改声明），一律静默回落 CPU 正是台账抱怨的「只能靠截图发现」。
+        let layer = match hub.try_acquire_layer(&self.id, false) {
+            Ok(layer) => layer,
+            Err(reason) => {
+                tracing::warn!("Surface `{}`: GPU 流层挂接失败（{reason}），本曲面回落 CPU 双缓冲通路", self.id);
+                return false;
+            }
         };
         layer.set_rect(self.x, self.y, self.width, self.height);
+        // 把宿主的 fit 一并登记到层上（`advice §6.3`）：层的 quad 原本只会按矩形拉伸，而 CPU
+        // 通路默认 contain 留白——不登记则「挂上 GPU 反而变形」，使用方只能自己重算 contain
+        // 矩形（于是每个使用方各算一遍、各自出错）。这条差异现在由框架抹平。
+        layer.set_fit(self.fit.as_str());
         self.stream_layer = Some(layer);
         self.stream_wanted = true;
         // 挂接后清空 CPU 前台缓冲，避免与流层双份显示；背景/边框仍由 render 走 UI 通路。
@@ -717,6 +744,10 @@ impl Widget for Surface {
             "fit" => {
                 if let Some(f) = SurfaceFit::parse(value) {
                     self.fit = f;
+                    // 已挂流层则同步映射（未挂接时 attach_stream 会读 `self.fit`，此处 no-op）。
+                    if let Some(layer) = self.stream_layer.as_ref() {
+                        layer.set_fit(f.as_str());
+                    }
                     self.dirty = true;
                 }
                 return;
@@ -815,5 +846,27 @@ mod tests {
         s.destroy();
         assert_eq!(s.state(), SurfaceState::Destroyed);
         assert!(!s.is_stream_attached());
+    }
+
+    /// `as_str` 与 `parse` 必须同表往返（`advice §6.3`）：登记给 GPU 流层的字符串一旦与后端
+    /// 词表漂移，`set_fit` 会被静默忽略，表现为「DSL 写了 cover 却没生效」。
+    #[test]
+    fn surface_fit_as_str_round_trips_with_parse() {
+        for f in [SurfaceFit::Contain, SurfaceFit::Cover, SurfaceFit::Fill, SurfaceFit::None] {
+            assert_eq!(SurfaceFit::parse(f.as_str()), Some(f), "{f:?} 的 as_str / parse 表不一致");
+        }
+    }
+
+    /// 未挂接流层时改 `fit` 只动字段：不得顺手挂接、不得 panic（后端缺席的机器上
+    /// `set_attr("fit")` 是每帧都可能被绑定重放触达的常规路径）。
+    #[test]
+    fn fit_attr_without_stream_attached_only_updates_field() {
+        let mut s = Surface::new(0.0, 0.0, 100.0, 50.0);
+        s.set_dsl_id("probe_cell5");
+        s.set_attr("fit", "cover");
+        assert_eq!(s.fit, SurfaceFit::Cover, "合法值应落到字段");
+        s.set_attr("fit", "scale-down");
+        assert_eq!(s.fit, SurfaceFit::Cover, "非法值不得改动档位（保持上一有效值）");
+        assert!(!s.is_stream_attached(), "改 fit 不该顺手挂接流层");
     }
 }

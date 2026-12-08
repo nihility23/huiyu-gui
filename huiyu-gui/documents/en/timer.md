@@ -100,6 +100,46 @@ global_api::set_widget_attr(timer_id, "running", "false");
 | `layer-strip` | Persistent-layer strip handle | string | — |
 | `padding-left / padding-top / padding-right / padding-bottom` | Per-side padding, overrides padding shorthand | number (px) | 0 |
 
+## Multiple timers on one tick and the pump yield quota (`advice §6.1`)
+
+Putting **several** `Timer` widgets in one view (say `interval: 10` for video presentation plus
+`interval: 1000` for data refresh) is a **legitimate shape that no longer starves itself**. Two
+separate dimensions matter:
+
+| Dimension | Verdict |
+|-----------|---------|
+| Firing | Each `Timer` reaches its own due time and submits its own callback event; nothing is merged and no counter is swallowed (`event.value` counts per timer) |
+| Execution slots | Whether those callbacks actually run depends on **how many rounds the pump tail yields**, not on how expensive a callback is — a 1-2 ms `on_tick` can still be pushed to the next tick |
+
+After processing one UI message, the pump (`yield_to_callback_tasks` in `app.rs`) puts itself at the
+back of the queue to give callback tasks a window to advance. The original implementation yielded
+**exactly once per tick**, while several timer callbacks fired on the same tick sit in a row in the
+view queue: the pump returns after each single round, so ticks alternate "1 round this tick / 0
+rounds next tick" — and the round that gets skipped is precisely the per-frame presentation one. The
+visible result is "the picture hitches once per second". The pump now **yields a bounded number of
+rounds**:
+
+- default quota `PUMP_YIELD_ROUNDS = 8`, gated by `should_yield(done, backlog, limit)` =
+  "backlog remains **and** the quota is not hit". It returns as soon as the queue drains, so the
+  **steady state stays free**; the bound is what stops a callback doing `loop { spawn_ui(..) }` from
+  nailing the pump to that tick.
+- `yield_now` never sleeps: if the runtime has nothing else to run it comes straight back, so extra
+  rounds **add no frame-tick latency** — the cost is a constant number of lock acquisitions plus
+  `is_empty`.
+- The environment variable `HYGUI_CB_YIELD_ROUNDS` overrides the quota (read once per process);
+  **`=0` restores the old "never yield" behaviour** for A/B forensics. Invalid values fall back to
+  the default. On Web the pump and the callbacks already share one macrotask queue and never hit
+  this, so the whole yield path is native-only.
+- This relaxation does **not** change the existing "at most one in-flight callback task per view"
+  contract (D4): more **rounds** are yielded, not more concurrency.
+
+::: warning What still needs saving is synchronous work inside callbacks, not the timer count
+Opening the quota fixes slot starvation, not cost. A callback that does heavy synchronous work
+(rebuilding the whole tree, large file IO) still holds up the pump — see
+[Background tasks](background_task.md). For low-frequency data refresh, calling a plain `async fn`
+at its due time from the existing presentation callback is still the cheaper shape.
+:::
+
 ## See also
 
 - [Frame animation](frame_animation.md)

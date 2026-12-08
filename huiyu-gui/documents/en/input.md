@@ -106,6 +106,31 @@ async fn on_search(&mut self, event: &Event) {
 }
 ```
 
+### Two framework guarantees on binding write-back (automatic, no app-side snapshots)
+
+Controlled binding runs in two directions: **model → box** (every callback round replays `{{}}`, ending in `Input::set_attr`) and **box → model** (`sync_bindings_to_view` on the keystroke path). Both take the view lock in **yield mode** — render frames use `try_lock` and skip a frame while a callback is in flight rather than block the picture — so each direction has one edge that needs closing, and the framework now closes both:
+
+**① A yielded write-back is always replayed** (`advice §7.1`)
+Previously, if the box → model step yielded to a held lock, the stance was "the next keystroke will make up for it". But when the user **finishes typing and stops**, the model stays stale forever, and the next model → box replay then overwrites the box with that stale value. Now the full snapshot taken before yielding is filed in a per-view pending table and **unconditionally replayed once** the moment the next callback actually owns the view lock — and it runs *before* the callback body, so `@input` sees the text the user already typed. A successful write-back voids the entry, and `unregister`ing the view reclaims it. Pages with no input edits are untouched: the steady path costs one atomic read.
+
+**② A box being edited under focus is not overwritten by replay** (`advice §7.2`)
+`Input` keeps an internal `editing` latch, true only when the box is **focused** and its content was **typed / deleted / cleared since the last accepted push**. Binding replay skips the `value` overwrite for a "focused and dirty" box, and the caret is not thrown to the end either. The latch resets as soon as the box blurs or a push is accepted. Applications no longer need a per-input "last synced value" snapshot.
+
+```rust
+// read-only query of the current edit state (no dirty flag, no forced repaint)
+let editing = global_api::peek_widget_by_id::<Input, _, _>("nick", |i| i.is_editing());
+```
+
+Three escape hatches — hitting any one restores the plain overwrite (behaviour identical to before the change, verbatim):
+
+- outside the `{{}}` replay scope — an explicit app-side `set_widget_attr(id, "value", ..)` always forces the text in;
+- the box is unfocused, or nothing changed since it gained focus;
+- environment variable `HYGUI_INPUT_EDIT_GUARD=0` (in-process bypass: `WidgetFactory::set_input_edit_guard(false)`).
+
+::: warning Known trade-off
+Normalising in the `@input` callback and writing the result back to the model (stripping illegal characters, case folding, truncating over-length input) will **not** land in the box while it keeps focus; it takes effect on blur or at the next accepted push. For immediate echo, call `set_widget_attr` explicitly inside the callback (outside the replay scope, so it always writes). `TextArea`'s `text` follows the same rule — see [Textarea](textarea.md).
+:::
+
 ## Input Attributes
 
 | Attribute | Description | Type | Values | Default |
@@ -275,6 +300,7 @@ async fn on_input_focus(&mut self) {
 | `set_text(&str)` | Set content at runtime (also via `set_widget_attr(id, "value", ..)`) |
 | `select_all()` | Select all current text |
 | `insert_char(c)` / `backspace()` / `delete()` | Text editing; with a non-empty selection, deletes the selection first |
+| `is_editing()` | Whether the box is "focused and being edited" (read-only; see "Two framework guarantees on binding write-back" above) |
 | `is_readonly` / `is_disabled` | Readonly still focuses but intercepts input; disabled ignores clicks and never fires `@focus` |
 
 ## Text-selection dragging (framework-managed)

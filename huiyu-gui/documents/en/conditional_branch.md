@@ -135,6 +135,41 @@ view fields as empty values inside the row scope and produce wrong visibility.
 | condition value not recognisable as an expression | `warn` + treated as always false |
 | evaluation failure (syntax error / unknown field / division by zero) | `warn_diag_once` (deduplicated) + that `hidden` attribute **keeps its previous value** (decision A: attribute-level freeze); never panic, never hide the whole page |
 
+### 6.1 Build-time diagnostics must name the offending `.ui` snippet (`advice §4.2`)
+
+The **first four rows** above are all build-time folding decisions. They used to report only the
+parse-time numeric id — which changes every time the same `.ui` is re-parsed, so the log never
+pointed back at the snippet in the source. All four `warn` messages now carry a **readable
+identifier** `TagName(id: "...")`: when `id` is missing, or its value is an
+`Interpolation` / `Expression` (only named at runtime), the label degrades to the bare tag name —
+no half-baked interpolation. `Component::id` is deliberately **not** used; this matches the
+container-side overflow warning (see the [Container](container.md) FAQ).
+
+The two rows "branch after `else`" and "duplicate `else`" are forms that can **only be a typo**, so
+they go through a single folding-time exit, `WidgetFactory::report_conditional_error`. Folding
+behaviour is untouched (still `hidden: true`); only "what is said and how loudly" is centralised:
+
+| Mode | How to enable | Behaviour |
+|------|---------------|-----------|
+| default | — | `warn` only, the UI still builds (existing pages may already contain a harmless trailing branch; breaking the interface for the sake of a diagnostic is not the framework's call to make unilaterally) |
+| strict | environment variable `HYGUI_STRICT_DSL=1` | `warn`, then **panic at build time** with the `[HYGUI_STRICT_DSL]` message prefix, so CI can reject such writing before merge |
+
+In-process switching uses `WidgetFactory::set_strict_dsl(true)` (takes precedence over the
+environment variable, same tri-state semantics as `TriKnob` in `huiyu-gui-common`); the standing
+unit test asserts the strict-mode behaviour through it, without needing an env.
+
+> The other two rows (orphan `else-if` / `else`, condition not recognisable as an expression) are
+> **not** in the strict-mode upgrade: the first is a neutral "render as an ordinary widget"
+> fallback, the second shares its source with runtime evaluation failure — neither justifies
+> aborting the build. Only their message text gained the readable identifier; behaviour and modes
+> are unchanged.
+
+::: warning A "permanently hidden" trailing branch is easy to miss without the log
+Neither illegal form makes a whole block vanish; it silently and permanently hides just the
+mistyped branch — indistinguishable from "the condition simply did not match". Check for those two
+`warn` lines first when triaging, and run new or refactored pages with `HYGUI_STRICT_DSL=1`.
+:::
+
 The failure policy is **exactly the same source** as [binding_expression §9 "failure keeps the old
 value"](binding_expression.md): the folded condition product travels the same `hidden` attribute
 binding channel, so on failure it is that widget's `hidden` value that freezes (last successful
@@ -192,6 +227,10 @@ another branch flips in". Therefore:
 - Folding pass: `huiyu-gui-core/src/ui/widget_factory.rs` (`transform_conditional_branches`,
   `transform_conditional_siblings`, `resolve_conditional_run`, `build_conditional_hidden`,
   `apply_branch_hidden`, `conditional_of`, `condition_text`).
+- Build-time diagnostic exit (`advice §4.2`), same file: `component_label` (readable identifier,
+  pure function), `illegal_branch_msg` (wording, pure function), `report_conditional_error`
+  (the single warn + strict-mode panic exit), `strict_dsl` / `set_strict_dsl`, and the knob
+  `STRICT_DSL_KNOB: TriKnob` (a module-level static so unit tests can reset it).
 - Only wiring point: top of `register_view_with_box`, before `build_widgets_recursive` and
   `ViewInfo::new`.
 - Row-scope baking: `huiyu-gui-core/src/component/widget/repeater.rs` (the `hidden` expression arm
@@ -202,6 +241,11 @@ another branch flips in". Therefore:
   tolerance / `else` chain / idempotence / row scope) + Phase 1 row-scope tests in `repeater.rs` +
   `conditional_branch_view_is_registered_and_layout_root` in `huiyu-gui-example` +
   `d3_full_flow_roundtrip_is_lossless` in `huiyu-gui-designer` (including `conditional_branch.ui`).
+- Diagnostic goldens (`advice §4.2`): `component_label_prefers_the_dsl_string_id` (prefer `id`,
+  degrade to the tag name for non-literal values), `illegal_branch_message_names_the_component`
+  (the warning points at the exact snippet), `strict_dsl_knob_escapes_illegal_branch_to_panic`
+  (default mode does not panic, strict mode does; toggled with `set_strict_dsl` and reset at the
+  end of the test).
 
 ---
 

@@ -29,14 +29,17 @@
 //!
 //! ## 尚未做（P1）
 //! 生产者线程直写 GPU 纹理、NV12 多平面 + WGSL 色转（`video_advice.md` §10 步 4）、
-//! 框架侧自动为 `below` 层打洞、`Surface` 组件绑线（DSL `stream` 属性）。
+//! 框架侧自动为 `below` 层打洞。（`Surface` 组件绑线与 DSL `stream` / `fit` 属性已接通：
+//! DSL 静态写法经 `create_widget` 工厂臂落到 `set_attr`，`fit` 由 `attach_stream` 登记到层上，
+//! 见 `advice §4.3 / §6.3`。）
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use bytemuck::{Pod, Zeroable};
-use huiyu_gui_graphics::render::{StreamHandle, StreamSurface};
+use huiyu_gui_common::knob::env_parsed;
+use huiyu_gui_graphics::render::{StreamHandle, StreamReject, StreamSurface, DEFAULT_STREAM_MAX_LAYERS};
 
 use crate::gpu_context::GpuContext;
 
@@ -48,12 +51,118 @@ use crate::gpu_context::GpuContext;
 /// （4K 一层 ~33MB），对「最新帧优先」的语义没有额外收益。
 const RING_DEPTH: usize = 2;
 
-/// 一个 hub 最多承接的层数。
+/// 一个 hub 默认最多承接的层数（`HYGUI_STREAM_MAX_LAYERS` 可覆盖，见 [`default_max_layers`]）。
 ///
 /// 上限存在的理由不是显存（显存已由 [`MAX_SIDE`] 与 ring 深度界定），而是 present 热路径上的
 /// 固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁。真机视频墙之外没人需要
-/// 十几路层，超出即返回 `None` 让应用侧回退到 `Surface` 组件通路。
-const MAX_LAYERS: usize = 8;
+/// 十几路层，超出即让应用侧回退到 `Surface` 组件通路。
+///
+/// 曾经这是硬编码常量（`advice §6.3` 的第一条批评）：8 路对会议应用够用，但「12 路小窗」这类
+/// 需求只能改框架重编，故改成 hub 级字段 + 环境变量 + [`StreamHub::with_max_layers`]。
+const DEFAULT_MAX_LAYERS: usize = DEFAULT_STREAM_MAX_LAYERS;
+
+/// [`default_max_layers`] 允许夹到的上界。放开到几十已在低端集显上看得出（每层每帧一次
+/// `write_buffer` + draw call + 锁），再高就是让一个 env 变量把 present 热路径变成 O(千)。
+const MAX_LAYERS_HARD_CAP: usize = 32;
+
+/// 读 `HYGUI_STREAM_MAX_LAYERS` 定档（未设置 / 解析失败 ⇒ [`DEFAULT_MAX_LAYERS`]）。
+fn default_max_layers() -> usize {
+    let raw = env_parsed::<usize>("HYGUI_STREAM_MAX_LAYERS");
+    clamp_max_layers(raw.unwrap_or(DEFAULT_MAX_LAYERS), raw.is_some())
+}
+
+/// 夹住层数档位：显式设成 `0` 会造出一个「永远申请不到层」的注册表（比直接报错难查得多），
+/// 超上界则按上界截并留一条 warn——env 写错时宁可少给，也别让热路径悄悄放飞。
+fn clamp_max_layers(n: usize, explicit: bool) -> usize {
+    let out = n.clamp(1, MAX_LAYERS_HARD_CAP);
+    if explicit && out != n {
+        tracing::warn!("HYGUI_STREAM_MAX_LAYERS={n} 不在可用档位内，已按 {out} 处理（1..={MAX_LAYERS_HARD_CAP}）");
+    }
+    out
+}
+
+/// 层纹理映射到显示矩形的方式（`advice §6.3` 的第二条：`fit` 得登记到层上）。
+///
+/// 取值与 `Surface` 组件的 DSL `fit:` / CSS `object-fit` 一一对应，但缺省档是
+/// [`FitMode::Fill`]——那是本层管线改造前的既有行为（quad 铺满矩形、整幅采样），
+/// 由 [`StreamHandle::set_fit`] 显式改写；直接握 `StreamHandle` 的老调用方因此零观感变化。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum FitMode {
+    /// 非等比拉伸铺满矩形（缺省 = 旧行为）。
+    #[default]
+    Fill,
+    /// 等比缩放至完全可见，短边留白居中。
+    Contain,
+    /// 等比缩放至完全覆盖，超出部分居中裁掉。
+    Cover,
+    /// 按源像素尺寸 1:1 居中，溢出裁掉（不缩放）。
+    None,
+}
+
+impl FitMode {
+    /// 解析 `set_fit` 传来的字符串（大小写 / 首尾空白容错，与 `SurfaceFit::parse` 同口径）。
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fill" => Some(Self::Fill),
+            "contain" => Some(Self::Contain),
+            "cover" => Some(Self::Cover),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// 一次 fit 折算的结果：目标 quad（物理像素、左上原点）+ uv 采样子矩形（归一 0-1）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayerMapping {
+    quad: [f32; 4],
+    uv: [f32; 4],
+}
+
+/// 按 fit 把「源帧尺寸 → 目标矩形」折算成 quad + uv（`advice §6.3`）。
+///
+/// 两种缩放各由一条自由度承担：quad 收缩表达「留白」（contain 的等比内接、none 的 1:1 居中），
+/// uv 子矩形表达「裁切」（cover 的中置裁剪）。放在 CPU 而非着色器里算，是因为 `none` 的溢出
+/// 必须与目标矩形求交——那是每帧一次的除法，不该摊到每个 fragment 上重算。
+///
+/// 数值边界：`src` 任一边 ≤ 0（尚未收到帧 / 尺寸非法）⇒ 退回 [`FitMode::Fill`]；`rect` 由
+/// [`StreamLayer::physical_rect`] 保证宽高 > 0 且各分量有限，故这里的除法无零/NaN 风险。
+fn fit_mapping(fit: FitMode, rect: (f32, f32, f32, f32), src: (u32, u32)) -> LayerMapping {
+    let (x, y, w, h) = rect;
+    let full = LayerMapping { quad: [x, y, w, h], uv: [0.0, 0.0, 1.0, 1.0] };
+    let (sw, sh) = (src.0 as f32, src.1 as f32);
+    if sw <= 0.0 || sh <= 0.0 {
+        return full;
+    }
+    match fit {
+        FitMode::Fill => full,
+        FitMode::Contain => {
+            let s = (w / sw).min(h / sh);
+            let (dw, dh) = (sw * s, sh * s);
+            LayerMapping { quad: [x + (w - dw) / 2.0, y + (h - dh) / 2.0, dw, dh], uv: full.uv }
+        }
+        FitMode::Cover => {
+            let s = (w / sw).max(h / sh);
+            // 放大到覆盖后，超出目标的那一轴按中心裁掉：uv 边长 = 目标占放大结果的比例。
+            let su = (w / (sw * s)).min(1.0);
+            let sv = (h / (sh * s)).min(1.0);
+            LayerMapping { quad: [x, y, w, h], uv: [(1.0 - su) / 2.0, (1.0 - sv) / 2.0, su, sv] }
+        }
+        FitMode::None => {
+            // 原始像素尺寸居中，溢出部分与目标矩形求交（quad 与 uv 同步收缩，缺一边就变形）。
+            let (ox, oy) = (x + (w - sw) / 2.0, y + (h - sh) / 2.0);
+            let (x0, y0) = (ox.max(x), oy.max(y));
+            let (x1, y1) = ((ox + sw).min(x + w), (oy + sh).min(y + h));
+            let (cw, ch) = (x1 - x0, y1 - y0);
+            if cw <= 0.0 || ch <= 0.0 {
+                // 居中盒必与 rect 共中心，理论上到不了这里；退化时给零面积 quad（什么都不画）。
+                LayerMapping { quad: [x, y, 0.0, 0.0], uv: full.uv }
+            } else {
+                LayerMapping { quad: [x0, y0, cw, ch], uv: [(x0 - ox) / sw, (y0 - oy) / sh, cw / sw, ch / sh] }
+            }
+        }
+    }
+}
 
 /// 单层允许的边长上限（像素）。超过即拒绝交帧——防把「传错了 stride」渲染成黑块，
 /// 更防一张误传的 8K 帧把显存吃穿。
@@ -64,7 +173,8 @@ const UNIFORM_BYTES: u64 = 64;
 
 /// 流层 quad 的着色器：把层纹理按 `rect`（物理像素、左上原点）贴进目标画面。
 ///
-/// 无需顶点缓冲：6 个顶点由 `vertex_index` 从单位角点还原成 rect 四角，uv 即角点坐标。
+/// 无需顶点缓冲：6 个顶点由 `vertex_index` 从单位角点还原成 rect 四角，uv 即角点坐标经
+/// `uv_rect` 折算（fit 的留白与裁剪都体现在这两个 vec4f 里，见 [`fit_mapping`]）。
 /// 采样用 `textureSampleBaseClampToEdge`（双线性，视频缩放的常规选择），预乘 alpha 直出
 /// —— framebuffer 与层纹理同为预乘域，混合状态 `ONE / ONE_MINUS_SRC_ALPHA` 下不透明区覆盖、
 /// 半透明区与 UI 叠加。
@@ -73,7 +183,7 @@ struct LayerUniforms {
     rect: vec4f,   // 目标矩形：x, y, w, h（物理像素，左上原点）
     view: vec4f,   // 目标尺寸：width, height（物理像素）
     params: vec4f, // .x = 整层不透明度(0-1，当前恒 1)，其余留位
-    pad: vec4f,
+    uv_rect: vec4f, // 采样子矩形：u0, v0, su, sv（fit 折算结果；整幅拉伸时 = 0,0,1,1）
 };
 
 @group(0) @binding(0) var layer_tex: texture_2d<f32>;
@@ -99,7 +209,9 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VOut {
     var o: VOut;
     // 物理像素（y 向下）→ NDC（y 向上）；view 尺寸由调用方保证 > 0。
     o.pos = vec4f(x / u.view.x * 2.0 - 1.0, 1.0 - y / u.view.y * 2.0, 0.0, 1.0);
-    o.uv = c;
+    // 角点坐标 c ∈ [0,1]² 映射进采样子矩形：quad 与 uv 都由 CPU 侧 `fit_mapping` 折算过，
+    // 故留白（quad 收缩）与裁剪（uv 收缩）在这里天然复合，着色器无需知道 fit 的存在。
+    o.uv = u.uv_rect.xy + c * u.uv_rect.zw;
     return o;
 }
 
@@ -117,7 +229,9 @@ struct LayerUniform {
     rect: [f32; 4],
     view: [f32; 4],
     params: [f32; 4],
-    pad: [f32; 4],
+    /// 采样子矩形 u0, v0, su, sv —— 借用改造前的 `pad` 槽位，故 [`UNIFORM_BYTES`] 仍是 64
+    /// （尺寸一变就要重钉 `uniform_layout_matches_shader` 与绑定组的 `min_binding_size`）。
+    uv_rect: [f32; 4],
 }
 
 /// 取锁：中毒也照用。
@@ -160,6 +274,8 @@ struct LayerState {
     pending: Option<PendingFrame>,
     /// 显示矩形（逻辑像素 x, y, w, h）。
     rect: [f32; 4],
+    /// 矩形到源帧的适配方式（`advice §6.3`）：缺省 `Fill` = 改造前的拉伸行为。
+    fit: FitMode,
     /// `rect` 自上次合成后变过（变了就得刷一帧 present，哪怕没有新像素、UI 也无脏区）。
     rect_dirty: bool,
     /// 已写进纹理的最大序号（防旧帧覆盖新帧）。
@@ -178,6 +294,7 @@ impl Default for LayerState {
             active: None,
             pending: None,
             rect: [0.0; 4],
+            fit: FitMode::default(),
             rect_dirty: false,
             uploaded_seq: 0,
             pushed: 0,
@@ -196,8 +313,10 @@ pub struct StreamLayer {
 }
 
 impl StreamLayer {
-    fn new(id: &str, below_ui: bool) -> Self {
-        Self { id: id.to_string(), below_ui, dropped: AtomicBool::new(false), state: Mutex::new(LayerState::default()) }
+    /// 建一层。返回 `Arc` 而非 `Self`：hub 侧只肯留 `Weak`（`advice §4.3` 的自动回收），
+    /// 强引用必须只在「活着的宿主」手里，否则登记项永远清不掉。
+    fn new(id: &str, below_ui: bool) -> Arc<Self> {
+        Arc::new(Self { id: id.to_string(), below_ui, dropped: AtomicBool::new(false), state: Mutex::new(LayerState::default()) })
     }
 
     /// 本帧是否有值得一次 present 的变化（新帧到达，或显示矩形变了）。
@@ -310,11 +429,13 @@ impl StreamLayer {
         let Some(uniform) = st.uniform.as_ref() else { return };
         let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let Some((x, y, w, h)) = Self::physical_rect(&st.rect, s, target_w, target_h) else { return };
+        // fit 折算：源尺寸取 ring 重建时定下的帧尺寸（与 `active` 同生同灭，必非 0）。
+        let m = fit_mapping(st.fit, (x, y, w, h), st.slot_size);
         let u = LayerUniform {
-            rect: [x, y, w, h],
+            rect: m.quad,
             view: [target_w as f32, target_h as f32, 0.0, 0.0],
             params: [1.0, 0.0, 0.0, 0.0],
-            pad: [0.0; 4],
+            uv_rect: m.uv,
         };
         hub.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
     }
@@ -403,9 +524,43 @@ impl StreamHandle for StreamLayer {
         }
     }
 
+    fn set_fit(&self, fit: &str) {
+        if self.dropped.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(next) = FitMode::parse(fit) else {
+            // 与 `SurfaceFit::parse` 同口径的四值；写错了不改档位（保持上一有效值）并报一条，
+            // 比「静默退回拉伸」好查——后者会让 16:9 的帧在 4:3 的格子里无声变形。
+            tracing::warn!("stream layer {}: set_fit(\"{fit}\") 不是合法取值（contain / cover / fill / none），已忽略", self.id);
+            return;
+        };
+        let mut st = lock(&self.state);
+        // 同值不置脏（与 `set_rect` 同一套 damage-skip 纪律）；变了则必须刷一帧 present，
+        // 否则 uniform 里还是旧映射，画面按老 fit 定格。
+        if st.fit != next {
+            st.fit = next;
+            st.rect_dirty = true;
+        }
+    }
+
     fn seq(&self) -> u64 {
         lock(&self.state).pushed
     }
+}
+
+/// 层登记表的一项。
+///
+/// 存 `Weak` 而不是 `Arc` 是 `advice §4.3` 的落点：孤儿层的成因是「分支重建 / 视图折叠后，
+/// 宿主 `Surface` 已经消失，而层还挂在注册表上吃名额」——过去要由使用方自己记一份名单去
+/// `drop_layer` 对账，漏一次就永久少一个名额（两次切布局后整页静默退回 CPU 通路且不可恢复）。
+/// 现在把「宿主还活着吗」交给 `Weak` 判定：句柄全部 drop ⇒ 下一次遍历即剔除、名额随之释放，
+/// 不依赖任何人记得清理。纹理也随之释放（`Arc<StreamLayer>` 是 GPU 资源的唯一强持有者）。
+///
+/// `id` 单独留一份是为了剔除前也能列出在册层（[`StreamSurface::layer_ids`]），不必为诊断
+/// 而升级句柄——升级本身会让刚要死的层再活一瞬。
+struct LayerEntry {
+    id: String,
+    weak: Weak<StreamLayer>,
 }
 
 /// [`GpuPresent`](crate::gpu_present::GpuPresent) 的流层注册表：一份 pipeline + 若干层。
@@ -416,14 +571,29 @@ pub struct StreamHub {
     pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    layers: Mutex<Vec<Arc<StreamLayer>>>,
+    layers: Mutex<Vec<LayerEntry>>,
+    /// 本表愿意承接的最大层数（`advice §6.3`：由 `HYGUI_STREAM_MAX_LAYERS` 或
+    /// [`with_max_layers`](Self::with_max_layers) 定档，不再硬编码）。
+    max_layers: usize,
     /// 行宽非 256 倍数时的上传暂存（各层共享）。
     scratch: Mutex<Vec<u8>>,
 }
 
 impl StreamHub {
     /// 由呈现面已有的 [`GpuContext`] 建表（管线尺寸无关，全生命周期只建一次）。
+    ///
+    /// 层数上限走 `HYGUI_STREAM_MAX_LAYERS`（未设置为 [`DEFAULT_MAX_LAYERS`]）；需要程序化
+    /// 指定档位（测试、按窗口规格分档）请用 [`with_max_layers`](Self::with_max_layers)。
     pub fn new(ctx: &GpuContext) -> Arc<Self> {
+        Self::with_max_layers(ctx, default_max_layers())
+    }
+
+    /// 指定层数上限建表（`advice §6.3`：上限须是**可配的**，而不是埋在常量里等重编）。
+    ///
+    /// `0` 与超 [`MAX_LAYERS_HARD_CAP`] 的档位由 [`clamp_max_layers`] 夹住，调用方拿到的
+    /// 实际档位可从 [`StreamSurface::max_layers`] 读回。
+    pub fn with_max_layers(ctx: &GpuContext, max_layers: usize) -> Arc<Self> {
+        let max_layers = clamp_max_layers(max_layers, true);
         let shader = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("huiyu-stream-layer"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(LAYER_SHADER)),
@@ -521,6 +691,7 @@ impl StreamHub {
             bgl,
             sampler,
             layers: Mutex::new(Vec::new()),
+            max_layers,
             scratch: Mutex::new(Vec::new()),
         })
     }
@@ -550,22 +721,41 @@ impl StreamHub {
         Slot { texture, _view: view, bind_group }
     }
 
-    /// 有内容的层数。为 0 时 present 可以继续走廉价的原「整幅 copy」路径（零回归关键判据）。
-    pub fn active_count(&self) -> usize {
-        lock(&self.layers).iter().filter(|l| l.has_content()).count()
+    /// 取出登记表并**顺带回收**宿主已消失的登记项（`advice §4.3` 的自动回收落点）。
+    ///
+    /// 回收点选在「每次遍历」而不是另开一条清理路径：present 每帧本来就要过这里四次
+    /// （upload / prepare / 上下两侧 composite），线性扫一遍 ≤ 上限个元素的成本可以忽略，
+    /// 而「宿主已 drop」的层既不能升级也不该再被看见——留着它只会白占名额。
+    fn live_layers(&self) -> MutexGuard<'_, Vec<LayerEntry>> {
+        let mut layers = lock(&self.layers);
+        let mut i = 0;
+        while i < layers.len() {
+            if layers[i].weak.upgrade().is_some() {
+                i += 1;
+            } else {
+                layers.remove(i);
+            }
+        }
+        layers
     }
 
-    /// 已登记的层数（含尚无内容的，诊断与测试用）。
+    /// 有内容的层数。为 0 时 present 可以继续走廉价的原「整幅 copy」路径（零回归关键判据）。
+    pub fn active_count(&self) -> usize {
+        self.live_layers().iter().filter(|e| e.weak.upgrade().is_some_and(|l| l.has_content())).count()
+    }
+
+    /// 已登记的层数（含尚无内容的，诊断与测试用）。宿主已消失的不算——本读数即「还占着的名额」。
     pub fn layer_count(&self) -> usize {
-        lock(&self.layers).len()
+        self.live_layers().len()
     }
 
     /// 把各层待上传帧写进纹理；返回是否发生实际上传（插桩用）。
     pub fn upload(&self) -> bool {
-        let layers = lock(&self.layers);
         let mut any = false;
-        for layer in layers.iter() {
-            any |= layer.upload(self);
+        for e in self.live_layers().iter() {
+            if let Some(layer) = e.weak.upgrade() {
+                any |= layer.upload(self);
+            }
         }
         any
     }
@@ -573,9 +763,10 @@ impl StreamHub {
     /// 刷新各层的显示矩形 uniform（**开 render pass 之前**调，理由见 [`StreamLayer::prepare`]）。
     /// 上下两侧的层一并处理：present 里 pass 会先后画两侧，uniform 必须都已就位。
     pub fn prepare(&self, scale: f32, target_w: u32, target_h: u32) {
-        let layers = lock(&self.layers);
-        for layer in layers.iter() {
-            layer.prepare(self, scale, target_w, target_h);
+        for e in self.live_layers().iter() {
+            if let Some(layer) = e.weak.upgrade() {
+                layer.prepare(self, scale, target_w, target_h);
+            }
         }
     }
 
@@ -592,42 +783,74 @@ impl StreamHub {
         target_h: u32,
         below: bool,
     ) {
-        let layers = lock(&self.layers);
-        for layer in layers.iter() {
-            if layer.below_ui != below {
-                continue;
+        for e in self.live_layers().iter() {
+            if let Some(layer) = e.weak.upgrade() {
+                if layer.below_ui != below {
+                    continue;
+                }
+                layer.draw(self, pass, scale, target_w, target_h);
             }
-            layer.draw(self, pass, scale, target_w, target_h);
         }
     }
 }
 
 impl StreamSurface for StreamHub {
     fn acquire_layer(&self, id: &str, below_ui: bool) -> Option<Arc<dyn StreamHandle>> {
+        self.try_acquire_layer(id, below_ui).ok()
+    }
+
+    /// 与 [`acquire_layer`](StreamSurface::acquire_layer) 同一份逻辑，只是把失败原因带出来
+    /// （`advice §6.3`）：超限 ⇒ 减层数 / 调高 `HYGUI_STREAM_MAX_LAYERS`；层序冲突 ⇒ 改声明。
+    /// 两者对应用侧是**不同的**药，混成 `None` 就只能一律回落 CPU 通路。
+    fn try_acquire_layer(&self, id: &str, below_ui: bool) -> Result<Arc<dyn StreamHandle>, StreamReject> {
         let mut layers = lock(&self.layers);
-        if let Some(existing) = layers.iter().find(|l| l.id == id) {
-            if existing.below_ui != below_ui {
-                // 语义相反的复用直接拒绝：默默返回一个「画在 UI 之上」的层去满足
-                // `below_ui=true` 的请求，比返回 None 难查得多（画面被盖住但一切正常）。
-                tracing::warn!("stream_hub: 层 {id} 已按 below_ui={} 建过，拒绝复用", existing.below_ui);
-                return None;
+        // 单趟遍历同时做三件事：剔除宿主已消失的死项（顺带释放名额）、找同 id 复用、数活层。
+        let mut i = 0;
+        while i < layers.len() {
+            match layers[i].weak.upgrade() {
+                Some(existing) => {
+                    if existing.id == id {
+                        if existing.below_ui != below_ui {
+                            // 语义相反的复用直接拒绝：默默返回一个「画在 UI 之上」的层去满足
+                            // `below_ui=true` 的请求，比返回 None 难查得多（画面被盖住但一切正常）。
+                            tracing::warn!("stream_hub: 层 {id} 已按 below_ui={} 建过，拒绝复用", existing.below_ui);
+                            return Err(StreamReject::Conflict);
+                        }
+                        return Ok(existing);
+                    }
+                    i += 1;
+                }
+                None => {
+                    layers.remove(i);
+                }
             }
-            return Some(existing.clone());
         }
-        if layers.len() >= MAX_LAYERS {
-            tracing::warn!("stream_hub: 层数已达上限 {MAX_LAYERS}，acquire_layer({id}) 失败");
-            return None;
+        if layers.len() >= self.max_layers {
+            tracing::warn!("stream_hub: 层数已达上限 {}，acquire_layer({id}) 失败", self.max_layers);
+            return Err(StreamReject::Capacity);
         }
-        let layer = Arc::new(StreamLayer::new(id, below_ui));
-        layers.push(layer.clone());
-        Some(layer)
+        let layer = StreamLayer::new(id, below_ui);
+        layers.push(LayerEntry { id: id.to_string(), weak: Arc::downgrade(&layer) });
+        Ok(layer)
+    }
+
+    fn layer_ids(&self) -> Vec<String> {
+        // `live_layers` 已剔掉宿主消失的死项，故这里直接读登记的 id，无需再升级句柄。
+        self.live_layers().iter().map(|e| e.id.clone()).collect()
+    }
+
+    fn max_layers(&self) -> usize {
+        self.max_layers
     }
 
     fn drop_layer(&self, id: &str) {
         let mut layers = lock(&self.layers);
-        if let Some(pos) = layers.iter().position(|l| l.id == id) {
-            let layer = layers.remove(pos);
-            layer.release();
+        if let Some(pos) = layers.iter().position(|e| e.id == id) {
+            let entry = layers.remove(pos);
+            // 还能升级才需要显式封口：升级失败意味着宿主已 drop，资源早就随 `Arc` 走了。
+            if let Some(layer) = entry.weak.upgrade() {
+                layer.release();
+            }
         }
     }
 
@@ -637,9 +860,9 @@ impl StreamSurface for StreamHub {
     /// [`StreamSurface::has_pending`]）。
     ///
     /// 一次短锁遍历、无分配：每帧两次（渲染门一次、present 内一次）的开销可忽略，
-    /// 层数又被 [`MAX_LAYERS`] 钉在 8。
+    /// 层数又被 [`StreamSurface::max_layers`] 钉在小档位（缺省 8）。
     fn has_pending(&self) -> bool {
-        lock(&self.layers).iter().any(|l| l.wants_present())
+        self.live_layers().iter().any(|e| e.weak.upgrade().is_some_and(|l| l.wants_present()))
     }
 }
 
@@ -999,15 +1222,85 @@ mod stream_tests {
     }
 
     /// 层数上限：超出即 `None`（让应用回退 `Surface` 组件通路，而不是悄悄吃掉 present 热路径）。
+    ///
+    /// 句柄必须**留在手里**：登记表存的已是 `Weak`（`advice §4.3`），当场 drop 的句柄会在下一次
+    /// 遍历时被剔除、名额随即释放——那是修复孤儿层后的预期行为（另有专门用例钉它），本用例要的
+    /// 是「8 个活宿主占满」的情形。
     #[test]
     fn layer_count_is_capped() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
         let hub = StreamHub::new(&ctx);
-        for i in 0..MAX_LAYERS {
-            assert!(hub.acquire_layer(&format!("v{i}"), false).is_some(), "第 {i} 层应成功");
+        let mut keep = Vec::new();
+        for i in 0..hub.max_layers() {
+            keep.push(hub.acquire_layer(&format!("v{i}"), false).expect("上限之内的层应申请成功"));
         }
-        assert!(hub.acquire_layer("overflow", false).is_none(), "超过 MAX_LAYERS 须拒绝");
-        assert_eq!(hub.layer_count(), MAX_LAYERS);
+        assert!(hub.acquire_layer("overflow", false).is_none(), "超过上限须拒绝");
+        assert_eq!(hub.layer_count(), hub.max_layers());
+    }
+
+    /// 上限可配（`advice §6.3`）：同一个 hub 类型能按调用方给的档位工作，而不是只有常量一档。
+    #[test]
+    fn max_layers_is_per_hub() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::with_max_layers(&ctx, 2);
+        assert_eq!(hub.max_layers(), 2, "档位须能读回（应用据此决定降到几路）");
+        let a = hub.acquire_layer("a", false);
+        let b = hub.acquire_layer("b", false);
+        assert!(a.is_some() && b.is_some(), "上限之内应全部成功");
+        assert_eq!(hub.try_acquire_layer("c", false).err(), Some(StreamReject::Capacity));
+        // 0 档夹到 1：与其造出一个「永远申请不到层」的注册表，不如留一格并把 warn 交出去。
+        assert_eq!(StreamHub::with_max_layers(&ctx, 0).max_layers(), 1);
+    }
+
+    /// 拒绝原因要能区分（`advice §6.3`）：「再给几个名额就有」与「这个 id 的层序声明冲突」
+    /// 对应用侧是不同的处置（降层数 vs 改声明），一律 `None` 会把 GPU 省下的开销白赔回去。
+    #[test]
+    fn try_acquire_names_the_reject_reason() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::with_max_layers(&ctx, 1);
+        let keep = hub.acquire_layer("v", false).unwrap();
+        assert_eq!(hub.try_acquire_layer("v", true).err(), Some(StreamReject::Conflict), "同 id 反向声明 = 冲突");
+        assert_eq!(hub.try_acquire_layer("other", false).err(), Some(StreamReject::Capacity), "另起 id = 超限");
+        drop(keep);
+        assert!(hub.try_acquire_layer("other", false).is_ok(), "宿主释放后同一条申请就该成功");
+    }
+
+    /// 孤儿层自动回收（`advice §4.3` 的主修）：宿主句柄全部 drop 后，层既不再占名额也不再
+    /// 被列出——**没有调用过一次** `drop_layer`。这正是「分支重建 / 切布局」的真实形状：
+    /// 旧实现里这些层会永久挂着，两次切布局后整页静默退回 CPU 通路且不可恢复。
+    #[test]
+    fn dropped_handles_release_their_slots() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::with_max_layers(&ctx, 2);
+        {
+            let _a = hub.acquire_layer("cell1", false).unwrap();
+            let _b = hub.acquire_layer("cell2", false).unwrap();
+            assert_eq!(hub.layer_count(), 2);
+            assert_eq!(hub.layer_ids(), vec!["cell1".to_string(), "cell2".to_string()]);
+        }
+        let c = hub.acquire_layer("cell3", false);
+        assert!(c.is_some(), "宿主已消失的层不得继续占名额");
+        assert_eq!(hub.layer_count(), 1);
+        assert_eq!(hub.layer_ids(), vec!["cell3".to_string()], "layer_ids 只报在册的活层");
+        hub.drop_layer("cell3");
+        assert_eq!(hub.layer_ids(), Vec::<String>::new());
+    }
+
+    /// 同 id 复用与「宿主已消失」的交界：句柄全 drop 后用同 id 重申请，拿到的应是**新的一层**
+    /// （旧的已随 `Arc` 释放，帧序号从头计），而不是一个被 `release()` 封死的僵尸层。
+    #[test]
+    fn reacquire_after_host_drop_yields_a_fresh_layer() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::new(&ctx);
+        {
+            let old = hub.acquire_layer("v", false).unwrap();
+            old.push_frame(&solid(4, 4, GREEN), 4, 4);
+            assert_eq!(old.seq(), 1);
+        }
+        let fresh = hub.acquire_layer("v", false).unwrap();
+        assert_eq!(fresh.seq(), 0, "新层不应继承旧层的帧序号");
+        assert!(fresh.push_frame(&solid(4, 4, GREEN), 4, 4), "新层必须还能受理帧");
+        assert_eq!(hub.active_count(), 0, "本帧尚未 upload，旧层也不该算作内容");
     }
 
     /// 丢层后彻底封口：不再受理帧、不再算作内容、也不再催 present（GPU 资源同时释放）。
@@ -1102,5 +1395,111 @@ mod stream_tests {
         let data = composite_offscreen(&ctx, &hub, 64, 64, 1.0, OPAQUE_RED, Sides::Above);
         let (r, g, b, _) = px(&data, bpr, 32, 32);
         assert!(near(r, 255) && near(g, 0) && near(b, 0), "屏外层不得改动目标，实得 ({r},{g},{b})");
+    }
+
+    /// fit 落到像素上（`advice §6.3`）：`set_fit("contain")` 后层只画内接区、矩形两侧回到目标
+    /// 底色；同一几何不设 fit 时仍是拉伸铺满——这一对正/负断言同时钉住「新能力生效」与
+    /// 「缺省档零回归」（过去使用方得自己算 contain 矩形，每个使用方各算一遍、各自出错）。
+    #[test]
+    fn set_fit_letterboxes_the_layer_on_screen() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::new(&ctx);
+        let layer = hub.acquire_layer("v", false).unwrap();
+        layer.set_rect(0.0, 0.0, 64.0, 32.0);
+        layer.push_frame(&solid(16, 16, GREEN), 16, 16);
+
+        let bpr = row_bytes(64);
+        // 缺省档 = 拉伸：64×32 整块都是层内容，左端不会露底色。
+        let data = composite_offscreen(&ctx, &hub, 64, 32, 1.0, OPAQUE_RED, Sides::Above);
+        let (_r, g, _b, _) = px(&data, bpr, 5, 16);
+        assert!(near(g, 255), "缺省档应保持拉伸铺满，实得 g={g}");
+
+        // 登记 contain：16×16 源内接成 32×32 居中，x=5 落回 clear 色，x=32 仍是绿。
+        layer.set_fit("contain");
+        assert!(hub.has_pending(), "改 fit 必须刷一帧 present，否则 uniform 里还是旧映射");
+        let data = composite_offscreen(&ctx, &hub, 64, 32, 1.0, OPAQUE_RED, Sides::Above);
+        let (r, g, _b, _) = px(&data, bpr, 5, 16);
+        assert!(near(r, 255) && near(g, 0), "contain 后左侧应留底色，实得 ({r},{g})");
+        let (_r, g, _b, _) = px(&data, bpr, 32, 16);
+        assert!(near(g, 255), "内接区仍应显示层内容，实得 g={g}");
+
+        // 同值重复登记不得再置脏（布局每帧重算的页面不该把 set_fit 变成每帧强制提交）。
+        hub.prepare(1.0, 64, 32);
+        layer.set_fit("contain");
+        assert!(!hub.has_pending(), "同值 set_fit 不该催 present");
+    }
+}
+
+/// [`fit_mapping`] 与档位夹取的**纯函数**测试：无需 GPU 适配器也能跑（CI 上无适配器的
+/// 机器只会跳过 `stream_tests` 的回读用例，几何口径这两条仍必须红）。
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    fn approx(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    /// 缺省档 Fill 必须逐位等于改造前的行为（quad = 目标矩形、uv = 整幅）：任何一轴被动过，
+    /// 都是对「直接握 `StreamHandle`、从没调过 set_fit」的既有调用方的观感回归。
+    /// 源尺寸未知（还没收到帧）时同样退回拉伸，而不是算出 NaN 或零面积。
+    #[test]
+    fn fill_keeps_the_legacy_stretch() {
+        let m = fit_mapping(FitMode::Fill, (4.0, 8.0, 64.0, 32.0), (16, 16));
+        assert!(approx(m.quad, [4.0, 8.0, 64.0, 32.0]) && approx(m.uv, [0.0, 0.0, 1.0, 1.0]));
+        let z = fit_mapping(FitMode::Contain, (0.0, 0.0, 64.0, 32.0), (0, 0));
+        assert!(approx(z.quad, [0.0, 0.0, 64.0, 32.0]) && approx(z.uv, [0.0, 0.0, 1.0, 1.0]));
+    }
+
+    /// contain：等比内接 + 居中留白（只动 quad，绝不裁源）。
+    #[test]
+    fn contain_inscribes_and_center_without_crop() {
+        // 16×16 源进 64×32 ⇒ scale = min(4, 2) = 2 ⇒ 32×32 居中，x 方向左右各留 16。
+        let m = fit_mapping(FitMode::Contain, (0.0, 0.0, 64.0, 32.0), (16, 16));
+        assert!(approx(m.quad, [16.0, 0.0, 32.0, 32.0]), "实得 {:?}", m.quad);
+        assert!(approx(m.uv, [0.0, 0.0, 1.0, 1.0]), "contain 不得裁掉源像素");
+    }
+
+    /// cover：铺满矩形 + 居中裁掉超出的一轴（只动 uv，quad 保持整块）。
+    #[test]
+    fn cover_fills_and_crops_the_long_axis() {
+        // 16×16 源进 64×32 ⇒ scale = max(4, 2) = 4 ⇒ 放大到 64×64，纵向只留中间一半。
+        let m = fit_mapping(FitMode::Cover, (0.0, 0.0, 64.0, 32.0), (16, 16));
+        assert!(approx(m.quad, [0.0, 0.0, 64.0, 32.0]));
+        assert!(approx(m.uv, [0.0, 0.25, 1.0, 0.5]), "实得 {:?}", m.uv);
+    }
+
+    /// none：按源像素尺寸 1:1 居中；源比矩形大时溢出裁掉，quad 绝不得越出目标矩形。
+    #[test]
+    fn none_keeps_pixel_size_and_clips_inside_rect() {
+        // 源小于目标：16×16 原样摆在 64×32 中央 ⇒ (24, 8, 16, 16)，整幅采样。
+        let small = fit_mapping(FitMode::None, (0.0, 0.0, 64.0, 32.0), (16, 16));
+        assert!(approx(small.quad, [24.0, 8.0, 16.0, 16.0]), "实得 {:?}", small.quad);
+        assert!(approx(small.uv, [0.0, 0.0, 1.0, 1.0]));
+        // 源大于目标：64×64 进 32×16 ⇒ 居中盒 (-16,-24,64,64) 与格子求交得 (0,0,32,16)，
+        // uv 取源中间那段（横向 16..48、纵向 24..40 像素）。少了 uv 折算会画成「裁掉的仍显示」。
+        let big = fit_mapping(FitMode::None, (0.0, 0.0, 32.0, 16.0), (64, 64));
+        assert!(approx(big.quad, [0.0, 0.0, 32.0, 16.0]), "quad 不得越出目标矩形：{:?}", big.quad);
+        assert!(approx(big.uv, [0.25, 0.375, 0.5, 0.25]), "实得 {:?}", big.uv);
+    }
+
+    /// fit 解析口径与 `SurfaceFit::parse` 一致（四值、大小写/空白容错、未知值不猜）。
+    #[test]
+    fn fit_parse_matches_surface_vocabulary() {
+        assert_eq!(FitMode::parse(" CONTAIN "), Some(FitMode::Contain));
+        assert_eq!(FitMode::parse("cover"), Some(FitMode::Cover));
+        assert_eq!(FitMode::parse("fill"), Some(FitMode::Fill));
+        assert_eq!(FitMode::parse("none"), Some(FitMode::None));
+        assert_eq!(FitMode::parse("scale-down"), None, "CSS 里存在但本层未实现的关键字不得被静默接受");
+    }
+
+    /// 层数档位的夹取：`advice §6.3` 要的是「可配」，不是「随便配」。
+    #[test]
+    fn max_layer_knob_clamps_to_usable_range() {
+        assert_eq!(clamp_max_layers(0, true), 1, "0 档会造出永远申请不到层的注册表");
+        assert_eq!(clamp_max_layers(3, true), 3);
+        assert_eq!(clamp_max_layers(MAX_LAYERS_HARD_CAP + 100, true), MAX_LAYERS_HARD_CAP);
+        assert_eq!(clamp_max_layers(DEFAULT_MAX_LAYERS, false), DEFAULT_MAX_LAYERS);
+        assert_eq!(DEFAULT_MAX_LAYERS, 8, "缺省档是对外承诺值（文档同源），改动须显式确认");
     }
 }

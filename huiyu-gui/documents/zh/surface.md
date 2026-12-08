@@ -29,7 +29,7 @@ Huiyu GUI 的 `Surface` **只仿了 Android `SurfaceView` 的 API 语义**（三
 
 ### 三条易踩点
 
-1. **「双缓冲」名字撞车**：Android 是**像素双缓冲**（生产者/消费者线程交替访问 framebuffer），这里是**命令双缓冲**（`Vec<Shape>` 前后景互换）。两者都能避免半帧撕裂，但只有前者能做到「UI 一动不牵连视频帧」——本框架该能力落在 `PresentSurface::stream_hub`（[ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)），**不在** `Surface` 组件。
+1. **「双缓冲」名字撞车**：Android 是**像素双缓冲**（生产者/消费者线程交替访问 framebuffer），这里是**命令双缓冲**（`Vec<Shape>` 前后景互换）。两者都能避免半帧撕裂，但只有前者能做到「UI 一动不牵连视频帧」——本框架该能力落在 `PresentSurface::stream_hub`（[ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)），**不在** `Surface` 组件的缓冲模型里 —— 但 `Surface` 可以用 `stream: "true"` 把这条通道挂到自己身上，详见 [GPU 流层通道](#gpu-流层通道高频帧旁路)。
 2. **`z-order-on-top` 当前不生效**：它是为将来接入独立合成层保留的字段。目前让某块内容「盖在其他组件之上」的唯一做法，是把该组件在 `.ui` 里**声明在末尾**（单渲染通道下 z 序 = 声明序）。
 3. **`notify_changed()` 不清空 `front_buffer`**：Android 尺寸变会重建 buffer、旧帧自然丢弃；本框架只标脏，`render` 仍会把旧一帧按新尺寸画出来（可能溢出或留白）。resize 后**必须应用自己 `lock → draw → post` 一帧**，参见 [Canvas · 重绘与刷新范式](canvas.md#重绘与刷新范式)。
 
@@ -205,6 +205,8 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 | border-width | 边框宽度 | number (px) | — | 无（1） |
 | border-radius | 边框圆角 | number (px) | — | 0 |
 | z-order-on-top | 层级提示，见下方注意事项 | bool | true / false | false |
+| fit | 图像帧适配模式（`set_frame*` 与 GPU 流层共用），语义同 CSS `object-fit` | string | contain / cover / fill / none | contain |
+| stream | 挂接 GPU 流层的意图声明；后端不支持时静默回落 CPU 双缓冲 | string / bool | "true" / true | false |
 
 <!-- UNIVERSAL_ATTRS_BEGIN -->
 
@@ -302,6 +304,73 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 | `draw_paths(subpaths, color, width)` | 多条独立折线/线段合并为单个 Shape |
 | `add_shape(shape)` | 追加任意 `Shape` 到后备缓冲 |
 
+## GPU 流层通道（高频帧旁路）
+
+上表所有 `draw_*` 都走 UI 那条光栅通道。在 wgpu 后端可以把**像素帧**改走 **GPU 流层**：帧写进层自持的纹理，
+只在 present 时与 UI 画面合成一次，于是「一次 hover 触发整页重画 + 顺带重传视频纹理」这条链被切断 ——
+这正是上文「不适用的场景」里点名的那条正解（`PresentSurface::stream_hub`，源码锚点 `huiyu-gui-render-wgpu/src/stream.rs`）。
+
+### 开启
+
+```qml
+Surface {
+    id: cam_preview
+    stream: "true"        // 挂接意图；后端不支持 / 名额已满 ⇒ 带原因 warn 一条后回落 CPU 双缓冲
+    fit: "contain"        // contain / cover / fill / none（默认 contain）
+}
+```
+
+运行期等价入口 `global_api::attach_surface_stream(id)`；挂接是否成功用
+`global_api::is_surface_stream_attached(id)` 只读探测（未起窗 / 后端不支持 / 挂接失败均为 `false`，
+不必自己试错）。生产者线程可经 `Surface::stream_handle()` 长期持有句柄，脱离 widget 的
+`Arc<Mutex<..>>` 锁直接 `push_frame`。
+
+### 层数名额与拒绝原因
+
+| 维度 | 口径 |
+|------|------|
+| 上限档位 | 缺省 **8**，可经环境变量 `HYGUI_STREAM_MAX_LAYERS` 覆盖（进程启动读一次）；实际生效档位夹在 `1..=32`，越界值回落并 warn。程序化构造走 `StreamHub::with_max_layers` |
+| 为什么是 8 | 不是显存（显存由单层边长上限与 ring 深度界定），而是 present 热路径的固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁 |
+| 上限作用域 | **每个呈现面（`StreamHub`）一份**，不是全局常量 —— 多窗口各得各的名额。`global_api::stream_layer_capacity()` 读的就是当前后端实际生效的那一档，返回 `0` 表示后端根本不支持流层 |
+| 拒绝原因 | 挂接失败不再是一句 `None`。`try_acquire_layer` 区分 **名额已满**（`StreamReject::Capacity`：该减层数或调高旋钮）与 **同 id 层序声明冲突**（`StreamReject::Conflict`：同一 id 想用相反的 `below_ui`，该改 DSL，复用无望）；`Surface` 侧带 id 与原因 warn 一条再回落 CPU |
+| 「后端不支持」在哪 | 不在这两种原因里 —— 那种情况压根拿不到注册表（`stream_hub()` 返 `None`）。两条信息分头问：问注册表得「支持与否」，问表面得「为什么没给我层」 |
+
+### 名额回收与在册枚举
+
+登记表持 **弱引用**（`Weak<StreamLayer>`）：宿主 `Surface` 被分支重建 / 切布局销毁后，只要句柄 drop，
+下一次合成遍历就自动剔除该登记项，名额与纹理一起释放 —— **不需要任何人记得 `drop_layer`**。
+
+改造前是硬登记：分支重建留下的孤儿层会永久吃掉名额，两次切布局后整页静默退回 CPU 通路且不可恢复。
+
+配套的两个诊断出口：
+
+```rust
+use huiyu_gui_core::common::global_api;
+
+// 当前呈现面上真实活着的层（弱持有 ⇒ 残留只可能来自应用自己养的持有者）
+let alive = global_api::stream_layers();
+let cap = global_api::stream_layer_capacity();   // 0 = 后端不支持流层
+println!("流层 {alive:?} / 上限 {cap}");
+```
+
+::: warning 排查顺序
+视频墙 / 多路预览「先是 GPU 直传、跑一会儿整页变卡」时，先看 `stream_layers()` 的读数是否只剩不该在的 id，
+再看日志里那条带原因的挂接失败 warn；两边都正常才需要去怀疑生产者节拍。
+:::
+
+### 帧适配（fit）落到哪一侧
+
+`fit` 有**两条通路**，两侧共用同一张词表（`SurfaceFit::parse` / `SurfaceFit::as_str`），杜绝
+「这里写 `cover`、后端认不出」的静默失配：
+
+- **CPU 双缓冲通路**：`set_frame*` 按 `fit` 折算目标矩形后画 `Shape::Image`；
+- **GPU 流层通路**：由后端在层 uniform 里折算 —— `contain` / `none` 用 quad 收缩表达留白，
+  `cover` / `none` 溢出用 uv 子矩形表达裁切。
+
+三条改档路径都会把新的 `fit` 登记到已挂接的层上：DSL 静态声明（建件期）、运行期 `set_attr("fit", …)`
+（含数据绑定）、以及 `set_frame_contain` / `set_frame_cover` / `set_frame_fill` 这类**一次性**交帧入口
+（交帧前同步、交完还原，不影响后续帧）。
+
 ## 运行时属性（set_attr）
 
 通过 `set_attr` / `set_widget_attr` 的属性推送或数据绑定可在运行时更新以下属性：
@@ -311,6 +380,8 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 | `id` | 设置曲面 id |
 | `background-color` / `border-color` | 更新颜色并标脏 |
 | `z-order-on-top` | `true` / `1` 视为真 |
+| `fit` | 更新帧适配档；**已挂接 GPU 流层时同步登记到层上**（未知取值 warn 一次并保持上一有效档） |
+| `stream` | `true` 时挂接 GPU 流层（等价于 `global_api::attach_surface_stream(id)`） |
 | `create` | 值为 `true` 时触发 `create()`（重建曲面） |
 | `destroy` | 值为 `true` 时触发 `destroy()`（销毁曲面） |
 

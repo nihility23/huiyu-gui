@@ -858,6 +858,29 @@ pub fn is_surface_stream_attached(id: &str) -> bool {
     WidgetFactory::is_surface_stream_attached(id)
 }
 
+/// 列出当前呈现面上**在册**的 GPU 流层 id（转发 [`WidgetFactory::stream_layers`]）。
+///
+/// 这是「不必自持一份名单与呈现面对账」的那半答案（`advice §4.3`）：切布局 / 分支重建后拿它
+/// 核对一次，就知道有没有层还在白占名额。后端不支持流层或未起窗 ⇒ 空表。
+/// ```ignore
+/// // 切完布局后自检：页面上只剩 2 格视频，在册却更多就是漏放的句柄
+/// let alive = global_api::stream_layers();
+/// assert!(alive.len() <= 2, "残留流层: {alive:?}");
+/// ```
+pub fn stream_layers() -> Vec<String> {
+    WidgetFactory::stream_layers()
+}
+
+/// 当前后端愿意承接的最大流层数（转发 [`WidgetFactory::stream_layer_capacity`]，
+/// `advice §6.3`）。档位由 `HYGUI_STREAM_MAX_LAYERS` 或 [`Application`] 建表时的
+/// `StreamHub::with_max_layers` 决定，本接口读的是**实际生效值**，可据此提前决定降几路而不必
+/// 等挂接失败。返回 `0` = 后端不支持流层（此时 `set_surface_frame_premultiplied` 走 CPU 双缓冲）。
+///
+/// [`Application`]: crate::app::app::Application
+pub fn stream_layer_capacity() -> usize {
+    WidgetFactory::stream_layer_capacity()
+}
+
 /// 只读探测当前视图是否存在前台缓冲为空的 Surface（转发 [`WidgetFactory::any_surface_blank`]）。
 pub fn any_surface_blank() -> bool {
     WidgetFactory::any_surface_blank()

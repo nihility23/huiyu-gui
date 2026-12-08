@@ -100,7 +100,18 @@ TextArea {
 | `scroll_to_cursor()` | Public "scroll to caret" entry without a `render` context: follows the caret using cached soft-wrapped visual lines (also works for mid-text inserts / selection jumps); falls back to logical lines when the cache is not ready |
 | `select_all()` | Select all (caret moves to end of text) |
 | `insert_char(c)` / `backspace()` / `delete()` | Text editing; a non-empty selection is deleted first, then boundary guards apply |
+| `is_editing()` | Whether the box is "focused and being edited" (read-only; fetched via `global_api::peek_widget_by_id::<TextArea, _, _>`, see the tip below) |
 | `is_readonly` | Read-only: blocks keyboard input and produces no `@input` / `@change` |
+
+::: tip Binding replay won't wipe what you're typing
+`text: {{…}}` replay follows exactly the single-line `Input` rule: while this box is **focused** and its content **changed since the last accepted push**, replay skips the `text` overwrite and leaves the caret alone; blurring or an accepted push releases the latch. A box → model write-back that yielded to the renderer is replayed on the next callback round. Full semantics and the three escape hatches (including `HYGUI_INPUT_EDIT_GUARD=0`): [Input](input.md), "Two framework guarantees on binding write-back".
+
+Read-only query of the current edit state (no dirty flag, no forced repaint):
+
+```rust
+let editing = global_api::peek_widget_by_id::<TextArea, _, _>("msg", |t| t.is_editing());
+```
+:::
 
 ::: tip Two ways to scroll to the bottom
 - **Declarative**: set `scroll-on-set: "end"` so every `set_text` / binding replay scrolls to the

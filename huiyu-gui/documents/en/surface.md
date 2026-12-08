@@ -43,7 +43,9 @@ anchor: `huiyu-gui-core/src/component/widget/surface.rs`).
    threads alternating framebuffer access); here it is a **command** double buffer (`Vec<Shape>`
    front / back swap). Both avoid half-frame tearing, but only Android's version lets “UI repaints
    without touching the video frame”. In this framework that capability lives on
-   `PresentSurface::stream_hub` ([ReadMe §3.5](../../../ReadMe-en.md)), **not** on the `Surface` widget.
+   `PresentSurface::stream_hub` ([ReadMe §3.5](../../../ReadMe-en.md)), **not** in the `Surface`
+   widget's buffering model — yet a `Surface` can still attach that channel to itself with
+   `stream: "true"`; see [GPU stream layer](#gpu-stream-layer).
 2. **`z-order-on-top` is currently inert**: the field is reserved for a future independent
    compositing layer. Today the only way to place content above other widgets is to **declare it
    last in `.ui`** (single render pass ⇒ z-order equals declaration order).
@@ -242,6 +244,8 @@ for the full checklist; the shared parts and Surface-specific differences follow
 | `border-width` | Border width | number (px) | — | none (1) |
 | `border-radius` | Border corner radius | number (px) | — | 0 |
 | `z-order-on-top` | Z-order hint, see notes below | bool | true / false | false |
+| `fit` | Frame fit mode (shared by `set_frame*` and the GPU stream layer), same semantics as CSS `object-fit` | string | contain / cover / fill / none | contain |
+| `stream` | Declares the intent to attach a GPU stream layer; falls back silently to the CPU double buffer on unsupported backends | string / bool | "true" / true | false |
 
 > Universal attributes are listed in [universal_attributes.md](universal_attributes.md) and
 > [layout.md](layout.md). Component-specific attributes win on name collisions.
@@ -287,6 +291,83 @@ to 1.
 | `draw_paths(subpaths, color, width)` | several independent polylines / segments merged into one Shape |
 | `add_shape(shape)` | append any `Shape` to the back buffer |
 
+## GPU stream layer
+
+Every `draw_*` above travels through the UI raster pipeline. On the wgpu backend a **pixel frame**
+can instead be routed through a **GPU stream layer**: the frame lands in a texture owned by the
+layer itself and is composited with the UI picture only once, at present time — which breaks the
+"one hover repaints the whole page and re-uploads the video texture along with it" chain. This is
+the correct answer to the first item under
+[Scenarios Surface is not suitable for](#scenarios-surface-is-not-suitable-for)
+(implementation: `huiyu-gui-render-wgpu/src/stream.rs`).
+
+### Enabling it
+
+```qml
+Surface {
+    id: cam_preview
+    stream: "true"        // intent; falls back to the CPU double buffer with a reason-carrying warn
+    fit: "contain"        // contain / cover / fill / none (default: contain)
+}
+```
+
+The runtime equivalent is `global_api::attach_surface_stream(id)`, and success can be probed
+read-only with `global_api::is_surface_stream_attached(id)` (no window yet / unsupported backend /
+failed attach all yield `false`, so nothing has to be guessed). A producer thread may keep
+`Surface::stream_handle()` alive indefinitely and call `push_frame` directly, outside the widget's
+`Arc<Mutex<..>>` lock.
+
+### Layer quota and rejection reasons
+
+| Aspect | Behaviour |
+|--------|-----------|
+| Quota | Defaults to **8**, overridable through the `HYGUI_STREAM_MAX_LAYERS` environment variable (read once per process). The effective value is clamped to `1..=32`; an out-of-range value falls back and warns. For programmatic construction use `StreamHub::with_max_layers` |
+| Why 8 | Not video memory (that is bounded by the per-layer edge cap and the ring depth) but the fixed cost on the present hot path: per layer per frame one `write_buffer` + one draw call + one lock |
+| Quota scope | **One budget per present surface (`StreamHub`)**, not a global constant — each window gets its own. `global_api::stream_layer_capacity()` reports the tier actually in effect; `0` means the backend does not support stream layers at all |
+| Rejection reason | A failed attach is no longer a bare `None`. `try_acquire_layer` distinguishes **quota exhausted** (`StreamReject::Capacity`: drop a layer or raise the knob) from **a conflicting layer order for the same id** (`StreamReject::Conflict`: the id was already created with the opposite `below_ui`, so it is a DSL fix and reuse is hopeless). `Surface` warns once with the id and the reason, then falls back to CPU |
+| "Backend unsupported" | Deliberately **not** one of the two reasons — in that case there is no registry at all (`stream_hub()` returns `None`). The two questions stay separate: ask the registry whether the capability exists, ask the surface why a layer was refused |
+
+### Quota reclamation and the live-layer listing
+
+The registry holds **weak references** (`Weak<StreamLayer>`): once the host `Surface` is destroyed by
+a branch rebuild or layout switch, dropping the handle makes the next compositing pass remove the
+entry, freeing the quota and the texture together. **Nobody has to remember `drop_layer`.**
+Before this change registration was strong, so orphan layers consumed quota permanently and after
+two layout switches the whole page silently reverted to the CPU path with no way back.
+
+The two diagnostic entry points:
+
+```rust
+use huiyu_gui_core::common::global_api;
+
+// Layers genuinely alive on the current surface (weak ownership ⇒ anything left is
+// held by the application itself)
+let alive = global_api::stream_layers();
+let cap = global_api::stream_layer_capacity();   // 0 = backend has no stream-layer support
+println!("stream layers {alive:?} / capacity {cap}");
+```
+
+::: warning Suggested order of investigation
+When a video wall "starts on the GPU path and then the whole page turns sluggish", first check
+whether `stream_layers()` still lists ids that should be gone, then look for the reason-carrying
+attach-failure warning in the log. Only when both look right is the producer cadence suspect.
+:::
+
+### Where `fit` actually takes effect
+
+`fit` drives **two paths**, both sharing one vocabulary (`SurfaceFit::parse` /
+`SurfaceFit::as_str`) so that "the page says `cover`, the backend does not recognise it" can never
+degrade silently:
+
+- **CPU double buffer**: `set_frame*` resolves the target rectangle by `fit` and draws a `Shape::Image`;
+- **GPU stream layer**: the backend folds it into the layer uniform — `contain` / `none` express
+  letterboxing by shrinking the quad, `cover` / `none` overflow express cropping through a uv sub-rectangle.
+
+All three ways of changing the mode register onto the attached layer: the static DSL declaration
+(build time), runtime `set_attr("fit", …)` (including data bindings), and the **one-shot** frame
+delivery entries `set_frame_contain` / `set_frame_cover` / `set_frame_fill` (synced before the commit,
+restored afterwards, so later frames are unaffected).
+
 ## Runtime attributes (`set_attr`)
 
 Attribute pushes / data bindings through `set_attr` / `set_widget_attr` can update:
@@ -296,6 +377,8 @@ Attribute pushes / data bindings through `set_attr` / `set_widget_attr` can upda
 | `id` | set the surface id |
 | `background-color` / `border-color` | update colour and mark dirty |
 | `z-order-on-top` | `true` / `1` treated as true |
+| `fit` | updates the frame-fit mode; **propagates to the attached GPU stream layer** (an unknown value warns once and keeps the last valid mode) |
+| `stream` | `true` attaches a GPU stream layer (equivalent to `global_api::attach_surface_stream(id)`) |
 | `create` | `true` triggers `create()` (rebuild surface) |
 | `destroy` | `true` triggers `destroy()` (destroy surface) |
 

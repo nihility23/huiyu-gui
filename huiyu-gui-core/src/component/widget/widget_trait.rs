@@ -20009,6 +20009,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(on_top) = get_attr_bool(component, "z-order-on-top") {
                 surface.z_order_on_top = on_top;
             }
+            // `advice §4.3` / `§6.3` 前置：静态 `fit:` / `stream:` 也须在建件期落地。
+            // 顺序有讲究——先 fit 再 stream，挂接时才能把正确的适配模式一并登记进层。
+            // 走 `set_attr` 而非直写字段：与运行期绑定重放共用同一条入口，
+            // 「id 未就绪 ⇒ 只记意图、首次 `set_size` 补挂」的兜底也因此自动继承。
+            let (static_fit, static_stream) = surface_static_stream_attrs(component);
+            if let Some(raw) = static_fit {
+                surface.set_attr("fit", &raw);
+            }
+            if static_stream {
+                surface.set_attr("stream", "true");
+            }
 
             tracing::debug!("Created Surface at ({}, {}) size ({}, {})",
                 layout.x, layout.y, layout.width, layout.height);
@@ -20857,6 +20868,37 @@ fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
         Some(AttrValue::Bool(b)) => Some(*b),
         _ => None,
     }
+}
+
+/// DSL `Surface` 上**必须在建件期就到达**的两项流层声明（`advice §4.3` / `§6.3` 前置）。
+///
+/// 为什么单列成纯函数：静态字面属性**只**由本文件的工厂臂消费（`Surface::set_attr` 的
+/// `fit` / `stream` 两条臂服务的是运行期绑定重放），漏读的后果是**静默失效**——
+/// `Surface { fit: "cover" stream: "true" }` 看着像生效、实际整页仍走 CPU 双缓冲，
+/// 而「转隐藏自动回收层」也失去可依赖的声明源。抽出来后可在不起窗的前提下用常驻单测
+/// 钉住「键名 + 取值形态」，防止再被漏读一次。
+///
+/// 返回 `(合法的 fit 原文, 是否声明要挂流层)`：
+/// - `fit` 只认 `contain` / `cover` / `fill` / `none`（大小写与首尾空白容错），
+///   非法值 `warn` 后按缺省 `contain` 处理——写错属性名不该毫无动静；
+/// - `stream` 同时接受 DSL 布尔 `stream: true` 与字符串 `stream: "true"`（写法两可）。
+fn surface_static_stream_attrs(component: &Component) -> (Option<String>, bool) {
+    let fit = get_attr_string(component, "fit").and_then(|raw| {
+        if crate::component::widget::surface::SurfaceFit::parse(&raw).is_some() {
+            Some(raw)
+        } else {
+            tracing::warn!(
+                "Surface 的 `fit: \"{raw}\"` 不是合法取值（contain / cover / fill / none），已按默认 contain 处理"
+            );
+            None
+        }
+    });
+    let stream = match component.attributes.get("stream") {
+        Some(AttrValue::Bool(b)) => *b,
+        Some(AttrValue::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+    (fit, stream)
 }
 
 fn get_attr_color(component: &Component, key: &str) -> Option<huiyu_gui_ui::style::color::Color> {
@@ -26353,5 +26395,49 @@ mod c3_hook_tests {
         assert!(render.clips.is_empty());
         assert!(render.damages.is_empty());
         assert!(probe.lock().unwrap().as_any().downcast_ref::<HintProbe>().unwrap().rendered.get());
+    }
+}
+
+/// `advice §4.3` / `§6.3` 前置门禁：DSL **静态** `fit:` / `stream:` 必须到得了建件期。
+///
+/// 工厂臂是静态字面属性的唯一消费口（`set_attr` 的两条臂只在运行期绑定重放时被触达），
+/// 漏读的后果是「写了不报错、也完全不生效」。这几条不起窗，只钉住解析口径：
+/// 键名、大小写与空白容错、布尔/字符串两写、非法值不猜。
+#[cfg(test)]
+mod surface_static_stream_attr_tests {
+    use super::*;
+
+    fn surface_with(attrs: &[(&str, AttrValue)]) -> Component {
+        let mut c = Component::new("Surface".to_string());
+        for (k, v) in attrs {
+            c.attributes.insert(k.to_string(), v.clone());
+        }
+        c
+    }
+
+    #[test]
+    fn static_fit_is_read_at_build_time() {
+        let c = surface_with(&[("fit", AttrValue::String(" COVER ".into()))]);
+        let (fit, stream) = surface_static_stream_attrs(&c);
+        assert_eq!(fit.as_deref(), Some(" COVER "), "合法 fit 须原样交给 set_attr 落地");
+        assert!(!stream, "只写 fit 不得顺带挂流层");
+    }
+
+    #[test]
+    fn static_stream_accepts_bool_and_string_forms() {
+        let bool_form = surface_with(&[("stream", AttrValue::Bool(true))]);
+        assert!(surface_static_stream_attrs(&bool_form).1, "`stream: true`（裸布尔）");
+        let str_form = surface_with(&[("stream", AttrValue::String("TRUE".into()))]);
+        assert!(surface_static_stream_attrs(&str_form).1, "`stream: \"true\"`（字符串写法）");
+        let off = surface_with(&[("stream", AttrValue::String("false".into()))]);
+        assert!(!surface_static_stream_attrs(&off).1, "显式 false ⇒ 不挂，与运行期 detach 同口径");
+        assert!(!surface_static_stream_attrs(&surface_with(&[])).1, "未写 ⇒ 保持 CPU 双缓冲");
+    }
+
+    #[test]
+    fn unknown_fit_is_dropped_not_guessed() {
+        // 非法值必须落回「不设置」（保持缺省 contain），绝不当成 cover/fill 猜一个。
+        let c = surface_with(&[("fit", AttrValue::String("stretch".into()))]);
+        assert_eq!(surface_static_stream_attrs(&c).0, None);
     }
 }

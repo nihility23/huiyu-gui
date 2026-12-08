@@ -558,13 +558,29 @@ impl Application {
     /// 任务就得等泵自己让出——而  那个现场恰好无法排除这一维（台账取证 5 自陈的疑点）。
     /// 加上本行后，「已入队却不被跑」不再需要靠推理排除。
     ///
-    /// 成本：无积压时只多一次取锁 + 几个 `is_empty`（常量级）；有积压时让出**不会睡**，Runtime
-    /// 手上没有别的可跑就立刻回来，故不会给帧节拍加延迟。
-    /// wasm 侧泵与回调本就在同一条宏任务队列上、无此问题，故不接线（`#[cfg]` 直接剔除）。
+    /// **为什么让出不止一次**（`advice §6.1`）：一次 `yield_now` 只给回调任务**一个 poll 窗口**，
+    /// 而同一拍里齐发的多条定时器回调（`Timer(10)` + `Timer(1000)`）在视图队列里排成一串——
+    /// 跑完一条就回到泵，于是「这一拍跑 1 轮、下一拍空 1 轮」交替，被空掉的正是视频上屏那轮
+    /// （台账实测：6061 拍里 `1 轮:5682 / 2 轮:189 / 0 轮:189`，189 个双拍**全部**含 `on_tick`）。
+    /// 坑在**名额**而不在回调耗时（`on_tick` p50=1.86ms），所以优化回调体无效，必须放开每拍的
+    /// 让出配额。现改成「有积压就继续让，直到排空或撞上配额」：
+    /// - 配额 [`PUMP_YIELD_ROUNDS`](crate::app::callback_pump::PUMP_YIELD_ROUNDS) 有界，防「回调自灌
+    ///   积压」把泵钉死在这一拍；
+    /// - `HYGUI_CB_YIELD_ROUNDS` 可调档，`0` 退回旧行为（对照取证）；
+    /// - 每轮先查积压，排空即回，故**常态仍是零额外成本**；`yield_now` 不睡，Runtime 手上没有
+    ///   别的可跑就立刻回来，不给帧节拍加延迟。
+    ///
+    /// wasm 侧泵与回调本就在同一条宏任务队列上、无此问题（且 `yield_now` 走 `setTimeout(0)`，
+    /// 多让一轮就是把浏览器定时器钳位请进泵循环），故整个函数在 wasm 上为空（`#[cfg]` 剔除）。
     async fn yield_to_callback_tasks() {
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::app::callback_pump::has_backlog() {
-            tokio::task::yield_now().await;
+        {
+            let limit = crate::app::callback_pump::pump_yield_rounds();
+            let mut done = 0usize;
+            while crate::app::callback_pump::should_yield(done, crate::app::callback_pump::has_backlog(), limit) {
+                tokio::task::yield_now().await;
+                done += 1;
+            }
         }
     }
 

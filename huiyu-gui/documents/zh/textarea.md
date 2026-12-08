@@ -150,7 +150,18 @@ TextArea {
 | `scroll_to_cursor()` | 无 `render` 上下文的“滚到光标”公开入口：按渲染缓存的软换行可视行跟光标（对中途插入 / 选区跳转同样成立）；缓存未就绪时回退逻辑行近似 |
 | `select_all()` | 全选（光标置文本末尾） |
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区，再走边界守卫 |
+| `is_editing()` | 是否「焦点内且用户正在编辑」（只读；经 `global_api::peek_widget_by_id::<TextArea, _, _>` 取，见下方提示） |
 | `is_readonly` | 只读：拦截键盘输入，不产生 `@input` / `@change` |
+
+::: tip 绑定回灌不会抹掉正在敲的内容
+`text: {{…}}` 的绑定重放与单行 `Input` 同口径：本框**聚焦**且**自上一次被接受的推入后又改过内容**时，重放跳过 `text` 覆盖，光标也不被弹到文末；失焦或推入被接受即解除。让路丢弃的「框 → 模型」回写会在下一轮回调补做。完整口径与三道逃生阀（含 `HYGUI_INPUT_EDIT_GUARD=0`）见 [Input 输入框](input.md) 的「绑定回写的两条框架保证」。
+
+只读查询当前编辑态（不标脏、不逼出重绘）：
+
+```rust
+let editing = global_api::peek_widget_by_id::<TextArea, _, _>("msg", |t| t.is_editing());
+```
+:::
 
 ::: tip 「滚到底」的两种写法
 - **声明式**：给框配 `scroll-on-set: "end"`，每次 `set_text` / 绑定回灌后自动滚到底，无需回调。

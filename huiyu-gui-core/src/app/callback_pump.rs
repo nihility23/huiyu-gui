@@ -1091,6 +1091,43 @@ fn has_backlog_in(st: &State) -> bool {
     st.queues.values().any(|q| !q.is_empty())
 }
 
+/// 泵尾一次最多让出几轮（`advice §6.1`，env `HYGUI_CB_YIELD_ROUNDS` 可覆盖）。
+///
+/// 为什么「一次」不够：`yield_now` 只给回调任务**一个 poll 窗口**，而那个窗口里它能跑多少
+/// 取决于回调自己在哪让出——同拍齐发的多条 `Timer` 事件（`Timer(10)` + `Timer(1000)`）在队列里
+/// 排成一串，跑完一条就回到泵，于是「这一拍跑 1 轮、下一拍空 1 轮」交替，被空掉的恰是上屏那轮
+/// （台账 6.1 的实测读数：`1 轮:5682 / 2 轮:189 / 0 轮:189`）。名额在**让出次数**上而不在回调
+/// 耗时上，故补让出几轮即可把当拍已入队的事件就地排空，不需要动「每视图单在途」（D4）那条契约。
+///
+/// 取 8 的口径：一条 `LoadingTick` 拍内可能齐发的自驱动回调量级是个位数，8 已远超现场需要；
+/// 而上限必须**有界**——回调里若有人 `loop { spawn_ui(...) }` 自灌积压，无界让出等于把泵钉死。
+/// 让出本身不睡（Runtime 没别的可跑就立刻回来），故多让几轮不给帧节拍加延迟，代价只是常数级
+/// 的取锁 + `is_empty`。
+pub const PUMP_YIELD_ROUNDS: usize = 8;
+
+/// 实际生效的让出轮数上限（进程内读定一次：泵尾是每拍热点，不该反复碰 env）。
+///
+/// `HYGUI_CB_YIELD_ROUNDS=0` ⇒ 退回本项之前的「一次不让出」形态（对照取证用）；非法值回落缺省。
+#[cfg(not(target_arch = "wasm32"))]
+static YIELD_ROUNDS: Lazy<usize> = Lazy::new(|| {
+    huiyu_gui_common::knob::env_parsed::<usize>("HYGUI_CB_YIELD_ROUNDS").unwrap_or(PUMP_YIELD_ROUNDS)
+});
+
+/// [`YIELD_ROUNDS`] 的读取口（wasm 无 env 能力，恒为缺省档）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pump_yield_rounds() -> usize {
+    *YIELD_ROUNDS
+}
+
+/// 泵尾是否还需要再让出一轮的**纯判据**（把「取 env」与「是否继续」分开，判据本身可门禁直测）。
+///
+/// 两个停机条件缺一不可：`backlog` 为假 ⇒ 已排空，立刻回去处理下一条消息（常态零成本）；
+/// `done >= limit` ⇒ 撞上配额上限，宁可把这拍让给泵，也不给「自灌积压」留出无界窗口。
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn should_yield(done: usize, backlog: bool, limit: usize) -> bool {
+    backlog && done < limit
+}
+
 /// 一轮循环的取件结果（[`take_tick_in`] 的产出）。
 ///
 /// 为什么要把「取消」与「排空」分开：两者对任务都是「退出循环」，但对**日志**是两件事——
@@ -3101,6 +3138,46 @@ mod tests {
 
         push(&mut st, vid, item("b", EventType::Click, 7, 1));
         assert!(has_backlog_in(&st), "在途期间新入队的条目同样算积压");
+    }
+
+    /// `advice §6.1`：泵尾一次要让**有界的多轮**，不是只让一次。
+    ///
+    /// 一次 `yield_now` 只换一个 poll 窗口，而同拍齐发的多条定时器回调在视图队列里排成一串，
+    /// 于是「这拍跑 1 轮、下拍空 1 轮」交替（台账读数 `1 轮:5682 / 0 轮:189`）。这里钉住判据的
+    /// 三个方向：排空即停（常态零成本不变）、有积压就让到配额、配额 0 退回旧行为。
+    #[test]
+    fn pump_yields_up_to_the_quota_while_the_backlog_drains() {
+        assert!(!should_yield(0, false, PUMP_YIELD_ROUNDS), "无积压 ⇒ 一轮都不该让");
+        assert!(!should_yield(PUMP_YIELD_ROUNDS, true, PUMP_YIELD_ROUNDS), "到配额 ⇒ 必须停，防自灌积压钉死泵");
+        assert!(should_yield(0, true, PUMP_YIELD_ROUNDS), "有积压 ⇒ 至少要能让一轮");
+
+        let mut done = 0;
+        while should_yield(done, true, PUMP_YIELD_ROUNDS) {
+            done += 1;
+        }
+        assert_eq!(done, PUMP_YIELD_ROUNDS, "积压不空时应让满配额（旧的「一拍一轮」限额已放开）");
+        assert!(!should_yield(0, true, 0), "`HYGUI_CB_YIELD_ROUNDS=0` ⇒ 彻底不让出，env 开关须真的有效");
+        assert!(PUMP_YIELD_ROUNDS >= 4, "配额小到接近 1 等于没改：同拍齐发的定时器须能在当拍排空");
+    }
+
+    /// `advice §6.1` 的行为门禁：把「让出」与「回调任务每轮跑掉一条」拼起来看收敛——
+    /// 两条积压必须在**同一拍**内被两轮让出跑完，且跑完立刻停止让出（不把泵钉在空转上）。
+    #[test]
+    fn yielding_drains_a_two_item_backlog_within_one_tick() {
+        let mut st = State::default();
+        let vid = 91;
+        push(&mut st, vid, item("tick_10ms", EventType::Click, 7, 0));
+        push(&mut st, vid, item("tick_1000ms", EventType::Click, 7, 1));
+        st.inflight.insert(vid);
+
+        let mut rounds = 0;
+        while should_yield(rounds, has_backlog_in(&st), PUMP_YIELD_ROUNDS) {
+            // 一次 poll 窗口 ≈ 回调任务跑掉队首一条（真实泵里每轮还会 await 绑定重放）。
+            assert!(take_next_in(&mut st, vid).is_some(), "第 {rounds} 轮必须取到待执行回调");
+            rounds += 1;
+        }
+        assert_eq!(rounds, 2, "两条积压须在当拍被两轮让出跑完；旧版只让一次 ⇒ 第二条拖到下一拍");
+        assert!(!has_backlog_in(&st), "排空后判据须立刻转假，多让的那些轮不得变成空转");
     }
 
     ///   的**行为**门禁：回调任务中途 panic 也必须把在途标记收掉，且不得丢队列条目。

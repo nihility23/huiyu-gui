@@ -137,6 +137,16 @@ pub struct TextArea {
     /// （浏览器剪贴板读取只能经 Promise，无法在同步按键处理内完成）
     #[bind(skip)]
     pub paste_pending: bool,
+    /// **advice §7.2**：用户是否「正在编辑」本框（闩锁位，与 [`Input::editing`] 同语义）。
+    ///
+    /// 多行框同样有 `text: {{…}}` 通道，同样会在绑定重放里被旧模型盖掉正在敲的内容，
+    /// 故把 Input 侧的编辑闩镜像过来——否则「单行受保护、多行被盖」的口径分裂比没有保护更糟。
+    ///
+    /// 生命周期（全部收在本文件内）：**置位**于各编辑原语真正落笔处；**复位**于焦点进出与
+    /// 一次被接受的文本推入；**消费**仅在 `{{}}` 绑定重放作用域内（
+    /// [`crate::ui::widget_factory::should_guard_text_edit`]）。
+    #[bind(skip)]
+    pub editing: bool,
     /// 上一次「自动滚动到光标」时的光标 char 索引。
     /// 仅当光标相对该值发生变化（键盘/输入/点击移动）时，`update_scroll` 才把视图滚动到
     /// 保证光标可见；否则只把偏移限制在合法范围。借此区分「用户手动拖滚动条」与「光标移动」，
@@ -222,6 +232,7 @@ impl Default for TextArea {
             resize_start_h: 0.0,
             text_on_focus: String::new(),
             paste_pending: false,
+            editing: false,
             auto_scroll_cursor: 0,
             scroll_on_set: "keep".to_string(),
             cached_rows: RefCell::new(Vec::new()),
@@ -256,6 +267,23 @@ impl TextArea {
             "caret" => self.scroll_to_cursor(),
             _ => {}
         }
+        // 这是一次**主动推入**且必然落笔（无早退），框内内容已与来者一致 ⇒ 编辑闩解除。
+        self.editing = false;
+    }
+
+    /// **advice §7.2**：记下「用户刚改过框内文本」（各编辑原语在真正落笔后调用，幂等）。
+    ///
+    /// 漏置一处只会退化成改动前的「照旧盖框」，不会引入新行为。
+    fn mark_edited(&mut self) {
+        self.editing = true;
+    }
+
+    /// 本框当前是否处于「用户正在编辑」态（焦点内且自上次推入后改过文本）。
+    ///
+    /// 应用侧可用 `global_api::peek_widget_by_id::<TextArea, _, _>("框的 id", |t| t.is_editing())`
+    /// 只读查询（不标脏、不逼出重绘）。
+    pub fn is_editing(&self) -> bool {
+        self.is_focused && self.editing
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -269,6 +297,7 @@ impl TextArea {
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
         self.cursor += 1;
+        self.mark_edited();
     }
 
     pub fn insert_newline(&mut self) {
@@ -288,6 +317,7 @@ impl TextArea {
         let byte_idx = self.char_index_to_byte(self.cursor - 1);
         self.text.remove(byte_idx);
         self.cursor -= 1;
+        self.mark_edited();
     }
 
     pub fn delete(&mut self) {
@@ -303,6 +333,7 @@ impl TextArea {
         if self.cursor >= char_count { return; }
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.remove(byte_idx);
+        self.mark_edited();
     }
 
     /// 是否存在「非空」选区（起终点均已是 Some 且不相等）。
@@ -328,6 +359,8 @@ impl TextArea {
             let end_byte = self.char_index_to_byte(max);
             self.text.drain(start_byte..end_byte);
             self.cursor = min;
+            // 只有真删掉东西才算「用户改过文本」——空选区（start==end）不算。
+            self.mark_edited();
         }
         self.selection_start = None;
         self.selection_end = None;
@@ -852,6 +885,10 @@ impl TextArea {
             // 失焦时隐藏光标
             self.cursor_visible.set(false);
         }
+        // **advice §7.2**：焦点即闩的边界——获焦意味着「用户接下来可能改」，此刻框内仍是模型的
+        // 原样，不该被判定为「正在编辑」；失焦意味着「说完了」，此后的模型推入照旧落框。放在末尾
+        // 是为了盖过上一步 `finalize_ime_preedit` 内部 `insert_char` 的置位（上屏≠用户还在编辑）。
+        self.editing = false;
     }
 
     /// 帧同步驱动光标闪烁，由 tick_loading_widgets 每帧调用
@@ -1147,6 +1184,7 @@ impl TextArea {
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert_str(byte_idx, &s);
         self.cursor += s.chars().count();
+        self.mark_edited();
     }
 
     /// 粘贴文本
@@ -1963,10 +2001,24 @@ impl Widget for TextArea {
             // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
             "text" | "value" => {
                 let raw = value.replace("\\n", "\n");
+                // **advice §7.2**（与 [`Input::set_attr`] 同口径）：焦点内且自上次推入后又改过文本
+                // ⇒ **绑定重放**不得把模型值盖回框里。护栏只在 `{{}}` 重放作用域内生效，DSL 构建期
+                // 初值与应用侧显式 `set_widget_attr` 一律照旧落笔；`HYGUI_INPUT_EDIT_GUARD=0` 退回旧行为。
+                if crate::ui::widget_factory::should_guard_text_edit(self.is_editing()) {
+                    tracing::debug!(
+                        "TextArea#{}：跳过绑定重放对 text 的覆盖（模型值={value:?}，框内={:?}）——\
+                         焦点内且用户正在编辑（HYGUI_INPUT_EDIT_GUARD=0 可退回旧行为）",
+                        self.id,
+                        self.text
+                    );
+                    return;
+                }
                 self.text = if let Some(max) = self.maxlength {
                     raw.chars().take(max).collect::<String>()
                 } else { raw };
                 self.cursor = self.text.chars().count();
+                // 这次推入**被接受** ⇒ 框内内容与模型重新一致，编辑闩复位。
+                self.editing = false;
                 return;
             }
             _ => {}
@@ -2211,5 +2263,98 @@ mod tests {
         tb.scroll_on_set = "caret".to_string();
         tb.set_text("a\nb\nc\nd\ne\nf"); // set_text 把光标置文末 (11)，回退逻辑行(缓存行号越界→回退逻辑行)
         assert!(tb.scroll_y > 0.0, "caret 应跟光标离开顶部");
+    }
+}
+
+/// **advice §7.2** 镜像到多行框的金标：`TextArea` 同样有 `text: {{…}}` 通道，同样会在绑定
+/// 重放里被陈旧模型值盖掉正在敲的内容。口径与 `input::edit_guard_tests` 逐条对齐——两框一旦
+/// 分裂（单行受保护、多行被盖），比两边都没有保护更糟。
+#[cfg(test)]
+mod edit_guard_tests {
+    use super::*;
+    use crate::ui::widget_factory::{AttrReplayScope, WidgetFactory};
+
+    /// 造一个「已聚焦并敲过字」的多行框。
+    fn dirty_focused(extra: &str) -> TextArea {
+        let mut ta = TextArea::new();
+        ta.text = "备注".to_string();
+        ta.cursor = 2;
+        ta.set_focused(true);
+        for c in extra.chars() {
+            ta.insert_char(c);
+        }
+        ta
+    }
+
+    #[test]
+    fn latch_follows_edits_and_focus() {
+        let mut ta = TextArea::new();
+        ta.insert_char('a');
+        assert!(ta.editing, "键入应置位闩");
+        assert!(!ta.is_editing(), "未聚焦 ⇒ 不算正在编辑");
+        ta.set_focused(true);
+        assert!(!ta.is_editing(), "获焦瞬间复位");
+        ta.insert_char('b');
+        assert!(ta.is_editing());
+        ta.insert_newline();
+        assert!(ta.is_editing(), "回车（多行框的核心输入）也必须置位");
+        ta.backspace();
+        assert!(ta.is_editing());
+        ta.set_text("程序化写入");
+        assert!(!ta.is_editing(), "主动推入必然落笔 ⇒ 闩复位");
+    }
+
+    #[test]
+    fn replay_keeps_hands_off_editing_textarea() {
+        let mut ta = dirty_focused("在敲");
+        let typed = ta.text.clone();
+        assert!(ta.is_editing());
+        let _scope = AttrReplayScope::new();
+        ta.set_attr("value", "旧备注");
+        assert_eq!(ta.text, typed, "重放不得盖掉焦点内正在编辑的多行框");
+    }
+
+    /// 放行面：作用域外 / 未聚焦 / 失焦 / 旋钮关 ⇒ 一律照旧覆盖（零回归 + 两条逃生阀）。
+    #[test]
+    fn guard_releases_on_every_escape_hatch() {
+        // ① 作用域外：应用侧显式下发必须能强制归一。
+        let mut ta = dirty_focused("!");
+        ta.set_attr("value", "A");
+        assert_eq!(ta.text, "A", "作用域外照旧落笔");
+        assert!(!ta.editing, "被接受的推入应复位闩");
+
+        // ② 未聚焦 + 作用域内。
+        let mut tb = TextArea::new();
+        let _scope = AttrReplayScope::new();
+        tb.insert_char('x');
+        tb.set_attr("text", "B");
+        assert_eq!(tb.text, "B", "未聚焦时重放照旧覆盖");
+        drop(_scope);
+
+        // ③ 失焦即解除。
+        let mut tc = dirty_focused("!");
+        tc.set_focused(false);
+        let _scope = AttrReplayScope::new();
+        tc.set_attr("text", "C");
+        assert_eq!(tc.text, "C", "失焦意味着「说完了」");
+        drop(_scope);
+
+        // ④ 旋钮关 ⇒ 逐字退回旧行为（切档后立即复位，其余用例依赖默认开档）。
+        WidgetFactory::set_input_edit_guard(true);
+        let mut td = dirty_focused("!");
+        let _scope = AttrReplayScope::new();
+        WidgetFactory::set_input_edit_guard(false);
+        td.set_attr("text", "D");
+        WidgetFactory::set_input_edit_guard(true);
+        assert_eq!(td.text, "D", "HYGUI_INPUT_EDIT_GUARD=0 必须退回旧行为");
+    }
+
+    /// `\n` 反转义仍须生效：护栏只拦「正在编辑时的覆盖」，不该顺带改掉多行框的取值口径。
+    #[test]
+    fn guard_does_not_change_unescape_semantics() {
+        let mut ta = TextArea::new();
+        ta.set_attr("text", r#"一\n二"#);
+        assert_eq!(ta.text, "一\n二", "转义换行须还原成真换行");
+        assert_eq!(ta.cursor, 3, "非同值推入仍按既有语义把光标落到文末");
     }
 }

@@ -557,6 +557,101 @@ fn flow_line_uses(plan: &[FlowPlanItem], items: &[(f32, f32, f32)]) -> Vec<f32> 
     uses
 }
 
+/// 子件在 DSL 里**可读**的站点标识：`标签(id)`；没写 `id`/`name` 时退化为 `标签`。
+///
+/// 刻意**不含** `Component::id`（那是解析期计数器，同一份 `.ui` 重解一次就换一个值）：它既认不出
+/// 是页面里哪个控件，一旦当成去重键还会让告警表无界增长。口径同 [`warn_wrap_pool_once`]。
+fn component_site_label(component: &Component) -> String {
+    match component
+        .attributes
+        .get("id")
+        .or_else(|| component.attributes.get("name"))
+    {
+        Some(AttrValue::String(s)) if !s.is_empty() => format!("{}({s})", component.tag),
+        _ => component.tag.clone(),
+    }
+}
+
+/// 「权重/定长子件累计超出容器主轴」的去重告警表（advice §4.5）。
+///
+/// 键 = 容器站点 + 轴（见 [`flow_overflow_key`]），**不含** `Component::id`，口径同
+/// [`WRAP_POOL_WARNED`]：布局每个重排 pass 都会回到同一个调用点，不去重就是把真信号埋进刷屏。
+static FLOW_OVERFLOW_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 溢出告警的去重键：容器站点 + 主轴轴名。抽出来是为了能进常驻单测直接断言（无需日志捕获工装）。
+fn flow_overflow_key(parent: &Component, is_vertical: bool) -> String {
+    format!("{}:{}", component_site_label(parent), if is_vertical { "height" } else { "width" })
+}
+
+/// 子件累计主轴超出容器多少像素（**纯函数**，返回 `0.0` 表示不值得告警）。
+///
+/// 三重降噪：
+/// - `main_available <= 0.0` ⇒ 容器该轴无参照系（`wrap_content` / 未写），「超出」本就是它的语义；
+/// - 溢出量 ≤ `1.0` 像素与主轴长度 2% 里的较大者 ⇒ 不报：`wrap_content` 子件的文字估宽误差、
+///   末件 `space` 的累计，都能把游标顶过去一两个像素，报出来只会淹没真信号；
+/// - 数值非有限（上游 `NaN` 传播）⇒ 不报，诊断通道不该替几何错误背书。
+///
+/// 抽成自由函数而不是内联 `if`：这段阈值是**唯一**会被页面天天触碰的判据，必须能被单测钉住。
+fn flow_overflow_over_main(main_used: f32, main_available: f32) -> f32 {
+    if main_available <= 0.0 || !main_used.is_finite() || !main_available.is_finite() {
+        return 0.0;
+    }
+    let over = main_used - main_available;
+    if over > 1.0f32.max(main_available * 0.02) {
+        over
+    } else {
+        0.0
+    }
+}
+
+/// 摆放循环里的越界登记（advice §4.5）：本件主轴起点已 ≥ 容器可用长度 ⇒ 记下它的站点，已记过则原样保留。
+///
+/// 抽成函数是为了能进常驻单测（「首件整件出界」这条判据只影响告警文案，没有日志工装就断不到）。
+/// 判据用 `>=` 而非 `>`：起点正好等于可用长度＝本件一格都不剩，同样属于「整件在框外」。
+fn note_flow_straggler(found: &mut Option<String>, main_start: f32, main_available: f32, child: &Component) {
+    if found.is_none() && main_available > 0.0 && main_start >= main_available {
+        *found = Some(component_site_label(child));
+    }
+}
+
+/// 顺序流容器子件累计主轴超出容器 ⇒ 按控件标识告警一次（advice §4.5）。
+///
+/// 立项原因：改造前这条链是**彻底静默**的 —— 权重分配算法本身没错（`weight_available_*` 已把
+/// 定长件挤剩的量算干、超出的定长件拿 0 份额），但页面作者看到的只有「最后一格被截了」，
+/// 只能靠截图对眼。本函数只诊断、**不改任何几何量**：是否裁剪属应用侧职责（`ScrollView` /
+/// 容器 clip），框架替页面偷偷裁掉内容会制造更难查的第二次事故。
+///
+/// `straggler` = 摆放循环里记下的**首个整件落在容器主轴之外**的子件站点（`None` 表示只是末件
+/// 探出去一点），点名它是为了让作者一眼定位到该缩哪一件。
+fn warn_flow_overflow_once(parent: &Component, is_vertical: bool, main_used: f32, main_available: f32, straggler: Option<String>, has_weight: bool) {
+    let key = flow_overflow_key(parent, is_vertical);
+    let fresh = FLOW_OVERFLOW_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.clone());
+    if !fresh {
+        return;
+    }
+    let over = main_used - main_available;
+    let axis = if is_vertical { "高度" } else { "宽度" };
+    let site = component_site_label(parent);
+    let straggler = match straggler {
+        Some(child) => format!("，自子件 `{child}` 起整件已落在容器之外"),
+        None => "（末件探出容器）".to_string(),
+    };
+    // 带 `weight` 时溢出另有专有意涵：定长件已经把池子吃干，权重件领到的是 0 份额。
+    let weight_hint = if has_weight {
+        "；该容器主轴带 weight，定长子件已挤占权重件的份额（权重件按 0 剩余空间求解）"
+    } else {
+        ""
+    };
+    warn!(
+        "{site} 的子件累计{axis} {main_used:.1} 超出容器可用{axis} {main_available:.1}\
+         （溢出 {over:.1}）{straggler}{weight_hint}——框架不会自动裁剪，溢出部分会压住后继兄弟\
+         或落到容器之外；需要滚动请改用 ScrollView，否则给子件定小尺寸或改用 weight 按剩余空间分配"
+    );
+}
+
 /// 顺序流容器求解「单个子件尺寸」所需的一次统计结果（从摆放循环里机械抽出的载体，
 /// 字段与 `calculate_children_layout` 统计 pass 的产出逐一对应，**数值口径未作任何调整**）。
 #[derive(Debug, Clone, Copy)]
@@ -1803,6 +1898,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // 逐行主轴已用长度：换行档的 `justify-content` 余量与 `actual_height` 都取它，非换行档仍取游标。
     let line_uses = flow_line_uses(&wrap_plan, &wrap_items);
     let mut flow_index = 0usize;
+    // advice §4.5：摆放循环顺带记下**首个整件落在容器主轴之外**的子件站点（溢出的可读点名，
+    // 见 [`warn_flow_overflow_once`]）。零额外测量 —— 只在「本件起点已越界」且尚未记过时才建串。
+    let mut overflow_straggler: Option<String> = None;
     
     for (i, child) in parent.children.iter().enumerate() {
         // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庡竷灞€鍋忕Щ
@@ -1841,6 +1939,17 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
             None => (offset_x, offset_y),
         };
+
+        // advice §4.5：本件的主轴起点已在容器可用长度之外 ⇒ 它就是「第一个整件掉出框外」的那一件。
+        // 换行档刻意不记（`main_start` 是**行内**起点、每行归零，语义对不上；且溢出已被分行消化）。
+        if !wrap_active {
+            note_flow_straggler(
+                &mut overflow_straggler,
+                if is_vertical { flow_offset_y } else { flow_offset_x },
+                main_available,
+                child,
+            );
+        }
 
         // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
         // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认，
@@ -1936,6 +2045,25 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // - `wrap_content` 容器里可用≈已用 → `slack≈0` → 各模式自动退化为 `start`，无需特判。
     let justify = justify_mode(parent);
     let main_weight = if is_vertical { total_weight_y } else { total_weight_x };
+
+    // advice §4.5：子件累计主轴超出容器 ⇒ 按控件标识 warn 一次（纯诊断，不改任何几何量）。
+    //
+    // 三道闸门把误报挡在门外：
+    // - 只认 `HLayout`/`VLayout`：口径同 [`wrapped_content_size`]，其余标签是叠放或自有排布规则，
+    //   「主轴累计」对它们不是既成事实，报出来只是噪声；
+    // - `wrap_active` 不报：溢出已由 [`flow_wrap_plan`] 分行消化；
+    // - 容器该轴必须**有界**（[`main_axis_bounded`]）：`wrap_content` / 未写该轴时，容器自己的
+    //   尺寸本就随内容长大，不存在「超出」。
+    if !wrap_active && matches!(parent.tag.as_str(), "HLayout" | "VLayout") {
+        let main_key = if is_vertical { "height" } else { "width" };
+        if main_axis_bounded(parent, main_key) {
+            let main_used = if is_vertical { offset_y } else { offset_x };
+            if flow_overflow_over_main(main_used, main_available) > 0.0 {
+                warn_flow_overflow_once(parent, is_vertical, main_used, main_available, overflow_straggler, main_weight > 0);
+            }
+        }
+    }
+
     // 分组：换行档**逐行**分布 —— CSS 语义下每行只用自己的余量、件序从该行 0 起算；
     // 非换行档恒为一组（全部流式件 + 循环累加出来的游标），数字与改造前逐位一致。
     let groups: Vec<(Vec<usize>, f32)> = if wrap_active {
@@ -3766,6 +3894,195 @@ Window {
         assert!(approx_eq(row.children[1].x, 800.0 / 3.0), "无 weight 件的槽位仍应 800/3，got {}", row.children[1].x);
         // 带 `weight: 2` 的那件按 `w / total` 领两份 ⇒ 800×2/3
         assert!(approx_eq(row.children[1].width, 1600.0 / 3.0), "got {}", row.children[1].width);
+    }
+
+    /// advice §4.5 的溢出判据（纯函数档）：无参照系、非有限值与「一两个像素」的估宽误差都不该报。
+    #[test]
+    fn flow_overflow_gate_skips_unbounded_and_tiny_slips() {
+        // 容器该轴无参照系（wrap_content / 未写）⇒ 直接不判，哪怕游标跑到很远
+        assert_eq!(flow_overflow_over_main(900.0, 0.0), 0.0);
+        assert_eq!(flow_overflow_over_main(900.0, -20.0), 0.0);
+        // 刚好用满、以及没用到 ⇒ 不报
+        assert_eq!(flow_overflow_over_main(200.0, 200.0), 0.0);
+        assert_eq!(flow_overflow_over_main(160.0, 200.0), 0.0);
+        // 容差下限 1px：`wrap_content` 子件的文字估宽误差、末件 space 累计都落在这一档里
+        assert_eq!(flow_overflow_over_main(201.0, 200.0), 0.0);
+        // 长容器按比例放宽到 2%：200 的 2% = 4 ⇒ 溢出 3 不报、溢出 10 才报
+        assert_eq!(flow_overflow_over_main(203.0, 200.0), 0.0);
+        assert_eq!(flow_overflow_over_main(210.0, 200.0), 10.0);
+        // 大容器走比例档：1000 的 2% = 20 ⇒ 溢出 30 报、15 不报
+        assert_eq!(flow_overflow_over_main(1030.0, 1000.0), 30.0);
+        assert_eq!(flow_overflow_over_main(1015.0, 1000.0), 0.0);
+        // 上游 NaN 传播 ⇒ 诊断通道不替几何错误背书
+        assert_eq!(flow_overflow_over_main(f32::NAN, 200.0), 0.0);
+        assert_eq!(flow_overflow_over_main(500.0, f32::NAN), 0.0);
+    }
+
+    /// 告警里的控件标识必须是人能认出来的「标签(id)」（advice §4.5 点名的就是「按控件 id」）。
+    ///
+    /// `Component::id` 是解析期计数器，重解一次就换值 —— 既认不出页面里的哪个控件，又会把去重表
+    /// 撑成无界。所以这里只认 DSL 声明的 `id`/`name`，没写就退化成标签名。
+    #[test]
+    fn flow_overflow_site_label_prefers_dsl_id() {
+        let mut with_id = Component::new("VLayout".to_string());
+        with_id.attributes.insert("id".to_string(), AttrValue::String("card_list".to_string()));
+        assert_eq!(component_site_label(&with_id), "VLayout(card_list)");
+
+        // `name` 是 `id` 的别名出口，写哪个都能点名
+        let mut with_name = Component::new("HLayout".to_string());
+        with_name.attributes.insert("name".to_string(), AttrValue::String("toolbar".to_string()));
+        assert_eq!(component_site_label(&with_name), "HLayout(toolbar)");
+
+        // 没写 / 写了空串 ⇒ 只剩标签名（去重表因此仍是有界的，最坏每种标签一条）
+        assert_eq!(component_site_label(&Component::new("Label".to_string())), "Label");
+        let mut blank = Component::new("Label".to_string());
+        blank.attributes.insert("id".to_string(), AttrValue::String(String::new()));
+        assert_eq!(component_site_label(&blank), "Label");
+
+        // 去重键按「站点 + 轴」分开：横纵两轴同时溢出要各报一条
+        assert_eq!(flow_overflow_key(&with_id, true), "VLayout(card_list):height");
+        assert_eq!(flow_overflow_key(&with_id, false), "VLayout(card_list):width");
+    }
+
+    /// 越界子件的登记（advice §4.5 的文案依据）：只记**首个**整件出界的，且不覆盖已记到的。
+    #[test]
+    fn flow_overflow_points_at_the_first_fully_outside_child() {
+        let label = |id: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.attributes.insert("id".to_string(), AttrValue::String(id.to_string()));
+            c
+        };
+        let mut found = None;
+        // 无参照系 ⇒ 永不点名
+        note_flow_straggler(&mut found, 900.0, 0.0, &label("a"));
+        assert_eq!(found, None);
+        // 起点仍在框内
+        note_flow_straggler(&mut found, 100.0, 200.0, &label("b"));
+        assert_eq!(found, None);
+        // 起点正好等于可用长度＝本件一格不剩 ⇒ 也算整件出界
+        note_flow_straggler(&mut found, 200.0, 200.0, &label("c"));
+        assert_eq!(found, Some("Label(c)".to_string()));
+        // 已记过 ⇒ 后面的越界件不再覆盖（要的正是「从哪件开始掉的」）
+        note_flow_straggler(&mut found, 400.0, 200.0, &label("d"));
+        assert_eq!(found, Some("Label(c)".to_string()));
+    }
+
+    /// 溢出必须**落到日志出去**（advice §4.5 的本体：改造前是彻底静默、只能靠截图对眼）。
+    ///
+    /// 这里断言的是去重表的副作用而非日志文本 —— 仓库没有跨 crate 复用的 `tracing` 捕获工装，
+    /// 而去重表恰好就是「这条告警有没有被真正登记」的唯一可观测出口。
+    #[test]
+    fn flow_overflow_names_the_container_that_overflows() {
+        // 200 高的 VLayout 里塞 5 个 100 高的 Label ⇒ 游标跑到 500，溢出 300
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        id: "ov_flow_items"
+        width: 400
+        height: 200
+        Label { height: 100 }
+        Label { height: 100 }
+        Label { height: 100 }
+        Label { height: 100 }
+        Label { height: 100 }
+    }
+}
+"#;
+        locate(&parse_layout(dsl));
+        let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            table.contains("VLayout(ov_flow_items):height"),
+            "子件累计超出容器却没登记溢出告警，表内容: {table:?}"
+        );
+    }
+
+    /// 没溢出就不许登记（advice §4.5 的零噪声护栏）：正常页面天天重排，误报会把真信号埋掉。
+    #[test]
+    fn flow_overflow_stays_silent_when_children_fit() {
+        // 同轴同标签、只把件数减到放得下（2×80 = 160 ≤ 200）
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        id: "ov_flow_fit"
+        width: 400
+        height: 200
+        Label { height: 80 }
+        Label { height: 80 }
+    }
+}
+"#;
+        locate(&parse_layout(dsl));
+        let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            !table.contains("VLayout(ov_flow_fit):height"),
+            "子件放得下却登记了溢出告警"
+        );
+    }
+
+    /// `flex-wrap` 生效的容器不算溢出（advice §4.5 的闸门之一）：多出来的行是设计意图，不是事故。
+    ///
+    /// 摆放游标 `offset_y` 在换行档仍会一路累加到「所有件单行排完」的长度（那是既有口径，
+    /// 只有 `actual_height` 改取末行终点），所以少了这道闸门，一个正常换行的九宫格页面
+    /// 会被判成「纵向溢出」—— 本条钉住它不回归。
+    #[test]
+    fn flow_overflow_ignores_wrapped_containers() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        id: "ov_flow_wrap"
+        width: 400
+        height: 200
+        flex-wrap: true
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+        Label { width: 100 height: 80 }
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        // 前置确认：换行确实生效（否则本条退化成「件太少没溢出」的假绿灯）
+        let list = &tree[0].children[0];
+        let flow = flow_children(list);
+        assert!(
+            flow_wrap_active(list, true, &flow, 200.0),
+            "该 DSL 应命中换行档，否则本条断言没有意义"
+        );
+        locate(&tree);
+        let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            !table.contains("VLayout(ov_flow_wrap):height"),
+            "换行容器按游标累加被判成溢出"
+        );
+    }
+
+    /// 同一容器同一轴只登记一次，换轴/换容器则是各自独立的键（advice §4.5 的刷屏防护）。
+    #[test]
+    fn flow_overflow_dedups_per_container_and_axis() {
+        let mut list = Component::new("VLayout".to_string());
+        list.attributes.insert("id".to_string(), AttrValue::String("ov_flow_dedup".to_string()));
+        let height_key = flow_overflow_key(&list, true);
+        let width_key = flow_overflow_key(&list, false);
+        let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert!(!table.contains(&height_key) && !table.contains(&width_key), "用例键必须从干净开始");
+        drop(table);
+
+        warn_flow_overflow_once(&list, true, 500.0, 200.0, Some("Label".to_string()), false);
+        warn_flow_overflow_once(&list, true, 900.0, 200.0, None, true);
+        warn_flow_overflow_once(&list, false, 900.0, 200.0, None, true);
+        let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert!(table.contains(&height_key), "首次溢出必须登记");
+        assert!(table.contains(&width_key), "另一轴的溢出是独立站点，不该被高度档吃掉");
     }
 
     /// 绑定文本 + `wrap_content`（ 短期档）。
