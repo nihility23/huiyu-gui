@@ -342,7 +342,7 @@ M102·T1.1.3（进程总 CPU −94%）+ 轮 2 的 D2（sweep −84%）承担，�
 
 **G0 取证暴露的新缺口（已随用户 2026-12-09 拍板「先清 C8」开工并结清）**：
 
-- [x] **C8 · 动态文本一变就把增量帧打成全量帧**（登记名沿用 §2 CPU 瓶颈的 C 序列，**不属 G 系列**；2026-12-09 落码 + 真机 A/B 取数，未 commit）：
+- [x] **C8 · 动态文本一变就把增量帧打成全量帧**（登记名沿用 §2 CPU 瓶颈的 C 序列，**不属 G 系列**；2026-12-09 落码 + 真机 A/B 取数，同日提交 `7c4def8`）：
   **根因**（与登记时一致）：`huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `set_widget_attr` 里，Label 的
   `text` 只要实际发生变化就无条件 `self.needs_full_render = true`（现行注释的理由是「防残影」）；而
   `app.rs::render_dirty_window` 把 `needs_full_render || !frame_reusable` 排在**一切**增量 / overlay 分支之前 ⇒ 全量支
@@ -361,7 +361,7 @@ M102·T1.1.3（进程总 CPU −94%）+ 轮 2 的 D2（sweep −84%）承担，�
   收敛成唯一出口 `Label::text_change_needs_full_render(new_text) -> bool`（六条编号守卫，`label.rs`）。
   ③ 未归入 §2·C2 顺带做，按登记要求单独拍板、单独落码。
 
-  **落码（主体四文件 + 对外文档一处，未 commit）**：
+  **落码（主体四文件 + 对外文档一处，提交 `7c4def8`）**：
   - `label.rs`：新增 `text_change_needs_full_render`（唯一判据出口）+ 三项真实记账 `prev_bg_w` / `prev_bg_alpha` /
     `prev_paint_h`（在 `render` 里落盘，不在判据里重算，免得出现第二份实现）+ 横向界口径
     `pessimistic_line_width_upper`（1.0em/字符的**上界**，刻意不用 `locate::estimate_text_width` 的 0.75em 估算）+

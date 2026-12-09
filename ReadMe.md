@@ -4673,14 +4673,15 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   （新模块 `gpu_perf.rs`，节点 `gpu.raster` / `gpu.copy` + 8 条常驻单测），当批**未取真机读数 ⇒ G0 暂留 `[ ]`**、
   G1~G6 不得排期；在册未完成 `[ ]` 由 12 条降到 **7 条**。
   **2026-12-09 G0 取证销项 `[x]`**：按 §6.1 的前置要求新建三合一压力页夹具 `ui/ac/m101_gpu_probe`
-  （overlay + 动态文本 + 视频帧，五段扫描、**不动渲染码**），`HYGUI_PERF=1` + wgpu/Vulkan 档两轮真机读数
+  （overlay + 动态文本 + 视频帧，五段扫描、**不动渲染码**；该夹具两文件在登记当时尚未入库，
+  直到同日的 C8 批才随 `7c4def8` 一并提交），`HYGUI_PERF=1` + wgpu/Vulkan 档两轮真机读数
   （`gpu.raster` 154 / 157 行、`gpu.copy` 40 行）已进
   [CpuPerfReport.md · §5.4](huiyu-gui/roadmap/CpuPerfReport.md)——⚠ 该夹具跑在 **scale 1.00 / 1080×720**，与 §5.3 的
   2800×1960 / scale 2.00 读数**绝对毫秒不可比大小**。据读数 §5 末已出 G1~G6 **排期建议**（首位 G4、G1+G2 同批、
   G6 不排），并新登一条 **C8**（动态文本一变就把增量帧打成全量帧，实测 40/40 帧退化 `render.full`）；
   ⚠ **建议不等于拍板**，G1~G6 仍 `[ ]`。（**2026-12-09 同日续**：本条里的 C8 已拍板并结清 `[x]`，见下一条。）见
   [Roadmap.md · M101](huiyu-gui/roadmap/Roadmap.md#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期)
-- **M101·C8（2026-12-09 拍板 · 落码 · 真机 A/B 结清 `[x]`）**：用户指令「先清 C8…同时补 overlay 分支的
+- **M101·C8（2026-12-09 拍板 · 落码 · 真机 A/B 结清 `[x]`，提交 `7c4def8`）**：用户指令「先清 C8…同时补 overlay 分支的
   `perf|render.*` 插桩」。根因在 `widget_trait.rs::set_widget_attr` 对 Label `text` 无条件 `needs_full_render`
   （旧注释理由「防残影」，但读完 `Label::render` 后**该前提被推翻**：本件每帧自铺不透明底 + 自擦旧字）。
   修法是给 `Label` 一个**自擦除判据的唯一出口** `text_change_needs_full_render()`（六条守卫：三项真实记账
