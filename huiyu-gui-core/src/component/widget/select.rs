@@ -870,6 +870,75 @@ impl Widget for Select {
         Some(self)
     }
 
+    fn is_interactive(&self) -> bool {
+        true
+    }
+
+    // ===== 浮层宿主统一钩子 =====
+    //
+    // 展开态（is_expanded + 钉住的面板矩形 dropdown_placed）是纯运行期态。整树重建
+    // （resize / 布局绑定 / 热重载）会走 WidgetRegistry::clear() 抹掉 overlay_entries，
+    // 新实例若不认领展开态，表现为「下拉被其他组件刷新后自动收回」（10.7 关联疑点）。
+    // 与 Dropdown 同款四钩子：快照 → 回注 → Overlay 重注册，交给
+    // WidgetRegistry::apply_runtime_states 统一调度；回注不走 handle_click，
+    // 不向业务派发幽灵事件。
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "Select",
+            is_visible: self.is_expanded,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_expanded = state.is_visible;
+        if !self.is_expanded {
+            self.dropdown_placed = None;
+        }
+    }
+
+    fn show_host_create_overlay(
+        &mut self,
+        id: u64,
+        win_w: f32,
+        win_h: f32,
+    ) -> Option<crate::component::widget::widget_trait::OverlayEntry> {
+        if !self.is_expanded {
+            self.is_expanded = true;
+            self.reset_filter_state();
+            self.scroll_dropdown_to_selected();
+        }
+        Some(self.create_overlay_entry(id, win_w, win_h))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.is_expanded = false;
+        self.dropdown_placed = None;
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同 Dropdown / Dialog 判据）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
+    }
+
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         // multiple 需附带副作用：关闭多选时清空 selected_set，不走字段宏。
         if attr_name == "multiple" {
@@ -1521,6 +1590,40 @@ impl Select {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 浮层宿主快照 / 回注：整树重建后下拉仍展开（10.7 关联疑点） ----
+
+    #[test]
+    fn select_expanded_state_survives_runtime_snapshot_roundtrip() {
+        use crate::component::widget::widget_trait::{OverlayHostState, RuntimeState, Widget};
+
+        let mut s = Select::new(10.0, 20.0, 100.0, 30.0);
+        s.set_options(vec![SelectOption::new("A", "a"), SelectOption::new("B", "b")]);
+        s.is_expanded = true;
+        // 模拟注册时钉住的面板矩形（上翻场景）
+        s.dropdown_placed = Some((10.0, -150.0, 100.0, 170.0));
+
+        let snap: RuntimeState = s
+            .runtime_state_snapshot(&[])
+            .expect("Select 作为浮层宿主必须认领运行期态");
+        assert_eq!(snap.downcast_ref::<OverlayHostState>().unwrap().kind, "Select");
+
+        // 新实例 = 整树重建后的默认态（未展开）
+        let mut fresh = Select::new(0.0, 0.0, 100.0, 30.0);
+        fresh.set_options(vec![SelectOption::new("A", "a"), SelectOption::new("B", "b")]);
+        assert!(!fresh.is_expanded, "新实例默认收起");
+        fresh.restore_runtime_state(snap);
+        assert!(fresh.is_expanded, "回注后必须保持展开，否则表现为「刷新后自动收回」");
+        assert_eq!(fresh.overlay_host_state().unwrap().x, 10.0);
+        assert_eq!(fresh.overlay_host_state().unwrap().y, 20.0);
+    }
+
+    #[test]
+    fn select_snapshot_yields_to_visible_binding() {
+        // `visible` 已声明 {{}} 绑定时，显隐归模型所有，控件不认领（同 Dropdown 判据）
+        let s = Select::new(0.0, 0.0, 100.0, 30.0);
+        assert!(s.runtime_state_snapshot(&["visible".to_string()]).is_none());
+    }
 
     // ---- 声明式 value 回显（§28 双向绑定的模型→控件腿） ----
 
