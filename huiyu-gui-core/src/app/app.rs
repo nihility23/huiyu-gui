@@ -824,6 +824,8 @@ impl Application {
                                 };
                                 (hl, ev, cursor_changed, tickable_changed)
                             };
+                            let grid_rebake = widget_registry.lock().unwrap().sync_grid_cells();
+                            if !grid_rebake.is_empty() { WidgetFactory::expand_grid_content(view_id, &grid_rebake); }
                             if has_loading || cursor_changed || tickable_changed || camera_painted {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
@@ -1429,6 +1431,7 @@ impl Application {
     /// Web(wasm) 的「主线程」与泵是同一条 JS 线程、且 tokio 锁的 `blocking_*` 在 wasm 不可调用，
     /// 故由 backend 自己在主线程用 `try_write` 非阻塞摘表（见 `platform-web` 的 `DestroyWindow` 臂）。
     async fn destroy_window(windows: &WindowMap, window_id: u64) {
+        WidgetFactory::teardown_persistent_layers_for_window(window_id).await;
         // 常驻层的**窗口级**显示策略随窗回收：`window_id` 由 winit/OS 分配、关窗后可能被复用，
         // 不摘除条目会让下一个拿到该 id 的新窗口凭空继承旧窗的「不显示 rail」。
         // 必须在投递主线程销毁之前摘：本泵臂是该 id 生命周期上最后一个还会读该策略的站点。
@@ -1469,6 +1472,7 @@ impl Application {
                 // 归属。在本函数入口开一段渲染作用域，使单行日志自解释（嵌套的整树/常驻层
                 // 入口会自行改写并在退出时恢复到本层，不会被覆盖）。
                 let _render_scope = crate::ui::widget_factory::enter_render_scope(Some(view_id), Some(window_id));
+                WidgetFactory::flush_runtime_layout_attrs_for(Some(window_id), view_id);
                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                     // 一次性读取所有渲染状态，避免多次加锁
                     // `overlay_n` 是 C8 同批补的浮层插桩列（见下方 `render.ovl_*` 四支），门关时仅一次 Vec::len。
@@ -1518,7 +1522,7 @@ impl Application {
                     // 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
                     // 保留门控：内容界面不保留常驻层时 rail 根本不叠加绘制，无需其脏态强推全量帧。
                     let rail_dirty = WidgetFactory::is_persistent_retained_for_view(Some(window_id), view_id)
-                        && crate::ui::persistent_layer::persistent_view_ids()
+                        && crate::ui::persistent_layer::built_for(Some(window_id)).into_iter().map(|l| l.view_id).collect::<Vec<_>>()
                         .iter()
                         .any(|rail_id| {
                             WidgetFactory::get_widget_registry_sync(*rail_id)
@@ -1895,7 +1899,7 @@ impl Application {
                     // 避免下次门控因 rail 旧脏位持续 open 而空转重绘。
                     // 多例：逐条清除全部已构建常驻层的脏位。
                     if rail_dirty {
-                        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
+                        for rail_id in crate::ui::persistent_layer::built_for(Some(window_id)).into_iter().map(|l| l.view_id).collect::<Vec<_>>() {
                             if let Some(reg) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut r = reg.lock().unwrap();
                                 r.clear_dirty();
@@ -2476,6 +2480,7 @@ impl Application {
     /// 再逐个 `lock()` 读取 view_id**。若在持有读锁期间对窗口 Mutex 加锁，会与「持窗口锁、
     /// 等 windows 写锁」的线程（draw / resize 路径）构成 ABBA 死锁。
     pub(crate) fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
+        if let Some(window) = crate::ui::persistent_layer::window_of(view_id) { return Some(window); }
         let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
             let windows = Self::get_instance().windows.try_read().ok()?;
             windows.iter().map(|(id, w)| (*id, w.clone())).collect()
@@ -2511,6 +2516,7 @@ impl Application {
     /// 应用未启动（[`Self::peek_windows`] 返 `None`：headless 单测、无 UI 嵌入）同样按此降级，绝不 panic。
     pub(crate) fn try_window_id_of_view(view_id: ViewId) -> Option<u64> {
         // 锁序同 `get_window_id_by_view_id`：持读锁仅摘出句柄、立即释放，再逐窗 `try_lock`。
+        if let Some(window) = crate::ui::persistent_layer::window_of(view_id) { return Some(window); }
         let windows = Self::peek_windows()?;
         let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
             let windows = windows.try_read().ok()?;
@@ -2685,8 +2691,9 @@ impl Application {
                 // 多例：逐条按各自 anchor 落位全部已构建常驻层。
                 // 落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
                 // 与 ensure 构建期一致，保证 resize 后各 rail 互不相交、且与内缩后的内容矩形也不相交。
-                let rail_anchors = crate::ui::persistent_layer::persistent_anchors();
-                for layer in crate::ui::persistent_layer::currents() {
+                crate::ui::persistent_layer::update_window_size(window_id, logical_width, logical_height);
+                let rail_anchors = crate::ui::persistent_layer::anchors_for(Some(window_id));
+                for layer in crate::ui::persistent_layer::built_for(Some(window_id)) {
                     if let Some(rail_components) = WidgetFactory::get_view_components(layer.view_id) {
                         let (rx, ry, rw, rh) =
                             crate::ui::persistent_layer::resolved_rect(&layer.anchor, &rail_anchors, logical_width, logical_height);
@@ -3117,7 +3124,7 @@ impl Application {
                             if let Some((win_w, win_h)) = WidgetFactory::view_window_size(view_id) {
                                 let mut dock_changed = false;
                                 for req in &rail_layer_requests {
-                                    if crate::ui::persistent_layer::apply_layer_drag(req, win_w, win_h) {
+                                    if crate::ui::persistent_layer::apply_layer_drag_for(Some(window_id), req, win_w, win_h) {
                                         dock_changed = true;
                                     }
                                 }

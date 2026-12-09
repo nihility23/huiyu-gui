@@ -65,6 +65,7 @@ pub struct Launcher;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl Launcher {
     #[callback] pub async fn goto_ac_home(&mut self) { enter("ui/ac/all_components"); }
+    #[callback] pub async fn goto_dropdown(&mut self) { enter("ui/ac/dropdown"); }
     #[callback] pub async fn goto_exam_home(&mut self) { enter("ui/exam/exam_home"); }
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ui/ac/evenodd_mask"); }
     #[callback] pub async fn goto_mouse_area(&mut self) { enter("ui/ac/mouse_area"); }

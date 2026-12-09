@@ -27,6 +27,11 @@ impl RailOverlayDemo {
         global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
+    #[callback]
+    async fn open_second_window(&mut self) {
+        global_api::get_instance().navigate_to_view("ui/ac/rail_overlay_window");
+    }
+
     /// 「打开模态对话框」：显示 shell 根的模态 Dialog（遮罩覆盖整窗、压住 rail）。
     #[callback]
     async fn open_dialog(&mut self) {

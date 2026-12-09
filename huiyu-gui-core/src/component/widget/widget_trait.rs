@@ -881,6 +881,8 @@ pub struct WidgetRegistry {
     /// 安全性：整树重建后 `build_widgets_for_view_sync` 无条件 `request_full_render()` 兜底，
     /// 即便记忆表陈旧也有一帧全屏重绘刷净，不会残留未更新像素。
     attr_value_memo: HashMap<(u64, String), String>,
+    /// 内部件几何变更在释放 widget 锁后统一回写组件树并重排宿主。
+    pending_layout_attrs: HashMap<(u64, String), String>,
     reverse_bindings: HashMap<u64, String>,
     /// DSL 字符串 `id:` → 主注册表 widget id 的索引（方案 C：把「能否按 id 寻址」与组件
     /// 类型解耦）。由 `WidgetFactory::build_widgets_recursive` 在 `create_widget` + `insert`
@@ -1765,6 +1767,7 @@ impl WidgetRegistry {
             widgets: HashMap::new(),
             dirty_widgets: HashSet::new(),
             attr_value_memo: HashMap::new(),
+            pending_layout_attrs: HashMap::new(),
             reverse_bindings: HashMap::new(),
             dsl_index: HashMap::new(),
             select_just_collapsed: false,
@@ -2538,6 +2541,10 @@ impl WidgetRegistry {
         out
     }
 
+    pub(crate) fn take_pending_layout_attrs(&mut self) -> HashMap<(u64, String), String> {
+        std::mem::take(&mut self.pending_layout_attrs)
+    }
+
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         // A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
@@ -2715,6 +2722,15 @@ impl WidgetRegistry {
     /// ⚠ 各宿主的刷新方式刻意不统一（Overlay 重注册 / 整帧重绘 / 仅标脏），逐字沿用下方既有
     /// 每臂口径，不另造第三套脏约定。
     fn set_inner_attr_penetrating(&mut self, id: u64, attr_name: &str, value: &str) -> bool {
+        if crate::ui::widget_factory::WidgetFactory::is_layout_attr(attr_name)
+            && attr_name != "opacity"
+            && !self.is_binding_value_unchanged(id, attr_name, value)
+            && self.locate_inner_widget(id).is_some()
+        {
+            self.pending_layout_attrs.insert((id, attr_name.to_string()), value.to_string());
+            self.needs_full_render = true;
+        }
+
         //
         // `opacity` 的**内层件**腿。下面每一臂都是 `host.set_inner_widget_attr(id, …)`
         // 宿主找到子件后调它的 `set_attr`，而 `opacity` 不是任何控件的字段（它是渲染层作用域，
@@ -3828,6 +3844,9 @@ impl WidgetRegistry {
                     }
                 }
                 // 顶层 Tree/Table/TextArea/RichEditor 同理（与 SV/List 同一惯例）。
+                if let Some(grid) = w.as_any().downcast_ref::<crate::component::widget::grid_view::GridView>() {
+                    if grid.scroll_anim_active() { return true; }
+                }
                 if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
                     if tree.scroll_anim_active() {
                         return true;
@@ -4306,7 +4325,8 @@ impl WidgetRegistry {
                     .is_some()
                 {
                     list_entries.push((*id, w.clone()));
-                } else if gw
+                } else if gw.as_any().is::<crate::component::widget::grid_view::GridView>()
+                    || gw
                     .as_any()
                     .downcast_ref::<crate::component::widget::tree::Tree>()
                     .is_some()
@@ -4432,7 +4452,9 @@ impl WidgetRegistry {
 
         for (aid, aptr) in scroll_adv_entries {
             let advanced = if let Ok(mut w) = aptr.lock() {
-                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    grid.advance_scroll_anim()
+                } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     tree.advance_scroll_anim()
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.advance_scroll_anim()
@@ -12307,6 +12329,21 @@ impl WidgetRegistry {
     /// GridView 与 List 共用 [`ListItemData`](crate::component::widget::list::ListItemData)，
     /// 故这里加一条 downcast 腿就等于把 `data:` / `model:` 的全部 5 个调用点一次接通——
     /// 另开 `set_grid_data_any` 只会让「同一份行数据两个出口」，日后必分叉。
+    /// 只有不依赖全表键值的等高行可按需取 payload；排序/过滤及变高测量保留完整快照。
+    pub(crate) fn lazy_list_window(&self, id: u64) -> Option<crate::component::virtual_view::VisibleRange> {
+        let ptr = self.resolve_widget_by_id(id)?;
+        let widget = ptr.lock().ok()?;
+        if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
+            if list.sort_by.trim().is_empty() && list.filter_text.trim().is_empty() {
+                return Some(list.visible_row_range());
+            }
+        }
+        if let Some(grid) = widget.as_any().downcast_ref::<crate::component::widget::grid_view::GridView>() {
+            if !grid.var_height_enabled() { return Some(grid.visible_cells()); }
+        }
+        None
+    }
+
     pub fn set_list_data_any(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
@@ -18515,6 +18552,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 }
             }
 
+            if let Some(v) = get_attr_string(component, "scroll-easing") {
+                grid.smooth_enabled = !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "none" | "false" | "no" | "0");
+            }
+            if let Some(v) = get_attr_string(component, "scroll-inertia") {
+                grid.inertia_enabled = !matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "none" | "false" | "no" | "0");
+            }
             // 渲染档位（`delegate-mode`）：只有显式写 `widgets` 才进真实件档，缺省与非法取值一律
             // 留在自绘档——反向默认（写了别的东西就当 widgets）会让存量页面在无人改 DSL 的情况下
             // 换一条渲染路径，那是不可接受的回归面。判据落在字段上而非各处重读属性字符串。
@@ -20615,6 +20658,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             };
             let mut dd = Dropdown::new(layout.x, layout.y, layout.width, h);
             // 顶层属性
+            if let Some(v) = get_attr_string(component, "name") { dd.name = v; }
             if let Some(v) = get_attr_string(component, "trigger") { dd.trigger_mode = v; }
             if let Some(v) = get_attr_string(component, "placement") { dd.placement = v; }
             if let Some(v) = get_attr_bool(component, "hide-on-click") { dd.hide_on_click = v; }
@@ -20784,7 +20828,7 @@ fn collect_dropdown_items(children: &[Component]) -> Vec<crate::component::widge
         }
 
         let mut item = ContextMenuItem::leaf(&label);
-        item.shortcut = Some(command); // 一期：command 值暂存于 shortcut 字段，点击时取出派发
+        item.command = Some(command);
         item.enabled = !disabled;
         if let Some(ic) = icon {
             item = item.with_icon(ic);
@@ -25282,7 +25326,7 @@ mod dropdown_m43_tests {
         f(g.as_any().downcast_ref::<T>().expect("组件类型不符"))
     }
 
-    /// 建一个 `n` 项的 Dropdown（`command` 按工厂口径暂存在 `shortcut`）
+    /// 建一个 `n` 项的 Dropdown（使用独立 `command` 字段）
     fn dropdown_at(x: f32, y: f32, n: usize) -> Dropdown {
         let mut dd = Dropdown::new(x, y, 120.0, 32.0);
         dd.set_items((0..n).map(|i| ContextMenuItem::leaf(&format!("item{}", i))).collect());
@@ -25296,7 +25340,7 @@ mod dropdown_m43_tests {
     #[test]
     fn factory_treats_separator_as_pure_divider() {
         let comps = parse_layout(
-            r#"Dropdown { label: "更多" icon: "★" width: 120px height: 36px
+            r#"Dropdown { name: "actions" label: "更多" icon: "★" width: 120px height: 36px
                   DropdownItem { label: "编辑"; command: "edit" }
                   DropdownItem { separator: true }
                   DropdownItem { label: "删除"; command: "del"; disabled: true }
@@ -25309,6 +25353,7 @@ mod dropdown_m43_tests {
 
         // X4：触发器 icon 与 DropdownItem 的 icon 同口径（都是字符串字面量）
         assert_eq!(dd.icon.as_deref(), Some("★"), "icon: \"★\" 应落到触发器图标");
+        assert_eq!(dd.name, "actions", "按名门面必须能命中 DSL name");
         // X3：2 个菜单项 + 1 条分割线，且分割线节点不得再产出可点项
         assert_eq!(dd.items.len(), 3, "应为「编辑 / 分割线 / 删除」三项");
         assert!(dd.items[1].separator, "中间项须是分割线");
@@ -25318,6 +25363,8 @@ mod dropdown_m43_tests {
             "不得出现空 label 的可点项（旧实现以空 command 派发 @command）"
         );
         assert!(!dd.items[2].enabled, "disabled: true 须落到菜单项");
+        assert_eq!(dd.items[0].command.as_deref(), Some("edit"));
+        assert!(dd.items[0].shortcut.is_none(), "command 不得占用快捷键提示");
     }
 
     /// X3 兼容口径：Element-Plus 式 `divided: true` 仍在**该项之前**插分割线、菜单项照常产出。
@@ -25446,14 +25493,14 @@ mod dropdown_m43_tests {
         assert!((read::<Dropdown, _>(&dd, |d| d.panel_scroll_value()) - max).abs() < 0.01, "偏移须夹在上限");
     }
 
-    /// 演示页与工厂同口径（五处同步的第五处）：`huiyu-gui-example/assets/ui/ac/dropdown.ui`
+    /// 演示页与工厂同口径（五处同步的第五处）：`huiyu-gui-example/assets/ui/ac/dropdown_content.ui`
     /// 里「12 项长列表」须真落成 12 项并进入限高滚动，整页不得有 `separator: true` 造出的
     /// 空 label 可点项。文档、演示页、工厂三者只要有一处漂移，这条就会红。
     #[test]
     fn example_dropdown_page_matches_factory_semantics() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../huiyu-gui-example/assets/ui/ac/dropdown.ui"
+            "/../huiyu-gui-example/assets/ui/ac/dropdown_content.ui"
         );
         // 只构建 core 时示例目录可以缺席（裁剪打包场景），不必因此红。
         let Ok(src) = std::fs::read_to_string(path) else { return };
@@ -25814,8 +25861,8 @@ mod dropdown_m43_tests {
         ptr
     }
 
-    /// 两条主用例共用的两件（`edit` / `copy`）：command 走工厂臂暂存，因此这三条测钉的正是
-    /// 「工厂 → 注册表」这一段，而不是手工构造的 `shortcut` 字段。
+    /// 两条主用例共用的两件（`edit` / `copy`）：command 走工厂臂解析，因此这三条测钉的正是
+    /// 「工厂 → 注册表」这一段，而不是手工构造的 command 字段。
     fn dropdown_from_dsl() -> WidgetPtr {
         dropdown_ptr_from_dsl(
             r#"Dropdown { label: "更多" width: 120px height: 32px
@@ -26535,5 +26582,62 @@ mod label_text_incr_leg_tests {
             reg.dirty_widgets.contains(&id),
             "memo 判「未变」但控件真变了 ⇒ 必须补标脏（否则画面停在旧值且不报错）"
         );
+    }
+}
+
+#[cfg(all(test, feature = "tiny-skia"))]
+mod m43_tab_popup_tests {
+    use super::*;
+    use crate::component::widget::{tab::TabControl, dropdown::Dropdown};
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    fn tab_child(dsl: &str) -> (WidgetRegistry, WidgetPtr, u64) {
+        let template = parse_layout(dsl).remove(0);
+        let cid = template.id;
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("直接页内件", template);
+        let child = tab.find_widget_by_id(cid).unwrap();
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(900001, Arc::new(Mutex::new(Box::new(tab))));
+        (reg, child, cid)
+    }
+
+    #[test]
+    fn m43_direct_tab_dropdown_registers_overlay_and_dispatches_command() {
+        let (mut reg, child, cid) = tab_child(r#"Dropdown {
+            width: 140px height: 32px label: "操作"
+            DropdownItem { label: "保存" command: "save" }
+        }"#);
+        let (x, y) = child.lock().unwrap().get_position();
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(x + 10.0, y + 12.0, &mut render);
+        assert!(reg.overlay_entries.iter().any(|e| e.source_id == cid));
+        assert!(reg.overlay_inner_sources.contains_key(&cid));
+        let (px, py, _, _) = {
+            let g = child.lock().unwrap();
+            g.as_any().downcast_ref::<Dropdown>().unwrap().panel_rect()
+        };
+        let events = reg.handle_mouse_click(px + 12.0, py + 16.0, &mut render);
+        assert!(events.iter().any(|e| e.widget_id == cid && e.event_type == EventType::Command && e.text() == "save"));
+        assert!(!reg.overlay_entries.iter().any(|e| e.source_id == cid));
+        assert!(!reg.overlay_inner_sources.contains_key(&cid));
+    }
+
+    #[test]
+    fn m43_direct_tab_select_and_datepicker_have_overlay_channel() {
+        for dsl in [
+            r#"Select { width: 160px height: 32px options: "A,B" }"#,
+            r#"DatePicker { width: 180px height: 32px }"#,
+        ] {
+            let (mut reg, child, cid) = tab_child(dsl);
+            let (x, y) = child.lock().unwrap().get_position();
+            let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+            reg.handle_mouse_click(x + 10.0, y + 12.0, &mut render);
+            assert!(reg.overlay_entries.iter().any(|e| e.source_id == cid), "页内浮层未注册: {dsl}");
+            reg.handle_mouse_click(750.0, 550.0, &mut render);
+            assert!(!reg.overlay_entries.iter().any(|e| e.source_id == cid), "外点后应注销: {dsl}");
+        }
     }
 }

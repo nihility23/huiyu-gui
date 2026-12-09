@@ -40,6 +40,8 @@ VLayout {
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
+    Button { text: "打开第二个 rail 窗口" width: 220px height: 36px @click: "open_second_window" }
+
     # —— 说明条 ——
     HLayout {
         width: match_parent

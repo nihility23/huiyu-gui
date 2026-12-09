@@ -34,6 +34,8 @@ pub struct ContextMenuItem {
     pub icon: Option<String>,
     /// 右侧快捷键提示文本（右对齐、次要色）；`None` 不显示。
     pub shortcut: Option<String>,
+    /// 命令标识，与快捷键提示独立；Dropdown 点击时优先派发此值。
+    pub command: Option<String>,
     /// 是否可用；`false` 置灰、不悬停高亮、不可点击派发、不展开子菜单。
     pub enabled: bool,
     /// 文本颜色覆盖（图标/标签/箭头）；`None` 跟随主题（正常/禁用色）。
@@ -50,15 +52,15 @@ pub struct ContextMenuItem {
 
 impl ContextMenuItem {
     pub fn leaf(label: impl Into<String>) -> Self {
-        Self { label: label.into(), separator: false, children: Vec::new(), icon: None, shortcut: None, enabled: true,
+        Self { label: label.into(), separator: false, children: Vec::new(), icon: None, shortcut: None, command: None, enabled: true,
             color: None, background_color: None, font_size: None, font_family: None, bold: false }
     }
     pub fn separator() -> Self {
-        Self { label: String::new(), separator: true, children: Vec::new(), icon: None, shortcut: None, enabled: false,
+        Self { label: String::new(), separator: true, children: Vec::new(), icon: None, shortcut: None, command: None, enabled: false,
             color: None, background_color: None, font_size: None, font_family: None, bold: false }
     }
     pub fn branch(label: impl Into<String>, children: Vec<ContextMenuItem>) -> Self {
-        Self { label: label.into(), separator: false, children, icon: None, shortcut: None, enabled: true,
+        Self { label: label.into(), separator: false, children, icon: None, shortcut: None, command: None, enabled: true,
             color: None, background_color: None, font_size: None, font_family: None, bold: false }
     }
     #[inline]
@@ -69,6 +71,8 @@ impl ContextMenuItem {
     pub fn with_icon(mut self, icon: impl Into<String>) -> Self { self.icon = Some(icon.into()); self }
     /// 链式设置右侧快捷键提示。
     pub fn with_shortcut(mut self, sc: impl Into<String>) -> Self { self.shortcut = Some(sc.into()); self }
+    /// 链式设置命令标识。
+    pub fn with_command(mut self, command: impl Into<String>) -> Self { self.command = Some(command.into()); self }
     /// 链式设置可用状态。
     pub fn with_enabled(mut self, enabled: bool) -> Self { self.enabled = enabled; self }
     /// 链式设置文本颜色。

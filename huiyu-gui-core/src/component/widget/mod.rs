@@ -142,3 +142,5 @@ pub mod scene3d;
 pub use widget_trait::{Widget, WidgetRegistry, WidgetPtr, create_widget};
 /// 重新导出布局容器类型
 pub use layout::{Layout, LayoutType};
+
+pub(crate) mod row_template;

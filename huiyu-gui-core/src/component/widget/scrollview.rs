@@ -5538,6 +5538,14 @@ impl ScrollView {
                 }
                 // 嵌套 Tree/Table/TextArea/RichEditor 滚动渐进/惯性：与嵌套 List 同一惯例，
                 // 逐帧推进并登记脏区（这些组件无其它每帧动画，推进后直接 continue）。
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    if grid.advance_scroll_anim() {
+                        drop(w);
+                        self.mark_child_dirty(wp);
+                        any = true;
+                    }
+                    continue;
+                }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     if tree.advance_scroll_anim() {
                         drop(w);

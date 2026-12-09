@@ -221,3 +221,9 @@ A Dropdown may be embedded in a [ScrollView](scrollview.md), behaving like
 - [SpeedDial](speed_dial.md)
 - [MenuBar](menu_bar.md)
 - [Button](button.md)
+
+## Command data and demo
+
+Menu items use the dedicated `ContextMenuItem::command` field; `shortcut` remains a shortcut hint. Missing commands fall back to the item label. Rust callers can use `ContextMenuItem::leaf("Save").with_command("save")`.
+
+Open `ui/ac/dropdown` from the launcher for the standalone demo. The component gallery shares `dropdown_content.ui`. A Dropdown directly inside an unscrolled main `TabPage` registers and removes its overlay and dispatches `@command` without a ScrollView wrapper. Scrolled main panes and split panes retain Tab's existing coordinate restrictions.

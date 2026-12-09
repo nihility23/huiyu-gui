@@ -9,7 +9,7 @@
 #      huiyu-gui-example/assets/ui 无一条多值 padding）⇒ 第 ⑤ 段按 `m91_flow_probe.ui` 的做法
 #      补三处夹具（HLayout 四值 / GridLayout 二值 / 单边压简写），期望值写死在下面注释里。
 #
-# 根必须是 `Window`（platform-desktop 的 load_ui 硬断言），且整窗定尺寸 ⇒ 取证脚本用
+# 显式 `Window` 根用于固定夹具尺寸，且整窗定尺寸 ⇒ 取证脚本用
 # `--hy-start-view=ui/ac/m93_perf_probe`（框架保留位 ）首帧直落，不进启动中心、
 # 不动任何既有人工验收页的结构与写死坐标。
 #
@@ -23,8 +23,8 @@
 #
 # 三家都关渐进与惯性（`scroll-easing` 与 `scroll-inertia` 两档同时置 "off"）：同时关闭时 `scroll_by`
 # 回到**即时落位**语义（documents/list.md「平滑滚动」节）⇒ 每帧的 offset 由脚本完全决定，
-# 帧时读数不会被动画追及的余量糊掉。GridView 本身不接滚动动画泵，天然即时。
-# （下面三处声明各带一对开关，`verify_m93_perf` 的接线门禁按「恰好三条」计数，勿在此注释里重复字面量。）
+# 帧时读数不会被动画追及的余量糊掉。GridView 同样显式关闭动画。
+# （下面四个视图各显式关闭动画，保持脚本决定偏移，勿在此注释里重复字面量。）
 #
 # 取证脚本：`scripts/verify_m93_perf.ps1`（分段日志读数 + padding 像素探针 + 内存采样）。
 
@@ -59,7 +59,7 @@ Window {
                 List {
                     id: pp_list_small
                     width: match_parent
-                    height: 100px
+                    height: 80px
                     scroll-easing: "off"
                     scroll-inertia: "off"
                     row-line: true
@@ -77,7 +77,7 @@ Window {
                 List {
                     id: pp_list_big
                     width: match_parent
-                    height: 170px
+                    height: 120px
                     scroll-easing: "off"
                     scroll-inertia: "off"
                     row-line: true
@@ -96,7 +96,7 @@ Window {
                 Tree {
                     id: pp_tree
                     width: match_parent
-                    height: 180px
+                    height: 140px
                     row-height: 28px
                     scroll-easing: "off"
                     scroll-inertia: "off"
@@ -108,6 +108,8 @@ Window {
                 Label { text: "④ GridView 2000 项（columns: 4）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
                 GridView {
                     id: pp_grid
+                    scroll-easing: "off"
+                    scroll-inertia: "off"
                     width: match_parent
                     height: 0
                     weight: 1

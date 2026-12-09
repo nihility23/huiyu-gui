@@ -118,6 +118,10 @@ pub trait View: Send + CallbackHandler {
     /// 获取字段值作为 Vec<Box<dyn ListItemData>>（用于 List 数据绑定）
     fn get_field_as_any_vec(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::list::ListItemData>>> { None }
 
+    /// 数据视图的按需读取协议；返回 None 的手写 View 继续使用完整快照。
+    fn list_row_count(&self, _name: &str) -> Option<usize> { None }
+    fn list_rows(&self, _name: &str, _range: std::ops::Range<usize>) -> Option<Vec<Box<dyn crate::component::widget::list::ListItemData>>> { None }
+
     /// 获取单个字段的原始值（用于 Tree 等非 List 组件的数据绑定）
     /// 返回 Box<dyn Any + Send + Sync>，调用方通过 downcast 获取具体类型
     fn get_field_any(&self, _name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> { None }

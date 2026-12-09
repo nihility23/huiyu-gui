@@ -1627,6 +1627,10 @@ impl List {
         let item_height = self.row_height();
         let item_y = self.y - self.scroll_offset + item_index as f32 * self.row_pitch();
 
+        if super::row_template::has_stack(template) {
+            return super::row_template::hit(template, (self.x, item_y, self.width, item_height), &|raw| self.resolve_template(raw, item_index), mx, my);
+        }
+
         // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
         let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height, item_index);
         for (child_x, child_width, child) in child_positions {
@@ -1943,6 +1947,9 @@ impl Widget for List {
                 let is_selected = self.selected_index == self.proxy.view_to_source(i);
                 self.draw_item_background(render, item_y, template_height, is_hovered, is_selected);
 
+                if super::row_template::has_stack(template) {
+                    super::row_template::render(render, template, (self.x, item_y, self.width, template_height), &|raw| self.resolve_template(raw, i));
+                } else {
                 let tag = template.tag.as_str();
                 match tag {
                     "HLayout" | "BoxLayout" => {
@@ -1984,6 +1991,8 @@ impl Widget for List {
                             _ => {}
                         }
                     }
+                }
+
                 }
 
                 // 行线画在整行内容之后：模板子件若铺满行高（如 `height: match_parent`），

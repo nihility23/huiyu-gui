@@ -241,6 +241,10 @@ pub struct LayerDragRequest {
 /// 常驻层运行时状态：已构建的 RailView 视图 id、ui 名与停靠锚。
 #[derive(Debug, Clone)]
 pub struct PersistentLayer {
+    /// 所属窗口；0 仅供无窗口装配与兼容测试。
+    pub window: u64,
+    pub win_w: f32,
+    pub win_h: f32,
     pub view_id: ViewId,
     pub ui_name: String,
     pub anchor: LayerAnchor,
@@ -293,7 +297,58 @@ pub fn has_spec() -> bool {
 
 /// 读取全部已构建的常驻层（按构建顺序）。
 pub fn currents() -> Vec<PersistentLayer> {
-    PERSISTENT.read().unwrap().clone()
+    built_for(None)
+}
+
+/// 按窗取实例；None 用于全量热重载、无头诊断。
+pub fn built_for(window: Option<u64>) -> Vec<PersistentLayer> {
+    PERSISTENT.read().unwrap().iter().filter(|l| window.is_none_or(|w| l.window == w)).cloned().collect()
+}
+
+pub fn window_of(view_id: ViewId) -> Option<u64> {
+    PERSISTENT.read().unwrap().iter().find(|l| l.view_id == view_id).map(|l| l.window).filter(|w| *w != 0)
+}
+
+pub fn anchors_for(window: Option<u64>) -> Vec<LayerAnchor> {
+    let layers = built_for(window);
+    if layers.is_empty() { specs().into_iter().map(|(_, a)| a).collect() }
+    else { layers.into_iter().map(|l| l.anchor).collect() }
+}
+
+pub fn update_window_size(window: u64, win_w: f32, win_h: f32) {
+    for layer in PERSISTENT.write().unwrap().iter_mut().filter(|l| l.window == window) {
+        layer.win_w = win_w;
+        layer.win_h = win_h;
+    }
+}
+
+/// 必须先摘表，再注销 view，避免 is_persistent 守卫跳过销毁。
+pub fn take_built_ids_for(window: u64) -> Vec<ViewId> {
+    let mut layers = PERSISTENT.write().unwrap();
+    let ids = layers.iter().filter(|l| l.window == window).map(|l| l.view_id).collect();
+    layers.retain(|l| l.window != window);
+    ids
+}
+
+pub fn event_recipient_ids_for(window: Option<u64>) -> Vec<ViewId> {
+    built_for(window).into_iter().filter(|l| strategy_of(&l.anchor) != LayerEventStrategy::Ignored).map(|l| l.view_id).collect()
+}
+
+pub fn blocking_overlay_hit_for(window: Option<u64>, x: f32, y: f32) -> Option<ViewId> {
+    built_for(window).iter().rev().find_map(|l| {
+        if strategy_of(&l.anchor) != LayerEventStrategy::Exclusive { return None; }
+        let (rx, ry, rw, rh) = resolved_rect(&l.anchor, &[], l.win_w, l.win_h);
+        (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh).then_some(l.view_id)
+    })
+}
+
+/// 运行期拖动只更新当前窗实例；装配规格仍是新窗口的默认值。
+pub fn re_anchor_for(window: Option<u64>, ui_name: &str, anchor: LayerAnchor) -> bool {
+    let Some(window) = window else { return re_anchor(ui_name, anchor); };
+    let mut layers = PERSISTENT.write().unwrap();
+    let Some(layer) = layers.iter_mut().find(|l| l.window == window && l.ui_name == ui_name) else { return false; };
+    layer.anchor = anchor;
+    true
 }
 
 /// 读取首个已构建的常驻层（单例语义兼容点）。
@@ -394,7 +449,7 @@ pub fn re_anchor(ui_name: &str, anchor: LayerAnchor) -> bool {
     }
     {
         let mut layers = PERSISTENT.write().unwrap();
-        if let Some(layer) = layers.iter_mut().find(|l| l.ui_name == ui_name) {
+        for layer in layers.iter_mut().filter(|l| l.ui_name == ui_name) {
             layer.anchor = anchor;
             hit = true;
         }
@@ -419,7 +474,7 @@ pub fn set_strip(ui_name: &str, strip: f32) -> bool {
     }
     {
         let mut layers = PERSISTENT.write().unwrap();
-        if let Some(layer) = layers.iter_mut().find(|l| l.ui_name == ui_name) {
+        for layer in layers.iter_mut().filter(|l| l.ui_name == ui_name) {
             if let LayerAnchor::Edge(dock) = layer.anchor {
                 layer.anchor = LayerAnchor::Edge(dock.with_strip(strip));
                 changed = true;
@@ -682,7 +737,12 @@ pub fn strip_at(anchor: &LayerAnchor, point: (f32, f32), win_w: f32, win_h: f32)
 /// Move：释放点定边、厚度沿用现值（角落块换边时取其同轴尺寸）；未换边 → 不算变化。
 /// Resize：释放点定新厚度；与现值差小于 0.5px → 不算变化（避免无谓整树重建）。
 pub fn apply_layer_drag(req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool {
-    let Some(current) = anchor_of(&req.ui_name) else {
+    apply_layer_drag_for(None, req, win_w, win_h)
+}
+
+pub fn apply_layer_drag_for(window: Option<u64>, req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool {
+    let current = window.and_then(|w| built_for(Some(w)).into_iter().find(|l| l.ui_name == req.ui_name).map(|l| l.anchor)).or_else(|| anchor_of(&req.ui_name));
+    let Some(current) = current else {
         return false;
     };
     match req.mode {
@@ -699,7 +759,7 @@ pub fn apply_layer_drag(req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool 
             if target == current {
                 return false;
             }
-            re_anchor(&req.ui_name, target)
+            re_anchor_for(window, &req.ui_name, target)
         }
         LayerHandleMode::Resize => {
             let Some(strip) = strip_at(&current, (req.x, req.y), win_w, win_h) else {
@@ -709,7 +769,7 @@ pub fn apply_layer_drag(req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool 
             if (strip - now).abs() < 0.5 {
                 return false;
             }
-            set_strip(&req.ui_name, strip)
+            re_anchor_for(window, &req.ui_name, LayerAnchor::Edge(current.as_dock().unwrap().with_strip(strip)))
         }
     }
 }
@@ -1309,7 +1369,7 @@ mod tests {
         assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Bottom(120.0))));
         assert!(specs().iter().any(|(n, a)| n == name && *a == LayerAnchor::edge(Dock::Bottom(120.0))));
         // 构建后两张表都要跟着改
-        set_built(PersistentLayer { view_id: 900_001, ui_name: name.to_string(), anchor: LayerAnchor::edge(Dock::Bottom(120.0)) });
+        set_built(PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0, view_id: 900_001, ui_name: name.to_string(), anchor: LayerAnchor::edge(Dock::Bottom(120.0)) });
         assert!(set_strip(name, 200.0));
         assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Bottom(200.0))));
         assert!(
@@ -1408,17 +1468,17 @@ mod tests {
     #[test]
     fn blocking_overlay_hit_picks_topmost_and_skips_passthrough() {
         // 取专属 id/矩形互不重叠，避免与其它并行用例在全局实例表上互干扰。
-        let lower = PersistentLayer {
+        let lower = PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0,
             view_id: 918_001,
             ui_name: "ui/f-hit-lower".to_string(),
             anchor: LayerAnchor::overlay(10.0, 10.0, 100.0, 50.0),
         };
-        let upper = PersistentLayer {
+        let upper = PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0,
             view_id: 918_002,
             ui_name: "ui/f-hit-upper".to_string(),
             anchor: LayerAnchor::overlay(60.0, 30.0, 150.0, 60.0),
         };
-        let decoy = PersistentLayer {
+        let decoy = PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0,
             view_id: 918_003,
             ui_name: "ui/f-hit-passthru".to_string(),
             anchor: LayerAnchor::overlay_pass(400.0, 400.0, 100.0, 100.0, LayerPass::Passthrough),
@@ -1442,9 +1502,9 @@ mod tests {
         let edge_id = 918_101;
         let block_id = 918_102;
         let pass_id = 918_103;
-        set_built(PersistentLayer { view_id: edge_id, ui_name: "ui/f-recv-edge".to_string(), anchor: LayerAnchor::edge(Dock::Right(40.0)) });
-        set_built(PersistentLayer { view_id: block_id, ui_name: "ui/f-recv-block".to_string(), anchor: LayerAnchor::overlay(600.0, 0.0, 60.0, 300.0) });
-        set_built(PersistentLayer {
+        set_built(PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0, view_id: edge_id, ui_name: "ui/f-recv-edge".to_string(), anchor: LayerAnchor::edge(Dock::Right(40.0)) });
+        set_built(PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0, view_id: block_id, ui_name: "ui/f-recv-block".to_string(), anchor: LayerAnchor::overlay(600.0, 0.0, 60.0, 300.0) });
+        set_built(PersistentLayer { window: 0, win_w: 800.0, win_h: 600.0,
             view_id: pass_id,
             ui_name: "ui/f-recv-pass".to_string(),
             anchor: LayerAnchor::overlay_pass(600.0, 320.0, 60.0, 100.0, LayerPass::Passthrough),
@@ -1894,3 +1954,90 @@ mod tests {
 }
 
 
+
+#[cfg(test)]
+mod per_window_tests {
+    use super::*;
+
+    #[test]
+    fn same_rail_isolated_geometry_events_drag_and_lifecycle() {
+        let (a, b) = (94_100_001, 94_100_002);
+        let make = |window, view_id, win_w, win_h| PersistentLayer {
+            window, view_id, win_w, win_h,
+            ui_name: "ui/m40-isolated".into(),
+            anchor: LayerAnchor::edge(Dock::Right(48.0)),
+        };
+        set_built(make(a, 94_200_001, 800.0, 600.0));
+        set_built(make(b, 94_200_002, 1200.0, 900.0));
+        let before_b = built_for(Some(b))[0].clone();
+        assert_eq!(event_recipient_ids_for(Some(a)), vec![94_200_001]);
+        assert_eq!(window_of(94_200_002), Some(b));
+        assert!(built_for(None).iter().any(|l| l.view_id == 94_200_001));
+        assert!(built_for(None).iter().any(|l| l.view_id == 94_200_002));
+        update_window_size(a, 640.0, 480.0);
+        assert!(re_anchor_for(Some(a), "ui/m40-isolated", LayerAnchor::edge(Dock::Left(80.0))));
+        let after_b = built_for(Some(b))[0].clone();
+        assert_eq!((after_b.view_id, after_b.window, after_b.win_w, after_b.win_h, after_b.anchor),
+                   (before_b.view_id, before_b.window, before_b.win_w, before_b.win_h, before_b.anchor));
+        assert_eq!(resolved_rect(&after_b.anchor, &anchors_for(Some(b)), after_b.win_w, after_b.win_h), (1152.0, 0.0, 48.0, 900.0));
+        assert_eq!(take_built_ids_for(a), vec![94_200_001]);
+        assert!(!is_persistent(94_200_001));
+        assert!(is_persistent(94_200_002));
+        assert_eq!(take_built_ids_for(b), vec![94_200_002]);
+    }
+
+    #[test]
+    fn overlay_hit_uses_owner_size_and_never_routes_to_another_window() {
+        let (a, b) = (94_100_003, 94_100_004);
+        for (window, view_id, win_w) in [(a, 94_200_003, 400.0), (b, 94_200_004, 800.0)] {
+            set_built(PersistentLayer { window, view_id, win_w, win_h: 300.0,
+                ui_name: "ui/m40-overlay".into(), anchor: LayerAnchor::overlay(10.0, 10.0, 50.0, 50.0) });
+        }
+        assert_eq!(blocking_overlay_hit_for(Some(a), 20.0, 20.0), Some(94_200_003));
+        assert_eq!(blocking_overlay_hit_for(Some(b), 20.0, 20.0), Some(94_200_004));
+        assert_eq!(blocking_overlay_hit_for(Some(94_100_005), 20.0, 20.0), None);
+        take_built_ids_for(a);
+        take_built_ids_for(b);
+    }
+
+    struct WindowRail;
+    impl crate::event::callback::CallbackHandler for WindowRail {}
+    impl crate::ui::view::View for WindowRail {
+        fn get_ui_name(&self) -> &str { "ui/__m40_rail" }
+        fn get_ui_content(&self) -> &str { r#"VLayout { width: match_parent height: match_parent Button { text: "A" width: 40px height: 32px active-group: "nav" active-value: "m40-a" } Button { text: "B" width: 40px height: 32px active-group: "nav" active-value: "m40-b" } }"# }
+    }
+
+    #[tokio::test]
+    async fn ensure_builds_independent_ids_highlights_and_tears_down_only_owner() {
+        use crate::ui::widget_factory::WidgetFactory;
+        let (a,b) = (94_100_006, 94_100_007);
+        WidgetFactory::register_view_factory("ui/__m40_rail", || Box::new(WindowRail));
+        set_spec("ui/__m40_rail", Dock::Left(48.0));
+        set_retained_for_window(a, true);
+        set_retained_for_window(b, true);
+        register_rail_active_key("ui/__m40_page_a", "m40-a");
+        register_rail_active_key("ui/__m40_page_b", "m40-b");
+        WidgetFactory::ensure_persistent_layer(Some(a), None, 800, 600).await;
+        WidgetFactory::ensure_persistent_layer(Some(b), None, 1200, 900).await;
+        WidgetFactory::ensure_persistent_layer(Some(a), None, 800, 600).await;
+        let rails_a: Vec<_> = built_for(Some(a)).into_iter().filter(|r| r.ui_name == "ui/__m40_rail").collect();
+        let rails_b: Vec<_> = built_for(Some(b)).into_iter().filter(|r| r.ui_name == "ui/__m40_rail").collect();
+        assert_eq!((rails_a.len(),rails_b.len()),(1,1));
+        let (ra,rb) = (&rails_a[0],&rails_b[0]);
+        assert_ne!(ra.view_id,rb.view_id);
+        assert_eq!((ra.win_w,ra.win_h,rb.win_w,rb.win_h),(800.0,600.0,1200.0,900.0));
+        WidgetFactory::sync_persistent_active_for(Some(a),"ui/__m40_page_a");
+        WidgetFactory::sync_persistent_active_for(Some(b),"ui/__m40_page_b");
+        let selected = |id| WidgetFactory::get_widget_registry_sync(id).unwrap().lock().unwrap().get_all_active_selections();
+        assert!(selected(ra.view_id).iter().any(|(_,key)| key=="m40-a"));
+        assert!(selected(rb.view_id).iter().any(|(_,key)| key=="m40-b"));
+        WidgetFactory::teardown_persistent_layers_for_window(a).await;
+        assert!(WidgetFactory::get_widget_registry_sync(ra.view_id).is_none());
+        assert!(is_persistent(rb.view_id));
+        assert!(WidgetFactory::get_widget_registry_sync(rb.view_id).is_some());
+        WidgetFactory::teardown_persistent_layers_for_window(b).await;
+        PERSISTENT_SPEC.write().unwrap().retain(|(name,_)| name!="ui/__m40_rail");
+        clear_retention_for_window(a);
+        clear_retention_for_window(b);
+    }
+}

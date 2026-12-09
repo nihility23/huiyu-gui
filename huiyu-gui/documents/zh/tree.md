@@ -519,3 +519,7 @@ Tree { draggable: true drop-into: true data: {{tree_data}} }
 - [List 列表](list.md)
 - [Collapse 折叠面板](collapse.md)
 - [Checkbox 多选框](checkbox.md)
+
+## 行代理（2026-12-09）
+
+Tree 将全树 DFS 源序与展开/过滤后的显示序列分开，用 RowProxy 定位可见行。折叠、过滤、结构搬运及换绑会使代理缓存失效；事件保持既有节点路径语义。树模型仍完整同步，不宣称按可视行惰性复制整个树。

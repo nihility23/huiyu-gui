@@ -490,6 +490,12 @@ impl M93PerfProbe {
     /// 必须按 `Button` 而非 `Label` 寻址——`with_widget_by_id` 的泛型参数就是 downcast 的目标类型，
     /// 类型不符时闭包根本不执行（返回 `false`），脚本会拿不到任何坐标入口。
     fn dump_buttons(&mut self) {
+        for id in ["pp_list_small", "pp_list_big"] {
+            global_api::with_widget_by_id::<List, _>(id, |w| debug!("[M93Perf] view id={id} x={} y={} w={} h={}", w.x, w.y, w.width, w.height));
+        }
+        global_api::with_widget_by_id::<Tree, _>("pp_tree", |w| debug!("[M93Perf] view id=pp_tree x={} y={} w={} h={}", w.x, w.y, w.width, w.height));
+        global_api::with_widget_by_id::<GridView, _>("pp_grid", |w| debug!("[M93Perf] view id=pp_grid x={} y={} w={} h={}", w.x, w.y, w.width, w.height));
+
         for id in ["pp_sweep", "pp_reset", "pp_read"] {
             let mut got = None;
             let hit = global_api::with_widget_by_id::<Button, _>(id, |b| {
@@ -541,8 +547,24 @@ mod tests {
             assert!(ui.contains(h), "missing callback {h}");
         }
         // 即时落位档：三家都关渐进/惯性，否则帧时读数里掺着动画追及的余量
-        assert_eq!(ui.matches("scroll-easing: \"off\"").count(), 3, "List×2 + Tree 各一条");
-        assert_eq!(ui.matches("scroll-inertia: \"off\"").count(), 3, "与 scroll-easing 成对");
+        assert_eq!(ui.matches("scroll-easing: \"off\"").count(), 4, "List×2 + Tree + Grid 各一条");
+        assert_eq!(ui.matches("scroll-inertia: \"off\"").count(), 4, "与 scroll-easing 成对");
+        // 真实布局金标：固定高度兄弟不可把 Grid 的权重空间挤成零。
+        use huiyu_gui::huiyu_gui_ui::tree::{tokenizer::{parse_layout, AttrValue, Component}, locate::{locate_start_windows, LayoutResult}};
+        fn rect<'a>(components: &'a [Component], layouts: &'a [LayoutResult], id: &str) -> Option<&'a LayoutResult> {
+            for (c, l) in components.iter().zip(layouts) {
+                if matches!(c.attributes.get("id"), Some(AttrValue::String(s)) if s == id) { return Some(l); }
+                if let Some(r) = rect(&c.children, &l.children, id) { return Some(r); }
+            }
+            None
+        }
+        let tree = parse_layout(ui);
+        let windows = locate_start_windows(&tree);
+        let window = &windows.windows[0];
+        for id in ["pp_list_small", "pp_list_big", "pp_tree", "pp_grid"] {
+            let l = rect(&window.components, &window.layouts, id).unwrap();
+            assert!(l.width > 8.0 && l.height > 8.0, "sampling region {id} is not visible: {l:?}");
+        }
         // 帧驱动器必须建件即停（空闲不产生重绘），自动 dump 必须是单次定时器
         assert!(ui.contains("FrameAnimation { id: pp_tick running: false @triggered: \"on_tick\" }"), "frame driver must start stopped");
         assert!(ui.contains("repeat: false"), "auto-dump timer must be one-shot");

@@ -764,6 +764,7 @@ pub struct Tree {
     /// 节点图标缓存：图片路径 → 已解码 RGBA（None 表示加载失败，负缓存避免每帧重试）。
     /// render 为 `&self`，故用 RefCell 内部可变；单线程渲染路径下无并发借用。
     icon_cache: RefCell<HashMap<String, Option<(Arc<Vec<u8>>, u32, u32)>>>,
+    row_proxy_cache: RefCell<Option<Arc<(crate::component::virtual_view::RowProxy, Vec<Vec<usize>>)>>>,
 }
 
 impl Tree {
@@ -813,6 +814,7 @@ impl Tree {
             clicked_bg_color: None,
             click_callback: None,
             icon_cache: RefCell::new(HashMap::new()),
+            row_proxy_cache: RefCell::new(None),
         }
     }
 
@@ -823,6 +825,7 @@ impl Tree {
             self.clear_data();
             return;
         }
+        self.row_proxy_cache.replace(None);
         self.roots = items.into_iter()
             .map(|item| InternalTreeNode::from_data(Box::new(item)))
             .collect();
@@ -835,6 +838,7 @@ impl Tree {
 
     /// 清空所有数据
     pub fn clear_data(&mut self) {
+        self.row_proxy_cache.replace(None);
         self.roots.clear();
         self.selected_path = None;
         self.filter_visible.clear();
@@ -894,6 +898,7 @@ impl Tree {
         }
         // 保存旧的展开状态
         let old_expanded = self.collect_expanded_states();
+        self.row_proxy_cache.replace(None);
         self.roots = items.into_iter()
             .map(|item| {
                 let any_tree_item = AnyTreeItemData::new(item);
@@ -919,6 +924,7 @@ impl Tree {
         }
         // 保存旧的展开状态
         let old_expanded = self.collect_expanded_states();
+        self.row_proxy_cache.replace(None);
         self.roots = items.into_iter()
             .map(|item| InternalTreeNode::from_data(item))
             .collect();
@@ -948,6 +954,7 @@ impl Tree {
 
     /// 恢复展开状态（按 key 匹配）
     fn restore_expanded_states(&mut self, old_states: &HashMap<String, bool>) {
+        self.row_proxy_cache.replace(None);
         Self::restore_expanded_states_to_nodes(&mut self.roots, old_states);
     }
 
@@ -1072,6 +1079,7 @@ impl Tree {
     /// 依据当前关键词重建 `filter_visible` / `filter_expand` 集合。
     /// 非过滤态直接清空两者（遍历时按“全部可见”处理）。
     fn rebuild_filter(&mut self) {
+        self.row_proxy_cache.replace(None);
         self.filter_visible.clear();
         self.filter_expand.clear();
         if !self.filter_active() {
@@ -1241,6 +1249,7 @@ impl Tree {
 
     /// 根据路径查找内部节点（可变）
     fn find_node_by_path_mut(&mut self, path: &[usize]) -> Option<&mut InternalTreeNode> {
+        self.row_proxy_cache.replace(None);
         if path.is_empty() {
             return None;
         }
@@ -1250,61 +1259,34 @@ impl Tree {
 
     /// 根据扁平行索引获取 (path, node_data_key, node_data_display)
     fn get_node_at_row_index(&self, target: usize) -> Option<(Vec<usize>, String, String)> {
-        let mut current = 0usize;
-        let mut result_path = None;
-        let mut result_key = None;
-        let mut result_display = None;
-
-        // 需要可变的遍历来收集结果
-        self.collect_node_info_at_row(target, &mut current, &mut |path, node| {
-            result_path = Some(path);
-            result_key = Some(node.data.key());
-            result_display = Some(node.data.display_value());
-        });
-
-        match (result_path, result_key, result_display) {
-            (Some(p), Some(k), Some(d)) => Some((p, k, d)),
-            _ => None,
-        }
+        let rows = self.row_proxy_with_paths();
+        let path = rows.1.get(rows.0.view_to_source(target)?)?.clone();
+        let node = self.find_node_by_path(&path)?;
+        Some((path, node.data.key(), node.data.display_value()))
     }
 
-    /// 递归收集指定行索引处的节点信息
-    fn collect_node_info_at_row<F>(&self, target: usize, current: &mut usize, on_found: &mut F)
-    where
-        F: FnMut(Vec<usize>, &InternalTreeNode),
-    {
-        for (i, root) in self.roots.iter().enumerate() {
-            if self.collect_in_node(root, target, current, &mut vec![i], on_found) {
-                return;
+    /// 源行号采用全树 DFS 顺序；展开/过滤只改变代理，路径状态不随可见行号漂移。
+    pub fn row_proxy(&self) -> crate::component::virtual_view::RowProxy { self.row_proxy_with_paths().0.clone() }
+
+    fn row_proxy_with_paths(&self) -> Arc<(crate::component::virtual_view::RowProxy, Vec<Vec<usize>>)> {
+        if let Some(rows) = self.row_proxy_cache.borrow().as_ref() { return rows.clone(); }
+        fn walk(tree: &Tree, nodes: &[InternalTreeNode], path: &mut Vec<usize>, parent_visible: bool,
+                paths: &mut Vec<Vec<usize>>, order: &mut Vec<usize>) {
+            for (i, node) in nodes.iter().enumerate() {
+                path.push(i);
+                let source = paths.len();
+                paths.push(path.clone());
+                let visible = parent_visible && tree.is_path_visible(path);
+                if visible { order.push(source); }
+                walk(tree, &node.children, path, visible && tree.is_effectively_expanded(node, path), paths, order);
+                path.pop();
             }
         }
-    }
-
-    fn collect_in_node<F>(&self, node: &InternalTreeNode, target: usize, current: &mut usize, path_acc: &mut Vec<usize>, on_found: &mut F) -> bool
-    where
-        F: FnMut(Vec<usize>, &InternalTreeNode),
-    {
-        // 不可见（被过滤隐藏）节点不参与行计数，也不下钻。
-        if !self.is_path_visible(path_acc) {
-            return false;
-        }
-        if *current == target {
-            on_found(path_acc.clone(), node);
-            return true;
-        }
-        *current += 1;
-
-        if self.is_effectively_expanded(node, path_acc) {
-            for (i, child) in node.children.iter().enumerate() {
-                path_acc.push(i);
-                let found = self.collect_in_node(child, target, current, path_acc, on_found);
-                path_acc.pop();
-                if found {
-                    return true;
-                }
-            }
-        }
-        false
+        let (mut paths, mut order) = (Vec::new(), Vec::new());
+        walk(self, &self.roots, &mut Vec::new(), true, &mut paths, &mut order);
+        let rows = Arc::new((crate::component::virtual_view::RowProxy::filtered(order, paths.len()), paths));
+        self.row_proxy_cache.replace(Some(rows.clone()));
+        rows
     }
 
     // ==========  同源行重排（根层） ==========
@@ -1365,6 +1347,7 @@ impl Tree {
         if to >= self.roots.len() || to == from {
             return None;
         }
+        self.row_proxy_cache.replace(None);
         let node = self.roots.remove(from);
         self.roots.insert(to, node);
         if let Some(path) = self.selected_path.as_mut() {
@@ -1470,6 +1453,7 @@ impl Tree {
             if src_index >= self.roots.len() {
                 return false;
             }
+            self.row_proxy_cache.replace(None);
             self.roots.remove(src_index)
         } else {
             match self.find_node_by_path_mut(&src[..src_parent_len]) {
@@ -1555,12 +1539,14 @@ impl Tree {
 
     /// 展开所有节点
     pub fn expand_all(&mut self) {
+        self.row_proxy_cache.replace(None);
         fn expand_recursive(node: &mut InternalTreeNode) {
             node.expanded = true;
             for child in &mut node.children {
                 expand_recursive(child);
             }
         }
+        self.row_proxy_cache.replace(None);
         for root in &mut self.roots {
             expand_recursive(root);
         }
@@ -1568,12 +1554,14 @@ impl Tree {
 
     /// 折叠所有节点
     pub fn collapse_all(&mut self) {
+        self.row_proxy_cache.replace(None);
         fn collapse_recursive(node: &mut InternalTreeNode) {
             node.expanded = false;
             for child in &mut node.children {
                 collapse_recursive(child);
             }
         }
+        self.row_proxy_cache.replace(None);
         for root in &mut self.roots {
             collapse_recursive(root);
         }
@@ -1685,6 +1673,7 @@ impl Tree {
                 rec(child, depth + 1, level);
             }
         }
+        self.row_proxy_cache.replace(None);
         for root in &mut self.roots {
             rec(root, 1, level);
         }
@@ -1841,15 +1830,7 @@ impl Tree {
     // ========== 可见行计算 ==========
 
     /// 获取可见节点总数量（过滤生效时仅计可见分支，与渲染/行映射保持一致）
-    fn visible_count(&self) -> usize {
-        if !self.filter_active() {
-            return self.roots.iter().map(|r| r.visible_count()).sum();
-        }
-        let mut count = 0usize;
-        let mut path: Vec<usize> = Vec::new();
-        self.count_visible_in(&self.roots, &mut path, &mut count);
-        count
-    }
+    fn visible_count(&self) -> usize { self.row_proxy_with_paths().0.view_count() }
 
     /// 过滤态下递归累加可见节点数（跳过不可见节点，按有效展开下钻）
     fn count_visible_in(&self, nodes: &[InternalTreeNode], path: &mut Vec<usize>, count: &mut usize) {
@@ -2279,6 +2260,10 @@ impl Tree {
             return;
         }
 
+        if super::row_template::has_stack(template) {
+            super::row_template::render(render, template, (content_start_x, item_y, content_w, item_h), &|raw| self.resolve_template_with_data(raw, index, key, display_value, node_data));
+            return;
+        }
         let tag = template.tag.as_str();
         match tag {
             "HLayout" | "BoxLayout" => {
@@ -2790,6 +2775,12 @@ impl Tree {
             return None;
         }
 
+        if super::row_template::has_stack(template) {
+            let node = self.find_node_by_path(&path)?;
+            let key = node.data.key();
+            let display = node.data.display_value();
+            return super::row_template::hit(template, (content_start_x, item_y, content_w, item_height), &|raw| self.resolve_template_with_data(raw, row_index, &key, &display, &*node.data), mx, my).map(|h| h.0);
+        }
         let child_positions = self.calc_hlayout_child_positions(template, content_start_x, item_y, content_w, item_height);
         for (child_x, _child_y, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {

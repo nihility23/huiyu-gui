@@ -60,6 +60,7 @@ fn configure(app: &mut Application) {
     // 时 sync_persistent_active 点亮 rail 的「演」钮（active-value: "demo"，见 assets/ui/rail.ui）。
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
     global_api::register_rail_active_key("ui/ac/rail_overlay_demo", "demo");
+    global_api::register_rail_active_key("ui/ac/rail_overlay_window", "demo");
     global_api::retain_persistent_on(&["ui/ac/rail_overlay_demo"]);
 
     // advice §5.1 起窗引导模态（bootstrap-modal）演示腿：`--hy-start-view=ui/ac/m107_bootstrap_main`

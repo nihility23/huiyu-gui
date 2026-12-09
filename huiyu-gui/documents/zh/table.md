@@ -996,3 +996,7 @@ DSL 没写 `data:`、模型里也没这份集合。而整树重建（resize / DP
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [List 列表](list.md)
 - [Tree 树形控件](tree.md)
+
+## 排序代理与源行号（2026-12-09）
+
+排序只重排 RowProxy/显示槽位，不改源数据顺序。选中、勾选、编辑提交和回调使用源行下标，模板 index 使用显示槽位；cell_rect 接受源下标并映射到显示位置。合并单元格的布局与 value_of 按显示序列计算，编辑归并到锚点对应源行；SpanArgs.rows 仍是源数据，排序后查相邻显示行请用 value_of。

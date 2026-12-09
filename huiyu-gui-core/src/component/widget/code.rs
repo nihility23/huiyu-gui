@@ -1464,7 +1464,44 @@ impl Code {
     }
 }
 
+struct CodeRuntimeState {
+    text: Option<String>,
+    cursor: (usize, usize),
+    selection: (Option<(usize, usize)>, Option<(usize, usize)>),
+    scroll_y: f32,
+    focused: bool,
+    collapsed: std::collections::HashSet<usize>,
+}
+
 impl Widget for Code {
+    fn runtime_state_snapshot(&self, bound_attrs: &[String]) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let text_bound = bound_attrs.iter().any(|a| matches!(a.as_str(), "text" | "value" | "code"));
+        Some(Box::new(CodeRuntimeState {
+            text: (!text_bound).then(|| self.text.clone()),
+            cursor: (self.cursor_line, self.cursor_col),
+            selection: (self.sel_start, self.sel_end),
+            scroll_y: self.scroll_y,
+            focused: self.is_focused,
+            collapsed: self.collapsed.clone(),
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<CodeRuntimeState>() else { return };
+        if let Some(text) = st.text { self.text = text; }
+        let lines: Vec<&str> = self.text.split('\n').collect();
+        let clamp = |(line, col): (usize, usize)| {
+            let line = line.min(lines.len() - 1);
+            (line, col.min(lines[line].chars().count()))
+        };
+        (self.cursor_line, self.cursor_col) = clamp(st.cursor);
+        self.current_line = self.cursor_line;
+        self.sel_start = st.selection.0.map(clamp);
+        self.sel_end = st.selection.1.map(clamp);
+        self.collapsed = st.collapsed.into_iter().filter(|line| *line < lines.len()).collect();
+        self.scroll_y = st.scroll_y.clamp(0.0, self.max_scroll());
+        self.is_focused = st.focused;
+    }
     // =====  残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；区外/无选区交原生拖动扩展选区。
@@ -1837,6 +1874,34 @@ impl Widget for Code {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m41_code_rebuild_preserves_editing_and_respects_all_text_aliases() {
+        let mut old = Code::new(0.0, 0.0, 300.0, 40.0);
+        old.set_text("第一行\n第二行\nthird\nfourth");
+        old.cursor_line = 2;
+        old.cursor_col = 4;
+        old.sel_start = Some((0, 1));
+        old.sel_end = Some((2, 4));
+        old.collapsed.insert(0);
+        old.is_focused = true;
+        old.scroll_y = 10.0;
+        let mut fresh = Code::new(0.0, 0.0, 300.0, 40.0);
+        fresh.restore_runtime_state(old.runtime_state_snapshot(&[]).unwrap());
+        assert_eq!(fresh.text, old.text);
+        assert_eq!((fresh.cursor_line, fresh.cursor_col, fresh.current_line), (2, 4, 2));
+        assert_eq!((fresh.sel_start, fresh.sel_end), (old.sel_start, old.sel_end));
+        assert!(fresh.collapsed.contains(&0) && fresh.is_focused);
+        assert_eq!(fresh.scroll_y, 10.0);
+        for attr in ["text", "value", "code"] {
+            fresh.set_attr(attr, "新");
+            fresh.restore_runtime_state(old.runtime_state_snapshot(&[attr.into()]).unwrap());
+            assert_eq!(fresh.text, "新");
+            assert_eq!((fresh.cursor_line, fresh.cursor_col), (0, 1));
+            assert_eq!(fresh.sel_end, Some((0, 1)));
+            assert_eq!(fresh.scroll_y, 0.0);
+        }
+    }
 
     #[test]
     fn rust_keywords_and_types_colored() {

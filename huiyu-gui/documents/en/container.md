@@ -918,3 +918,7 @@ These are deliberately registered as **not applicable**, not pending defects —
 - [PathLayout](path_layout.md)
 - [Divider](divider.md)
 - [Conditional Branch Directive conditionalBranch](conditional_branch.md) (`if` / `else-if` / `else` folded into mutually exclusive sibling visibility via `hidden`)
+
+## StackLayout in data rows
+
+List/Tree/Table row templates and Table cell templates may contain StackLayout. current is resolved per row before the shared layout engine expands it; rendering and child hit testing share geometry. Internal widget layout changes are collected and reflowed after releasing widget locks, with runtime state restored.

@@ -1811,6 +1811,21 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
+    let row_fields: Vec<_> = binding_fields.iter().filter(|(_, ty)| {
+        let ty = quote!(#ty).to_string();
+        (ty.contains("Vec <") || ty.contains("Vec<"))
+            && !["Option", "Sel", "Select"].iter().any(|token| ty.contains(token))
+    }).collect();
+    let row_count_arms: Vec<_> = row_fields.iter().map(|(name, _)| {
+        let key = name.to_string();
+        quote! { #key => Some(self.#name.len()), }
+    }).collect();
+    let row_range_arms: Vec<_> = row_fields.iter().map(|(name, _)| {
+        let key = name.to_string();
+        quote! { #key => Some(self.#name.iter().skip(range.start).take(range.end.saturating_sub(range.start)).cloned()
+            .map(|item| Box::new(item) as Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>).collect()), }
+    }).collect();
+
     // 为所有可绑定字段（跳过 `#[state]`）生成 get_field_any 的 match arm（用于 Tree 等非 List 组件的数据绑定）
     let get_field_any_arms: Vec<proc_macro2::TokenStream> = binding_fields.iter().map(|(field_name, _field_type)| {
         let field_name_str = field_name.to_string();
@@ -2216,6 +2231,13 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                     #(#get_any_vec_arms)*
                     _ => None,
                 }
+            }
+
+            fn list_row_count(&self, name: &str) -> Option<usize> {
+                match name { #(#row_count_arms)* _ => None }
+            }
+            fn list_rows(&self, name: &str, range: std::ops::Range<usize>) -> Option<Vec<Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>>> {
+                match name { #(#row_range_arms)* _ => None }
             }
 
             fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {

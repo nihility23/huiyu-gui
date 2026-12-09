@@ -1472,6 +1472,17 @@ pub fn locate_multi_window(tree: &Vec<Component>) -> MultiWindowResult {
     locate_multi_window_impl(tree)
 }
 
+/// 启动页可以直接使用布局根；为它建立默认窗口，保留原组件 id 与内容树。
+/// 空树仍返回空窗口，由平台报告无效启动页。
+pub fn locate_start_windows(tree: &Vec<Component>) -> MultiWindowResult {
+    if tree.is_empty() || tree.iter().any(|c| c.tag == "Window") {
+        return locate_multi_window(tree);
+    }
+    let mut shell = Component::new("Window".to_string());
+    shell.children = tree.clone();
+    locate_multi_window(&vec![shell])
+}
+
 pub fn locate_multi_window_with_dpi(tree: &Vec<Component>, _dpi: f32) -> MultiWindowResult {
     locate_multi_window(tree)
 }
@@ -3435,6 +3446,23 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     item_count as f32 * (item_height + row_gap) - row_gap
                 };
                 content_height.max(100.0) + margins.1 + margins.3
+            }
+        }
+        "GridView" => {
+            let gap = get_attr_as_float(component, "cell-gap", 0.0).max(0.0);
+            let cell_w = get_attr_as_float(component, "cell-width", 0.0).max(0.0);
+            let min_w = get_attr_as_float(component, "min-cell-width", 0.0).max(0.0);
+            let columns = get_attr_as_float(component, "columns", 0.0).max(0.0) as usize;
+            let cols = if columns > 0 { columns } else if cell_w.max(min_w) > 0.0 && available_width > 0.0 {
+                ((available_width + gap) / (cell_w.max(min_w) + gap)).floor().max(1.0) as usize
+            } else { 1 };
+            let count = get_attr_as_float(component, "item-count", 0.0).max(0.0) as usize;
+            if dimension == "width" {
+                (if cell_w.max(min_w) > 0.0 { cell_w.max(min_w) * cols as f32 + gap * cols.saturating_sub(1) as f32 } else { 200.0 }) + margins.0 + margins.2
+            } else {
+                let rows = count.div_ceil(cols);
+                let cell_h = get_attr_as_float(component, "cell-height", 90.0).max(0.0);
+                cell_h * rows as f32 + gap * rows.saturating_sub(1) as f32 + margins.1 + margins.3
             }
         }
         "Table" => {
@@ -5581,5 +5609,46 @@ mod alpha_value_tests {
         // 父淡、子未声明 ⇒ 子件自身仍是恒等系数（父的 128 由渲染栈在绘制时乘上去）
         let plain = parse_layout("Window { VLayout { opacity: 0.5 Label { text: \"x\" } } }");
         assert_eq!(component_alpha(&plain[0].children[0].children[0]), 255);
+    }
+}
+
+#[cfg(test)]
+mod start_window_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+
+    #[test]
+    fn layout_start_page_becomes_real_window_with_original_content() {
+        let tree = parse_layout(r#"VLayout { width: match_parent height: match_parent Button { text: "loaded" width: 90px height: 32px } }"#);
+        let result = locate_start_windows(&tree);
+        assert_eq!(result.windows.len(), 1);
+        let window = &result.windows[0];
+        assert_eq!(window.components[0].id, tree[0].id);
+        assert_eq!(window.components[0].tag, "VLayout");
+        assert_eq!(window.layouts[0].children.len(), 1);
+        assert!(window.layouts[0].children[0].width > 0.0);
+        assert!(locate_start_windows(&Vec::new()).windows.is_empty());
+    }
+
+    #[test]
+    fn explicit_windows_keep_their_configuration() {
+        let tree = parse_layout("Window { width: 900px height: 700px VLayout {} }");
+        let result = locate_start_windows(&tree);
+        assert_eq!(result.windows.len(), 1);
+        assert_eq!(result.windows[0].config.width, 900);
+        assert_eq!(result.windows[0].config.height, 700);
+    }
+}
+
+#[cfg(test)]
+mod grid_content_fit_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+    #[test]
+    fn grid_wrap_height_counts_rows_and_only_internal_gaps() {
+        let tree = parse_layout("VLayout { width: 400px height: wrap_content GridView { width: match_parent height: wrap_content columns: 4 cell-height: 50px cell-gap: 10px item-count: 9 } Label { text: done width: 80px height: 20px } }");
+        let layout = locate_with_size(&tree, 400, 600);
+        assert_eq!(layout[0].children[0].height, 170.0);
+        assert_eq!(layout[0].children[1].y, 170.0);
     }
 }

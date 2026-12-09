@@ -887,9 +887,7 @@ impl Clickable for Dropdown {
                         if item.separator || !item.enabled {
                             return true;
                         }
-                        // 取该项的 command 值（复用 shortcut 字段存储，或 label 作为 fallback）
-                        // 一期：command 值从 ContextMenuItem.shortcut 取（工厂臂写入时映射）
-                        let cmd = item.shortcut.clone().unwrap_or_else(|| item.label.clone());
+                        let cmd = item.command.clone().unwrap_or_else(|| item.label.clone());
                         self.pending_command = Some(cmd);
                         if self.hide_on_click {
                             self.hide();
@@ -1408,12 +1406,12 @@ mod tests {
 
     // =====  余项（X1 贴屏 / X2 面板滚动）=====
 
-    /// `n` 项菜单（`command` 暂存于 `shortcut` 字段，与工厂臂 `collect_dropdown_items` 同口径，见 X8）
+    /// `n` 项菜单，使用独立 command 字段。
     fn dropdown_with_items(n: usize) -> Dropdown {
         let mut d = Dropdown::new(20.0, 40.0, 120.0, 32.0);
         d.set_items((0..n).map(|i| {
             let mut it = ContextMenuItem::leaf(&format!("item{}", i));
-            it.shortcut = Some(format!("cmd{}", i));
+            it.command = Some(format!("cmd{}", i));
             it
         }).collect());
         d

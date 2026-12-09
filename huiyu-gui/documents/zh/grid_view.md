@@ -261,36 +261,20 @@ GridView {
 
 | 交互 | 行为 |
 |------|------|
-| 滚轮 / 触屏滑动 | 整网格纵向滚动，即时落位（见下方取舍） |
+| 滚轮 / 触屏滑动 | 整网格纵向滚动，默认平滑并带惯性 |
 | 拖动右侧滑块 | 1:1 直接落位；拖拽期间吞弃合成滚轮增量（防叠加成 2 倍速） |
 | 按下单元 | 只记录「待提交」，**抬起后的 MouseClickEvent 才**落定选中并派发 @click ⇒ 按下拖动滚动不会误触某格 |
 | 点单元缝隙 | 算作上一单元的外延，不会点不动；越过列数的位置不命中（最后一行不满时右侧空白不算单元） |
 | 悬停 | 逐格高亮，底纹优先级 **选中 > 悬停 > `cell-background-color` > 主题** |
 
-## 已知取舍与缺口（如实登记）
+## 布局、焦点与取数边界
 
-首版刻意只做「能编译、能滚、能点、能虚拟化」，以下都是**未接**而非「已支持」：
-
-- **`height: wrap_content` 不随内容撑开**：布局层没有本件的 `wrap_content` 估算分支，写了只会拿到
-  缺省高度（50px）。**请写显式像素高度**——本件的定位就是「定高视口 + 内部滚动」，与 List 同口径。
-- **无渐进 / 惯性动画**：滚轮增量即时落位。List 的 `scroll-easing` / `scroll-inertia` 那套
-  `ScrollAnim` 泵没有为 GridView 开臂（开了要同时改 registry 的三处动画驱动点），首版不做。
-- **不支持排序 / 过滤代理**：D5 的 `sort-by` / `filter-by` 目前只落在 List，本件没有这些属性
-  （catalog 的 `GridView` 属性表就是按工厂实际消费点登记的，没有登记即没有）。
-- **不支持行拖拽重排**（`draggable`）与 OS 文件拖入（`drop-target`）。
-- **无空态文案**：`data` 为空 ⇒ 画 0 格（铺底 + 外框照旧、不出滑块），没有 `empty-text` /
-  `demo-when-empty` 可用。
-- **无键盘与无障碍**：不在可聚焦白名单（`focus_util::is_focusable_tag`）内——该白名单的口径是
-  「只列实际具备键盘语义的组件」，本件还没有方向键 / 回车选格的语义，故不入列；也没有
-  `accessible-role` 缺省值。需要键盘可达请用 List。
-- **内嵌支持只覆盖 ScrollView**：ScrollView 内容区里的 GridView 已接通按下 / 悬停 / 滚轮 /
-  抬起提交 / 释放复位；但**没有**接 Tab 页内与 Splitter 面板内，也没有接宿主对网格自身滑块的拖拽转发
-  （与内嵌 List 同口径——滑块拖拽只在顶层生效）。
-- **无命令式按 id 门面**：List 有 `global_api::with_list_by_id`，本件暂无 `with_grid_by_id`；
-  要命令式换数据请用 `data:` 绑定（推荐）或 `with_widget_by_id::<GridView, _>`。
-- **运行期态自述未接**：只用 `with_widget_by_id` 灌过数据、DSL 里没写
-  `data:` 绑定的网格，在整树重建（resize / DPI / 热重载）后会是空的。**用 `data:` 绑定即无此问题**
-  （重建路径会从模型重推）。
+- height: wrap_content 按列数、单元高度和间距估算内容高，绑定数据到达后回流；固定视口仍可写显式高度。
+- scroll-easing / scroll-inertia 默认 true；滚轮与触摸由动画泵推进，拖滑块即时定位。widgets 委托在动画帧同步注入窗口。
+- GridView 已进入 Tab 焦点链并显示通用焦点环；尚无方向键/Enter 选格和默认无障碍角色，不应据此声明完整键盘导航。
+- 命令式入口为 global_api::with_grid_by_id 与 with_grid_by_id_in_view；重建通过运行期自述恢复未绑定数据、选中和滚动。
+- 等高绑定模型先复制可视 payload，屏外首次读时按需获取；模型锁忙时该次屏外读取可暂不可用，下次重试。变高模板为测量保留完整快照；轻量句柄仍按总项数分配。
+- 不提供 Grid 排序/过滤、行拖拽、OS 文件拖入与空态文案。宿主内交互按 host_content_children/ScrollView 已接路径处理；不宣称全部嵌套滚动条均支持。
 
 门禁测试（`grid_view::tests`）：
 

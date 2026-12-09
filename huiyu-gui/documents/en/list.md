@@ -471,3 +471,7 @@ custom probe widgets benefit immediately ⇒ future new hosts auto-connect by ov
 - [Table](table.md)
 - [Tree](tree.md)
 - [ScrollView](scrollview.md)
+
+## Model row access
+
+Fixed-height List bindings without sort/filter copy visible payloads first and fetch offscreen rows on demand. Unrelated dirty fields do not fetch data. Lightweight handles remain O(n); sort/filter and variable-height measurement retain full snapshots. An uncached offscreen read can temporarily be unavailable while the model lock is busy.

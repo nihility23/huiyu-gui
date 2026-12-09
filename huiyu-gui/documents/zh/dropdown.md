@@ -248,3 +248,9 @@ Dropdown 可嵌入 [ScrollView](scrollview.md) 内部使用，行为与 [Select 
 - [SpeedDial 悬浮按钮](speed_dial.md)
 - [MenuBar 菜单栏](menu_bar.md)
 - [Button 按钮](button.md)
+
+## 命令数据与演示入口
+
+菜单项使用独立的 `ContextMenuItem::command` 字段；`shortcut` 仅作快捷键提示。未指定命令时派发标签文字。Rust 侧可用 `ContextMenuItem::leaf("保存").with_command("save")`。
+
+独立演示页为 `ui/ac/dropdown`，可从启动中心进入；全部组件页复用 `dropdown_content.ui`。直接置于未滚动的主栏 `TabPage` 内也能注册和注销浮层，并派发 `@command`，无需额外套 `ScrollView`。滚动主栏和分屏副栏沿用 Tab 的既有坐标保护限制。

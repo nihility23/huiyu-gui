@@ -1,4 +1,4 @@
-# CPU 链路性能优化报告（M101 + M102 · 汇总版，2026-12-05）
+# CPU / GPU 性能报告（M101 + M102，更新 2026-12-09）
 
 > **本文件是唯一的 CPU 性能文档**，汇总了原 7 份分散报告（CpuPerfComparison / CpuPerfImplementation /
 > CpuPerfOnePager / CpuPerfRealMachineReport / M101PlanAndValidation / M102SubmissionPlan /
@@ -41,7 +41,7 @@
 
 > **2026-12-08 Roadmap 侧结清（本表读数不变）**：[Roadmap.md](Roadmap.md) M101 §3 的 **C0 / C1 / C2 / C4 / C5
 > 五条已逐条结清 `[x]`** 并外移归档 →
-> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](RoadmapFinished.md#roadmapmd-已结清项的外移归档2026-12-08-m101-cpu-侧结清批次)。
+> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](RoadmapFinished.md#m101)。
 > 结清时按本报告既有读数**如实改写了四条判据**（未取新读数）：C1 `band_ratio` 实测 **0.518 未达判据线 0.5**、
 > C2 的静态底半条转排除项、C4 的「60 帧 miss=0」不能归因给容量闸（off/on 两档 hit 同 1.00）、
 > C5 的「clip mask 计数下降」按现行插桩不可判定。⇒ **引用本表时须同时带默认档与判据缺口**，
@@ -91,8 +91,8 @@
 | 产物 | `target/release/huiyu-gui-example.exe`（无 3d = CPU softbuffer 链路） |
 | 渲染/提交 | tiny-skia 软渲 + SoftbufferSurface（常驻后备 DIB + GDI BitBlt） |
 | 夹具 | `ui/ac/m93_perf_probe`，客户区 **2800×1960** 物理（sf=2.0） |
-| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度）〔该脚本**已不在工作区**，见 §6 取回说明〕 |
-| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95〔同上〕 |
+| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度）〔2026-12-09 已恢复并纳入 scripts 白名单〕 |
+| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95〔脚本已恢复〕 |
 
 - **优化前基线**：提交 `11d48a7`（链路已切 CPU，但光栅/事件优化尚未含本轮 T1.1.3），默认档 vs knobsoff 两组。
 - **优化后**：提交 `f8ce11e`（基线全部内容 + T1.1.3 CursorEntered 去重），同机同夹具默认档复测。
@@ -216,9 +216,7 @@ C4 `text_shape_cache`（同文异色页）、C5 `blit_clip_hoist`——开/关�
 `parallel_matches_sequential_bytes`。
 
 > 今后要复测微基准：从 git 记录取回工装源码
-> `git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（`mod m101_ab` /
-> `fn diag_par_diff`），或改走 §2.1–§2.3 的真机 A/B——但驱动脚本也**已不在工作区**（随「整理文件夹」
-> 提交 `ff9267d` 删除，取回见 §6），真机那条路的可复现性目前**并不优于**微基准，缺口登记在 M103 G5。
+> `git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（mod m101_ab / fn diag_par_diff），或使用 §2.1–§2.3 真机 A/B。驱动和解析脚本已于 2026-12-09 恢复并纳入 scripts 白名单，命令见 §6。
 > 无论哪条路，**放大夹具的百分比都不得写成产品帧率结论**（口径红线）。
 
 ---
@@ -378,7 +376,7 @@ Roadmap M101·G0 由此转 `[x]`，G1~G6 的排期依据也全部来自这张表
    | `gpu.raster` 的 `draws_text` | **341/帧** | **27/帧** |
    | `all_three` 段 | full ×39（p50 8 656），`gpu.copy` ×20 | full ×0（incr/ovl 四腿分流），`gpu.copy` ×39 |
    ⇒ **帧时 p50 降 2.2×、逐字形 draw 降 12.6×**（上面的 5827 / 3298 是修复前那轮存档读数，与本轮 `=0` 档的 4 595
-   同形态不同轮，**不可拼成一张表比大小**）。修复原理与常驻单测见 Roadmap M101·C8 条。
+   同形态不同轮，**不可拼成一张表比大小**）。修复原理与常驻单测见 [M101·C8 归档](RoadmapFinished.md#m101)。
    ⚠ 未被本修复兑现的两点：`cs`（composite scissor）两档**仍恒 0**（收窄另有一道未查的门，结论 6 只成立一半）；
    残影的逐像素等价只有**常驻单测**撑住，**真机目视截图本批未取**。
 6. **composite scissor 收窄实测只在纯增量段生效**（属 §5·**G3** 的第三条，非 G1；CpuOptReviewList 把它叫「G1」）：
@@ -424,12 +422,9 @@ T3 无需回退动作——`HYGUI_METAL_RESIDENT` **缺省即关**（保持缺�
 cargo build --release -p huiyu-gui-example
 
 # 真机 A/B（消息注入驱动，8 角度，~100s/组；必须后台跑，前台超时会连带杀进程）
-# ⚠ 这两个 .py 已随「整理文件夹」提交 ff9267d 从工作区删除（scripts/ 目录现已不存在、未纳管），
-#   换机复现要先取回删除前的最后一版：
-#     git show ff9267d^:scripts/huiyu_ab_driver_v4.py > scripts/huiyu_ab_driver_v4.py
-#     git show ff9267d^:scripts/parse_perf_v4.py      > scripts/parse_perf_v4.py
+# 两支脚本已于 2026-12-09 恢复；坐标读运行时日志，点击前前台化。
 python scripts/huiyu_ab_driver_v4.py target/release/huiyu-gui-example.exe <stdout.log> <TAG> [knobsoff]
-python scripts/parse_perf_v4.py
+python scripts/parse_perf_v4.py <stdout.log>
 
 # 微基准 A/B（2026-12-05 本批后**已删除**，读数见 §2.4；需复测先按 §2.4.4 从 git 取回工装）
 # git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs   # 含 mod m101_ab / fn diag_par_diff
@@ -480,3 +475,39 @@ $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 f
 > `present.surface` 的 `buffer_mut/raster_copy(raster+swizzle)/submit` 是提交段三段拆相。
 > 真机目视验收注意：宿主反复最小化窗口会触发 Occluded/Focused/CursorEntered 补偿路径（该路径
 > 已对 CursorEntered 去重，但 Occluded/Focused 仍会全帧），验证 hover 数据需窗口稳定可见。
+
+## 7. 2026-12-09 GPU 实现与本机验证
+
+本批完成 G1 合批、G2 布局缓存、G3 MSAA/pass 策略、G4 局部多槽快照、G5 compute 预乘和 G6 呈现采样实验。默认仍 tiny-skia / GPU 4× MSAA；呈现采样默认关。
+
+| 回退/实验开关 | 默认 | 用途 |
+|---|---|---|
+| HYGUI_GPU_BATCH | 1 | 0 关闭连续同状态合批 |
+| HYGUI_GPU_TEXT_CACHE | 1 | 0 关闭文本布局缓存 |
+| HYGUI_GPU_MSAA_1X | 0 | 1 选择 1×；默认 4× |
+| HYGUI_GPU_PREMULTIPLY | 1 | 0 回 CPU 预乘；设备能力不足也自动回退 |
+| HYGUI_GPU_PRESENT_SAMPLE | 0 | 1 实验性采样 framebuffer 直出 |
+
+固定像素夹具合批 draws 46→2（23×），输出逐字节相同；静态文本连续 60 帧 shape_calls=0。1×/4× 两档、多局部快照和双 renderer 隔离均有 readback 判据。预乘 A/B 覆盖原始/已预乘、alpha 0/1/127/173/255 与缩放采样。
+
+原生 4K（3840×2160）探针每帧新 Arc，前 10 帧预热、后 300 帧计入，1× MSAA；本机 AMD Ryzen 7 8845H / Radeon 780M：
+
+| 预乘路径 | 样本 | 绘制及提交 CPU 墙钟 p50 | p95 | 稳态纹理创建 |
+|---|---|---|---|---|
+| CPU 回退 | 300 | 18596µs | 21788µs | 0 |
+| shader | 300 | 3886µs | 6321µs | 0 |
+
+这是探针绘制与异步提交的 CPU 墙钟，**不是 GPU 时间、真实视频页整帧耗时或帧间隔**。本次旧探针读数未固定后端，不能据硬件名称推断 DX12/Vulkan；固定 DX12 的复采见下表。不能据此销掉 G5 视频页 ≤12ms 验收。
+
+固定 WGPU_BACKEND=dx12 复采（与构建任务并行，存在 CPU 竞争，不能跨批比较绝对值）：
+
+| 预乘路径 | 样本 | CPU 墙钟 p50 | p95 | 稳态纹理创建 |
+|---|---|---|---|---|
+| CPU | 300 | 23924µs | 32162µs | 0 |
+| shader | 300 | 7572µs | 14175µs | 0 |
+
+该批同样只证明上传路径探针与池复用；p95 超过 12ms，不能登记整帧达标。日志 target/m103-evidence/stream-dx12.log。
+
+后端矩阵：render-wgpu --features 3d 的 DX12 / Vulkan 各 109 passed、2 ignored；GL 为 97 passed、12 failed、2 ignored。失败集中于原有 pbr-pipeline 的 WGSL depth textureLoad→GLSL 转换（本轮 render3d 文件未修改）；新增 2D 像素夹具在 GL 通过，完整 3D GL 兼容仍在 Roadmap。
+
+工装：scripts/verify_rail_overlay.ps1 以 GPU framebuffer 自动像素断言验证 overlay/rail 和多窗 renderer 隔离；verify_floating_position.ps1 解析真实 Dropdown 演示几何。无头 framebuffer 不是 OS 窗口截图。tiny-skia 新增 perf|cpu.burden 单行；HYGUI_PERF 门控不变，负担计数沿现有 snapshot 语义解释，不能当 GPU 计时。

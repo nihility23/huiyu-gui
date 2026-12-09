@@ -24,7 +24,8 @@ use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use super::scrollview::ScrollAnimator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -116,6 +117,9 @@ pub struct GridView {
 
     /// 垂直滚动偏移。
     pub scroll_offset: f32,
+    pub smooth_enabled: bool,
+    pub inertia_enabled: bool,
+    y_anim: Cell<ScrollAnimator>,
     /// 当前悬停单元（**视图单元号**）。
     hovered_index: Option<usize>,
     /// 当前选中单元（**源数据下标**）。
@@ -176,6 +180,9 @@ impl GridView {
             data: Vec::new(),
             delegate: None,
             scroll_offset: 0.0,
+            smooth_enabled: true,
+            inertia_enabled: true,
+            y_anim: Cell::new(ScrollAnimator::new()),
             hovered_index: None,
             selected_index: None,
             pending_press: None,
@@ -200,8 +207,12 @@ impl GridView {
 
     /// 绑定数据（`data:` / `model:` 通道最终落在这里）。
     pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
+        let pressed_before = self.pending_press.map(|(i, _, _)| self.get_item_display_value(i));
+        let changed_count = self.item_count != items.len();
         self.item_count = items.len();
         self.data = items;
+        if changed_count || self.pending_press.is_some_and(|(i, _, _)| Some(self.get_item_display_value(i)) != pressed_before) { self.pending_press = None; }
+        if changed_count { self.hovered_index = None; }
         self.invalidate_row_tops();
         self.clamp_after_row_change();
     }
@@ -466,7 +477,7 @@ impl GridView {
     }
 
     /// 是否处于变高档。
-    fn var_height_enabled(&self) -> bool {
+    pub(crate) fn var_height_enabled(&self) -> bool {
         self.var_height_text().is_some()
     }
 
@@ -670,14 +681,31 @@ impl GridView {
 
     // ============================ 滚动与交互 ============================
 
-    /// 滚轮推进（正值 = 向上滚）。首版为**即时落位**语义：网格不参与渐进 / 惯性动画泵
-    /// （见 `documents/zh/grid_view.md` 的取舍一节），故不接 `ScrollAnim`。
+    /// 滚轮推进与其他数据视图共用渐进/惯性状态机；拖动滑块时保持 1:1。
     pub fn scroll_by(&mut self, delta: f32) {
-        let max = self.get_max_scroll_offset();
-        self.scroll_offset = (self.scroll_offset - delta).clamp(0.0, max);
+        if self.is_dragging_scrollbar { return; }
+        let mut a = self.y_anim.get();
+        if a.feed(self.scroll_offset, self.get_max_scroll_offset(), -delta, self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_offset = a.target;
+        }
+        self.y_anim.set(a);
     }
 
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let mut a = self.y_anim.get();
+        if let Some(offset) = a.step(self.scroll_offset, self.get_max_scroll_offset(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_offset = offset;
+            self.y_anim.set(a);
+            return true;
+        }
+        self.y_anim.set(a);
+        false
+    }
+
+    pub fn scroll_anim_active(&self) -> bool { self.y_anim.get().is_active() }
+
     pub fn restore_scroll_offset(&mut self, offset: f32) {
+        self.y_anim.get_mut().cancel();
         self.scroll_offset = offset.clamp(0.0, self.get_max_scroll_offset());
     }
 
@@ -728,6 +756,7 @@ impl GridView {
 
     pub fn handle_mouse_pressed(&mut self, mx: f32, my: f32) {
         if self.is_point_on_scrollbar(mx, my) {
+            self.y_anim.get_mut().cancel();
             self.is_dragging_scrollbar = true;
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset = self.scroll_offset;
@@ -1227,6 +1256,14 @@ impl Widget for GridView {
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
+    }
+
+    fn set_attr(&mut self, name: &str, value: &str) {
+        match name {
+            "scroll-easing" => self.smooth_enabled = !matches!(value, "off" | "false" | "0" | "none" | "no"),
+            "scroll-inertia" => self.inertia_enabled = !matches!(value, "off" | "false" | "0" | "none" | "no"),
+            _ => { super::widget_trait::widget_common_attr(self, name, value); }
+        }
     }
 
     fn set_size(&mut self, width: f32, height: f32) {

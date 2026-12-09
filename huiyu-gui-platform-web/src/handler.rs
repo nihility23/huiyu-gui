@@ -153,14 +153,11 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
         debug!("startup_wasm: cache hit for '{}'", resolved_name);
     }
 
-    if components.is_empty() || components[0].tag != "Window" {
-        panic!(
-            "start_view root must be Window tag, but found: {}",
-            if components.is_empty() { "empty".to_string() } else { components[0].tag.clone() }
-        );
+    assert!(!components.is_empty(), "start_view '{}' has no components", resolved_name);
+    if components[0].tag != "Window" {
+        tracing::warn!("start_view '{}' has layout root '{}'; using default Window", resolved_name, components[0].tag);
     }
-
-    let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+    let mut multi_result = huiyu_gui_ui::tree::locate::locate_start_windows(&components);
     // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
     // 不盖印则建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
     for window_def in multi_result.windows.iter_mut() {

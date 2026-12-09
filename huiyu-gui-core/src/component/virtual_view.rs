@@ -402,6 +402,12 @@ impl RowProxy {
         RowProxy { order, identity: false, view_len, source_len: count }
     }
 
+    /// 显式过滤结果；空映射表示全部过滤掉，区别于兼容 from_order 的空表恒等语义。
+    pub fn filtered(order: Vec<usize>, count: usize) -> Self {
+        if order.is_empty() { return Self { order, identity: false, view_len: 0, source_len: count }; }
+        Self::from_order(order, count)
+    }
+
     /// 视图行数（带过滤时 **小于** 数据行数）。
     #[inline]
     pub fn view_count(&self) -> usize {

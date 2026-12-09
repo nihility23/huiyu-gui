@@ -334,6 +334,8 @@ pub struct ViewInfo {
     pub widget_registry: Arc<Mutex<WidgetRegistry>>,
     /// 视图的运行时引用
     pub view_ref: Option<ViewRef>,
+    /// 内容视图的所属窗口；不依赖窗口 Mutex 的反查，重排持锁时仍可确定归属。
+    pub owner_window: Option<u64>,
     /// 事件回调处理器映射表：(widget_id, event_type) -> handler_name
     pub callback_handlers: HashMap<(u64, EventType), String>,
     /// 数据绑定映射：字段名 -> 组件 ID
@@ -449,6 +451,7 @@ impl ViewInfo {
             layout_results,
             widget_registry,
             view_ref: None,
+            owner_window: None,
             callback_handlers: HashMap::new(),
             bindings: HashMap::new(),
             options_bindings: Vec::new(),
@@ -633,6 +636,7 @@ impl Clone for ViewInfo {
             layout_results: self.layout_results.clone(),
             widget_registry: self.widget_registry.clone(),
             view_ref: self.view_ref.clone(),
+            owner_window: self.owner_window,
             callback_handlers: self.callback_handlers.clone(),
             bindings: self.bindings.clone(),
             options_bindings: self.options_bindings.clone(),
@@ -3241,6 +3245,28 @@ impl WidgetFactory {
         crate::app::callback_pump::merge_collection_diff(manual, auto)
     }
 
+    fn sync_lazy_list_rows(view_ref: &ViewRef, model: &dyn View, field: &str, widget_id: u64,
+                           registry: &mut WidgetRegistry) -> Option<(Vec<Arc<dyn crate::component::widget::list::ListItemData>>, bool)> {
+        let previous_window = registry.lazy_list_window(widget_id)?;
+        let count = model.list_row_count(field)?;
+        let rows = crate::component::model_rows::ModelRow::rows(view_ref, field, count);
+        // 换绑期间模型锁在本调用方手中：先种当前可视快照，避免 Grid 比较 pending 行时
+        // 新句柄 try_lock 失败被读成空串，从而吞掉同值回灌期间的抬起点击。
+        let previous = previous_window.start.min(count)..previous_window.end.min(count);
+        if let Some(items) = model.list_rows(field, previous.clone()) {
+            for (row, item) in rows[previous].iter().zip(items) { row.seed(item); }
+        }
+        let boxed = rows.iter().map(|r| Box::new(r.clone()) as Box<dyn crate::component::widget::list::ListItemData>).collect();
+        if !registry.set_list_data_any(widget_id, boxed) { return None; }
+        let visible = registry.lazy_list_window(widget_id)?;
+        if let Some(items) = model.list_rows(field, visible.start..visible.end) {
+            for (row, item) in rows[visible.start..visible.end].iter().zip(items) { row.seed(item); }
+        }
+        let grid = registry.is_widget_delegate_grid(widget_id);
+        let cached = rows.into_iter().map(|r| Arc::new(r) as Arc<dyn crate::component::widget::list::ListItemData>).collect();
+        Some((cached, grid))
+    }
+
     /// 回灌内核。`only = Some(fields)` ⇒ 只处理名单内的绑定字段；`None` ⇒ 全量。
     /// 两种模式在**做完**之后都会 `clear_dirty`（让路早退则不清，见 [`View::clear_dirty`] 口径）。
     ///
@@ -3285,6 +3311,17 @@ impl WidgetFactory {
                 if only.is_some_and(|o| !o.iter().any(|f| f == field_name)) {
                     continue;
                 }
+                let lazy = {
+                    let mut registry = widget_registry.lock().unwrap();
+                    Self::sync_lazy_list_rows(&vr, &**v, field_name, *widget_id, &mut registry)
+                };
+                if let Some((cached, grid)) = lazy {
+                    let count = cached.len();
+                    if let Some(vi) = VIEW_REGISTRY.write().unwrap().get_mut(view_id) { vi.list_data_cache.insert(*widget_id, cached); }
+                    table_content_fit.push((*widget_id, count));
+                    if grid { grid_updates.push(*widget_id); }
+                    continue;
+                }
                 if let Some(options) = v.get_select_options(field_name) {
                     tracing::debug!("get_select_options('{}') returned {} options for widget id={}", field_name, options.len(), widget_id);
                     let mut reg = widget_registry.lock().unwrap();
@@ -3325,6 +3362,7 @@ impl WidgetFactory {
                     drop(reg);
 
                     if list_ok {
+                        table_content_fit.push((*widget_id, item_count));
                         // List 成功：缓存到 list_data_cache
                         let mut registry = VIEW_REGISTRY.write().unwrap();
                         if let Some(vi) = registry.get_mut(view_id) {
@@ -3693,6 +3731,12 @@ impl WidgetFactory {
             };
             
             for (field_name, widget_id) in &options_bindings {
+                let lazy = { let mut reg = widget_registry.lock().unwrap(); Self::sync_lazy_list_rows(&vr, &**v, field_name, *widget_id, &mut reg) };
+                if let Some((cached, _)) = lazy {
+                    if let Some(vi) = VIEW_REGISTRY.write().unwrap().get_mut(view_id) { vi.list_data_cache.insert(*widget_id, cached); }
+                    continue;
+                }
+
                 if let Some(options) = v.get_select_options(field_name) {
                     let mut reg = widget_registry.lock().unwrap();
                     reg.set_select_options(*widget_id, options);
@@ -4136,6 +4180,10 @@ impl WidgetFactory {
                                 tracing::debug!("RE-SYNC: field='{}' got {} Select options for widget={}", field_name, count, widget_id);
                                 continue;
                             }
+                        }
+                        if let Some((cached, _)) = Self::sync_lazy_list_rows(vr, &**v, field_name, *widget_id, &mut widget_registry) {
+                            view_info.list_data_cache.insert(*widget_id, cached);
+                            continue;
                         }
                         if let Some(items) = v.get_field_as_any_vec(field_name) {
                             let count = items.len();
@@ -4684,6 +4732,13 @@ impl WidgetFactory {
         }
     }
 
+    /// 随窗口回收实例，先摘表再注销，调用时不持窗口锁。
+    pub async fn teardown_persistent_layers_for_window(window: u64) {
+        for rail_id in crate::ui::persistent_layer::take_built_ids_for(window) {
+            Self::unregister_view(rail_id).await;
+        }
+    }
+
     /// 某视图是否为常驻层（供导航/注销守卫：常驻层跨 navigate 不销毁）。
     pub fn is_persistent(view_id: ViewId) -> bool {
         crate::ui::persistent_layer::is_persistent(view_id)
@@ -4708,11 +4763,20 @@ impl WidgetFactory {
     /// 全部停靠锚：已构建实例优先，未构建时回退登记规格——供内容内缩与 rail 落位
     /// 在「构建前 / 构建后」两阶段都拿到一致的多锚集合，避免首帧与 resize 结果漂移。
     pub fn persistent_anchors() -> Vec<crate::ui::persistent_layer::LayerAnchor> {
-        let built = crate::ui::persistent_layer::persistent_anchors();
+        Self::persistent_anchors_in(None)
+    }
+
+    pub fn persistent_anchors_in(window: Option<u64>) -> Vec<crate::ui::persistent_layer::LayerAnchor> {
+        let built: Vec<_> = crate::ui::persistent_layer::built_for(window).into_iter().map(|l| l.anchor).collect();
         if !built.is_empty() {
             return built;
         }
         crate::ui::persistent_layer::specs().into_iter().map(|(_, a)| a).collect()
+    }
+
+    pub fn owner_window_of_view(view_id: ViewId) -> Option<u64> {
+        VIEW_REGISTRY.read().unwrap().get(view_id).and_then(|vi| vi.owner_window)
+            .or_else(|| crate::ui::persistent_layer::window_of(view_id))
     }
 
     /// 取某视图的 ui_name（供常驻层按内容界面门控；视图未注册返回 `None`）。
@@ -4736,7 +4800,7 @@ impl WidgetFactory {
     ///
     /// 视图未注册（如初次建窗早期、headless 无 `ViewInfo`）时默认 `true`——保零回归，与引入本特性前一致。
     pub fn is_persistent_retained_for_view(window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) -> bool {
-        let window = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id));
+        let window = window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)));
         Self::view_ui_name(content_view_id)
             .map(|n| crate::ui::persistent_layer::is_retained_for(window, &n))
             .unwrap_or(true)
@@ -4751,7 +4815,7 @@ impl WidgetFactory {
         if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return Vec::new();
         }
-        Self::persistent_anchors()
+        Self::persistent_anchors_in(window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id))))
     }
 
     /// **门控版**事件收件集：内容界面不保留常驻层时返回空（rail 不吃鼠标，与本界面不显示 rail 自洽），
@@ -4760,7 +4824,7 @@ impl WidgetFactory {
         if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return Vec::new();
         }
-        crate::ui::persistent_layer::event_recipient_ids()
+        crate::ui::persistent_layer::event_recipient_ids_for(window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id))))
     }
 
     /// **门控版**「拦截型覆盖层命中」查询：命中优先独占派发的入口，按「窗口 × 内容界面」先门控，
@@ -4775,8 +4839,7 @@ impl WidgetFactory {
         if !Self::is_persistent_retained_for_view(window, view_id) {
             return None;
         }
-        let (w, h) = Self::view_window_size(view_id)?;
-        crate::ui::persistent_layer::blocking_overlay_hit(x, y, w, h)
+        crate::ui::persistent_layer::blocking_overlay_hit_for(window.or_else(|| Self::owner_window_of_view(view_id)).or_else(|| crate::app::app::Application::try_window_id_of_view(view_id)), x, y)
     }
 
     /// 登记常驻层**白名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_only`]，装配期调用）。
@@ -4854,7 +4917,7 @@ impl WidgetFactory {
             tracing::warn!("set_persistent_visible: 视图 {} 未注册（解析不到 ui_name），显隐不生效", content_view_id);
             return false;
         };
-        let Some(window) = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)) else {
+        let Some(window) = window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id))) else {
             tracing::warn!("set_persistent_visible: 反查不到内容视图 {} 所在窗口，运行期显隐按窗登记，不生效", content_view_id);
             return false;
         };
@@ -4907,7 +4970,7 @@ impl WidgetFactory {
             return false;
         };
         // 覆盖按「窗 × 页」登记，拿不到窗口就无从登记（非阻塞反查，口径同 [`Self::set_persistent_visible`]）。
-        let Some(window) = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)) else {
+        let Some(window) = window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id))) else {
             return false;
         };
         let Some(view_ref) = view_ref else { return false };
@@ -4986,14 +5049,14 @@ impl WidgetFactory {
             // 尺寸不可得（建窗早期/无头）：门控已就位，随下一次导航/resize 生效（同  口径）。
             return;
         };
-        let window = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id));
+        let window = window.or_else(|| Self::owner_window_of_view(content_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)));
         Self::relayout_persistent_layers(window, content_view_id, win_w as u32, win_h as u32).await;
     }
 
     /// 让全部常驻层视图各请求一次**全量渲染**（口径同 [`Self::relayout_persistent_layers`] 末尾：
     /// rail「消失/搬家」后旧像素仍留在帧缓冲里，增量帧只重绘脏控件、清不掉空壳）。。
-    fn request_persistent_full_render() {
-        for id in crate::ui::persistent_layer::persistent_view_ids() {
+    fn request_persistent_full_render(window: Option<u64>) {
+        for id in crate::ui::persistent_layer::built_for(window).into_iter().map(|l| l.view_id) {
             if let Some(reg) = Self::get_widget_registry_sync(id) {
                 if let Ok(mut registry) = reg.lock() {
                     registry.request_full_render();
@@ -5038,6 +5101,7 @@ impl WidgetFactory {
                 return;
             }
         }
+        let window = window.or_else(|| content_view_id.and_then(Self::owner_window_of_view)).or_else(|| content_view_id.and_then(crate::app::app::Application::try_window_id_of_view));
         let specs = crate::ui::persistent_layer::specs();
         if specs.is_empty() {
             return;
@@ -5045,7 +5109,7 @@ impl WidgetFactory {
         // 全部停靠锚（决定各 rail 让角/内移后的实际矩形）：以登记规格为准，构建前后集合一致。
         let all_anchors: Vec<crate::ui::persistent_layer::LayerAnchor> = specs.iter().map(|(_, a)| *a).collect();
         // 已构建的 ui_name 集合：命中即跳过，保证幂等（跨多次 ensure 不重复建）。
-        let built: Vec<String> = crate::ui::persistent_layer::currents()
+        let built: Vec<String> = crate::ui::persistent_layer::built_for(Some(window.unwrap_or(0)))
             .into_iter()
             .map(|l| l.ui_name)
             .collect();
@@ -5074,6 +5138,9 @@ impl WidgetFactory {
             .await;
             crate::ui::persistent_layer::set_built(crate::ui::persistent_layer::PersistentLayer {
                 view_id: rail_id,
+                window: window.unwrap_or(0),
+                win_w: win_w as f32,
+                win_h: win_h as f32,
                 ui_name,
                 anchor,
             });
@@ -5106,6 +5173,10 @@ impl WidgetFactory {
     /// `window` 为该内容视图所在窗口 id（口径见 [`Self::is_persistent_retained_for_view`]），
     /// 它同时决定是否让位、以及是否允许顺带构建/烘焙 rail 几何。
     pub async fn build_view_content_with_persistent_inset(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
+        if let Some(window) = window {
+            if let Some(vi) = VIEW_REGISTRY.write().unwrap().get_mut(view_id) { vi.owner_window = Some(window); }
+        }
+
         // 数据驱动的常驻层显隐——本函数是「建窗 / 导航 / resize」三条
         // 入口的公共收口，故首次观测与「.ui 改了声明」后的重挂都挂在这里（另一条接线点是回调收尾，
         // 见 `callback_pump::run_round`；那里改用一步到位的 `sync_rail_visible_binding`）。
@@ -5131,7 +5202,7 @@ impl WidgetFactory {
         // 而非 `rail_flipped` 单条件：翻转为「隐藏」时 rail 已不参与叠绘，内容的全量帧会盖住那条带，
         // 此时去动 rail 注册表只会凭空多一帧。
         if rail_flipped && !anchors.is_empty() {
-            Self::request_persistent_full_render();
+            Self::request_persistent_full_render(window);
         }
     }
 
@@ -5288,7 +5359,7 @@ impl WidgetFactory {
     /// 清不掉空壳，表现为“侧边栏拖个位置留个残影”。
     ///
     /// `window`：发起重排的窗口。门控关掉时（本窗不显示 rail）只重排内容、**不进 rail 重排循环**——
-    /// 否则拖一个无 rail 的窗口会把手势拖到的那套几何写进共享的单例 rail（与 resize 串扰同源）。
+    /// 否则会对不属于当前窗口的 rail 发起无效重排。
     pub async fn relayout_persistent_layers(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
         if win_w == 0 || win_h == 0 {
             return;
@@ -5298,9 +5369,11 @@ impl WidgetFactory {
         // 按窗门控：空锚与「本窗无常驻层 / 该界面不保留」同义，此时跳过整条 rail 重排循环。
         let show_rail = !Self::persistent_anchors_for(window, view_id).is_empty();
         // 常驻层：逐条按 resolved_rect 落位（水平带让角、角落块内移，各 rail 与内容严格不相交）。
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let window = window.or_else(|| Self::owner_window_of_view(view_id)).or_else(|| crate::app::app::Application::try_window_id_of_view(view_id));
+        crate::ui::persistent_layer::update_window_size(window.unwrap_or(0), win_w as f32, win_h as f32);
+        let anchors = crate::ui::persistent_layer::anchors_for(window);
         if show_rail {
-            for layer in crate::ui::persistent_layer::currents() {
+            for layer in crate::ui::persistent_layer::built_for(window) {
                 if let Some(mut rail_components) = Self::get_view_components(layer.view_id) {
                     // 与 ensure 建件后补重排同一出口：先按模型当前字段解析 Rail 的 hidden 等布局绑定，令
                     // 隐藏件在 locate 阶段即被截断为零尺寸、随条带回流（resize 不解析会把未解析表达式判成
@@ -5319,7 +5392,7 @@ impl WidgetFactory {
         // 与 resize 同源：先让视图按新尺寸重绘自渲染画布，再请全量帧（随后由调用方触发渲染）。
         Self::on_dirty_update(view_id).await;
         let rail_ids = if show_rail {
-            crate::ui::persistent_layer::persistent_view_ids()
+            crate::ui::persistent_layer::built_for(window).into_iter().map(|l| l.view_id).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
@@ -5341,8 +5414,12 @@ impl WidgetFactory {
     /// 高亮——即「第二条 rail 被第一条的导航污染」。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；
     /// designer 单 rail 时该 rail 必含当前 key，守卫恒真 → 行为与改造前完全一致（零回归）。
     pub fn sync_persistent_active(ui_name: &str) {
+        Self::sync_persistent_active_in(crate::app::app::Application::get_current_window_id(), ui_name);
+    }
+
+    fn sync_persistent_active_in(window: Option<u64>, ui_name: &str) {
         let Some(key) = crate::ui::persistent_layer::rail_active_key(ui_name) else { return };
-        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
+        for rail_id in crate::ui::persistent_layer::built_for(window).into_iter().map(|l| l.view_id) {
             if let Some(reg) = Self::get_widget_registry_sync(rail_id) {
                 let mut r = reg.lock().unwrap();
                 // 仅当这条 rail 拥有该高亮项才施加，避免清空其它 rail 的当前选项。
@@ -5355,14 +5432,14 @@ impl WidgetFactory {
 
     /// **窗口级门控版**高亮同步：`window` 这个窗口不显示常驻层时直接早退。
     ///
-    /// 存在理由：rail 是高亮态的进程单例，导航发生在哪个窗口都会改写它。多窗下若不门控，
+    /// 常驻层实例按窗口保存高亮态；同步前同时校验窗口与内容页的保留策略。若不门控，
     /// 在不带 rail 的弹层窗里导航会把主窗 rail 的当前项换掉（用户观感：「主窗侧边栏自己跳了」）。
     /// `window` 传 `None`（单窗应用/无从得知窗口）时与 [`Self::sync_persistent_active`] 等价。
     pub fn sync_persistent_active_for(window: Option<u64>, ui_name: &str) {
         if !crate::ui::persistent_layer::is_retained_for(window, ui_name) {
             return;
         }
-        Self::sync_persistent_active(ui_name);
+        Self::sync_persistent_active_in(window, ui_name);
     }
 
     /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
@@ -5373,11 +5450,12 @@ impl WidgetFactory {
     /// rail 树直接跳过——与内容内缩取消、事件剔除同口径，三链路必须同步门控，否则不保留界面会
     /// 残留 rail 像素或空白条带。`window` 口径见 [`Self::is_persistent_retained_for_view`]。
     pub fn render_persistent_tree_sync(render: &mut dyn Render, window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) {
+        let window = window.or_else(|| Self::owner_window_of_view(content_view_id)).or(Some(render.window_id()));
         // 按窗口 + 内容界面门控：不保留则不叠加任何常驻层（内容已铺满整窗，无让位条带）。
         if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return;
         }
-        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
+        for rail_id in crate::ui::persistent_layer::built_for(window).into_iter().map(|l| l.view_id) {
             Self::render_tree_for_view_sync(render, rail_id);
         }
     }
@@ -5417,6 +5495,7 @@ impl WidgetFactory {
     }
 
     pub fn render_tree_for_view_sync(render: &mut dyn Render, view_id: ViewId) {
+        Self::flush_runtime_layout_attrs_for(Some(render.window_id()), view_id);
         // 本层以下的一切 `::render` 日志行都能取到 view/window 归属。
         let _scope = enter_render_scope(Some(view_id), Some(render.window_id()));
         let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -5436,6 +5515,30 @@ impl WidgetFactory {
             crate::render3d::collector::mark_full_tree_render(render.window_id());
             Self::render_widgets_recursive(render, &view_info.components, &view_info.layout_results, &widget_registry);
         }
+    }
+
+    /// 注册表锁内只收集布局变更；这里释放锁后复用既有的重排与状态恢复通路。
+    pub fn flush_runtime_layout_attrs(view_id: ViewId) {
+        Self::flush_runtime_layout_attrs_for(None, view_id);
+    }
+
+    pub fn flush_runtime_layout_attrs_for(window: Option<u64>, view_id: ViewId) {
+        let Some(registry) = Self::get_widget_registry_sync(view_id) else { return; };
+        let updates = registry.lock().unwrap().take_pending_layout_attrs();
+        if updates.is_empty() { return; }
+        let Some((components, w, h)) = ({
+            let mut views = VIEW_REGISTRY.write().unwrap();
+            views.get_mut(view_id).map(|vi| {
+                for ((id, attr), value) in updates {
+                    let parsed = Self::parse_layout_value(&attr, &value);
+                    Self::write_attr_into_components(&mut vi.components, id, &attr, parsed);
+                }
+                (vi.components.clone(), vi.window_width, vi.window_height)
+            })
+        }) else { return; };
+        let window = window.or_else(|| Self::owner_window_of_view(view_id)).or_else(|| crate::app::app::Application::try_window_id_of_view(view_id));
+        let (layouts, _) = Self::locate_content_with_persistent_inset(window, view_id, &components, w, h, None);
+        Self::build_widgets_for_view_sync(view_id, &components, &layouts);
     }
 
     pub fn update_view_layout_results(view_id: ViewId, layout_results: Vec<LayoutResult>) {
@@ -5808,7 +5911,7 @@ impl WidgetFactory {
     /// 只会 `set_widget_attr` 到控件字段上，控件与组件树都拿不到新值 ⇒ `opacity: {{v}}` 静默失效。
     /// 代价是「只有透明度变化」时也会随本通道整树重排一次，与 `hidden` 同规格（既有门控
     /// `applied_layout` 值比较已挡住「值没变不重建」，稳态零额外开销）。
-    fn is_layout_attr(name: &str) -> bool {
+    pub(crate) fn is_layout_attr(name: &str) -> bool {
         let n = name.to_lowercase().replace('-', "_");
         matches!(
             n.as_str(),
@@ -5868,7 +5971,7 @@ impl WidgetFactory {
     /// 绑定值恰为数字串（如 `"123"`）会被下面的 `split_num_unit` 误判成 Number、落到 locate
     /// 里 `AttrValue::String` 测量臂以外，又回到旧的兜底行为。文本轴上的运行期值就是**字符串**，
     /// 数字/布尔串也当字符串处理（与 `substitute_layout_attrs` 将文本烘回组件树的语义一致）。
-    fn parse_layout_value(attr_name: &str, raw: &str) -> AttrValue {
+    pub(crate) fn parse_layout_value(attr_name: &str, raw: &str) -> AttrValue {
         let v = raw.trim();
         // 文本轴强制 String：不管内容能否拆成数字，都走 locate 的 `AttrValue::String ⇒ estimate_text_width`
         // 真测那一条臂（ 完整解）。仅对 `text`/`title` 开这一口子，不影响几何轴。
@@ -6322,6 +6425,9 @@ impl WidgetFactory {
     /// 详见 `documents/zh/container.md` 的 StackLayout 小节。子件原有 `hidden` 与折叠条件并存时按「原有条件 || 非当前页」合成。
     pub fn fold_stack_layouts(components: &mut [Component]) {
         for comp in components.iter_mut() {
+            // 行绑定由各数据行解析；在全树阶段折叠会丢失每行的 current。
+            if matches!(comp.tag.as_str(), "ListItemLayout" | "TreeItemLayout" | "TableRowLayout" | "GridItemLayout") { continue; }
+
             // 先递归折叠后代容器（叠放可嵌套），再处理本层——与条件分支折叠同序。
             if !comp.children.is_empty() {
                 Self::fold_stack_layouts(&mut comp.children);
@@ -6678,7 +6784,7 @@ impl WidgetFactory {
     /// 不受行数影响，不写属性也就不会触发重排（零回归、零开销）。行数未变同样返回 `false`。
     fn set_table_row_count(components: &mut [Component], id: u64, rows: usize) -> bool {
         for c in components.iter_mut() {
-            if c.id == id && c.tag == "Table" {
+            if c.id == id && matches!(c.tag.as_str(), "Table" | "GridView") {
                 if !matches!(c.attributes.get("height"), Some(AttrValue::WrapContent)) {
                     return false;
                 }
@@ -8498,9 +8604,9 @@ impl WidgetFactory {
                     // 目标新视图尚未注册，按其 ui_name 直接门控：不保留则空锚→内容铺满整窗不让位。
                     // 窗口身份用非阻塞反查（本函数无 window 入参，且不得在导航链上阻塞等窗口锁），
                     // 反查不到则为 `None`⇒回落进程级策略（与改造前同口径）。
-                    let window = crate::app::app::Application::try_window_id_of_view(current_view_id);
+                    let window = Self::owner_window_of_view(current_view_id).or_else(|| crate::app::app::Application::try_window_id_of_view(current_view_id));
                     let anchors = if crate::ui::persistent_layer::is_retained_for(window, ui_name) {
-                        Self::persistent_anchors()
+                        Self::persistent_anchors_in(window)
                     } else {
                         Vec::new()
                     };
@@ -8701,9 +8807,9 @@ impl WidgetFactory {
         //    `persistent_anchors_for`（会自死锁）——直接用已在手的 `view_info.get_ui_name()` 门控。
         //    窗口反查只用全程 `try_*` 的 [`Application::try_window_id_of_view`](crate::app::app::Application::try_window_id_of_view)：
         //    它不碰 VIEW_REGISTRY、拿不到锁就当作未知窗口（降级走全局策略），不会因持写锁而自死锁。
-        let window = crate::app::app::Application::try_window_id_of_view(view_id);
+        let window = view_info.owner_window.or_else(|| crate::app::app::Application::try_window_id_of_view(view_id));
         let anchors = if crate::ui::persistent_layer::is_retained_for(window, view_info.get_ui_name()) {
-            crate::ui::persistent_layer::persistent_anchors()
+            crate::ui::persistent_layer::anchors_for(window)
         } else {
             Vec::new()
         };
@@ -16699,5 +16805,139 @@ mod advice7_state_tests {
             PENDING_INPUT_SYNC.read().unwrap().get(&view_id).is_none(),
             "unregister 必须回收该视图的待补做条目"
         );
+    }
+}
+
+#[cfg(test)]
+mod m103_runtime_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+    use crate::component::widget::scrollview::ScrollView;
+
+    #[tokio::test]
+    async fn internal_height_push_reflows_sibling_and_survives_rebuild() {
+        let components = parse_layout(r#"ScrollView { width: 400px height: 300px VLayout { width: match_parent height: wrap_content Label { id: "expand" text: "card" width: match_parent height: 30px } Input { id: "after" width: 160px height: 32px } } }"#);
+        let host_id = components[0].id;
+        let first = components[0].children[0].children[0].id;
+        let second = components[0].children[0].children[1].id;
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 400, 300);
+        let id = WidgetFactory::register_view_with_components("m103-reflow".into(), "ui/__m103_reflow".into(), components, layouts).await;
+        let read = || {
+            let reg = WidgetFactory::get_widget_registry_sync(id).unwrap();
+            let reg = reg.lock().unwrap();
+            let host = reg.get(host_id).unwrap();
+            let host = host.lock().unwrap();
+            let child = host.as_any().downcast_ref::<ScrollView>().unwrap().find_widget_by_id(second).unwrap();
+            let y = child.lock().unwrap().get_position().1;
+            y
+        };
+        let before = read();
+        WidgetFactory::get_widget_registry_sync(id).unwrap().lock().unwrap().set_widget_attr(first, "height", "90px");
+        WidgetFactory::flush_runtime_layout_attrs(id);
+        let after = read();
+        assert!((after - before - 60.0).abs() < 0.5, "sibling must move by 60px: {before} -> {after}");
+        WidgetFactory::flush_runtime_layout_attrs(id);
+        assert_eq!(read(), after, "unchanged values must not accumulate reflow");
+        WidgetFactory::unregister_view(id).await;
+    }
+}
+
+#[cfg(test)]
+mod m103_dropdown_fixture_tests {
+    use super::*;
+    use crate::component::widget::dropdown::Dropdown;
+
+    #[test]
+    fn dropdown_demo_right_edge_fixture() {
+        let src = include_str!("../../../huiyu-gui-example/assets/ui/ac/dropdown.ui");
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 800, 600);
+        fn find<'a>(c: &'a Component, l: &'a LayoutResult) -> Option<(&'a Component, &'a LayoutResult)> {
+            if matches!(c.attributes.get("name"), Some(AttrValue::String(s)) if s == "dd_edge_right") { return Some((c, l)); }
+            c.children.iter().zip(&l.children).find_map(|(c,l)| find(c,l))
+        }
+        let (c, l) = components.iter().zip(&layouts).find_map(|(c,l)| find(c,l)).unwrap();
+        assert!((l.x + l.width - 800.0).abs() < 0.1, "fixture trigger must touch window edge");
+        let ptr = crate::component::widget::create_widget(c,l,1.0).unwrap();
+        let mut widget = ptr.lock().unwrap();
+        let dropdown = widget.as_any_mut().downcast_mut::<Dropdown>().unwrap();
+        dropdown.viewport = (800.0, 600.0);
+        let rect = dropdown.panel_rect();
+        assert!(rect.0 < dropdown.x, "fixture must actually enter horizontal clamp branch");
+        assert_eq!(rect.0 + rect.2, 796.0);
+    }
+}
+
+#[cfg(test)]
+mod m31_lazy_rows_tests {
+    use super::*;
+    use crate::component::widget::list::{List, ListItemData};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Rows { reads: Arc<AtomicUsize>, generation: Arc<AtomicUsize> }
+    impl CallbackHandler for Rows {}
+    impl View for Rows {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__m31_lazy" }
+        fn list_row_count(&self, name: &str) -> Option<usize> { (name == "rows").then_some(10_000) }
+        fn list_rows(&self, name: &str, range: std::ops::Range<usize>) -> Option<Vec<Box<dyn ListItemData>>> {
+            if name != "rows" { return None; }
+            self.reads.fetch_add(range.len(), Ordering::SeqCst);
+            let generation = self.generation.load(Ordering::SeqCst);
+            Some(range.map(|i| Box::new(format!("{generation}:{i}")) as Box<dyn ListItemData>).collect())
+        }
+        fn get_field_as_any_vec(&self, _: &str) -> Option<Vec<Box<dyn ListItemData>>> { panic!("eligible list must not clone the full model") }
+    }
+
+    #[tokio::test]
+    async fn grid_same_value_lazy_rebind_preserves_pending_click() {
+        use crate::component::widget::grid_view::GridView;
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(r#"GridView { width: 300px height: 100px columns: 3 cell-height: 25px data: {{rows}} }"#);
+        let wid = components[0].id;
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 300, 100);
+        let model: ViewRef = Arc::new(AsyncMutex::new(Box::new(Rows { reads: Arc::new(AtomicUsize::new(0)), generation: Arc::new(AtomicUsize::new(0)) })));
+        let id = WidgetFactory::register_view_with_components_and_view_ref("grid".into(), "ui/__m31_lazy_grid".into(), components, layouts, Some(model)).await;
+        let ptr = WidgetFactory::get_widget_registry_sync(id).unwrap().lock().unwrap().get(wid).unwrap();
+        {
+            let mut w = ptr.lock().unwrap();
+            let grid = w.as_any_mut().downcast_mut::<GridView>().unwrap();
+            grid.handle_mouse_pressed(10.0, 10.0);
+            assert!(grid.has_pending_press());
+        }
+        WidgetFactory::sync_view_data_for(id, &["rows".into()]).await;
+        assert!(ptr.lock().unwrap().as_any().downcast_ref::<GridView>().unwrap().has_pending_press(), "same-value model replay must preserve release-commit");
+        WidgetFactory::unregister_view(id).await;
+    }
+
+    #[tokio::test]
+    async fn dirty_field_intersects_visible_window_and_offscreen_reads_on_demand() {
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(r#"List { width: 300px height: 100px item-height: 25px data: {{rows}} }"#);
+        let wid = components[0].id;
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 300, 100);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let generation = Arc::new(AtomicUsize::new(0));
+        let model: ViewRef = Arc::new(AsyncMutex::new(Box::new(Rows { reads: reads.clone(), generation: generation.clone() })));
+        let id = WidgetFactory::register_view_with_components_and_view_ref("lazy".into(), "ui/__m31_lazy".into(), components, layouts, Some(model)).await;
+        assert!(reads.load(Ordering::SeqCst) < 16, "only the visible window may copy row payloads");
+        let reg = WidgetFactory::get_widget_registry_sync(id).unwrap();
+        let ptr = reg.lock().unwrap().get(wid).unwrap();
+        {
+            let w = ptr.lock().unwrap();
+            let list = w.as_any().downcast_ref::<List>().unwrap();
+            assert_eq!(list.get_item_display_value(500), Some("0:500".into()));
+            assert_eq!(list.get_item_cloned_any(500).unwrap().downcast_ref::<String>().unwrap(), "0:500");
+        }
+        let before = reads.load(Ordering::SeqCst);
+        WidgetFactory::sync_view_data_for(id, &["unrelated".into()]).await;
+        assert_eq!(reads.load(Ordering::SeqCst), before, "unrelated dirty fields must not fetch rows");
+        generation.store(1, Ordering::SeqCst);
+        WidgetFactory::sync_view_data_for(id, &["rows".into()]).await;
+        assert!(reads.load(Ordering::SeqCst) - before < 16);
+        {
+            let w = ptr.lock().unwrap();
+            let list = w.as_any().downcast_ref::<List>().unwrap();
+            assert_eq!(list.get_item_display_value(500), Some("1:500".into()), "offscreen snapshot must be replaced with the new generation");
+        }
+        WidgetFactory::unregister_view(id).await;
     }
 }
