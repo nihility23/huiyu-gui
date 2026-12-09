@@ -162,6 +162,14 @@ pub struct Label {
     /// 上一帧背景矩形实际绘制宽度（内部可变）：动态文本变短时用于擦除上一帧更长文字
     /// 残留在更右侧的像素，避免增量重绘后出现重影。仅缓存最近一帧宽度，不单调增长。
     prev_bg_w: Cell<f32>,
+    /// 上一帧**文字墨迹**的实际高度（内部可变，含 bold 阴影的 1px 偏移）：与 [`Label::prev_bg_w`]
+    /// 配对，构成「上一帧本件到底占了多大一块」的真实记账，供 C8 判定下次文本变化能否走增量
+    /// （见 [`Label::text_change_needs_full_render`]）。缺省 0 = 本件尚未渲染过。
+    prev_paint_h: Cell<f32>,
+    /// 上一帧擦除底色（背景矩形 + 擦除条带）折算后的实际 alpha（含控件 `opacity`）。缺省 0 =
+    /// 尚未渲染过；C8 用它判「半透明盖不住旧字形」这一族是否必须走全量帧，免得在判据里
+    /// 重算一遍底色三级兜底（那是渲染侧的活儿，算两份必然漂移）。
+    prev_bg_alpha: Cell<u8>,
     /// 无显式 background-color 时的继承底色来源（构建期注入，见 [`BgSource`]）。
     /// None 时行为回退为旧语义：铺 theme.surface_color。
     pub inherited_bg: Option<BgSource>,
@@ -227,6 +235,8 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            prev_paint_h: Cell::new(0.0),
+            prev_bg_alpha: Cell::new(0),
             inherited_bg: None,
         }
     }
@@ -256,6 +266,8 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            prev_paint_h: Cell::new(0.0),
+            prev_bg_alpha: Cell::new(0),
             inherited_bg: None,
         }
     }
@@ -408,6 +420,111 @@ impl Label {
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
     }
+
+    // ========== C8（Roadmap M101·G0 取证暴露）：动态文本能否免掉「整帧重画」的判据 ==========
+
+    /// `HYGUI_LABEL_TEXT_INCR` 旋钮句柄（缺省**开**；`=0` 一键回到「Label 改文本一律全量」的旧语义）。
+    ///
+    /// 用 [`huiyu_gui_common::knob::TriKnob`] 而不是 `OnceLock<bool>`：残影类改动必须在**同一进程**
+    /// 里来回切档做截图 / 日志对照（Roadmap §6.1 的同页 A/B 口径），常驻单测也因此不依赖环境变量。
+    pub(crate) fn label_text_incr_knob() -> &'static huiyu_gui_common::knob::TriKnob {
+        static KNOB: huiyu_gui_common::knob::TriKnob =
+            huiyu_gui_common::knob::TriKnob::with_default("HYGUI_LABEL_TEXT_INCR", true);
+        &KNOB
+    }
+
+    /// 单行文本宽度的**保守上界**（逻辑像素）：每字符一律按 1.0em 计，再加正字距。
+    ///
+    /// ⚠ 这**不是**第二份布局估算（估算是 `locate::estimate_text_width`：CJK 1.0em、其余 0.75em，
+    /// 目标是贴近真实）。本函数要的是**界**：判「文字会不会溢出自身盒」时宁可高估——高估只是
+    /// 多走一次全量帧（慢一点），低估就是残影（错画面）。故 ASCII 也按 1.0em，且**绝不得**拿去
+    /// 参与布局尺寸计算。
+    fn pessimistic_line_width_upper(text: &str, font_size: f32, letter_spacing: f32) -> f32 {
+        let n = text.chars().count() as f32;
+        n * font_size + letter_spacing.max(0.0) * (n - 1.0).max(0.0)
+    }
+
+    /// **C8 判据（框架唯一出口）**：本件文本改成 `new_text` 后，增量帧能否自擦净上一帧像素。
+    ///
+    /// `true` ⇒ 仍需 `needs_full_render`（整帧 clear + 整树重画）；`false` ⇒ 只标脏本件走增量即可，
+    /// 画面与全量帧等价。
+    ///
+    /// 改造前 `set_widget_attr` 只要 Label 的 `text` 实际变化就无条件置全量标志，而
+    /// `app.rs::render_dirty_window` 把该标志排在一切增量 / overlay 分支之前 ⇒ 实测「一帧只改一个
+    /// Label」也把 `render.incr` 打成 `render.full`（1080×720 上 p50 **5 827µs** vs **3 298µs**，
+    /// 见 CpuPerfReport.md §5.4）。而全量从来不是防残影的**充要**手段：[`Label::render`] 本来就画满
+    /// 一块不透明底色矩形，外加一条 `[本帧右缘, 上帧右缘)` 的擦除条带（`prev_bg_w`），文本变短的
+    /// 尾部残留靠的就是它。真正非整帧不可的只有一类：**本件要擦 / 要画的像素越出了自身布局盒**
+    /// ——那些像素属于兄弟件，增量帧不重画兄弟件，只有整树重画才能把它们复原。
+    ///
+    /// 于是本判据只回答「越没越出盒」，三项输入全部取自上一次**真实渲染**的记账（`prev_bg_w` /
+    /// `prev_paint_h` / `prev_bg_alpha`），不在判据里重算一份底色或行高；新文本一侧用保守上界。
+    pub fn text_change_needs_full_render(&self, new_text: &str) -> bool {
+        // 回退档：一律全量，与改造前逐位同语义。
+        if !Self::label_text_incr_knob().get() {
+            return true;
+        }
+        // ① 上一帧没铺过不透明的擦除底：`prev_bg_alpha` 缺省 0 = 本件尚未 render 过（足迹无从判断），
+        //   折算后 < 255 = 底色半透明 ⇒ 盖不住旧字形（与 `handle_mouse_move` 里 hover 那条同一理由：
+        //   半透明底 + 抗锯齿外缘 coverage<1 会逐次叠印）。刻意**不**拿 `prev_paint_h == 0` 当「未渲染过」
+        //   的哨兵：空文本帧就是把墨迹高记成 0 而 alpha 仍 255，那是「上一帧只铺了底」的合法状态，
+        //   混进来的话「空 ↔ 有字」来回切的动态文本就永远免不掉全量帧了。
+        if self.prev_bg_alpha.get() != 255 {
+            return true;
+        }
+        // ② 未布局（盒宽/盒高为 0）⇒ 谈不上「越出自身盒」，保守全量。
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return true;
+        }
+        // ③ 上一帧的实际足迹已越出自身盒：本帧那块擦除条带 / 底色矩形要涂到兄弟件的像素上。
+        if self.prev_bg_w.get() > self.width + 0.5 || self.prev_paint_h.get() > self.height + 0.5 {
+            return true;
+        }
+        // ④ 横向：本帧背景矩形宽 `draw_w = width.max(实测文本宽 + 2)`，只有它不超过盒宽才画在盒内。
+        //    多行 / 空文本 / 已受截断约束（`elide` 或 `max-lines`）三种情况 `draw_w` 恒 ≤ 盒宽。
+        let constrained = {
+            use crate::component::widget::text_overflow::Elide;
+            Elide::from_str(&self.elide).is_active() || self.max_lines > 0
+        };
+        if !self.multiline && !new_text.is_empty() && !constrained {
+            // 单行且不截断：整段原样交给渲染器，宽度与折行都不受本件约束。
+            if new_text.contains('\n') {
+                return true;
+            }
+            if Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing) + 2.0
+                > self.width + 0.5
+            {
+                return true;
+            }
+        }
+        // ⑤ 纵向：墨迹带必须整块落在盒内。行数取估算值 **+1 行**余量——渲染侧逐字贪心软换行与
+        //    估算侧常有 ±1 行偏差（见 `render_multiline` 里那段「贴顶起排」的理由），余量换成 0
+        //    就会把「实际多出一行」放过来，那一行正落在盒外、擦不掉。
+        let lh = self.effective_line_height();
+        if lh <= 0.0 {
+            return true;
+        }
+        let lines_ub = if new_text.is_empty() {
+            0.0
+        } else if self.multiline {
+            huiyu_gui_ui::tree::locate::estimate_multiline_line_count(
+                new_text,
+                self.font_size,
+                self.width,
+            ) + 1.0
+        } else {
+            // 单行（含截断态只渲染首行）：一行墨迹。
+            1.0
+        };
+        if lines_ub * lh + 1.0 > self.height + 0.5 {
+            return true;
+        }
+        // ⑥ 单行时字面高度就是 `font_size`（bold 还有一笔 +1px 阴影），盒高必须容得下。
+        if !self.multiline && self.height + 0.5 < self.font_size + 2.0 {
+            return true;
+        }
+        false
+    }
 }
 
 impl Label {
@@ -537,6 +654,12 @@ impl Label {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_attr)));
             }
             self.prev_bg_w.set(draw_w);
+            // C8 记账（与上面那笔同源）：把本帧**实际**用来擦除的底色 alpha 与「还没画字时
+            // 的墨迹高（0）」落盘。之所以在此记而不是在 `text_change_needs_full_render` 里现算：
+            // 底色走的是「显式 background-color > 继承祖先 > 主题 surface」三级兜底再乘 `opacity`，
+            // 判据里重算一份就是第二处实现（迟早与这里漂移）。
+            self.prev_bg_alpha.set(bg_color.alpha);
+            self.prev_paint_h.set(0.0);
             if !skip_bg {
                 let bg_rect = if radius > 0.0 {
                     let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
@@ -648,6 +771,16 @@ impl Label {
             VAlign::Bottom => self.y + self.height - text_height,
         };
 
+        // C8 记账：单行墨迹高度 = 字号（bold 另有一笔 +1px 阴影）；未截断而文本内含 `\n` 时
+        // 渲染器会原样折行，按段数 × 行高记（宁可记多，否则 `text_change_needs_full_render`
+        // 会低估上一帧足迹、把盒外那几行的残留留在画面上）。
+        let ink_h = if !constrained && self.text.contains('\n') {
+            self.text.split('\n').count() as f32 * self.effective_line_height()
+        } else {
+            self.font_size + 1.0
+        };
+        self.prev_paint_h.set(ink_h);
+
         self.draw_line(render, text_x, text_y, &shown, color);
     }
 
@@ -673,6 +806,9 @@ impl Label {
         let _ = total_text_height; // 贴顶后不再需要按盒高回算起始 y，保留仅供调试参考
         let _ = self.v_align;
         let start_y = self.y;
+        // C8 记账：多行墨迹 = 实际渲染行数 × 行高（再 +1px 容抗锯齿）。必须用渲染侧的
+        // `lines`、不能用估算侧的行数，否则记的就不是「上一帧真画了多少」。
+        self.prev_paint_h.set(lines.len() as f32 * line_height + 1.0);
 
         let fam = theme.font_family.clone();
         let bold = matches!(self.font_weight, FontWeight::Bold);
@@ -978,5 +1114,199 @@ mod tests {
         assert_eq!(build(r#"Label { text: "标题" v-align: bottom }"#).1, VAlign::Bottom);
         // `gravity` 简写走主引擎同一出口：只覆盖声明到的那一轴
         assert_eq!(build(r#"Label { text: "标题" gravity: right }"#), (HAlign::Right, VAlign::Center));
+    }
+
+    /// 保守上界的口径：ASCII 也按 1.0em 计（宁可高估不可低估）、正字距加宽、**负字距不得收窄**。
+    /// 钉住它是为了防一种很自然的「优化」：哪天有人把这里的 1.0em 换成 `locate::estimate_text_width`
+    /// 的 0.75em，判据就从「界」退化成「估算」，低估的那部分文本会变成盒外残影。
+    #[test]
+    fn pessimistic_width_upper_is_a_bound_not_an_estimate() {
+        assert_eq!(Label::pessimistic_line_width_upper("", 14.0, 0.0), 0.0);
+        assert_eq!(
+            Label::pessimistic_line_width_upper("abcd", 14.0, 0.0),
+            56.0,
+            "ASCII 按 1.0em 计（0.75em 是估算系数，不得用在这里）"
+        );
+        assert_eq!(Label::pessimistic_line_width_upper("abcd", 14.0, 2.0), 62.0, "正字距逐间隙累加");
+        assert_eq!(
+            Label::pessimistic_line_width_upper("abcd", 14.0, -3.0),
+            56.0,
+            "负字距不得把这块界收窄（收窄 = 可能低估 = 残影）"
+        );
+        assert_eq!(Label::pessimistic_line_width_upper("中文", 14.0, 0.0), 28.0);
+    }
+
+    /// 造一个「已渲染过一帧、不透明底色铺满整盒」的底座（三项记账按 [`Label::render`] 的真实形态置入）。
+    fn painted_label(width: f32, height: f32, font_size: f32, multiline: bool) -> Label {
+        let mut label = Label::with_size(0.0, 0.0, width, height, "初始");
+        label.multiline = multiline;
+        label.set_font_size(font_size);
+        label.prev_bg_w.set(width);
+        label.prev_bg_alpha.set(255);
+        label.prev_paint_h.set(font_size + 1.0);
+        label
+    }
+
+    /// **C8 判据真值表**：六条守卫逐条命中 + 全绿时放行增量 + 旋钮 `=0` 退回旧语义。
+    ///
+    /// 刻意写成**一个** `#[test]`：判据读的是进程级旋钮 `HYGUI_LABEL_TEXT_INCR`，拆成多个测试
+    /// 并行跑会互相切档 ⇒ 随机红；同一函数内顺序切档没有竞争。
+    #[test]
+    fn text_change_needs_full_render_truth_table() {
+        let knob = Label::label_text_incr_knob();
+        knob.set(true);
+
+        // 全绿基线：520×44 / 15px 多行、上帧足迹整块在盒内——G0 夹具 `gp_dyn` 那条 `dyn_text` 的形状。
+        let ok = painted_label(520.0, 44.0, 15.0, true);
+        assert!(!ok.text_change_needs_full_render("10:20:31 心率 72"), "基线：盒内变化应放行增量");
+
+        // ① 未渲染过（alpha 记账仍为 0）与底色半透明都盖不住旧像素。
+        let never = painted_label(520.0, 44.0, 15.0, true);
+        never.prev_bg_alpha.set(0);
+        assert!(never.text_change_needs_full_render("短"), "① 未渲染过 ⇒ 全量");
+        let translucent = painted_label(520.0, 44.0, 15.0, true);
+        translucent.prev_bg_alpha.set(200);
+        assert!(translucent.text_change_needs_full_render("短"), "① 半透明底 ⇒ 全量");
+        // ① 的另一面：空文本帧只铺底、没墨迹（记 0），不得被当成「没渲染过」。
+        let empty_last = painted_label(520.0, 44.0, 15.0, true);
+        empty_last.prev_paint_h.set(0.0);
+        assert!(!empty_last.text_change_needs_full_render("回来"), "① 空文本→有文本仍应走增量");
+
+        // ② 未布局。
+        let mut unlayout = painted_label(520.0, 44.0, 15.0, true);
+        unlayout.width = 0.0;
+        assert!(unlayout.text_change_needs_full_render("短"), "② 零宽高 ⇒ 保守全量");
+
+        // ③ 上帧足迹越出自身盒：那块底色 / 擦除条带涂的是兄弟件的像素。
+        let over_w = painted_label(520.0, 44.0, 15.0, true);
+        over_w.prev_bg_w.set(600.0);
+        assert!(over_w.text_change_needs_full_render("短"), "③ 上帧横向足迹越盒 ⇒ 全量");
+        let over_h = painted_label(520.0, 44.0, 15.0, true);
+        over_h.prev_paint_h.set(60.0);
+        assert!(over_h.text_change_needs_full_render("短"), "③ 上帧墨迹越盒 ⇒ 全量");
+
+        // ④ 单行不截断：悲观上界越出盒宽 / 含 `\n` 都只能整帧。
+        let single = painted_label(200.0, 40.0, 14.0, false);
+        assert!(single.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "④ 单行可能溢出 ⇒ 全量");
+        let newline = painted_label(200.0, 40.0, 14.0, false);
+        assert!(newline.text_change_needs_full_render("两\n行"), "④ 单行含换行 ⇒ 全量");
+        // 声明了截断（`elide` / `max-lines`）⇒ 渲染侧保证画不进盒外，④ 让路。
+        let mut elided = painted_label(200.0, 40.0, 14.0, false);
+        elided.elide = "end".to_string();
+        assert!(!elided.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "④ elide: end 约束在盒内 ⇒ 放行");
+        let mut capped = painted_label(200.0, 40.0, 14.0, false);
+        capped.max_lines = 1;
+        assert!(!capped.text_change_needs_full_render("两\n行"), "④ max-lines 约束在盒内 ⇒ 放行");
+
+        // ⑤ 多行纵向：估算行数 + 1 行余量仍放得下才放行。
+        let many: String = "中".repeat(80);
+        let tall = painted_label(300.0, 40.0, 14.0, true);
+        assert!(tall.text_change_needs_full_render(&many), "⑤ 行数溢出盒高 ⇒ 全量");
+        let few: String = many.chars().take(4).collect();
+        let fit = painted_label(300.0, 60.0, 14.0, true);
+        assert!(!fit.text_change_needs_full_render(&few), "⑤ 放得下 ⇒ 放行");
+
+        // ⑥ 单行字面高（font_size 另加 bold 阴影那 1px）容不下：显式小行高绕过 ⑤ 后由 ⑥ 兜住。
+        let mut squat = painted_label(200.0, 10.0, 14.0, false);
+        squat.set_line_height(8.0);
+        squat.prev_paint_h.set(9.0);
+        assert!(squat.text_change_needs_full_render("字"), "⑥ 盒高容不下一行字面 ⇒ 全量");
+
+        // 旋钮回退档：`=0` 时上面所有「放行」都退回全量，与改造前逐位同语义。
+        knob.set(false);
+        assert!(ok.text_change_needs_full_render("10:20:31 心率 72"), "HYGUI_LABEL_TEXT_INCR=0 必须退回旧语义");
+        assert!(elided.text_change_needs_full_render("x"), "=0 时截断态也退回全量");
+        knob.set(true);
+        assert!(!ok.text_change_needs_full_render("10:20:31 心率 72"), "切回应立即恢复（TriKnob 同进程可来回）");
+    }
+}
+
+/// **C8 的像素级证据**（有 `tiny-skia` 后端时才跑）：判据说「本件能自擦净」不能只是推理，
+/// 必须让「增量帧」与「全量帧」在同一块画布上逐像素对上——这才是残影的直接反证。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod c8_erase_equivalence_tests {
+    use super::*;
+    use huiyu_gui_graphics::render::Render;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const CW: usize = 240;
+    const CH: usize = 80;
+
+    fn canvas() -> TinySkiaRender {
+        let mut render = TinySkiaRender::new(CW as u32, CH as u32);
+        render.set_scale_factor(1.0);
+        render
+    }
+
+    /// 缓冲区为 `0x00RRGGBB` 打包（同 scrollview / collapse 的用例口径）。
+    fn grab(render: &mut TinySkiaRender) -> Vec<u32> {
+        render.flush_shapes();
+        let mut buf = vec![0u32; CW * CH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    /// G0 夹具 `dyn_text` 的形状：定宽定盒 + 不透明底色 + 多行。
+    fn dyn_label(text: &str, multiline: bool) -> Label {
+        let mut label = Label::with_size(4.0, 6.0, 220.0, 64.0, text);
+        label.multiline = multiline;
+        label.set_font_size(14.0);
+        label.set_background(Color::rgb(250, 250, 252));
+        label
+    }
+
+    /// 记账本身要真实：`render` 后三项记账必须是本帧的实际值（不是估算值）。
+    /// 这条钉住「判据的输入来自真实渲染」——哪天记账被删或被挪到估算分支，立刻红。
+    #[test]
+    fn render_accounts_the_three_ledgers() {
+        Label::label_text_incr_knob().set(true);
+
+        let label = dyn_label("动态文本", true);
+        let mut render = canvas();
+        render.clear();
+        label.render(&mut render);
+        assert_eq!(label.prev_bg_alpha.get(), 255, "不透明底色必须被记成 255");
+        assert_eq!(label.prev_bg_w.get(), 220.0, "多行的背景宽度恒为盒宽");
+        assert!(label.prev_paint_h.get() > 0.0, "画过字就要记下墨迹高度");
+
+        // 空文本：只铺底、无墨迹 ⇒ 记 0，但 alpha 仍 255（判据据此区分「空白一帧」与「没渲染过」）。
+        let blank = dyn_label("", true);
+        let mut r2 = canvas();
+        r2.clear();
+        blank.render(&mut r2);
+        assert_eq!(blank.prev_bg_alpha.get(), 255, "铺了不透明底就该记 255，不得与未渲染混同");
+        assert_eq!(blank.prev_paint_h.get(), 0.0, "空文本没有墨迹，不得凭空记一个高度");
+    }
+
+    /// **核心对照**：同一实例「先画长文本、再改短文本重画且不动画布」= 增量帧只重画本件；
+    /// 「清屏后直接画短文本」= 全量帧。两者逐像素相同 ⇒ 放行增量不会留残影。
+    #[test]
+    fn shorter_text_incremental_frame_equals_full_frame() {
+        Label::label_text_incr_knob().set(true);
+        let long = "动态文本变化：这段初始文字足够长，用来在右侧留下一条残留";
+        let short = "短文本";
+
+        // 全量参照帧（另建实例 ⇒ 三项记账从 0 开始，与真机整帧 clear + 整树重画同构）
+        let reference = dyn_label(short, true);
+        let mut r_full = canvas();
+        r_full.clear();
+        reference.render(&mut r_full);
+        let pix_full = grab(&mut r_full);
+
+        // 增量帧：同一实例连画两帧，第二帧不 clear 画布
+        let mut subject = dyn_label(long, true);
+        let mut r_incr = canvas();
+        r_incr.clear();
+        subject.render(&mut r_incr);
+        let pix_long = grab(&mut r_incr);
+        assert_ne!(pix_long, pix_full, "长文本与短文本像素相同 ⇒ 一个字都没画出来，本用例失去意义");
+        assert!(
+            !subject.text_change_needs_full_render(short),
+            "C8 判据此刻应放行增量；若仍要求全量，下面的对照就没有意义（夹具几何被改动了？）"
+        );
+
+        subject.text = short.to_string();
+        subject.render(&mut r_incr);
+        assert_eq!(grab(&mut r_incr), pix_full, "增量帧与全量帧不一致 ⇒ 本件自擦除留了残影");
     }
 }

@@ -16638,7 +16638,11 @@ mod advice7_state_tests {
 
         let view_id = next_test_view_id();
         let mut input = Input::new();
-        input.text = "刚打的字".to_string();
+        // ⚠ **advice §8.1 后的必要写法**：`get_input_bindings` 只收「用户改过框内文本」的 `Input`
+        // （`Input::editing` 闩），直接给 `text` 字段赋值不再参与反写 ⇒ 快照会为空、让路分支
+        // 也就不会记 pending（见 `untouched_input_never_writes_back_to_model` 同一口径）。
+        // 故这里走编辑原语录入以置上闩位。
+        input.insert_str("刚打的字");
         let mut reg = WidgetRegistry::new();
         reg.insert(
             7,

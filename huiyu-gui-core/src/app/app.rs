@@ -1471,10 +1471,11 @@ impl Application {
                 let _render_scope = crate::ui::widget_factory::enter_render_scope(Some(view_id), Some(window_id));
                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                     // 一次性读取所有渲染状态，避免多次加锁
+                    // `overlay_n` 是 C8 同批补的浮层插桩列（见下方 `render.ovl_*` 四支），门关时仅一次 Vec::len。
                     let (no_dirty, no_overlay_dirty, no_overlay_change,
                          overlay_just_changed, overlay_just_removed,
                          needs_full_render, has_overlay, overlay_dirty,
-                         has_notifications, dirty_count, widget_total) = {
+                         has_notifications, dirty_count, widget_total, overlay_n) = {
                         let registry = widget_registry.lock().unwrap();
                         let no_dirty = registry.get_dirty_widgets().is_empty();
                         let no_overlay_dirty = !registry.is_overlay_dirty();
@@ -1487,9 +1488,10 @@ impl Application {
                             registry.has_overlay(),
                             registry.is_overlay_dirty(),
                             registry.has_notifications(),
-                            // 性能诊断附加指标：脏组件数 / 组件总数（门内才组串，门关仅一次 len）
+                            // 性能诊断附加指标：脏组件数 / 组件总数 / 浮层条目数（门内才组串，门关仅 len）
                             registry.get_dirty_widgets().len(),
                             registry.widget_count(),
+                            registry.overlay_count(),
                         )
                     };
 
@@ -1598,7 +1600,7 @@ impl Application {
                                 "render.full",
                                 (t3 - t0).as_micros(),
                                 &format!(
-                                    "lock_wait={}us,draw_tree={}us,overlay={}us,present={}us,dirty={}/{},full_flag={}",
+                                    "lock_wait={}us,draw_tree={}us,overlay={}us,present={}us,dirty={}/{},full_flag={},ovl={}",
                                     (t_lock - t0).as_micros(),
                                     (t1 - t_lock).as_micros(),
                                     (t2 - t1).as_micros(),
@@ -1606,6 +1608,7 @@ impl Application {
                                     dirty_count,
                                     widget_total,
                                     needs_full_render,
+                                    overlay_n,
                                 ),
                             );
                         }
@@ -1615,8 +1618,24 @@ impl Application {
                         // overlay_changed，has_overlay 也仍为 true），则落入下方“新增”分支：
                         // 先恢复干净背景再叠画当前 overlay，否则悬停切换 Tooltip 或
                         // 多 overlay 共存时会漏画/残影。
+                        //
+                        // ── C8 同批补的插桩（关掉 CpuPerfReport.md §5.4 可观测性缺口①）──
+                        // 下面四条 overlay 腿此前完全不在 `perf|render.*` 覆盖内（只有全量支与
+                        // 增量支有），导致 G0 取证时 `overlay_toggle` 段 40 tick 一条 render.* 都取不到，
+                        // 「浮层开合到底贵不贵」无法判读。节点名按分支语义分列，便于 grep 直接分层：
+                        //   `render.ovl_removed`（本支：浮层关尽）、`render.ovl_add`（开/重注册）、
+                        //   `render.ovl_only`（仅浮层脏、基础层零重画）、`render.ovl_base`（有浮层 + 基础层脏）。
+                        // 三门表均用 `perf::now_opt()` + `perf::elapsed_us()`：门关时连时钟读数都不触碰，
+                        // 与 `render.full` / `render.incr` 同一零开销口径（耗时列额外拆出 `present=` 以分离提交段）。
+                        let g0 = crate::common::perf::now_opt();
                         let mut win = window.lock().unwrap();
+                        let lock_us = crate::common::perf::elapsed_us(&g0);
+                        let draw_us: u128;
+                        // 本支的两条腿成本不同量级：有背景快照时只恢复 + 补画脏件；无快照时
+                        // 退回整树重画（实际是一帧全量）。`path=` 列使二者不被聚合平均掉。
+                        let mut path = "refull";
                         if win.render.has_saved_background() {
+                            path = "restore";
                             win.render.restore_background();
                             win.render.clear_saved_background();
                             // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
@@ -1635,6 +1654,7 @@ impl Application {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_badge_marks(win.render.as_mut());
                             }
+                            draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                             win.present();
                         } else {
                             // 同全量分支：清空前同步主题底色，避免回退全量重绘帧露出近黑铺底。
@@ -1655,12 +1675,32 @@ impl Application {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_badge_marks(win.render.as_mut());
                             }
+                            draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                             win.present();
+                        }
+                        if crate::common::perf::enabled() {
+                            let total_us = crate::common::perf::elapsed_us(&g0);
+                            crate::common::perf::mark(
+                                "render.ovl_removed",
+                                total_us,
+                                &format!(
+                                    "lock_wait={}us,draw={}us,present={}us,path={},dirty={}/{},ovl={}",
+                                    lock_us,
+                                    draw_us,
+                                    total_us.saturating_sub(lock_us + draw_us),
+                                    path,
+                                    dirty_count,
+                                    widget_total,
+                                    overlay_n,
+                                ),
+                            );
                         }
                     } else if overlay_just_changed && has_overlay {
                         // Overlay 新增 → 渲染脏组件 + flush到pixmap + 保存背景 + 渲染 overlay
                         // flush_shapes 确保脏组件已渲染到 pixmap，save_background 保存的是正确状态
+                        let g0 = crate::common::perf::now_opt();
                         let mut win = window.lock().unwrap();
+                        let lock_us = crate::common::perf::elapsed_us(&g0);
                         // Overlay 重注册（如多选 Select 切换选项后刷新高亮）时，画布上还留着
                         // 上一帧的旧面板像素。必须先恢复干净的基础层背景再渲染，否则
                         // save_background 会把面板像素存进背景，收起后 restore_background
@@ -1687,11 +1727,30 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
+                        let draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                         win.present();
+                        if crate::common::perf::enabled() {
+                            let total_us = crate::common::perf::elapsed_us(&g0);
+                            crate::common::perf::mark(
+                                "render.ovl_add",
+                                total_us,
+                                &format!(
+                                    "lock_wait={}us,draw={}us,present={}us,dirty={}/{},ovl={}",
+                                    lock_us,
+                                    draw_us,
+                                    total_us.saturating_sub(lock_us + draw_us),
+                                    dirty_count,
+                                    widget_total,
+                                    overlay_n,
+                                ),
+                            );
+                        }
                     } else if has_overlay && overlay_dirty {
                         // Overlay 层自身变化（如 hovered_index）→ 只恢复缓存背景 + 重绘 overlay
                         // 不渲染任何基础层组件，保证性能
+                        let g0 = crate::common::perf::now_opt();
                         let mut win = window.lock().unwrap();
+                        let lock_us = crate::common::perf::elapsed_us(&g0);
                         win.render.restore_background();
                         // R1 定案「overlay 压 rail」：restore 回的背景已含 rail（快照修复后）；若本帧 rail 有脏，
                         // 须在 render_overlays 之前补绘，rail 才不会翻到 overlay 之上（与其余帧层级一致）。
@@ -1705,10 +1764,31 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
+                        let draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                         win.present();
+                        if crate::common::perf::enabled() {
+                            let total_us = crate::common::perf::elapsed_us(&g0);
+                            crate::common::perf::mark(
+                                "render.ovl_only",
+                                total_us,
+                                &format!(
+                                    // `base_redraw=false` 显式记下一笔：本支不重画任何基础层控件，
+                                    // 它是「浮层 hover」理论上不比一帧增量更贵的依据。
+                                    "lock_wait={}us,draw={}us,present={}us,base_redraw=false,dirty={}/{},ovl={}",
+                                    lock_us,
+                                    draw_us,
+                                    total_us.saturating_sub(lock_us + draw_us),
+                                    dirty_count,
+                                    widget_total,
+                                    overlay_n,
+                                ),
+                            );
+                        }
                     } else if has_overlay {
                         // Overlay 存在 + 基础层脏组件 → 恢复背景 + 渲染脏组件 + flush到pixmap + 重新保存背景 + 渲染 overlay
+                        let g0 = crate::common::perf::now_opt();
                         let mut win = window.lock().unwrap();
+                        let lock_us = crate::common::perf::elapsed_us(&g0);
                         win.render.restore_background();
                         let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
@@ -1728,7 +1808,26 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
+                        let draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                         win.present();
+                        if crate::common::perf::enabled() {
+                            let total_us = crate::common::perf::elapsed_us(&g0);
+                            crate::common::perf::mark(
+                                "render.ovl_base",
+                                total_us,
+                                &format!(
+                                    // `base_redraw=true`：本支除了浮层还要重画基础层脏件并重新快照背景，
+                                    // 与 `render.ovl_only` 的差就是「快照 + 基础层重画」那一笔。
+                                    "lock_wait={}us,draw={}us,present={}us,base_redraw=true,dirty={}/{},ovl={}",
+                                    lock_us,
+                                    draw_us,
+                                    total_us.saturating_sub(lock_us + draw_us),
+                                    dirty_count,
+                                    widget_total,
+                                    overlay_n,
+                                ),
+                            );
+                        }
                     } else {
                         // 无 Overlay → 增量渲染
                         // 锁序必须与本函数其它分支及主线程全量 draw() 一致：window → widget_registry。
@@ -1774,13 +1873,14 @@ impl Application {
                                 "render.incr",
                                 (t3 - t0).as_micros(),
                                 &format!(
-                                    "lock_wait={}us,scroll_offset={}us,draw={}us,present={}us,dirty={}/{}",
+                                    "lock_wait={}us,scroll_offset={}us,draw={}us,present={}us,dirty={}/{},ovl={}",
                                     (t_lock - t0).as_micros(),
                                     (t1 - t_lock).as_micros(),
                                     (t2 - t1).as_micros(),
                                     (t3 - t2).as_micros(),
                                     dirty_count,
                                     widget_total,
+                                    overlay_n,
                                 ),
                             );
                         }

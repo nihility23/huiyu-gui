@@ -1,0 +1,123 @@
+# M101 · G0 取证夹具页（GPU 光栅链路「三合一」压力页）
+#
+# 取证对象：`HYGUI_PERF` 下 wgpu 光栅通道的两条分相节点
+#   `perf|gpu.raster|…`（17 字段，见 `huiyu-gui-render-wgpu/src/gpu_perf.rs`）与
+#   `perf|gpu.copy|…|kind=save_bg|restore_bg|scroll_blit`。
+# 模型见 `src/view/m101_gpu_probe.rs`（M101GpuProbe）。
+#
+# 为什么要有这一页：Roadmap M101 §6 第 1 条要求基线夹具「复用 `ui/ac/m93_perf_probe`，**另加一页
+# 『overlay 开关 + 动态文本 + 视频帧』三合一压力页**」——`m93_perf_probe` 只有虚拟化滚动（List/Tree/
+# GridView 三家），一条也测不到 G1~G5 的对象（逐字形 draw、shaping、overlay 全幅快照、图像纹理上传）；
+# `m105_stream_probe` 恰好相反，它证的是**绕过** UI 光栅通道的流层，日志里根本不该出现 `gpu.raster`。
+# ⇒ 没有这一页，G0 的读数就无处可取，§5 的「G0 未出读数前 G1~G6 一律不排期」这道门也就解不开。
+#
+# 根必须是 `Window`（`--hy-start-view` 硬要求），首帧直落、**不进启动中心**（与 m93/m105 两条夹具同口径，
+# 免得动既有人工验收页的结构与脚本写死的坐标）：
+#   cargo run -p huiyu-gui-example --features wgpu -- --hy-start-view=ui/ac/m101_gpu_probe
+# 环境：`HYGUI_PERF=1`（分相总门）；⚠ 不开 `--features wgpu` 时走 tiny-skia 软渲，本页仍跑，
+# 但日志里只有 `render.incr` / `present.surface`，**没有 `gpu.*` 两行**——页内读数第 4 行会如实写明
+# 「流层能力 = 0（非 wgpu 呈现面）」，那是能力探测的代理判据（`stream_layer_capacity()` 仅 wgpu 返回非 0）。
+#
+# 五段采样（`PHASE_NAMES`，顺序即语义，段段只开该开的腿）：
+#   ① `dyn_text`      每 tick 改一次 `{{dyn_text}}`（含中文）        ⇒ `shape_calls` / `glyph_new` / `atlas_upload_bytes`（G2/G3 的对象）
+#   ② `video_frame`   每 tick 向 `gp_video` 曲面交一帧（未预乘入口）  ⇒ `tex_created` / `tex_upload_bytes` / `draws_image`（G5/G6 的对象）
+#   ③ `overlay_toggle`每 2 tick 翻 `gp_float` 的 `visible`            ⇒ `perf|gpu.copy|kind=save_bg|restore_bg` + `pass_count`（G4 的对象）
+#   ④ `all_three`     三腿同开（压力档，G1 合批与 G4 局部化的验收面）
+#   ⑤ `idle`          三腿全关 ⇒ **负对照**：本段窗内不该新增任何 `gpu.raster` 行
+#      （末段若仍刷出行，说明有人把 `#[state]` 字段之外的绑定字段写进了 tick，或在用会标脏的
+#       `with_widget_by_id` 查几何 —— 那会让 ①②③ 的分相全部掺水，与 m105 页踩过的是同一个坑）
+#
+# 每段 40 tick × 33ms ≈ 1.3s，五段连跑约 7s；窗口一出现 900ms 后自动开跑（`auto_start` 单次 Timer），
+# 无人值守取证不必模拟点击。脚本按日志里的 ASCII 锚点 `phaseBegin name=` / `phaseEnd name=` 切窗做分位数。
+# ⚠ 口径限制照旧（M90/M101 §6 第 5 条）：这里的「tick」是 Timer 触发次数，**不是帧数也不是帧率**；
+#   `perf|render.incr` 是单帧渲染耗时而非帧间隔。
+Window {
+    title: "M101 G0 压力夹具（overlay + 动态文本 + 视频帧）"
+    width: 1080px
+    height: 720px
+    display-mode: centered
+    background-color: #ffffff
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 8px
+        padding: 16px
+
+        Label { text: "M101 · G0 —— GPU 光栅分相取证夹具：三条压力腿各占一段，末段全关作负对照" font-size: 16px font-weight: bold color: #1f2329 width: 1020px height: 24px }
+        Label { text: "开 HYGUI_PERF=1 跑：日志里的 gpu.raster 带 draws/glyph_new/shape_calls/tex_created，gpu.copy 带 kind=save_bg/restore_bg" font-size: 12px color: #909399 width: 1020px height: 20px multiline: true }
+
+        HLayout {
+            width: 1020px
+            height: 200px
+            space: 16px
+
+            # ===== 腿②：视频帧 —— 每 tick 一帧「未预乘」像素，逼出 CPU 预乘 + 纹理上传路 =====
+            # 交出的**帧**是 480×270（见 `FRAME_W/FRAME_H`）：行宽 1920B 不是 256 的倍数 ⇒ 顺带走一遍
+            # 上传的行宽补齐分支（与 m105 页选 160 宽同一个理由），而不是只测天然对齐的偶数宽。
+            # 曲面在屏上只有 480×180，按 DSL 未声明 `fit` 的缺省 `contain` 缩放，不影响上传量级。
+            Surface { id: gp_video width: 480px height: 180px background-color: #101418 border-width: 2 border-color: #409eff border-radius: 6px }
+
+            VLayout {
+                width: 0px
+                height: 180px
+                weight: 1
+                space: 6px
+
+                Label { text: "腿① 动态文本" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                # 每 tick 改写一次 ⇒ 每 tick 一轮 cosmic-text shaping + 新字形进 atlas（G2/G3 的分母）。
+                Label { id: gp_dyn text: {{dyn_text}} width: match_parent height: 44px font-size: 15px color: #409eff multiline: true }
+                Label { text: "腿③ 浮层（下方按钮或每 2 tick 自动翻 visible ⇒ 全幅背景快照）" font-size: 12px color: #909399 width: match_parent height: 36px multiline: true }
+                Button { id: gp_ov text: "手动翻浮层" width: 160px height: 32px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409eff } @click: "toggle_overlay" }
+            }
+        }
+
+        # ===== 读数区：只在段边界与按钮回调里改写（每 tick 写会把被测的渲染代价掺进自己的代价）=====
+        Label { id: gp_out text: {{readout_text}} width: 1020px height: 0 weight: 1 font-size: 12px color: #1f2329 multiline: true background-color: #fafafa }
+
+        HLayout {
+            width: 1020px
+            height: 44px
+            space: 12px
+            v-align: center
+            background-color: #ffffff
+
+            Button { id: gp_start text: "开始五段采样" width: 150px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "start_sweep" }
+            Button { id: gp_stop text: "立即停" width: 110px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "stop_sweep" }
+            Button { id: gp_read text: "复读读数" width: 120px height: 34px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409eff } @click: "read_out" }
+        }
+
+        # 33ms 采样心跳：空闲（left=0）时一个绑定字段都不写，只剩一次原子自增。
+        Timer { id: gp_tick interval: 33 repeat: true running: true @triggered: "on_tick" }
+
+        # 一次性自动开跑（此刻首帧布局已就位、曲面与浮层落位读得出来）⇒ 无人值守直接对账日志。
+        Timer { id: gp_auto interval: 900 repeat: false running: true @triggered: "auto_start" }
+    }
+
+    # ===== 腿③：浮层 —— 声明在 shell 根部（Window 直接子件），故走 Overlay 层而非 inner 缓存 =====
+    # `visible` 绑模型字段 ⇒ 框架在绑定重放里按状态跃变自动注册/注销 Overlay：
+    # 翻真那帧走 flush → save_background → render_overlays，翻假那帧走 restore_background
+    # （后者置 full_damage ⇒ 整幅提交），正是 `perf|gpu.copy|kind=save_bg|restore_bg` 的唯一产地。
+    FloatLayout {
+        name: "gp_float"
+        visible: {{ov_shown}}
+        x: 560
+        y: 240
+        width: 300
+        height: 200
+        background-color: #ffffff
+        border-color: #409eff
+        border-width: 2px
+        border-radius: 10px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 8px
+            padding: 12px
+            Label { text: "浮层内容（Overlay 层）" font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+            Label { text: "关掉它应当只擦掉这一块像素，而不是整幅背景快照" font-size: 12px color: #909399 width: match_parent height: 34px multiline: true }
+            Input { placeholder: "占位输入框" width: match_parent height: 32px }
+            Button { text: "关闭" width: 90px height: 30px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px @click: "close_overlay" }
+        }
+    }
+}

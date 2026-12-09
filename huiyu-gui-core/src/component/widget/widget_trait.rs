@@ -2615,18 +2615,28 @@ impl WidgetRegistry {
             }
             let mut overlay_visible: Option<bool> = None;
             if let Ok(mut w) = widget_ptr.lock() {
-                // Label 绑定文本「发生变化」→ 强制一次全量渲染：
-                // Label 的增量自擦除依赖 prev_bg_w 与 get_text_width_font 测量宽度，二者在
-                // 「同字数但像素宽变窄」（如「心房颤动」→「T波改变」，T 为窄 ASCII）、整树重建归零、
-                // overlay 快照 restore_background 直接贴回旧像素、测量与实际字形存在细微差等路径下
-                // 都可能让擦除条带覆盖不到旧文字的尾部 → 残影（超出部分或与新文字重合的部分）。
-                // 全量渲染会 clear 整帧 + 重画父工具条白色背景 + 重绘标签，彻底杜绝任何残留。
-                // 仅在「文本实际变化」时触发：绑定重放时值未变则不触发，避免无谓每帧全量重绘。
-                let text_changed = attr_name == "text"
-                    && w.as_any()
-                        .downcast_ref::<crate::component::widget::label::Label>()
-                        .map(|l| l.text != value)
-                        .unwrap_or(false);
+                // Label 绑定文本「发生变化」→ 按【本件能否自擦净上一帧】决定是否请整帧
+                //（**C8**，2026-12-09 由「一律全量」收口到这里）。
+                //
+                // 改造前这里只要 `text` 变了就无条件 `needs_full_render = true`，而
+                // `app.rs::render_dirty_window` 把该标志排在一切增量 / overlay 分支之前 ⇒ 一帧只改
+                // 一个 Label 也把增量帧打成全量帧（G0 实测 `dyn_text` 段 40/40 全量，p50 5 827µs vs
+                // 同页纯视频腿增量 3 298µs，见 CpuPerfReport.md §5.4）。而「全量」从来不是防残影的
+                // 充要手段：`Label::render` 本来就画一块不透明底色矩形 + 一条
+                // `[本帧右缘, 上帧右缘)` 的擦除条带（`prev_bg_w`）——文本变短的尾部残留靠的就是它。
+                // 真正非整帧不可的只有一类：本件要擦 / 要画的像素**越出了自身布局盒**（那些像素属于
+                // 兄弟件，增量帧不重画兄弟件）。盒内盒外这件事只有控件自己量得准，故判据落在
+                // [`Label::text_change_needs_full_render`] 这**唯一出口**上（含 `HYGUI_LABEL_TEXT_INCR`
+                // 回退档）；本处不再保留第二条理由，也不再复述它的口径。
+                let (text_changed, label_needs_full) = match w
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::label::Label>()
+                {
+                    Some(l) if attr_name == "text" => {
+                        (l.text != value, l.text_change_needs_full_render(value))
+                    }
+                    _ => (false, false),
+                };
                 // 泛化「值不变不标脏」到所有组件所有属性（详见 attr_value_memo 字段注释）：
                 // 与上次下发的值逐字相同 → 像素沿用上一帧即可，本帧不登记脏，避免绑定重放把
                 // 未变组件塞进脏集合导致 render_dirty_window 空短路失效、每帧强制 present。
@@ -2642,7 +2652,13 @@ impl WidgetRegistry {
                     self.dirty_widgets.insert(id);
                 }
                 if text_changed {
-                    self.needs_full_render = true;
+                    // 文本真变了就必须标脏：`attr_value_memo` 可能因别的写入路径（宿主直改
+                    // `l.text`）已把同值记进 memo 而判「未变」，此时若不补这一手，本次改动既不走
+                    // 全量也不进脏集合 ⇒ 画面永远停在旧值（静默失效，比慢更糟）。
+                    self.dirty_widgets.insert(id);
+                    if label_needs_full {
+                        self.needs_full_render = true;
+                    }
                 }
                 // 浮层宿主 `{{visible}}` 绑定：泛化到全部浮层宿主
                 // —— 经 `overlay_host_state` 自述识别，不再逐类型枚举。原先只认 FloatLayout /
@@ -3107,6 +3123,15 @@ impl WidgetRegistry {
     /// 是否存在任何 Overlay 条目
     pub fn has_overlay(&self) -> bool {
         !self.overlay_entries.is_empty()
+    }
+
+    /// 当前 Overlay 条目数（`perf|render.ovl_*` 插桩的 `ovl=` 列用）。
+    ///
+    /// 为什么要单独出口而不让调用方判 `has_overlay`：G0 取证时 `overlay_toggle` 段只有
+    /// 「有/无」两态，无法区分「一个浮层 hover」与「多层浮层叠加」的耗时差——而这两者
+    /// 恰好是本分支最主要的成本变量（`render_overlays` 逐条目重画）。成本仅一次 `Vec::len`。
+    pub fn overlay_count(&self) -> usize {
+        self.overlay_entries.len()
     }
 
     /// Overlay 源是否为 Tooltip（悬停穿透）。
@@ -21294,6 +21319,21 @@ mod decorative_overlay_tests {
         reg.register_overlay(entry((10.0, 10.0, 120.0, 40.0)));
         assert!(reg.has_blocking_overlay());
     }
+
+    /// `perf|render.ovl_*` 插桩的 `ovl=` 列就取本出口：条目数要随注册/重注册/注销真的变。
+    /// 钉住它是因为「有/无」两态不够用——一帧里的浮层条目数才是 `render_overlays` 的主要成本变量。
+    #[test]
+    fn overlay_count_tracks_register_and_unregister() {
+        let mut reg = WidgetRegistry::new();
+        assert_eq!(reg.overlay_count(), 0);
+        reg.register_overlay(entry((10.0, 10.0, 120.0, 40.0)));
+        assert_eq!(reg.overlay_count(), 1);
+        // 同 source_id 重注册（下拉过滤、切换选中项）是**替换**而非叠加：计数不得单调增长。
+        reg.register_overlay(entry((10.0, 10.0, 120.0, 60.0)));
+        assert_eq!(reg.overlay_count(), 1, "同源重注册应替换旧条目（否则 `ovl=` 会假涨）");
+        reg.unregister_overlay(9001);
+        assert_eq!(reg.overlay_count(), 0, "注销后计数归零");
+    }
 }
 
 /// **片段/ScrollView 内 Select 的搜索链路**：展开后键盘字符必须写进它自己的
@@ -26388,5 +26428,112 @@ mod surface_static_stream_attr_tests {
         // 非法值必须落回「不设置」（保持缺省 contain），绝不当成 cover/fill 猜一个。
         let c = surface_with(&[("fit", AttrValue::String("stretch".into()))]);
         assert_eq!(surface_static_stream_attrs(&c).0, None);
+    }
+}
+
+/// **C8 主腿（`set_widget_attr` 主表命中臂）的常驻回归**：文本变化不再一律打全量帧，
+/// 但「必须标脏」与「越界仍全量」两条底线不得松。
+///
+/// 为什么不只测 label.rs：判据在 Label 里、接入在注册表里。只测前者挡得住「判据写错」，
+/// 挡不住「接入腿漏标脏」那种**静默失效**（画面停在旧值、日志里什么都没有）。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod label_text_incr_leg_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+    use huiyu_gui_graphics::render::Render;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+    use huiyu_gui_ui::style::color::Color;
+
+    /// 建一个「已真实渲染过一帧」（三项记账就位、底色不透明）的多行 Label 并登记进注册表。
+    /// 刻意走真渲染而不是手改字段：接入腿测的是「渲染过的件改文本」这个真实剖面。
+    fn registry_with_painted_label(id: u64) -> (WidgetRegistry, WidgetPtr) {
+        let mut label = Label::with_size(4.0, 6.0, 220.0, 64.0, "初始的一长段动态文本内容");
+        label.multiline = true;
+        label.set_font_size(14.0);
+        label.set_background(Color::rgb(250, 250, 252));
+        let boxed: WidgetPtr = Arc::new(Mutex::new(Box::new(label) as Box<dyn Widget>));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(id, Arc::clone(&boxed));
+        let mut render = TinySkiaRender::new(240, 80);
+        render.set_scale_factor(1.0);
+        render.clear();
+        boxed.lock().unwrap().render(&mut render);
+        (reg, boxed)
+    }
+
+    #[test]
+    fn in_box_text_change_marks_dirty_without_forcing_full_frame() {
+        let knob = Label::label_text_incr_knob();
+        knob.set(true);
+        let id = 790_001_u64;
+        let (mut reg, boxed) = registry_with_painted_label(id);
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+
+        reg.set_widget_attr(id, "text", "短文本");
+
+        assert!(!reg.needs_full_render, "C8 主腿：盒内文本变化不得再把增量帧打成全量帧");
+        assert!(reg.dirty_widgets.contains(&id), "但必须标脏，否则本件根本不会重画");
+        assert_eq!(
+            boxed.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().text,
+            "短文本",
+            "值要真的下发到控件"
+        );
+
+        // 回退档：同一实例、同一记账下 `=0` 必须又要求全量（同进程 A/B 的另一半）。
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+        knob.set(false);
+        reg.set_widget_attr(id, "text", "又一段短文本");
+        assert!(reg.needs_full_render, "HYGUI_LABEL_TEXT_INCR=0 应逐位回到改造前语义");
+        assert!(reg.dirty_widgets.contains(&id), "回退档同样要标脏");
+        knob.set(true);
+    }
+
+    /// 未渲染过 / 新文本越界的改动仍必须整帧：这条钉住「放行」不等于「一律放行」。
+    #[test]
+    fn out_of_box_text_change_still_forces_full_frame() {
+        let knob = Label::label_text_incr_knob();
+        knob.set(true);
+
+        // 未渲染：判据第①条命中（无从判断上一帧足迹）。
+        let mut reg = WidgetRegistry::new();
+        reg.insert(
+            790_002,
+            Arc::new(Mutex::new(
+                Box::new(Label::with_size(4.0, 6.0, 220.0, 64.0, "旧")) as Box<dyn Widget>
+            )),
+        );
+        reg.needs_full_render = false;
+        reg.set_widget_attr(790_002, "text", "新");
+        assert!(reg.needs_full_render, "没渲染过 ⇒ 保守全量，不得拿空记账当「盒内」证据");
+
+        // 已渲染但新文本行数溢出盒高 ⇒ 第⑤条命中。
+        let (mut reg2, _) = registry_with_painted_label(790_003);
+        reg2.needs_full_render = false;
+        reg2.dirty_widgets.clear();
+        reg2.set_widget_attr(790_003, "text", &"很".repeat(200));
+        assert!(reg2.needs_full_render, "新文本越出自身盒 ⇒ 仍须整帧（兄弟件得重画）");
+        assert!(reg2.dirty_widgets.contains(&790_003));
+    }
+
+    /// 静默失效守卫：`attr_value_memo` 已记同值（别的写入路径直改过 `l.text`）时
+    /// `attr_unchanged` 为真，但控件文本确实变了 ⇒ 必须补标脏。
+    #[test]
+    fn memo_says_unchanged_but_text_differs_still_marks_dirty() {
+        let knob = Label::label_text_incr_knob();
+        knob.set(true);
+        let id = 790_004_u64;
+        let (mut reg, _) = registry_with_painted_label(id);
+        reg.attr_value_memo.insert((id, "text".to_string()), "短文本".to_string());
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+
+        reg.set_widget_attr(id, "text", "短文本");
+
+        assert!(
+            reg.dirty_widgets.contains(&id),
+            "memo 判「未变」但控件真变了 ⇒ 必须补标脏（否则画面停在旧值且不报错）"
+        );
     }
 }

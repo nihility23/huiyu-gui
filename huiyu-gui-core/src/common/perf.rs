@@ -12,6 +12,9 @@
 //!
 //! 约定节点命名（第一段动作、第二段细分场景，小写点分）：
 //! `render.full` / `render.incr`（脏渲染两分支）、`render.skip`（本帧让路，extra 带原因）、
+//! `render.ovl_removed` / `render.ovl_add` / `render.ovl_only` / `render.ovl_base`
+//!（脏渲染的四条 overlay 腿，M101·C8 同批补齐；extra 均带 `ovl=` 浮层条目数，
+//! 后两支另带 `base_redraw=` 区分「只重画浮层」与「浮层 + 基础层」），
 //! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链，extra 按  分四栏
 //! `cb=/attr=/layout=/sync=`，并带 `replay_calls=/replay_skipped=` 两个下发计数）、
 //! `callback.slow`（慢回调护栏，

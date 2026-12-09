@@ -71,6 +71,7 @@
 | `HYGUI_TEXT_SHAPE_CACHE` | C4 shaping/布局缓存 | 开 |
 | `HYGUI_BLIT_CLIP_HOIST` | C5 blit 外提 | 开 |
 | `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底去重窗长 | 200（`=0` 回退旧行为） |
+| `HYGUI_LABEL_TEXT_INCR` | **C8**：Label 绑定文本变更是否按自擦除判据放行增量（不再无条件整帧） | **开**（`=0` 一键回旧语义；出口 `Label::text_change_needs_full_render`） |
 | `HYGUI_PAR_RASTER` | 带并行光栅化 | 随 feature（`=0` 强制单线程） |
 | `HYGUI_PERF` | perf 插桩日志 | 关（`=1` 开） |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数 | 默认 |
@@ -267,7 +268,7 @@ swizzle SIMD（并行 copy 已达 ~12GB/s，贴内存带宽墙）；C2 damage sp
 | ~~P2~~ | ~~插桩补 damage=n/area~~ | **已完成**（`4272f5a`） | 已立功（暴露整带脏区机制） |
 | **P2** | **C3 钩子扩展（Code/ScrollView）** | 钩子机制就位，两者未接入 | 具备脏行状态后各覆写一个方法即接入，零风险 |
 | **待真机** | **T3 mac Metal 驻留纹理双缓冲**（原设想写的是 IOSurface，实际未采用） | mac submit ~25ms 地板 | 2026-12-05 评审「保留不执行」→ **2026-12-08 已落码**（驻留三缓冲 `MTLStorageModeShared` 纹理 + 脏区局部 `replaceRegion` + 整幅 blit，`HYGUI_METAL_RESIDENT` 缺省关）；**未取真机读数**，等 mac / iOS 真机资源验收，见 §1.2 末行 |
-| ~~另行立项~~ | ~~GPU 直出链路~~ | **G 轮已完成基线与拆相**（`7980de3`） | 见下方 §5.3：无每帧瓶颈，端到端优于 CPU 链路；转默认链路属产品决策另行评审 |
+| ~~另行立项~~ | ~~GPU 直出链路~~ | **G 轮已完成基线与拆相**（`7980de3`）；**2026-12-09 光栅段分相 G0 也已取证**（§5.4） | 见下方 §5.3：**提交段**无每帧瓶颈、端到端优于 CPU 链路；但 §5.4 证明**光栅段仍有钱**（§5·G4 浮层全幅快照、§5·G5① 每帧上传与预乘、以及一条不在 GPU 侧的全量退化）；转默认链路属产品决策另行评审 |
 
 ### 5.3 GPU 直出链路基线（G 轮，2026-12-05，`7980de3`）
 
@@ -300,6 +301,104 @@ flush/acquire/copy/submit/present_api/damage/mode 七段。2800×1960 真机读�
 > **状态**：Roadmap 的 G0 保持 `[ ]`——只落码 + 8 条常驻单测，**未取真机读数**；上面 §5.3 那条历史结论
 > 的**提交段**部分依然成立，但**不得**再被引成「GPU 全链路已无优化空间」（光栅段至今没有一条分相读数）。
 > 在读数补齐前，G1~G6 仍不得排期。取数：`HYGUI_PERF=1 cargo run -p huiyu-gui-example --features wgpu`（见 §6）。
+>
+> **2026-12-09 续（上一段的「零新读数」已解除）**：压力页 `ui/ac/m101_gpu_probe` 落地并跑了两轮真机，光栅段
+> 分相读数见 **§5.4**，Roadmap 的 G0 已转 `[x]`、「G1~G6 不得排期」这条门禁同时解除。上面那句「光栅段至今
+> 没有一条分相读数」作为 12-08 的历史记录保留，不再是当前状态。
+
+### 5.4 G0 光栅段分相真机读数（2026-12-09，三合一压力页）
+
+这一节补上 §5.3 缺的另一半：**光栅段**（`render_pass` 的 encode / pass / 上传 / 文本）第一次有分相读数。
+Roadmap M101·G0 由此转 `[x]`，G1~G6 的排期依据也全部来自这张表。
+
+> ⚠ **本节的 G 编号一律指 [Roadmap.md](Roadmap.md) M101 §5 的「方案清单」**（G0 插桩 / G1 合批 draw / G2 布局缓存 /
+> G3 pass 与 MSAA 策略 / G4 overlay 快照局部化 / G5 上传池化与预乘下沉 / G6 呈现面单 pass 直出），
+> **不是同章 §4「瓶颈清单」的 G1~G8**——两套编号错位一格（§4·G5 = §5·G4、§4·G6 = §5·G5…），另
+> [CpuOptReviewList.md](CpuOptReviewList.md) §二′ 还把 present 拆相叫「G0」、composite scissor 叫「G1」，
+> 与本节又是同名不同物（该冲突已在 Roadmap M101·G0 就地登记）。
+
+**夹具**（纯测试页，不动任何渲染码）：`huiyu-gui-example/assets/ui/ac/m101_gpu_probe.ui` +
+`src/view/m101_gpu_probe.rs`。五段各 40 tick、每 tick 一个采样窗，段间用 `phaseBegin name=…` 锚点切开：
+`dyn_text`（只改一个 Label 的文本）/ `video_frame`（只推一帧 480×270 合成视频）/ `overlay_toggle`（只开合一个
+300×200 浮层）/ `all_three`（三条腿同开）/ `idle`（负对照，写 `#[state]` 字段不标脏，验证「无事时真零提交」）。
+
+**环境**：Windows 22H2 · Intel(R) UHD Graphics（`device_type: IntegratedGpu`，Vulkan 后端，驱动 32.0.101.7077）·
+窗口 1080×720 · **scale=1.00**（logical==physical）· `cargo build --release -p huiyu-gui-example --features wgpu` ·
+`HYGUI_PERF=1` · `--hy-start-view=ui/ac/m101_gpu_probe`。硬判据取日志 `perf|present.surface|…mode=wgpu-2d`，
+`Instance::new: created Vulkan backend` + `Request adapter result … Intel(R) UHD Graphics`。
+
+> ⚠ **口径红线**：§5.3 那张基线表是 2800×1960 / scale 2.00，本节是 1080×720 / scale 1.00，**两节的绝对毫秒
+> 不可直接比大小**（本节数值天然更小）。本节只回答「同一环境下光栅段的钱分散在哪一相、哪一腿」，
+> 跨节对照要先等窗口等 scale 重跑（本批未做）。
+
+**主读数（第二轮，`gpu.raster` 157 行 / `gpu.copy` 40 行，单位 µs）**：
+
+| 段 | raster 批数 | total p50 / p95 / max | encode p50 | submit p50 / p95 | draws p50（shape/image/text 总和） | 关键累加量 | core 渲染支 |
+|---|---:|---|---:|---|---:|---|---|
+| `dyn_text` | 40 | 480 / 946 / 1349 | 156 | 311 / 563 | 356（600 / 0 / 13648） | glyph_new=28、shape_calls=548、atlas=75 008B | **full 40 / incr 0**，p50 5827 / max 20604 |
+| `video_frame` | 40 | 382 / 2192 / 2260 | 73 | 303 / **2084** | 3（80 / 40 / 0） | **tex_upload=22 118 400**（=40×552 960）、tex_created=2、`cs=1`×40 | **incr 40 / full 0**，p50 3298 / max 5382 |
+| `overlay_toggle` | **10** | 423 / 633 / 633 | 146 | 271 / 532 | 59（140 / 0 / 450） | glyph_new=34、atlas=95 488B；save_bg n=10 p50 204 / bytes **31 104 000**、restore_bg n=10 p50 184 / bytes 31 104 000 | **full 0 且 incr 0**（缺口①） |
+| `all_three` | 60 | 463 / 3409 / 6170 | 156 | 328 / 2115 | 360（880 / 40 / 14660） | tex_upload=22 118 400、tex_created=0；save_bg n=20 p50 74 / bytes 62 208 000、**restore_bg=0**（缺口②） | **full 40 / incr 0**，p50 9047 / max 27508；overlay 子段 p50 1159 / max 11059 |
+| `idle` | 1 | 1200 / — / — | 138 | 1062 / — | 753（15 / 1 / 737） | 其后 **16s 零提交** | full×1（4753，页自身 `finish()` 写 readout 所致） |
+
+两段恒定：`pass_count=2`（msaa 光栅 + 合成，G3 的基线）、`msaa=4`、`win` 单值。
+
+**两轮视频腿的差（这条比读数本身更值得记）**：第一轮夹具写成「页面自持 3 块缓冲轮转」，结果 40 帧只换来
+`tex_created=3`、`tex_upload=1 658 880` = **3×552 960**——`wgpu_render::ImageKey` 的第一位是 **`Arc` 指针**，
+且命中还额外要求 `src.strong_count() > 0`（M104·S1 的防陈旧机制），页面强持有那三个 `Arc` ⇒ 渲染侧判
+「同一张还活着的图」⇒ 整帧跳过上传。第二轮改每 tick 交新建 `Arc` 后才是真上传。**夹具纪律已写进页头注释
++ 常驻单测**（`tex_upload_accounts_for_row_padding` 把 552 960 这个折算除数钉死：`bpr=(480×4) 补齐 256 = 2048`，
+`2048×270=552 960`）。
+
+**六条结论**：
+
+1. **G1 的分母量化出来了**：动态文本一帧 **341 次逐字形 draw**（`draws_text` 13648/40，占该批 draws 的 96%），
+   `us_per_draw` p50≈1。批数不变、每 draw 单价已近地板 ⇒ G1 的收益只可能来自「合并/批处理」而非「让单次更便宜」。
+2. **G2 的对象是 shaping 复用，不是 atlas 扩容**：40 tick 只有 **28 次字形重光栅**、atlas 只上传 75 008B（扩容早非瓶颈）；
+   但 `shape_calls=548` ≈ **13.7 次/帧**，而页面上只有 3 个静态 + 1 个动态 Label ⇒ 大头在布局/测量的重复 shaping，
+   判据该盯 `shape_calls` 而不是 `atlas_upload_bytes`。
+3. **G4 严重，且是本轮最贵的 GPU 侧条目**（§5·G4 = overlay 快照局部化，对应 §4·G5 那条瓶颈）：开一个 **300×200** 的浮层 ⇒ 每帧一次 **31 104 000B = 1080×720×4 全幅快照**
+   （与浮层面积无关），关浮层再付一次全幅恢复 + `full_damage=1`；压力档（`all_three`）下浮层存在期**每帧重复 save**
+   （20 次 / 40 tick，62 208 000B）。快照带宽按 3.11MB/帧算，比整段 raster 的 `total_us` p50 463µs 更值得动。
+4. **§5·G5 主判据已达成，未做的仍是它自己的 ①**：每 tick 新 `Arc` 的 40 帧只新建 **2** 块纹理（`all_three` 段 `tex_created=0`）
+   ⇒ 复用池命中、稳态不再新建纹理，G5 的验收计数（原句「连续 300 帧 `create_texture` 为 0」）在 40 帧尺度上成立。
+   仍没做的是 **G5① 预乘下沉 shader**：未预乘像素每帧付 **552 960B** 的 CPU 侧代价（预乘 + `write_texture`），
+   直接把 `submit_us` p95 从 563 顶到 **2084**（`all_three` 同段 p95 2115）——这就是 G5 剩下的全部收益面。
+5. **本轮最大的一条不在 GPU 侧**：只要动态文本腿开着（一帧只改**一个** Label），40/40 帧全部退化成
+   `render.full`（p50 5827 / p95 16095 / max 20604µs），而纯视频腿同页 40/40 走 `render.incr`（p50 3298）——
+   相差约 **1.8×**（`all_three` 混合段更达 9047 vs 3298）。根因在 `huiyu-gui-core/src/component/widget/widget_trait.rs`
+   的 `set_widget_attr`：Label 的 `text` 只要实际变化就无条件 `needs_full_render = true`（原注释理由「防残影」），
+   而 `app.rs` 的分支序把它排在所有增量/overlay 分支之前 ⇒ **脏区约定里最常规的动态文本被当成全量事件**。
+   M101 现有 C 组与 G 组条目都没有覆盖这一条，已单列为待议项（见 Roadmap M101·G0 落码说明末段）。
+   ✅ **2026-12-09 本条已结清（即 C8）**——修复后的同 exe 旋钮 A/B（同机 / 同页 / 1080×720 / scale 1.00）：
+   | `dyn_text` 段 | `HYGUI_LABEL_TEXT_INCR=0`（旧语义） | `=1`（新语义，缺省） |
+   |---|---|---|
+   | 分支计数 | `render.full` ×39 / `render.incr` ×0 | `render.incr` ×39 / `render.full` ×0 |
+   | 帧时 | p50 **4 595** / p95 8 228 / max 14 793µs | p50 **2 050** / p95 6 997 / max 11 525µs |
+   | `gpu.raster` 的 `draws_text` | **341/帧** | **27/帧** |
+   | `all_three` 段 | full ×39（p50 8 656），`gpu.copy` ×20 | full ×0（incr/ovl 四腿分流），`gpu.copy` ×39 |
+   ⇒ **帧时 p50 降 2.2×、逐字形 draw 降 12.6×**（上面的 5827 / 3298 是修复前那轮存档读数，与本轮 `=0` 档的 4 595
+   同形态不同轮，**不可拼成一张表比大小**）。修复原理与常驻单测见 Roadmap M101·C8 条。
+   ⚠ 未被本修复兑现的两点：`cs`（composite scissor）两档**仍恒 0**（收窄另有一道未查的门，结论 6 只成立一半）；
+   残影的逐像素等价只有**常驻单测**撑住，**真机目视截图本批未取**。
+6. **composite scissor 收窄实测只在纯增量段生效**（属 §5·**G3** 的第三条，非 G1；CpuOptReviewList 把它叫「G1」）：
+   `cs=1`（本批真收窄）在 157 批里只出现 **40 次，全部落在 `video_frame` 段**；文本腿一开就把帧打成全量，`cs` 恒 0。
+   也就是说 G3 收窄项的收益窗口被结论 5 直接封死——先解全量退化，收窄才有可挖的帧。
+   ⚠ **2026-12-09（C8 同批复采）校正上句后半**：全量退化已解（结论 5），但 `dyn_text` 段改走 `render.incr` 后
+   `cs` **仍恒 0**（`=0`/`=1` 两档实测均然）⇒ 本句只成立了一半，**收窄另有一道未查的门**（不在全量标记/overlay 上），
+   不得据 C8 结清声称 G3 收窄已解锁。
+
+**两个 G0 自身的可观测性缺口（据实登记，不影响上面读数的可用性）**：
+① `overlay_toggle` 段 40 tick 只有 **10 批** `gpu.raster`，且 `render.full` / `render.incr` **一条都没有**——
+`app.rs` 里 overlay 单独开合走的两个分支没有包 `perf|render.*` 计时（只有全量支与增量支有），光栅批数少是
+因为浮层开合期多数 tick 无像素变化 ⇒ 这一段的 core 侧耗时目前**测不到**；
+✅ **2026-12-09 已关闭（随 C8 同批）**：四条 overlay 腿各补门控计时，新节点 `render.ovl_removed`（带
+`path=restore|refull`）/ `render.ovl_add` / `render.ovl_only`（`base_redraw=false`）/ `render.ovl_base`（`base_redraw=true`），
+`render.full` / `render.incr` 的 extra 另加 `ovl=`（新出口 `WidgetRegistry::overlay_count()`）。真机实读：
+`overlay_toggle` 段得 `ovl_add ×10`（p50 2 194）/ `ovl_removed ×10`（p50 1 625，均 `path=restore`）——旧日志里这一段是零行。
+另新增一组常驻单测 `overlay_count_tracks_register_and_unregister` 钉住计数口径。
+② `stream_layer_capacity()` 在建件时刻恒为 0（呈现面在 `on_create` 之后才创建：实测建件 03:22:11.351、
+wgpu instance 03:22:11.431），**不能**用作「是不是 wgpu」的判据，硬判据只有日志里的 `mode=wgpu-2d`。
 
 ### 5.2 推进建议
 
@@ -310,8 +409,9 @@ flush/acquire/copy/submit/present_api/damage/mode 七段。2800×1960 真机读�
    IOSurface 化留待有读数后再评估（本路未采纳，理由见 Roadmap M102 要点 1 的偏差登记）。
 3. **GPU 链路**：**present 段**基线与拆相已完成（§5.3），该段的结论「无剩余每帧瓶颈」成立；
    但**光栅段（`render_pass` 的 encode/pass/upload/文本）此前没有分相插桩**，所以那半句「无剩余优化空间」
-   只覆盖提交段、**不含光栅段**——`gpu_perf.rs` 的 G0′ 插桩 2026-12-08 已落码、**尚未取读数**，
-   光栅段是否还有钱可挖要等这一批读数（见 §5.3 补记与 §6 取数命令）。「转默认链路」另行立项评审。
+   只覆盖提交段、**不含光栅段**——这一半已在 **2026-12-09 补齐**：`ui/ac/m101_gpu_probe` 压力页跑出两轮光栅段分相
+   读数（§5.4），结论是**光栅段确实还有钱可挖**（§5·G4 全幅快照、§5·G5① 每帧 552 960B 上传与预乘、以及一条把增量打成全量的
+   core 侧退化），「GPU 全链路无优化空间」不成立。「转默认链路」仍另行立项评审。
 
 **回退预案**：所有优化项都有独立旋钮（§1.3 表）；整体异常兜底 = 全部旋钮 `=0` ≈ 回到优化前行为。
 `HYGUI_CURSOR_ENTER_DEDUP_MS=0` 单独回退本轮去重；`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退 GPU composite 收窄。
@@ -346,9 +446,12 @@ cargo check -p huiyu-gui-platform-ios --target aarch64-apple-ios
 # 保留在册的渲染侧门禁（普通 test，非 ignored）
 cargo test -p huiyu-gui-render-tiny-skia --features hy-par-raster
 
-# G0′ 光栅段分相插桩（2026-12-08 落码、读数待跑）：常驻单测先自证格式与归零纪律
+# G0′ 光栅段分相插桩（2026-12-08 落码、**2026-12-09 已取读数，见 §5.4**）：常驻单测先自证格式与归零纪律
+#   压力页夹具的常驻门禁（五段真相表 / 帧像素差异 / 上传字节折算）：cargo test -p huiyu-gui-example --lib m101
 cargo test -p huiyu-gui-render-wgpu --features 3d gpu_perf
 # 真机取数（GPU 直出链路，必须带 --features wgpu）：日志里筛 gpu.raster / gpu.copy 两节点
+#   §5.4 那批读数是「直接进压力页」跑的，加 `--hy-start-view=ui/ac/m101_gpu_probe` 可免手工导航（参数只认 `=` 形式）；
+#   聚合脚本按 `phaseBegin` 锚点切段（§5.4 的表就是它打的），它不在册，需要时现写：剥 ANSI 色码 → 切窗 → p50/p95/max
 $env:HYGUI_PERF = "1"
 cargo run -p huiyu-gui-example --features wgpu --release
 #   perf|gpu.raster|<us>|encode_us=…,submit_us=…,us_per_draw=…,draws=…,draws_text=…,glyph_new=…,
@@ -357,6 +460,20 @@ cargo run -p huiyu-gui-example --features wgpu --release
 #   perf|gpu.copy|<us>|kind=scroll_blit|save_bg|restore_bg,bytes=…,…
 # ⚠ 两条口径：`encode_us/submit_us` 是 CPU 墙钟（读不到 GPU 执行时长）；一行 = 一个落帧批次而非一帧
 #   （一帧多 flush 会出多行，多窗口靠 `win=` 区分）。详见 Roadmap M101·G0 落码说明。
+
+# C8 · 动态文本全量退化的修复（2026-12-09 落码）：常驻门禁先自证判据与像素等价
+#   8 条：界口径 / 六守卫真值表×旋钮两档 / 三项记账 / 增量帧==全量帧逐像素 / overlay_count / 主腿接入 ×3
+cargo test -p huiyu-gui-core --lib label::
+cargo test -p huiyu-gui-core --lib label_text_incr_leg_tests
+# 真机 A/B（**同一 exe**、仅旋钮不同，两档各跑一轮；夹具 900ms 后自动开跑五段，~10s）
+$env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 full）；=1 新语义（走 incr）
+#   target\release\huiyu-gui-example.exe --hy-start-view=ui/ac/m101_gpu_probe   重定向 stdout 到日志
+#   再改 $env:HYGUI_LABEL_TEXT_INCR = "1" 跑同命令→ 得新语义（incr）
+#   判读：`dyn_text` 段 `render.full` vs `render.incr` 的计数翻转（实测 ×39/×0 → ×0/×39）、
+#         `gpu.raster` 的 `draws_text`（341 → 27）、`overlay_toggle` 段现在有 `render.ovl_*` 行（旧日志为零）
+#   新节点格式：perf|render.ovl_removed|<us>|lock_wait=…us,draw=…us,present=…us,path=restore|refull,dirty=x/y,ovl=n
+#             perf|render.ovl_add|… / perf|render.ovl_only|…|…,base_redraw=false,… / perf|render.ovl_base|…|…,base_redraw=true,…
+#   （`render.full` / `render.incr` 的 extra 末尾另带 `,ovl=<浮层条目数>`）
 ```
 
 > 日志口径：`perf|render.incr|us|draw=X,present=Y` 中 `draw=` 是 CPU 光栅段、`present=` 是提交段；

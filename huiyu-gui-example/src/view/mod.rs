@@ -67,6 +67,10 @@ pub mod m93_perf_probe;
 // M105 真机腿（独立呈现面 / 流层 P0）：层帧滚动 + 页面零脏区仍上屏 + 仅改矩形即刷帧，
 // 三条判据一页凑齐（经 --hy-start-view 直落且需 --features wgpu，不进启动中心）
 pub mod m105_stream_probe;
+// M101·G0 取证夹具（Roadmap §6 第 1 条要求的第二页）：动态文本 + 视频帧 + overlay 开关三腿分五段采样，
+// 末段全关作负对照，专供 `HYGUI_PERF=1` 下读 `perf|gpu.raster` / `perf|gpu.copy` 分相
+// （经 --hy-start-view 直落且需 --features wgpu，不进启动中心）
+pub mod m101_gpu_probe;
 // advice §6.1 实机演示页：StackLayout `current: {{page}}` 运行时切页契约（三档布局 +
 // 未绑定 Input 演示「切走即重建」），顺带示范 §5.2 `#[default = "..."]` + `fn on_init` 用法
 // （经 --hy-start-view 直落，不进启动中心；无需 --features wgpu）

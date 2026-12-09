@@ -4656,7 +4656,9 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   与 [RoadmapFinished · 已关闭项的外移归档（2026-12-05 清理批次）](huiyu-gui/roadmap/RoadmapFinished.md#roadmapmd-已关闭项的外移归档2026-12-05-清理批次)
 - **M101 · CPU / GPU 双链路性能瓶颈评估与优化路线（P1，2026-12-04 立项，进行中）**：两条链路各一张瓶颈表 + 一份优化路线——
   CPU 侧 C0–C7（热点已从「少数巨兽图元」转移到**全量帧触发 + 行带重复工作 + 动态文本 miss + 提交带宽**），
-  GPU 侧 G0–G8（瓶颈在 **CPU 提交：逐图元/逐字形 draw call、每 flush 的 MSAA/合成 pass、overlay 全幅纹理 copy**）；
+  GPU 侧的 G 编号**两套并存**（⚠ 错位一格：§4 瓶颈表用 **G1–G8**、§5 方案清单用 **G0–G6**，§4·Gk = §5·G(k−1)；
+  另有 `CpuOptReviewList.md` §二′ 的第三套命名，引用前先对照 CpuPerfReport §5.4 头部）——瓶颈在
+  **CPU 提交：逐图元/逐字形 draw call、每 flush 的 MSAA/合成 pass、overlay 全幅纹理 copy**；
   在册 `[ ]` 的口径是「**判据全项闭合**」而非「做过一次实验」（既有读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，
   C2′ / C3 / C6 三条已交付并归档；**G5 于 2026-12-06 随 M105 P0 同批转 `[~]`**——纹理复用池 + 零拷贝已落地，
   预乘下沉 shader 与 4K ≤12ms 仍未达）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。
@@ -4668,9 +4670,27 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   ⚠ **结清不等于判据原样达标**——四条判据按实测如实改写：C1 的 `band_drawn/total` 是 **0.518（未达 < 0.5）** 且真实页
   **定档保持关**、C2 的「静态底」半条**已排除不做**、C4 的「连续 60 帧 miss=0」**不能归因给容量闸**、
   C5 的「clip mask 计数下降」**按现行插桩读不出来**（派生一条 burden 出口缺口）。同批把 **G0 分相插桩落码**
-  （新模块 `gpu_perf.rs`，节点 `gpu.raster` / `gpu.copy` + 8 条常驻单测），但**未取真机读数 ⇒ G0 保持 `[ ]`**、
-  G1~G6 仍不得排期；在册未完成 `[ ]` 由 12 条降到 **7 条**。见
+  （新模块 `gpu_perf.rs`，节点 `gpu.raster` / `gpu.copy` + 8 条常驻单测），当批**未取真机读数 ⇒ G0 暂留 `[ ]`**、
+  G1~G6 不得排期；在册未完成 `[ ]` 由 12 条降到 **7 条**。
+  **2026-12-09 G0 取证销项 `[x]`**：按 §6.1 的前置要求新建三合一压力页夹具 `ui/ac/m101_gpu_probe`
+  （overlay + 动态文本 + 视频帧，五段扫描、**不动渲染码**），`HYGUI_PERF=1` + wgpu/Vulkan 档两轮真机读数
+  （`gpu.raster` 154 / 157 行、`gpu.copy` 40 行）已进
+  [CpuPerfReport.md · §5.4](huiyu-gui/roadmap/CpuPerfReport.md)——⚠ 该夹具跑在 **scale 1.00 / 1080×720**，与 §5.3 的
+  2800×1960 / scale 2.00 读数**绝对毫秒不可比大小**。据读数 §5 末已出 G1~G6 **排期建议**（首位 G4、G1+G2 同批、
+  G6 不排），并新登一条 **C8**（动态文本一变就把增量帧打成全量帧，实测 40/40 帧退化 `render.full`）；
+  ⚠ **建议不等于拍板**，G1~G6 仍 `[ ]`。（**2026-12-09 同日续**：本条里的 C8 已拍板并结清 `[x]`，见下一条。）见
   [Roadmap.md · M101](huiyu-gui/roadmap/Roadmap.md#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期)
+- **M101·C8（2026-12-09 拍板 · 落码 · 真机 A/B 结清 `[x]`）**：用户指令「先清 C8…同时补 overlay 分支的
+  `perf|render.*` 插桩」。根因在 `widget_trait.rs::set_widget_attr` 对 Label `text` 无条件 `needs_full_render`
+  （旧注释理由「防残影」，但读完 `Label::render` 后**该前提被推翻**：本件每帧自铺不透明底 + 自擦旧字）。
+  修法是给 `Label` 一个**自擦除判据的唯一出口** `text_change_needs_full_render()`（六条守卫：三项真实记账
+  `prev_bg_w`/`prev_bg_alpha`/`prev_paint_h` + 悲观宽度上界 + 行数余量），只有足迹越出自身布局盒才留全量；
+  旋钮 `HYGUI_LABEL_TEXT_INCR`（⚑ 缺省开，`=0` 逐字回旧语义）。同批给 `app.rs` 的四条 overlay 分支补齐
+  `perf|render.ovl_removed`/`ovl_add`/`ovl_only`/`ovl_base` 计时（关掉 §5.4 的可观测性缺口①，见 A.3 末表）。
+  **真机旋钮 A/B**（同 exe / 同页 / scale 1.00）：`dyn_text` 段 `render.full ×39 → render.incr ×39`、
+  帧时 p50 **4 595 → 2 050µs**、逐字形 draw **341 → 27/帧**。常驻单测 8 条（含**增量帧 == 全量帧逐像素对照**）。
+  ⚠ 两点照实登记而未声称：`cs`（composite scissor）两档**仍恒 0** ⇒ G3 收窄**未被本修复解锁**；
+  真机目视截图本批未取（残影逐位等价只由单测撑住）。在册 `[ ]` 由 **7 条降到 6 条**。
 - **M102 · 提交面优化（P1，2026-12-05 立项，进行中）**：CPU 提交链路两档——T1 Windows softbuffer/GDI 提交、
   T3 macOS/iOS Metal 驻留纹理 + 真脏矩形上传（**2026-12-08 已落码**：自建持久 `MTLTexture` 三缓冲，脏区局部
   `replaceRegion` 后整幅 blit 进 drawable，开关 `HYGUI_METAL_RESIDENT` 缺省关；原设想的 `IOSurface` 包装**未采用**，
@@ -4681,7 +4701,11 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化cpu-提交链路softbuffergdi--macos-iosurface2026-12-05-立项)
 - **M103 · 回测期暴露的框架与工装缺口（P1，2026-12-05 自 M90 摘出）**：6 条**已证伪的真实缺口**
   （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 · G5 取证脚本已不可恢复（原「不入版本」，2026-12-05 清理 `target/` 后本机副本亦已丢失）· G6 演示用例名不副实）——
-  依维护规则第 7 条**不随授权结清批次关闭**，留册待新一轮测试复现后按新 bug 立项修复。见
+  依维护规则第 7 条**不随授权结清批次关闭**，留册待新一轮测试复现后按新 bug 立项修复。
+  **2026-12-09 另入一条 G7（已修 `[x]`）**：跑 M101 门禁时发现 HEAD `6196557`（advice §8.1）给
+  `get_input_bindings` 加了「只收用户真改过的 `Input`」这道横切闸却没复跑工作区门禁，把 §7.1 的常驻单测
+  `lock_contention_notes_pending_and_unregister_reclaims` 留在**确定性红态**；本批按 §8.1 自带回归的同一口径
+  只改测试夹具（走编辑原语置闩）转绿，**生产代码零改动**；留册的是那条纪律而不是那行断言。见
   [Roadmap.md · M103](huiyu-gui/roadmap/Roadmap.md#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出)
 - **advice §5-§6 门面批次（2026-12-06 交付）**：外部 advice.md §5.1 / §5.2 / §6.1 三条一次性落地——
   **§5.1** `Application::start_guarded(main_ui, guard_ui)` 起窗带引导模态门面（复用现有 `ModalLink` 全套、
@@ -4724,11 +4748,12 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 - **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
 - **wasm / Web**：无环境变量能力，全部开关走缺省档（`HYGUI_GPU_COMPOSITE_SCISSOR` 恒启用、插桩恒关）。
 - 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
-- **本附录是全集**：全仓 `HYGUI_` 前缀标识符共 **53** 个（含 `build_android.ps1` 侧的 `HYGUI_JAVA_HOME`），
+- **本附录是全集**：全仓 `HYGUI_` 前缀标识符共 **54** 个（含 `build_android.ps1` 侧的 `HYGUI_JAVA_HOME`），
   除 5 个单测占位（`HYGUI_TEST_KNOB_NO_ENV*`）与 1 个宏生成符号名（`HYGUI_UI_DEPS_<视图名>`，**不是**
-  环境变量）外，其余 **47 条逐条在册**（A.2–A.8）——其中 46 条是环境变量开关（A.2–A.7），1 条是编译期
+  环境变量）外，其余 **48 条逐条在册**（A.2–A.8）——其中 47 条是环境变量开关（A.2–A.7），1 条是编译期
   注入值（`HYGUI_UI_ASSETS_STAMP`，A.8）。2026-12-08 按解析站点逐个复核（`TriKnob::` / `env_flag` /
-  `env_parsed` / `env_present` / `env_raw` / 直读 `std::env::var*` 六类），缺省档与合法域均以源码为准。
+  `env_parsed` / `env_present` / `env_raw` / 直读 `std::env::var*` 六类），缺省档与合法域均以源码为准；
+  **2026-12-09 随 M101·C8 新增 `HYGUI_LABEL_TEXT_INCR`（入 A.3），两个总数各 +1。**
 - ⚠ **两处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
   `HYGUI_DISABLE_MSAA` 走 `std::env::var_os` 的**旧口径**「非空且 ≠ `"0"`」⇒ 设 `false` / `off` 会被当成
   「**已禁用**」，与统一口径**相反**；`HYGUI_METAL_XACT` 走**正向白名单** `"1" | "true" | "yes"` ⇒ 写 `on` /
@@ -4780,6 +4805,7 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 | `HYGUI_SCROLL_BLIT` | ScrollView 滚动 blit 快路径（**默认关**：分数 DPI 下有滚动残影缺陷，正确性优先） | **关**；`1` 临时打开做性能对比 |
 | `HYGUI_CHILD_COAT` | 子件冗余铺底消除 | **开**；`0` 留 A/B 对照 |
 | `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底全量重绘的去重窗长（ms） | 200；`0` = 关闭去重回退旧行为 |
+| ⚑ `HYGUI_LABEL_TEXT_INCR` | **M101·C8**（2026-12-09）：绑定文本变化时是否由 Label 自身的**上一帧真实足迹**回答「要不要整帧」——本件每帧都自铺不透明底色 + 自擦旧字（`prev_bg_w`/`prev_bg_alpha`/`prev_paint_h` 三项记账），只要新文本的足迹不越出自身布局盒就走**增量帧**（旧行为：`text` 一变就无条件 `needs_full_render`，一帧只改一个 Label 也把整树重绘）。判据唯一出口 `Label::text_change_needs_full_render`，越界/未渲染/盒尺寸非法仍升全量 | **开**；`=0` 逐字回旧语义（同 exe 一键 A/B）；真机效果见 [CpuPerfReport.md · §5.4 结论 5](huiyu-gui/roadmap/CpuPerfReport.md) |
 
 > ⚠ **上表 ⚑ 旋钮的机制计数只有一部分进日志**：`perf\|raster.bands` 单行给 `drawn=/ratio/text_hit=`，
 > 而 `shape_hit` / `blit_hoist` / `swizzle_px` / `damage_*` / `text_evict` 五项仅存在于 `Burden::snapshot()`
@@ -4787,25 +4813,49 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 > 当成可用读数。缺口登记与结清依据见
 > [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/roadmap/RoadmapFinished.md#roadmapmd-已结清项的外移归档2026-12-08-m101-cpu-侧结清批次)。
 
+**core 侧脏渲染分腿的日志节点（受 `HYGUI_PERF` 总门，CPU/GPU 两条链路共用）**——实现见
+[`huiyu-gui-core/src/common/perf.rs`](huiyu-gui-core/src/common/perf.rs) 模块头与 `app.rs::render_dirty_window`。
+六条分支各有自己的节点，**不要把它们当同一个「渲染耗时」求平均**：
+
+| 节点 | 对应分支 | 备注 |
+|---|---|---|
+| `perf\|render.full\|<us>\|…` | `needs_full_render \|\| !frame_reusable` 的全量支（排在其余三支**之前**） | 拆 `lock_wait/draw_tree/overlay/present` |
+| `perf\|render.incr\|<us>\|…` | 只重画脏件 + 背景恢复的增量支 | 拆 `draw/present`；⚠ 是单帧渲染耗时、**不是帧间隔** |
+| `perf\|render.ovl_removed\|<us>\|…` | 浮层关尽（**2026-12-09 随 C8 新增**） | `path=restore`（有背景快照，只恢复 + 补画脏件）/ `path=refull`（无快照，退回整树）——两腿差一个量级，故单列该列 |
+| `perf\|render.ovl_add\|<us>\|…` | 浮层新开 / 重注册 | 含 `save_background_smart` |
+| `perf\|render.ovl_only\|<us>\|…` | 仅浮层脏、**不重画基础层** | 带 `base_redraw=false` |
+| `perf\|render.ovl_base\|<us>\|…` | 有浮层 + 基础层也有脏件 | 带 `base_redraw=true` |
+
+以上六行的 extra 统一带 `dirty=<脏件数>/<总件数>`；**2026-12-09 起全量支与增量支也追加 `ovl=<浮层条目数>`**
+（新出口 `WidgetRegistry::overlay_count()`），以便把「overlay 存在时的 full/incr」单独切出来。其中**后四条 overlay 分支此前**零计时
+（即 §5.4 登记的可观测性缺口①），背景见该报告 §5.4 末「两个 G0 自身的可观测性缺口」。
+
 ### A.4 GPU 直出链路（wgpu）
 
 | 环境变量 | 作用 | 缺省 |
 |---|---|---|
-| `HYGUI_GPU_COMPOSITE_SCISSOR` | composite 趟增量帧的脏区 scissor 收窄（G1） | **开**；`0` 一键回退全屏合成；wasm 恒启用 |
+| `HYGUI_GPU_COMPOSITE_SCISSOR` | composite 趟增量帧的脏区 scissor 收窄（评审清单 §二′ 口径的「G1」，= Roadmap M101 **§5·G3** 的第三子项；⚠ 与 M101 §4 瓶颈表编号**错位一格**，引用前先看 CpuPerfReport §5.4 头部的编号对照） | **开**；`0` 一键回退全屏合成；wasm 恒启用 |
 | `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 缺省**关**（即照常尝试 4x）；⚠ 旧口径「非空且 ≠ `0`」⇒ `false`/`off` 也算禁用，见 A.1；非 `TriKnob` |
 | `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（`advice §6.3`，M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
 
-**GPU 分相日志的两个节点（M101·G0，2026-12-08 落码，受 `HYGUI_PERF` 总门）**——实现集中在
-[`huiyu-gui-render-wgpu/src/gpu_perf.rs`](huiyu-gui-render-wgpu/src/gpu_perf.rs)：
+**GPU 分相日志的两个节点（M101·G0，2026-12-08 落码、2026-12-09 取证销项，受 `HYGUI_PERF` 总门）**——实现集中在
+[`huiyu-gui-render-wgpu/src/gpu_perf.rs`](huiyu-gui-render-wgpu/src/gpu_perf.rs)。取数夹具为 example 侧压力页
+`ui/ac/m101_gpu_probe`（`--hy-start-view=ui/ac/m101_gpu_probe` 直达，五段扫描 dyn_text / video_frame /
+overlay_toggle / all_three / idle），真机读数与结论见
+[CpuPerfReport.md · §5.4](huiyu-gui/roadmap/CpuPerfReport.md)：
 
 | 节点 | 触发边界 | 字段 |
 |---|---|---|
 | `perf\|gpu.raster\|<us>\|…` | **一次 `render_pass` 落帧批次**（恒 2 pass + 1 submit）；一帧多次 flush 就出多行 | `encode_us,submit_us,us_per_draw,draws,draws_shape,draws_image,draws_text,glyph_new,shape_calls,upload_bytes,tex_upload_bytes,atlas_upload_bytes,tex_created,pass_count,msaa,cs,win` |
 | `perf\|gpu.copy\|<us>\|kind=…` | 一次「纯拷贝型」提交 | 公共 `kind,encode_us,submit_us,bytes,win`；`kind=save_bg` / `restore_bg` 另给 `frame=WxH`（restore 再带 `full_damage=1`），`kind=scroll_blit` 另给 `moved=WxH,dy=` |
 
-⚠ **口径三条（读 GPU 日志前先看）**：① `encode_us`/`submit_us` 是 **CPU 侧墙钟**，wgpu 提交异步无栅栏 ⇒
+⚠ **口径五条（读 GPU 日志前先看）**：① `encode_us`/`submit_us` 是 **CPU 侧墙钟**，wgpu 提交异步无栅栏 ⇒
 **答不了「GPU 跑了多久」**；② 行是**批次边界不是帧边界**，多窗口靠 `win=` 区分；③ 与 `present.surface`
-的命名**有意不同**——那边把单位写进值（`flush=120us`），本节点键名带 `_us`、值纯整数，便于脚本直接做除法。
+的命名**有意不同**——那边把单位写进值（`flush=120us`），本节点键名带 `_us`、值纯整数，便于脚本直接做除法；
+④ `cs=1` 表示本批 composite 脏区**真收窄**（`composite_scissor()` 返回 `Some`）——本帧首趟 / 本批无命令 /
+脏区并集 ×2 ≥ 整幅 / 本开关关 时为 `cs=0`；`shape_calls` 只计**真做 CPU shaping** 的次数（缓存命中不计），
+故它是 M101·G2 验收句里「`Buffer::new` 次数」的可读代理；⑤ 累加器每行 `take()` **无条件归零**，读数是
+「本批次增量」而非「自进程累计」（与 `HYGUI_CLIP_STATS_EVERY` 那条相反）。
 **vello-cpu 后端至今零插桩**（不在 G0 打点位内）。
 
 ### A.5 链路选择与平台
@@ -4856,6 +4906,11 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 （该脚本与 A/B 驱动已随 2026-12-05「整理文件夹」提交 `ff9267d` 从工作区删除，取回命令见该报告 §6）。
 仓内的隔离微基准工装（`#[ignore]` 的 `ab_m101_bench` / `diag_par_diff`）已于 2026-12-05 结清删除，
 读数与取回路径记在该报告 §2.4；新增同类基准前先看该节，避免再造第二份夹具。
+
+📍 **GPU 直出链路的分相读数**单列该报告 **§5.4**（M101·G0，2026-12-09 取证）；取数夹具是 example 侧压力页
+`ui/ac/m101_gpu_probe`（三合一：overlay + 动态文本 + 视频帧，五段扫描）——**同类 GPU 分相取证请复用它，别再新建第二份夹具**。
+⚠ 该页跑在 **scale 1.00 / 1080×720**，与同报告 §5.3（2800×1960 / scale 2.00）的绝对毫秒**不可比大小**，
+跳节引用前按同一 scale 重跑。
 
 **另有两条不带 `HYGUI_` 前缀、但框架/工具确实认的环境变量**（列此以免被当成「只读 HYGUI_」的漏网）：
 `WGPU_BACKEND=vulkan|dx12|gl|metal|webgpu`（后端名语法见 `wgpu::Backends::from_comma_list`）由
