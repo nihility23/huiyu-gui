@@ -4,6 +4,7 @@
 use crate::component::widget::common::MessageType;
 use crate::component::widget::widget_trait::{OverlayEntry, OverlayRenderFn, OverlayClickFn};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -11,6 +12,8 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 use crate::component::widget::widget_trait::Widget;
 use std::time::Duration;
 
@@ -279,6 +282,9 @@ impl Widget for Notification {
 ///   `App::notification()` 弹层）
 ///
 /// 抽取为公共函数避免两处重复维护样式/排版。
+///
+/// 版式：浅色调圆角卡片（底色 / 1px 同色系描边）+ 左侧实心圆形图标（白色字形）
+/// + 同色系文字，四种消息类型各一套配色。
 pub fn draw_notification_shape(
     render: &mut dyn Render,
     x: f32,
@@ -292,93 +298,162 @@ pub fn draw_notification_shape(
     show_close_button: bool,
 ) {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    if alpha == 0 || width < 8.0 || height < 8.0 {
+        return;
+    }
 
-    // 获取消息类型对应的主题色
-    let theme_color = match message_type {
-        MessageType::Info => Color::rgb(100, 150, 250),
-        MessageType::Warning => Color::rgb(250, 173, 20),
-        MessageType::Error => Color::rgb(245, 63, 63),
-        MessageType::Success => Color::rgb(82, 196, 26),
+    // 四态调色板：(主色, 浅色底, 描边色)
+    let (accent, bg, border) = match message_type {
+        MessageType::Info => (
+            Color::rgb(144, 147, 153),
+            Color::rgb(236, 242, 250),
+            Color::rgb(219, 229, 246),
+        ),
+        MessageType::Warning => (
+            Color::rgb(230, 162, 60),
+            Color::rgb(253, 246, 236),
+            Color::rgb(250, 236, 216),
+        ),
+        MessageType::Error => (
+            Color::rgb(245, 108, 108),
+            Color::rgb(254, 240, 240),
+            Color::rgb(253, 226, 226),
+        ),
+        MessageType::Success => (
+            Color::rgb(103, 194, 58),
+            Color::rgb(240, 249, 235),
+            Color::rgb(225, 243, 216),
+        ),
     };
+    let accent_color = Color::rgba(accent.red, accent.green, accent.blue, alpha);
+    let bg_color = Color::rgba(bg.red, bg.green, bg.blue, alpha);
+    let border_color = Color::rgba(border.red, border.green, border.blue, alpha);
+    let white = Color::rgba(255, 255, 255, alpha);
 
-    // 绘制背景（浅灰色）
-    let bg_color = Color::rgba(242, 242, 242, alpha);
-    let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-    let bg_draw_attr = DrawAttr::new()
-        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-    render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
-    // 绘制左侧主题色条
-    let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-    let strip_rect = Rectangle::new(x as i32, y as i32, 4, height as i32);
-    let strip_draw_attr = DrawAttr::new()
-        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
-    render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
-
-    // 绘制边框
-    let border_color = Color::rgba(220, 220, 220, alpha);
-    let border_draw_attr = DrawAttr::new()
+    // 用「外层描边色圆角矩形 + 内缩 1px 底色圆角矩形」画出 1px 圆角边框
+    let radius = 4.0_f32.min(height / 2.0);
+    let outer = Rectangle::new_with_radius(
+        x as i32,
+        y as i32,
+        width as i32,
+        height as i32,
+        Radius::new_with_same(Unit::Px(radius as i32)),
+    );
+    let outer_attr = DrawAttr::new()
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-    let border_width = 1;
-    let top = Rectangle::new(x as i32, y as i32, width as i32, border_width);
-    render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
-    let bottom = Rectangle::new(x as i32, (y + height - 1.0) as i32, width as i32, border_width);
-    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
-    let left = Rectangle::new(x as i32, y as i32, border_width, height as i32);
-    render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
-    let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
-    render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(outer, outer_attr)));
 
-    // 绘制图标（字号/垂直居中方式与 Button 文字保持一致）
-    let icon = match message_type {
+    let inner_radius = (radius - 1.0).max(0.0);
+    let inner = Rectangle::new_with_radius(
+        x as i32 + 1,
+        y as i32 + 1,
+        (width as i32 - 2).max(1),
+        (height as i32 - 2).max(1),
+        Radius::new_with_same(Unit::Px(inner_radius as i32)),
+    );
+    let inner_attr = DrawAttr::new()
+        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(inner, inner_attr)));
+
+    let font_family = crate::theme::get_theme().font_family.clone();
+
+    // 左侧实心圆形图标 + 白色字形
+    let icon_radius = 8.5_f32.min(height / 2.0 - 4.0).max(4.0);
+    let icon_cx = x + 12.0 + icon_radius;
+    let icon_cy = y + height / 2.0;
+    let icon_circle = Circle::new(icon_cx, icon_cy, icon_radius);
+    let icon_circle_attr = DrawAttr::new()
+        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(accent_color)));
+    render.draw_shape(Shape::Circle(ShapeAttr(icon_circle, icon_circle_attr)));
+
+    let glyph = match message_type {
         MessageType::Info => "i",
         MessageType::Warning => "!",
-        MessageType::Error => "x",
-        MessageType::Success => "ok",
+        MessageType::Error => "✕",
+        MessageType::Success => "✓",
     };
-    let icon_font_size = 14.0;
-    let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-    let icon_text = Text::new((x + 14.0) as i32, (y + (height - icon_font_size) / 2.0) as i32, icon.to_string())
-        .with_font(Font::new(crate::theme::get_theme().font_family.clone(), icon_font_size));
-    let icon_draw_attr = DrawAttr::new()
-        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-    render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+    let glyph_font_size = 11.0;
+    let glyph_w = render.get_text_width(glyph, glyph_font_size);
+    let glyph_text = Text::new(
+        (icon_cx - glyph_w / 2.0) as i32,
+        (icon_cy - glyph_font_size / 2.0) as i32,
+        glyph.to_string(),
+    )
+    .with_font(Font::new(font_family.clone(), glyph_font_size));
+    let glyph_attr = DrawAttr::new()
+        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(white)));
+    render.draw_shape(Shape::Text(ShapeAttr(glyph_text, glyph_attr)));
 
-    // 绘制标题
-    if !title.is_empty() {
-        let title_color = Color::rgba(48, 49, 51, alpha);
-        let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, title.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-        let title_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+    // 文字区（左内缘起点 38px；右侧按是否有关闭按钮留白），超宽则省略号截断
+    let text_x = x + 38.0;
+    let text_right_pad = if show_close_button { 30.0 } else { 14.0 };
+    let avail_w = (width - 38.0 - text_right_pad).max(0.0);
+    let title_font_size = 13.5;
+    let msg_font_size = 12.0;
+
+    if !title.is_empty() && !message.is_empty() {
+        // 标题 + 内容两行：整体垂直居中
+        let block_h = title_font_size + 4.0 + msg_font_size;
+        let top = y + (height - block_h) / 2.0;
+        let title_line = fit_text(render, title, title_font_size, avail_w);
+        let title_text = Text::new(text_x as i32, top as i32, title_line)
+            .with_font(Font::new(font_family.clone(), title_font_size));
+        let title_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(accent_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(title_text, title_attr)));
+
+        let msg_line = fit_text(render, message, msg_font_size, avail_w);
+        let msg_text = Text::new(
+            text_x as i32,
+            (top + title_font_size + 4.0) as i32,
+            msg_line,
+        )
+        .with_font(Font::new(font_family.clone(), msg_font_size));
+        let msg_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(accent_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_attr)));
+    } else {
+        // 单行（仅标题或仅内容）：垂直居中
+        let line = if message.is_empty() { title } else { message };
+        if !line.is_empty() {
+            let font_size = 13.5;
+            let text = fit_text(render, line, font_size, avail_w);
+            let text_shape = Text::new(
+                text_x as i32,
+                (y + (height - font_size) / 2.0) as i32,
+                text,
+            )
+            .with_font(Font::new(font_family, font_size));
+            let text_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(accent_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_attr)));
+        }
     }
 
-    // 绘制消息内容
-    if !message.is_empty() {
-        let msg_color = Color::rgba(96, 98, 102, alpha);
-        let msg_y = if title.is_empty() {
-            y + (height - 12.0) / 2.0
-        } else {
-            y + 36.0
-        };
-        let msg_text = Text::new((x + 36.0) as i32, msg_y as i32, message.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-        let msg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
-    }
-
-    // 绘制关闭按钮
+    // 关闭按钮（同色系淡色 ✕）
     if show_close_button {
-        let close_color = Color::rgba(96, 98, 102, alpha);
+        let close_font_size = 12.0;
+        let close_glyph = "✕";
+        let close_w = render.get_text_width(close_glyph, close_font_size);
+        let close_color = Color::rgba(accent.red, accent.green, accent.blue, (alpha as u16 * 160 / 255) as u8);
         let close_text = Text::new(
-            (x + width - 20.0) as i32,
-            (y + (height - 12.0) / 2.0) as i32,
-            "x".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-        let close_draw_attr = DrawAttr::new()
+            (x + width - 16.0 - close_w / 2.0) as i32,
+            (y + (height - close_font_size) / 2.0) as i32,
+            close_glyph.to_string(),
+        )
+        .with_font(Font::new("Microsoft YaHei".to_string(), close_font_size));
+        let close_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_attr)));
+    }
+}
+
+/// 文本按可用宽度收口：放得下原样返回，放不下才走统一的省略号截断
+/// （`truncate_text_to_width` 的契约是「已确认超宽」，总是先砍一字，不能直接复用）。
+fn fit_text(render: &dyn Render, text: &str, font_size: f32, max_w: f32) -> String {
+    if render.get_text_width(text, font_size) <= max_w {
+        text.to_string()
+    } else {
+        crate::component::widget::button::truncate_text_to_width(render, text, font_size, max_w)
     }
 }
