@@ -2670,8 +2670,51 @@ impl Application {
         Some(ch.to_string())
     }
 
+    /// 应用级全局热键派发（`advice §8.2`）：对全部存活视图里**登记了该编码**的那些逐个派发。
+    ///
+    /// 不按「收到按键的窗口」收窄——全局键的语义是应用级：模态子窗（设置框）开着时按键全进子窗，
+    /// 若仍按窗口归属派发，父窗的 `Ctrl+M` 之类就会整条静默丢弃（run5 就据此误判「热键坏了」）。
+    /// 未命中任何视图时留一条 `debug`：热键「按了没反应」时首先该能分清「没绑定」与「没派发」。
+    async fn dispatch_global_key_app_level(key: &str, ty: EventType) -> usize {
+        let mut fired = 0usize;
+        for vid in WidgetFactory::global_key_views(key, ty) {
+            let Some(registry) = WidgetFactory::get_widget_registry_sync(vid) else { continue };
+            // 锁内只产事件，出锁再 `await` 派发（锁序铁律：不得持 widget 锁跨 await）。
+            let events = {
+                let mut reg = match registry.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                reg.dispatch_global_key(key, ty)
+            };
+            for ev in events {
+                fired += 1;
+                WidgetFactory::dispatch_event(vid, ev).await;
+            }
+        }
+        if fired == 0 {
+            tracing::debug!("全局键 {key}（{ty:?}）未在任何存活视图登记，按未绑定处理");
+        }
+        fired
+    }
+
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
+        // **advice §8.2**：应用级全局热键先于模态挡板处理——全局键不是「某个窗口的键盘正文输入」，
+        // 挡板该拦的是落到父窗的鼠标/编辑类输入，不该把热键一并吞成静默丢弃。
+        match &event {
+            InnerEvent::KeyPressEvent(_, key, mods) => {
+                if let Some(label) = Self::combo_key_label(key, *mods) {
+                    Self::dispatch_global_key_app_level(&label, EventType::GlobalKeyDown).await;
+                }
+            }
+            InnerEvent::KeyReleaseEvent(_, key, mods) => {
+                if let Some(label) = Self::combo_key_label(key, *mods) {
+                    Self::dispatch_global_key_app_level(&label, EventType::GlobalKeyUp).await;
+                }
+            }
+            _ => {}
+        }
         // 跨窗模态的**输入拦截唯一漏斗**。本窗正被某个模态子窗
         // 挡住时，鼠标/键盘/滚轮/拖拽/悬停一律吞掉（画面照旧渲染，不灰显、不弹提示）。
         // 放在 match 之前而不是逐臂加守卫：InnerEvent 有二十余个变体，逐臂漏一个就是一个洞。
@@ -3259,10 +3302,9 @@ impl Application {
                                 if let Some(kl) = &key_label {
                                     let mut kd = registry.dispatch_key_down(kl);
                                     widget_events.append(&mut kd);
-                                    // 应用内全局快捷键：与是否聚焦无关，向声明 @globalkeydown 的组件
-                                    // 及编程式命中的组合派发（回调内部自行 match 关心的键）。
-                                    let mut gk = registry.dispatch_global_key(kl, EventType::GlobalKeyDown);
-                                    widget_events.append(&mut gk);
+                                    // 应用内全局快捷键（`@globalkeydown` + 编程式组合）**不在此处派发**：
+                                    // `advice §8.2` 已把它上提到 `handle_inner_event` 入口做应用级派发，
+                                    // 在这里再来一遍会双触发，按窗口归属收窄又会丢掉模态子窗开着时的热键。
                                 }
                                 // 键入产生的 Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
@@ -3303,9 +3345,8 @@ impl Application {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.dispatch_key_up(&key_name);
-                                // 应用内全局松键：向声明 @globalkeyup 的组件派发（与聚焦无关）。
-                                let mut gk = registry.dispatch_global_key(&key_name, EventType::GlobalKeyUp);
-                                widget_events.append(&mut gk);
+                                // 应用内全局松键（`@globalkeyup`）同样已上提到 `handle_inner_event`
+                                // 入口做应用级派发（`advice §8.2`），不在此按窗口归属重复派发。
                             }
                             WidgetFactory::sync_bindings_to_view(view_id).await;
                         }

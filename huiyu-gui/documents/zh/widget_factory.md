@@ -346,6 +346,8 @@ global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 ```
 
 > 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见仓库根 `ReadMe.md` §6.10「键盘事件与全局快捷键」（不在本站点章节内）。
+>
+> **派发粒度（`advice §8.2`）**：全局键是**应用级**的——按键到来时框架遍历**全部存活视图**、谁登记了这组键谁触发，不按「收到按键的窗口」归属 view。因此模态子窗开着时，父窗登记的 `Ctrl+S` 仍会触发（模态挡板只拦指针/输入事件）；零命中按未绑定处理并留一条 `debug` 日志。
 
 ## 13. 事件冒泡与阻断（stop-propagation）
 

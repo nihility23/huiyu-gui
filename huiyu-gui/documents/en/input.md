@@ -106,7 +106,7 @@ async fn on_search(&mut self, event: &Event) {
 }
 ```
 
-### Two framework guarantees on binding write-back (automatic, no app-side snapshots)
+### Three framework guarantees on binding write-back (automatic, no app-side snapshots)
 
 Controlled binding runs in two directions: **model → box** (every callback round replays `{{}}`, ending in `Input::set_attr`) and **box → model** (`sync_bindings_to_view` on the keystroke path). Both take the view lock in **yield mode** — render frames use `try_lock` and skip a frame while a callback is in flight rather than block the picture — so each direction has one edge that needs closing, and the framework now closes both:
 
@@ -114,7 +114,12 @@ Controlled binding runs in two directions: **model → box** (every callback rou
 Previously, if the box → model step yielded to a held lock, the stance was "the next keystroke will make up for it". But when the user **finishes typing and stops**, the model stays stale forever, and the next model → box replay then overwrites the box with that stale value. Now the full snapshot taken before yielding is filed in a per-view pending table and **unconditionally replayed once** the moment the next callback actually owns the view lock — and it runs *before* the callback body, so `@input` sees the text the user already typed. A successful write-back voids the entry, and `unregister`ing the view reclaims it. Pages with no input edits are untouched: the steady path costs one atomic read.
 
 **② A box being edited under focus is not overwritten by replay** (`advice §7.2`)
-`Input` keeps an internal `editing` latch, true only when the box is **focused** and its content was **typed / deleted / cleared since the last accepted push**. Binding replay skips the `value` overwrite for a "focused and dirty" box, and the caret is not thrown to the end either. The latch resets as soon as the box blurs or a push is accepted. Applications no longer need a per-input "last synced value" snapshot.
+`Input` keeps an internal `editing` latch, true only when the box is **focused** and its content was **typed / deleted / cleared since the last accepted push**. Binding replay skips the `value` overwrite for a "focused and dirty" box, and the caret is not thrown to the end either. The latch resets when the box **regains focus** or a push is accepted. Blurring does **not** clear it — the latch also carries the "the text in the box belongs to the user" meaning used by the third guarantee below. Applications no longer need a per-input "last synced value" snapshot.
+
+**③ Delivery and write-back each have a boundary** (`advice §8.1`)
+
+- **A refused push is not delivery.** Min replay skips re-pushing unchanged fields via a per-field value stamp, and that stamp means "this value was *actually accepted* by the widget". Guard ② rejects pushes — if a rejected push were still stamped as delivered, a later model change back to the same value would be skipped entirely and the box would stay stale **forever** (the field symptom: in one callback the `{{status}}` label refreshes while the `{{meeting_id}}` input keeps the old text). Now a push refused by the guard **does not count as delivery**: its stamp is dropped and the next replay retries.
+- **An untouched box never writes back.** `sync_bindings_to_view` runs before every keystroke / key release / click dispatch. If *every* `Input` handed over its full text unconditionally, a stale box the user never clicked could write the old value back over the model — cancelling the value that had just been delivered. So only boxes whose `editing` latch is set (the user really edited them) take part in write-back; the text in an untouched box is just the model's echo and carries no new information.
 
 ```rust
 // read-only query of the current edit state (no dirty flag, no forced repaint)
@@ -300,7 +305,7 @@ async fn on_input_focus(&mut self) {
 | `set_text(&str)` | Set content at runtime (also via `set_widget_attr(id, "value", ..)`) |
 | `select_all()` | Select all current text |
 | `insert_char(c)` / `backspace()` / `delete()` | Text editing; with a non-empty selection, deletes the selection first |
-| `is_editing()` | Whether the box is "focused and being edited" (read-only; see "Two framework guarantees on binding write-back" above) |
+| `is_editing()` | Whether the box is "focused and being edited" (read-only; see "Three framework guarantees on binding write-back" above) |
 | `is_readonly` / `is_disabled` | Readonly still focuses but intercepts input; disabled ignores clicks and never fires `@focus` |
 
 ## Text-selection dragging (framework-managed)

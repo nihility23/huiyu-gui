@@ -1886,9 +1886,10 @@ async fn on_global_prog(&mut self, event: &Event) {
 
 > `#[view_impl]` 宏会把**所有** `#[callback]` 方法纳入 `handle_callback` 分发表，因此编程式注册的 `on_global_prog` 即使不出现在任何 `.ui` 中也能被正确调用。`combo` 需使用与上表一致的组合编码（字母小写）。
 
-**实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs` 的 `KeyPressEvent`/`KeyReleaseEvent` 分支在 `dispatch_key_down/up` 后追加 `dispatch_global_key`（`widget_trait.rs`）→ 事件经 `dispatch_event` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
+**实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs::handle_inner_event` **入口**（模态挡板 `is_input_blocked` 之前）把 `KeyPressEvent`/`KeyReleaseEvent` 归一成组合名，交 `dispatch_global_key_app_level`：经 `WidgetFactory::global_key_views` 遍历**全部存活视图**，对登记过该键的视图逐个 `dispatch_global_key`（`widget_trait.rs`），事件再经 `dispatch_event` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
 
 **注意**：
+- 全局派发**是应用级的、不按「收到按键的窗口」归属**（`advice §8.2`）：只要按键落在本应用任一窗口，框架就问一遍**全部存活视图**，谁登记了这组键谁触发——包括登记在父窗、而当前前台是模态子窗的情形（模态挡板只拦指针/输入事件，不拦全局键）。同一个组合被多个视图登记则各自触发；没有任何视图登记 ⇒ 按未绑定处理，留一条 `debug` 日志（便于排查「按了没反应」）。
 - 全局派发**不依赖聚焦**，与输入框自身的 `@keydown` 会**同时触发**（一次按键各走各的），互不干扰。
 - `register_global_shortcut` 只对调用时**已存在**的视图生效；且 `WidgetRegistry` 若整体重建（`register_shortcut` 存入其中）会丢失——`update_region` 局部重建不清注册表，无影响。
 - 不要将全局快捷键绑到与编辑冲突的组合（如 `Ctrl+c/v/x/a/z`）。
@@ -4825,7 +4826,7 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 | 环境变量 | 作用 | 取值 / 缺省 |
 |---|---|---|
 | `HYGUI_STRICT_DSL` | DSL **严格档**（`advice §4.2`）：把「只可能是写错」的构建期形态（`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前。默认关的理由：既有页面里可能已躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的取舍 | ⚑ `TriKnob`，缺省**关**；进程内旁路 `WidgetFactory::set_strict_dsl(bool)`（跑完须复位）；详见 [conditional_branch](huiyu-gui/documents/zh/conditional_branch.md) |
-| `HYGUI_INPUT_EDIT_GUARD` | 绑定重放护栏（`advice §7.2`）：`Input` / `TextArea` 在「**本框聚焦** 且 **自上次被接受的推入后又改过内容**」时跳过 `value` / `text` 覆盖、光标也不弹到文末，避免陈旧模型值抹掉用户刚敲的字；失焦或推入被接受即解除。作用域外一律照旧覆盖，应用侧 `set_widget_attr` 仍是强制归一的逃生通道 | ⚑ `TriKnob`，缺省**开**；`=0` 逐字退回旧剖面；进程内旁路 `WidgetFactory::set_input_edit_guard(false)`；详见 [input](huiyu-gui/documents/zh/input.md)、[textarea](huiyu-gui/documents/zh/textarea.md) |
+| `HYGUI_INPUT_EDIT_GUARD` | 绑定重放护栏（`advice §7.2`）：`Input` / `TextArea` 在「**本框聚焦** 且 **自上次被接受的推入后又改过内容**」时跳过 `value` / `text` 覆盖、光标也不弹到文末，避免陈旧模型值抹掉用户刚敲的字；**重新获焦**或推入被接受即解除（**失焦不清闩**——闩位兼作「框内文本归用户所有」的反写判据，见 `advice §8.1`）。作用域外一律照旧覆盖，应用侧 `set_widget_attr` 仍是强制归一的逃生通道 | ⚑ `TriKnob`，缺省**开**；`=0` 逐字退回旧剖面；进程内旁路 `WidgetFactory::set_input_edit_guard(false)`；详见 [input](huiyu-gui/documents/zh/input.md)、[textarea](huiyu-gui/documents/zh/textarea.md) |
 | `HYGUI_SYNC_STRICT` | 低频事件收尾（阶段 ③）一律退回**全量回灰**，忽略视图侧脏字段集——回归保险兼判据 6 的对照面 | 缺省**关**（走最小重放）；详见 [widget_factory](huiyu-gui/documents/zh/widget_factory.md) |
 | `HYGUI_REPLAY_STRICT` | 回调收尾的 ①② 两段（字段级最小重放 + 布局前置门）一律退回改造前的**全量**语义。与 ③ 的 `HYGUI_SYNC_STRICT` 配对，同一 exe 交叉跑两档即可量化降幅 | 缺省**关**；两档**终值恒等、只有成本不同**（由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住） |
 

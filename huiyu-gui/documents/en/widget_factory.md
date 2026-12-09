@@ -329,6 +329,8 @@ global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 ```
 
 > For the DSL route to global shortcuts (`@globalkeydown`), combo encoding rules and the full mechanism, see repository-root `ReadMe.md` §6.10 "Keyboard events and global shortcuts" (outside this site's chapters).
+>
+> **Dispatch scope (`advice §8.2`)**: global keys are **application-level** — when a key arrives the framework asks every live view, and whichever registered that combo fires; it is not scoped to the view that owns the window receiving the key. So while a modal child window is open, a `Ctrl+S` registered by the parent view still fires (the modal gate only blocks pointer / input events). Zero hits means "unbound" and leaves a `debug` log entry.
 
 ## 13. Event bubbling and blocking (stop-propagation)
 

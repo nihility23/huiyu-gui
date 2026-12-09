@@ -281,107 +281,21 @@ impl NotificationOverlay {
         }
     }
 
-    /// 渲染通知
+    /// 渲染通知（样式与 UI 声明的 Notification widget 共用 [`draw_notification_shape`]）
     pub fn render(&self, render: &mut dyn Render, window_width: f32, window_height: f32) {
-        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
-        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
-        use huiyu_gui_graphics::basic_shape::text::Text;
-        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-        use huiyu_gui_ui::style::color::Color;
-        use huiyu_gui_ui::style::color_style::ColorStyle;
-        use huiyu_gui_ui::style::font::Font;
-
         let (x, y) = self.get_display_position(window_width, window_height);
-        let alpha = (self.get_opacity() * 255.0) as u8;
-        let width = self.width;
-        let height = self.height;
-
-        // 获取消息类型对应的主题色
-        let theme_color = match self.message_type {
-            MessageType::Info => Color::rgb(100, 150, 250),
-            MessageType::Warning => Color::rgb(250, 173, 20),
-            MessageType::Error => Color::rgb(245, 63, 63),
-            MessageType::Success => Color::rgb(82, 196, 26),
-        };
-
-        // 绘制背景（浅灰色）
-        let bg_color = Color::rgba(242, 242, 242, alpha);
-        let bg_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-        let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
-        // 绘制左侧主题色条
-        let strip_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let strip_rect = Rectangle::new(x as i32, y as i32, 4, height as i32);
-        let strip_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip_color)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_draw_attr)));
-
-        // 绘制边框
-        let border_color = Color::rgba(220, 220, 220, alpha);
-        let border_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-        let border_width = 1;
-        let top = Rectangle::new(x as i32, y as i32, width as i32, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top, border_draw_attr.clone())));
-        let bottom = Rectangle::new(x as i32, (y + height - 1.0) as i32, width as i32, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, border_draw_attr.clone())));
-        let left = Rectangle::new(x as i32, y as i32, border_width, height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left, border_draw_attr.clone())));
-        let right = Rectangle::new((x + width - 1.0) as i32, y as i32, border_width, height as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right, border_draw_attr)));
-
-        // 绘制图标（字号/垂直居中方式与 Button 文字保持一致）
-        let icon = match self.message_type {
-            MessageType::Info => "i",
-            MessageType::Warning => "!",
-            MessageType::Error => "x",
-            MessageType::Success => "ok",
-        };
-        let icon_font_size = 14.0;
-        let icon_color = Color::rgba(theme_color.red, theme_color.green, theme_color.blue, alpha);
-        let icon_text = Text::new((x + 14.0) as i32, (y + (height - icon_font_size) / 2.0) as i32, icon.to_string())
-            .with_font(Font::new(crate::theme::get_theme().font_family.clone(), icon_font_size));
-        let icon_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
-
-        // 绘制标题
-        if !self.title.is_empty() {
-            let title_color = Color::rgba(48, 49, 51, alpha);
-            let title_text = Text::new((x + 36.0) as i32, (y + 18.0) as i32, self.title.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-            let title_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
-        }
-
-        // 绘制消息内容
-        if !self.message.is_empty() {
-            let msg_color = Color::rgba(96, 98, 102, alpha);
-            let msg_y = if self.title.is_empty() {
-                y + (height - 12.0) / 2.0
-            } else {
-                y + 36.0
-            };
-            let msg_text = Text::new((x + 36.0) as i32, msg_y as i32, self.message.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-            let msg_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(msg_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(msg_text, msg_draw_attr)));
-        }
-
-        // 绘制关闭按钮
-        let close_color = Color::rgba(96, 98, 102, alpha);
-        let close_text = Text::new(
-            (x + width - 20.0) as i32,
-            (y + (height - 12.0) / 2.0) as i32,
-            "x".to_string(),
-        ).with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-        let close_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_draw_attr)));
+        crate::component::widget::notification::draw_notification_shape(
+            render,
+            x,
+            y,
+            self.width,
+            self.height,
+            &self.title,
+            &self.message,
+            self.message_type,
+            self.get_opacity(),
+            true,
+        );
     }
 }
 
@@ -11236,6 +11150,22 @@ impl WidgetRegistry {
         self.global_shortcuts.push((combo.to_string(), synth_id));
     }
 
+    /// 本注册表是否登记了 `key` 这个全局键（`advice §8.2`）。
+    ///
+    /// 给「应用级热键派发」做**预筛**：全局键要跨全部存活视图问一遍，但真正需要派发的只是
+    /// 登记过的那几个；无登记的视图连 `dispatch_global_key` 那趟遍历都省了。
+    /// 与 [`Self::dispatch_global_key`] 同一份判据（同一张 `global_shortcuts` 表），不会漂移。
+    pub fn has_global_key(&self, key: &str, ty: EventType) -> bool {
+        match ty {
+            EventType::GlobalKeyDown => {
+                !self.global_keydown_widgets.is_empty()
+                    || self.global_shortcuts.iter().any(|(combo, _)| combo == key)
+            }
+            EventType::GlobalKeyUp => !self.global_keyup_widgets.is_empty(),
+            _ => false,
+        }
+    }
+
     /// 应用内全局键盘派发：**不依赖任何组件聚焦**，只要窗口在前台收到按键即触发。
     /// - `ty` 为 `GlobalKeyDown` 时：向所有 `@globalkeydown` 组件发事件（携带按键供其内部 match），
     /// 并检查编程式快捷键 `global_shortcuts`，精确命中的组合向对应合成 id 发事件；
@@ -12139,13 +12069,24 @@ impl WidgetRegistry {
         (applied, events)
     }
 
+    /// widget→model 反写快照：`(字段名, 控件当前值)`，供 [`sync_bindings_to_view`] 写回模型。
+    ///
+    /// **advice §8.1**：`Input` 只在「用户改过框内文本」（`Input::editing` 闸着，获焦时清、
+    /// 一次被接受的 `text`/`value` 推入时清）时才参与反写。没闸的框不交快照——它不是用户输入，
+    /// 只是一份可能陈旧的显示值；把它写回模型就会把回调刚写的字段盖回旧值（`{{}}` 重放再把它
+    /// 推回框里，从此模型与框一起停在旧值，而同一轮回调写的其他字段（如 Label 文本）已是新值）。
+    /// 未纳入闸位的控件（TextArea/Select/CheckBox/Switch）行为逐字不变。
+    ///
+    /// [`sync_bindings_to_view`]: crate::ui::widget_factory::WidgetFactory::sync_bindings_to_view
     pub fn get_input_bindings(&self) -> Vec<(String, String)> {
         let mut result = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(w) = widget.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if let Some(field_name) = self.reverse_bindings.get(id) {
-                        result.push((field_name.clone(), input.model_value_with_preedit()));
+                        if input.editing {
+                            result.push((field_name.clone(), input.model_value_with_preedit()));
+                        }
                     }
                 } else if let Some(textarea) = w
                     .as_any()
@@ -12182,7 +12123,9 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.model_value_with_preedit()));
+                                if input.editing {
+                                    result.push((field_name, input.model_value_with_preedit()));
+                                }
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -12204,7 +12147,9 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.model_value_with_preedit()));
+                                if input.editing {
+                                    result.push((field_name, input.model_value_with_preedit()));
+                                }
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -12226,7 +12171,9 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.model_value_with_preedit()));
+                                if input.editing {
+                                    result.push((field_name, input.model_value_with_preedit()));
+                                }
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -12248,7 +12195,9 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.model_value_with_preedit()));
+                                if input.editing {
+                                    result.push((field_name, input.model_value_with_preedit()));
+                                }
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -15710,7 +15659,7 @@ impl WidgetRegistry {
             is_fading_out: false,
             fade_out_duration_ms: 300,
             position,
-            width: 300.0,
+            width: 340.0,
             height: 60.0,
             margin: 16.0,
         };

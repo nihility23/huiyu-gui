@@ -1582,6 +1582,22 @@ pub fn camera_supported() -> bool {
     Camera::supported()
 }
 
+/// 运行期启用/停用**内建采集**，返回切换前的档位（转发 [`Camera::set_enabled`]，`advice §1.1`）。
+///
+/// 应用自己要独占摄像头（例如直接持 nokhwa/AVFoundation 采集）时，在启动处
+/// `camera_set_enabled(false)` 即可：`camera_open` 一律拒绝受理且原因可从 [`camera_error`] 读到，
+/// [`camera_supported`] 同步转 `false`；枚举设备、关设备、已绑定曲面的帧上屏**不受影响**
+/// （采集与渲染解耦，不必为关采集而丢掉预览/抓帧/录像）。
+/// 恢复用 `camera_set_enabled(prev)`——返回值正是为了让调用方成对恢复。
+pub fn camera_set_enabled(enabled: bool) -> bool {
+    Camera::set_enabled(enabled)
+}
+
+/// 内建采集当前是否允许开设备（转发 [`Camera::is_enabled`]）。
+pub fn camera_is_enabled() -> bool {
+    Camera::is_enabled()
+}
+
 /// 枚举系统上可用的摄像头设备（转发 [`Camera::list_devices`]）。
 ///
 /// 返回项的 `index` 可直接传给 [`camera_open`] 选中指定的镜头（多摄笔记本、手机前后置等）。

@@ -304,6 +304,11 @@ pub struct MinReplay {
     pub calls: u64,
     /// 短路的绑定条数：字段值未变而**整条跳过**的，加上门内 memo 命中的。
     pub skipped: u64,
+    /// 下发了但**被控件拒收**的条数（`calls` 的子集，当前只有编辑态护栏会拒）。
+    ///
+    /// **advice §8.1**：拒收等于「没送达」——这些字段的求值快照必须**不推进**，
+    /// 否则模型下次改回同一个值时会因为「快照说推过了」而整条跳过，框内永久停在旧值。
+    pub refused: u64,
     /// `false` = 本轮一条都没推（渲染让路 / 重入降级）⇒ 快照未动，调用方须按「未知」
     /// 退回全量语义（`changed_layout` 此时不可信）。
     pub applied: bool,
@@ -1071,7 +1076,28 @@ static INPUT_EDIT_GUARD: huiyu_gui_common::knob::TriKnob =
 /// - 不在重放作用域 ⇒ 应用主动 `set_widget_attr` / DSL 构建期初值一律照旧生效（零回归）；
 /// - 控件自报「焦点内且自上次推入后有过编辑」⇒ 才跳过（失焦即解除，见各控件 `set_focused`）。
 pub fn should_guard_text_edit(editing_and_focused: bool) -> bool {
-    editing_and_focused && in_attr_replay() && INPUT_EDIT_GUARD.get()
+    let skip = editing_and_focused && in_attr_replay() && INPUT_EDIT_GUARD.get();
+    if skip {
+        // **advice §8.1**：把「这一条被护栏拒了」记在旁路计数上，最小重放据此不推进
+        // 该字段的求值快照（拒收 = 没送达）。只在真拒时 +1，常态零成本。
+        GUARD_SKIPS.with(|c| c.set(c.get() + 1));
+    }
+    skip
+}
+
+// 「本轮重放有多少条被编辑态护栏拒收」的线程局部记账。
+//
+// 与 [`should_guard_text_edit`] 同一处发生（拒收的唯一决策点），故不需要给 `set_widget_attr`
+// 加返回值、也不用改 `Input`/`TextArea` 的签名：最小重放在下发前后各读一次计数，
+// 差值非零即「这条没落笔」。放在 thread_local 而非全局原子：重放全程同步、单线程完成
+// （见 `ATTR_REPLAY_DEPTH` 的作用域约束），用原子只会多付跨核同步的代价。
+thread_local! {
+    static GUARD_SKIPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 当前护栏拒收计数（只增不减；最小重放读差值）。
+fn guard_skip_count() -> u32 {
+    GUARD_SKIPS.with(|c| c.get())
 }
 
 pub struct WidgetFactory;
@@ -1130,6 +1156,28 @@ impl WidgetFactory {
     /// 供 i18n 语言切换等「对已渲染的全部视图做一次绑定重放」的遍历入口（见 `global_api::set_locale`）。
     pub(crate) fn all_view_ids() -> Vec<ViewId> {
         VIEW_REGISTRY.read().unwrap().all_ids()
+    }
+
+    /// **应用级全局热键的目标视图集**（`advice §8.2`）：全部存活视图里登记了 `key` 的那些。
+    ///
+    /// 为何不按「收到按键的窗口所属 view」派发：全局键的语义是**应用级**而不是窗级。按窗口归属
+    /// 派发的后果是：模态子窗（设置框）开着时按键全进子窗，父窗的 `Ctrl+M` 之类整条静默丢弃——
+    /// 既没生效也没日志，足以让人误判「热键坏了」。
+    /// 本函数只回答「谁登记了」，不管窗口归属；派发（含未绑定时的 debug 日志）在 `app::app`。
+    pub(crate) fn global_key_views(key: &str, ty: EventType) -> Vec<ViewId> {
+        let ids = Self::all_view_ids();
+        ids.into_iter()
+            .filter(|vid| {
+                let registry = {
+                    let vreg = VIEW_REGISTRY.read().unwrap();
+                    vreg.get(*vid).map(|vi| vi.widget_registry.clone())
+                };
+                match registry {
+                    Some(r) => r.lock().map(|g| g.has_global_key(key, ty)).unwrap_or(false),
+                    None => false,
+                }
+            })
+            .collect()
     }
 
     /// 已弃用：返回的是全局注册表的**整体深拷贝**（逐视图递归拷下整棵 DSL 组件树与全部绑定表）。
@@ -5654,6 +5702,7 @@ impl WidgetFactory {
                 if bindings.iter().any(|b| b.layout) {
                     outcome.changed_layout = true;
                 }
+                let mut refused_any = false;
                 for b in bindings.iter().filter(|b| !b.layout) {
                     // 求值口径与全量重放**同一个出口**：失败（缺字段 / 表达式诊断）保持属性原值。
                     let Some(value) = Self::eval_binding_expr(&v, &b.expr) else { continue };
@@ -5668,14 +5717,33 @@ impl WidgetFactory {
                     } else {
                         outcome.calls += 1;
                     }
+                    let guard_before = guard_skip_count();
                     reg.set_widget_attr(b.widget_id, &b.attr, &value);
+                    // **advice §8.1**：护栏拒收 = 没送达。`set_widget_attr` 是无返回值的公共
+                    // 出口（应用侧也在直接调，不改签名），故按「拒收计数有没有涨」判本条是否落笔。
+                    if guard_skip_count() != guard_before {
+                        refused_any = true;
+                        outcome.refused += 1;
+                        tracing::debug!(
+                            "Attr binding refused by edit guard (min): widget={} attr={} field={} value={}",
+                            b.widget_id, b.attr, field, value
+                        );
+                        continue;
+                    }
                     tracing::debug!(
                         "Applied attr binding (min): widget={} attr={} field={} value={}",
                         b.widget_id, b.attr, field, value
                     );
                 }
                 // 推完才写快照：取值与下发均已发生，`None`（视图没这个字段）同样是有效观测。
-                field_stamp.insert(field.clone(), current);
+                // ⚠ 被护栏拒收的字段**不写快照**（连旧条目一并清掉）：拒收不是送达，写下去等于把
+                // 「框里还是旧值」固化成「已推过新值」——此后模型再改回同一个值就整条跳过，
+                // 框内永久停在旧值（这正是 advice §8.1 的形态）。清掉后下一轮回调收尾自动补推。
+                if refused_any {
+                    field_stamp.remove(field);
+                } else {
+                    field_stamp.insert(field.clone(), current);
+                }
             }
             outcome.applied = true;
             // 锁序要求：归还索引前必须放掉 widget 锁与视图锁（否则会构成 widget → VIEW 的反序）。
@@ -5707,7 +5775,14 @@ impl WidgetFactory {
         let attr_start = crate::common::perf::now_opt();
         let replay = if strict {
             let full = Self::apply_attr_bindings(view_id).await;
-            MinReplay { calls: full.calls, skipped: full.skipped, applied: true, changed_layout: true }
+            MinReplay {
+                calls: full.calls,
+                skipped: full.skipped,
+                // 全量档不做拒收记账（它每轮都重推，不存在「记成送过」的风险）。
+                refused: 0,
+                applied: true,
+                changed_layout: true,
+            }
         } else {
             Self::apply_attr_bindings_min(view_id).await
         };
@@ -12582,6 +12657,152 @@ mod min_replay_tests {
         let after = WidgetFactory::apply_attr_bindings_min(view_id).await;
         assert_eq!(after.calls, 1, "若降级轮写了快照，这里会是 0（字段改动被永久丢弃）");
         assert_eq!(text_of(&fx, 1), "A9", "补推后终值必须追上模型");
+    }
+
+    /// 建一个「一个 `Input`(101) 绑 `meeting_id` + 一个 `Label`(102) 绑 `status`」的视图。
+    ///
+    /// 与 [`register`] 的分工：`register` 只建 Label，够不到 `Input::set_attr` 的三条早退与
+    /// 编辑态护栏；`advice §8.1` 的判据必须在真实 `Input` 上验。
+    fn register_input_fixture(
+        text: &str,
+    ) -> (ViewId, Arc<Mutex<WidgetRegistry>>, Arc<Mutex<HashMap<String, String>>>) {
+        use crate::component::widget::input::Input;
+        let mut registry = WidgetRegistry::new();
+        let mut inp = Input::new();
+        inp.set_text(text);
+        registry.insert(101, Arc::new(Mutex::new(Box::new(inp) as Box<dyn Widget>)));
+        registry.insert(102, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, INIT)) as Box<dyn Widget>)));
+        let widget_registry = Arc::new(Mutex::new(registry));
+
+        let mut attr_map: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        attr_map.entry(101).or_default().push(("text".to_string(), "meeting_id".to_string()));
+        attr_map.entry(102).or_default().push(("text".to_string(), "status".to_string()));
+
+        let field_map: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(
+            [("meeting_id".to_string(), text.to_string()), ("status".to_string(), "idle".to_string())]
+                .into_iter()
+                .collect(),
+        ));
+        let view_id = next_test_view_id();
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(MapView {
+                fields: field_map.clone(),
+                dirty: None,
+                cleared: Arc::new(Mutex::new(Vec::new())),
+                auto: Arc::new(Mutex::new(Vec::new())),
+                committed: Arc::new(Mutex::new(0)),
+                fp_names: &[],
+            }) as Box<dyn View>,
+        ));
+        let info = ViewInfo::new(
+            view_id,
+            "MapView".to_string(),
+            format!("ui/__test_input_{view_id}"),
+            Vec::new(),
+            Vec::new(),
+            widget_registry.clone(),
+        )
+        .with_view_data(Some(view_ref), HashMap::new(), HashMap::new(), Vec::new(), attr_map);
+        VIEW_REGISTRY.write().unwrap().register(info);
+        (view_id, widget_registry, field_map)
+    }
+
+    /// 改/读 fixture 里那个 `Input`(101)。
+    fn with_input<R>(
+        reg: &Arc<Mutex<WidgetRegistry>>,
+        f: impl FnOnce(&mut crate::component::widget::input::Input) -> R,
+    ) -> R {
+        let reg = reg.lock().unwrap();
+        let ptr = reg.get(101).unwrap();
+        let mut w = ptr.lock().unwrap();
+        let inp = w
+            .as_any_mut()
+            .downcast_mut::<crate::component::widget::input::Input>()
+            .expect("101 应为 Input");
+        f(inp)
+    }
+
+    fn input_text(reg: &Arc<Mutex<WidgetRegistry>>) -> String {
+        with_input(reg, |i| i.text.clone())
+    }
+
+    /// **advice §8.1 回归①**：`Input` 的 `text: {{field}}` 与 `Label` 走**同一条**下发路——
+    /// 回调改字段后，最小重放必须把新值送进框里。
+    ///
+    /// 这条先钉住「框架的重放路径本身不排斥 Input」这一事实（现实中「框不变而 Label 变」的病例，
+    /// 病因不在推不推，而在两条：护栏拒收被记成已送达，以及未编辑的框反盖新模型——见后两条回归）。
+    #[tokio::test]
+    async fn input_text_binding_follows_model_like_label() {
+        let (view_id, reg, fields) = register_input_fixture("824117093");
+        let first = WidgetFactory::apply_attr_bindings_min(view_id).await;
+        assert_eq!(first.calls, 2, "首轮 = 全量口径，两条都推");
+        assert_eq!(input_text(&reg), "824117093");
+
+        fields.lock().unwrap().insert("meeting_id".to_string(), "658627924".to_string());
+        fields.lock().unwrap().insert("status".to_string(), "created 658627924".to_string());
+        let second = WidgetFactory::apply_attr_bindings_min(view_id).await;
+        assert_eq!(second.calls, 2);
+        assert_eq!(second.refused, 0);
+        assert_eq!(input_text(&reg), "658627924", "框必须与 Label 同轮追上模型");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **advice §8.1 回归②**：被编辑态护栏拒收的那一轮**不得**把字段记成「已送达」。
+    ///
+    /// 记了就是「框里还是旧值」被固化成「已推过新值」：失焦后模型再怎么重放，这一字段都被
+    /// 求值快照整条跳过，框内永久停在旧值——而同一轮回调写的 Label 已是新值（§8.1 的最终形态）。
+    #[tokio::test]
+    async fn guard_refused_delivery_does_not_poison_field_stamp() {
+        let (view_id, reg, _fields) = register_input_fixture("824117093");
+        // 造「焦点内且用户刚改过」：`is_editing()` = `is_focused && editing`。
+        with_input(&reg, |i| {
+            i.set_focused(true);
+            i.insert_char('X');
+        });
+        let refused = WidgetFactory::apply_attr_bindings_min(view_id).await;
+        assert_eq!(refused.refused, 1, "焦点内编辑态：这一条必须被护栏拒收");
+        assert!(input_text(&reg).ends_with('X'), "拒收 = 框内文本不动");
+
+        // 失焦（用户说完了）：护栏自动放行。模型**没变**，正确实现仍须补推一次。
+        with_input(&reg, |i| i.set_focused(false));
+        let replay = WidgetFactory::apply_attr_bindings_min(view_id).await;
+        assert_eq!(replay.calls, 1, "拒收轮若写了快照，这里会是 0（字段被永久跳过）");
+        assert_eq!(input_text(&reg), "824117093", "补推后终值必须追上模型");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **advice §8.1 回归③**：用户没碰过的框不参与 widget→model 反写。
+    ///
+    /// 否则一次点击就能让陈旧框把回调刚写的模型字段盖回旧值（框与模型双双停在旧值，
+    /// 而同一回调写的其他字段已是新值）；用户真打过字的框仍然反写，打完字不会被吞。
+    #[test]
+    fn untouched_input_never_writes_back_to_model() {
+        use crate::component::widget::input::Input;
+        let mut registry = WidgetRegistry::new();
+        let mut inp = Input::new();
+        inp.set_text("824117093");
+        registry.insert(201, Arc::new(Mutex::new(Box::new(inp) as Box<dyn Widget>)));
+        registry.set_reverse_bindings([(201u64, "meeting_id".to_string())].into_iter().collect());
+
+        assert!(registry.get_input_bindings().is_empty(), "未编辑的框不得反写模型");
+
+        {
+            let ptr = registry.get(201).unwrap();
+            let mut w = ptr.lock().unwrap();
+            w.as_any_mut().downcast_mut::<Input>().unwrap().insert_char('Z');
+        }
+        let snap = registry.get_input_bindings();
+        assert_eq!(snap.len(), 1, "用户打过字 ⇒ 框内文本说了算");
+        assert_eq!(snap[0].0, "meeting_id");
+        assert_eq!(snap[0].1, "824117093Z");
+
+        // 一次被接受的模型推入把闩复位（框与模型重新一致）⇒ 又不再反写。
+        {
+            let ptr = registry.get(201).unwrap();
+            let mut w = ptr.lock().unwrap();
+            w.as_any_mut().downcast_mut::<Input>().unwrap().set_attr("text", "824117093");
+        }
+        assert!(registry.get_input_bindings().is_empty(), "推入被接受后闩位复位");
     }
 }
 

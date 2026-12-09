@@ -31,6 +31,32 @@ huiyu-gui = { version = "0.1", features = ["android", "camera", "android-camera"
 录像（H.264 编码 + MP4 落盘）随 `camera` 一并开启（底层是 `sys-camera-record`）；只预览不录像无需额外开关。
 :::
 
+## 运行期停用（应用自管采集）
+
+`camera` feature 是**编译期**开关，粒度太粗：关掉它连预览上屏、抓帧、录像一起失去。若应用只是想在运行期**自己独占摄像头**（例如直接用 nokhwa / AVFoundation 采集，框架再开一次会报「设备被占用」甚至抢走设备），用运行期档位 `camera_set_enabled(false)` 即可：
+
+```rust
+// 启动处：停用框架内建采集，返回切换前的档位（成对恢复用）
+let prev = global_api::camera_set_enabled(false);
+// ... 应用自建采集 ...
+// 交还框架时恢复：
+global_api::camera_set_enabled(prev);
+```
+
+停用期间的口径（**只掐「开设备」这一下**，采集与渲染解耦）：
+
+| 能力 | 停用后 |
+|------|--------|
+| `camera_open` | 立即返回 `false`，**不登记实例**（不会有后续回报）；原因可从 `camera_error(id)` 读到（含逻辑 id 与设备序号） |
+| `camera_supported` | 同步转 `false`——页面据此显示「本端采集由应用托管」，不会误报「设备故障」 |
+| `camera_list_devices` | 不变（只查设备清单，不开流） |
+| `camera_close` | 不变（仍应调用，回收停用前已开的实例） |
+| 帧上屏 / `camera_capture` | 不变：停用前已打开并绑定曲面的实例继续出帧（要停采集就 `camera_close`） |
+
+::: warning 停用不回收已开实例
+运行期开关只拦新的 `camera_open`，**不动已开着的实例**（避免回调里偷偷把正在预览的画面掐掉）。要真正释放设备，请显式 `camera_close(id)`。
+:::
+
 ## 代码演示
 
 DSL 侧声明承接画面的曲面：
@@ -91,7 +117,9 @@ async fn close_camera(&mut self) {
 | `camera_is_open(id) -> bool` | 该路是否已**真正就绪**（采集侧回报后置位，非「已受理」） |
 | `camera_error(id) -> Option<String>` | 最近一次打开 / 采集错误描述（授权被拒、设备被占、停帧等） |
 | `camera_bind_surface(id, surface_id) -> bool` | 绑定上屏曲面：**不要求已就绪**，采集侧按曲面尺寸 contain 适配后预降采样 |
-| `camera_supported() -> bool` | 当前平台是否具备可用采集后端（供页面提前给出「本平台不支持」文案） |
+| `camera_supported() -> bool` | 当前平台是否具备可用采集后端（供页面提前给出「本平台不支持」文案）；运行期停用时恒为 `false` |
+| `camera_set_enabled(enabled) -> bool` | 运行期启用/停用**内建采集**（`advice §1.1`），返回切换前档位；停用只拒新 `open`，不影响枚举/关闭/上屏 |
+| `camera_is_enabled() -> bool` | 内建采集当前是否允许开设备 |
 | `camera_list_devices() -> Vec<CameraDevice>` | 枚举可用摄像头，返回项的 `index` 即 `camera_open` 要用的序号（详见下方「设备枚举」） |
 | `camera_capture(id) -> Option<CameraFrame>` | 取最近一帧快照（RGBA8888 非预乘，克隆拷贝） |
 | `camera_read(id, f) -> Option<R>` | 免拷贝读帧：闭包内直接访问共享帧数据 |

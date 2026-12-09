@@ -104,7 +104,7 @@ TextArea {
 | `is_readonly` | Read-only: blocks keyboard input and produces no `@input` / `@change` |
 
 ::: tip Binding replay won't wipe what you're typing
-`text: {{…}}` replay follows exactly the single-line `Input` rule: while this box is **focused** and its content **changed since the last accepted push**, replay skips the `text` overwrite and leaves the caret alone; blurring or an accepted push releases the latch. A box → model write-back that yielded to the renderer is replayed on the next callback round. Full semantics and the three escape hatches (including `HYGUI_INPUT_EDIT_GUARD=0`): [Input](input.md), "Two framework guarantees on binding write-back".
+`text: {{…}}` replay follows exactly the single-line `Input` rule: while this box is **focused** and its content **changed since the last accepted push**, replay skips the `text` overwrite and leaves the caret alone; **regaining focus** or an accepted push releases the latch (blur does not). A box → model write-back that yielded to the renderer is replayed on the next callback round; only a push that was not refused counts as delivery (a refused one is retried next round). Full semantics and the three escape hatches (including `HYGUI_INPUT_EDIT_GUARD=0`): [Input](input.md), "Three framework guarantees on binding write-back".
 
 Read-only query of the current edit state (no dirty flag, no forced repaint):
 

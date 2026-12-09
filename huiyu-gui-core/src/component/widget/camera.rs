@@ -142,6 +142,19 @@ const BUILTIN_CAMERA: bool = true;
 #[cfg(not(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux"))))]
 const BUILTIN_CAMERA: bool = false;
 
+/// 运行期总开关（`advice §1.1`）：`false` 时 [`Camera::open`] 一律拒绝受理。
+///
+/// 设备占用是**运行期**事实（应用自带独占采集），却只能靠编译期 `camera` feature 关——粒度太粗：
+/// 一并失去预览上屏、抓帧与录像。本开关只掐「开设备」这一下，采集以外的能力全保留；
+/// 已经打开着的实例不受影响（要停采集就叫 [`Camera::close`] 或停用后遍历关闭）。
+static CAPTURE_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// 最近一次因「运行期停用」被拒的 open 的可读原因（设备号一并记下，便于对日志）。
+///
+/// 被拒的 open **不登记实例**（保持「返回 false 即无后续回调」的契约），
+/// 所以 [`Camera::error`] 在实例表里查不到时回落到这里，调用方仍拿得到「为什么没开成」。
+static LAST_REFUSAL: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
 /// 摄像头门面（非 DSL 组件）：全部静态方法，按逻辑 id 操作全局注册表。
 ///
 /// 典型用法（例：view/camera.rs）：
@@ -155,6 +168,27 @@ const BUILTIN_CAMERA: bool = false;
 pub struct Camera;
 
 impl Camera {
+    /// 运行期启用/停用**内建采集**（`advice §1.1`），返回停用前的档位。
+    ///
+    /// 典型场景：应用自己用 nokhwa/AVFoundation 独占摄像头（设备被占用时框架再开一次会报
+    /// 「被占用」甚至抢走设备）——调用方在启动时 `set_enabled(false)` 即可，无需改编译期
+    /// `camera` feature，也就不会连带失去预览曲面、抓帧、录像这些能力（**采集与渲染解耦**）。
+    ///
+    /// 停止后：
+    /// - [`Camera::open`] 立即返回 `false`，原因可从 [`Camera::error`] 读到（不抛通知、不排队）；
+    /// - [`Camera::supported`] 同样返 `false`（页面据此显示「本端采集由应用托管」）；
+    /// - 枚举设备 [`Camera::list_devices`]、关设备 [`Camera::close`]、帧上屏（已绑定的实例）不变。
+    ///
+    /// 恢复用 `Camera::set_enabled(prev)`——返回值就是为了让调用方成对恢复。
+    pub fn set_enabled(enabled: bool) -> bool {
+        CAPTURE_ENABLED.swap(enabled, Ordering::SeqCst)
+    }
+
+    /// 内建采集当前是否允许开设备（见 [`Camera::set_enabled`]）。
+    pub fn is_enabled() -> bool {
+        CAPTURE_ENABLED.load(Ordering::SeqCst)
+    }
+
     /// 打开摄像头并开始持续采集（**异步受理**：返回 true 只代表请求已发出，不代表已就绪）。
     ///
     /// - `id`：逻辑 id（全局唯一，重复 open 会先关闭旧实例）；
@@ -174,6 +208,16 @@ impl Camera {
     /// 顺序消费，回调里任何长等待都会冻结整条循环——点击/悬停排队无人处理，而主线程仍在重绘
     /// 旧帧，表现为「点了没反应」；Web 端更是不可能阻塞浏览器主线程。同 [`Camera::close`] 不 join。
     pub fn open(id: &str, index: usize, width: u32, height: u32, fps: u32) -> bool {
+        // **advice §1.1**：运行期停用档——直接拒受理，不登记实例（不留下“半开”记录，
+        // 否则下一次 open 的“先关旧实例”会去关一个从未开的空壳）。
+        if !Self::is_enabled() {
+            let msg = format!(
+                "摄像头采集已被应用运行期停用（Camera::set_enabled(false)，逻辑 id='{id}'，设备序号={index}）"
+            );
+            tracing::debug!("[Camera] open 被拒：{msg}");
+            *LAST_REFUSAL.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg);
+            return false;
+        }
         // 重复打开：先关闭旧实例（停线程 + 释放设备）
         if CAMERAS.lock().unwrap().contains_key(id) {
             Self::close(id);
@@ -286,13 +330,15 @@ impl Camera {
             .unwrap_or(false)
     }
 
-    /// 最近一次错误信息（打开失败/取帧失败/平台不支持）
+    /// 最近一次错误信息（打开失败/取帧失败/平台不支持/运行期停用被拒）
     pub fn error(id: &str) -> Option<String> {
-        CAMERAS
+        let from_instance = CAMERAS
             .lock()
             .unwrap()
             .get(id)
-            .and_then(|i| i.shared.lock().unwrap().error.clone())
+            .and_then(|i| i.shared.lock().unwrap().error.clone());
+        // 被运行期开关拒的 open 不登记实例 ⇒ 原因落在 `LAST_REFUSAL`（`advice §1.1`）。
+        from_instance.or_else(|| LAST_REFUSAL.lock().unwrap_or_else(|p| p.into_inner()).clone())
     }
 
     /// 把帧上屏目标绑定到指定 Surface（DSL 组件的字符串 id）。
@@ -427,8 +473,11 @@ impl Camera {
 
     /// 当前平台是否有可用的摄像头采集后端（桌面内建 nokhwa，或已注入 [`CameraOps`](crate::platform::CameraOps)）。
     /// 供示例/业务页提前给出「本平台不支持」文案，而不是等 open 失败。
+    ///
+    /// **advice §1.1**：运行期停用（[`Camera::set_enabled(false)`](Camera::set_enabled)）同样报
+    /// `false`——页面据此把「本端采集由应用托管」写清楚，而不是等到 open 静默失败再查。
     pub fn supported() -> bool {
-        BUILTIN_CAMERA || crate::platform::camera_ops_available()
+        Self::is_enabled() && (BUILTIN_CAMERA || crate::platform::camera_ops_available())
     }
 
     /// 枚举系统上可用的摄像头设备（供用户挑选 [`Camera::open`] 要用的 `index`）。
@@ -934,5 +983,36 @@ fn buffer_to_rgba(
             }
             Some(out)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **advice §1.1 门禁**：运行期停用后 `open` 必须拒受理并给出可读原因，恢复后档位还原。
+    ///
+    /// 判据选「拒受理 + 原因可读」而不是「设备没被打开」：单测环境无摄像头，后者无法区分
+    /// 「被开关拦下」与「本来就没设备」；而 `supported()`/`error()` 两个读数足以钉住开关生效。
+    #[test]
+    fn runtime_switch_refuses_open_and_reports_reason() {
+        let prev = Camera::set_enabled(false);
+        assert!(!Camera::is_enabled());
+        // 停用期：先拿到读数，再立刻恢复档位（不让全局开关在并行测试里多停留一瞬）。
+        let refused = Camera::open("__advice_1_1", 0, 640, 480, 30);
+        let reason = Camera::error("__advice_1_1");
+        let supported_while_off = Camera::supported();
+        Camera::set_enabled(prev);
+
+        assert!(!refused, "停用期 open 必须拒受理");
+        assert!(!supported_while_off, "停用期 supported 必须报 false（页面据此给文案）");
+        let msg = reason.unwrap_or_default();
+        assert!(msg.contains("停用"), "被拒原因要能直接读懂，实际：{msg}");
+        assert!(
+            !CAMERAS.lock().unwrap().contains_key("__advice_1_1"),
+            "被拒的 open 不得在实例表里留半开记录"
+        );
+        assert!(Camera::is_enabled(), "恢复后档位必须还原");
+        Camera::close("__advice_1_1");
     }
 }

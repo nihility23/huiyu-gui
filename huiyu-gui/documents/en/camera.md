@@ -41,6 +41,37 @@ Recording (H.264 + MP4 output) comes with `camera` (backed by `sys-camera-record
 use needs no extra switch.
 :::
 
+## Runtime opt-out (app-managed capture)
+
+The `camera` feature is a **compile-time** switch and is too coarse: turning it off also loses
+preview presentation, frame capture and recording. If the app merely wants to **own the camera at
+runtime** (for example capturing directly with nokhwa / AVFoundation, where a second framework open
+would report "device busy" or even steal it), use the runtime gate `camera_set_enabled(false)`:
+
+```rust
+// At startup: disable the framework's built-in capture. Returns the previous state for paired restore.
+let prev = global_api::camera_set_enabled(false);
+// ... app-managed capture ...
+// Hand control back to the framework:
+global_api::camera_set_enabled(prev);
+```
+
+What the gate does while disabled (**it only blocks "open device"**, capture and rendering stay decoupled):
+
+| Capability | While disabled |
+|-----------|----------------|
+| `camera_open` | returns `false` immediately and **registers no instance** (no later report); the reason is readable from `camera_error(id)` (includes the logical id and device index) |
+| `camera_supported` | turns `false` too — pages show "capture is app-managed" instead of falsely reporting a device fault |
+| `camera_list_devices` | unchanged (device listing only, no stream) |
+| `camera_close` | unchanged (still call it to reclaim instances opened before disabling) |
+| Frame presentation / `camera_capture` | unchanged: instances opened and surfaced before disabling keep delivering frames (call `camera_close` to stop capture) |
+
+::: warning Disabling does not reclaim open instances
+The runtime gate only blocks new `camera_open` calls and **never touches already-open instances**
+(so a callback cannot silently kill a live preview). Call `camera_close(id)` explicitly to release
+the device.
+:::
+
 ## Code example
 
 DSL declares the receiving surface:
@@ -107,7 +138,9 @@ Full example: `huiyu-gui-example/assets/ui/ac/camera.ui` plus `view/camera.rs`.
 | `camera_is_open(id) -> bool` | Whether the channel is **actually ready** (set when the capture side reports success, not merely accepted). |
 | `camera_error(id) -> Option<String>` | Most recent open / capture error (permission denied, device busy, frame stopped, etc.). |
 | `camera_bind_surface(id, surface_id) -> bool` | Bind the receiving surface: **readiness is not required**; the capture side pre-downsamples to fit the surface with `contain`. |
-| `camera_supported() -> bool` | Whether a usable capture backend exists on this platform (for early "not supported" copy). |
+| `camera_supported() -> bool` | Whether a usable capture backend exists on this platform (for early "not supported" copy); always `false` while the runtime gate is disabled. |
+| `camera_set_enabled(enabled) -> bool` | Runtime enable/disable of **built-in capture** (`advice §1.1`); returns the previous state. Disabling only rejects new `open` calls and leaves enumeration / close / presentation untouched. |
+| `camera_is_enabled() -> bool` | Whether built-in capture is currently allowed to open devices. |
 | `camera_list_devices() -> Vec<CameraDevice>` | Enumerate cameras; each item's `index` is the value for `camera_open` (see below). |
 | `camera_capture(id) -> Option<CameraFrame>` | Snapshot of the latest frame (RGBA8888, non-premultiplied, cloned). |
 | `camera_read(id, f) -> Option<R>` | Copy-free frame read: the closure accesses shared frame data directly. |
