@@ -876,7 +876,20 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         .with_title(&window_config.title)
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
-                    
+
+                    // 尺寸约束 + 可拉伸性：与首窗路径同一口径，动态建窗此前漏掉这三项。
+                    if window_config.min_width > 0 || window_config.min_height > 0 {
+                        let min_w = if window_config.min_width > 0 { window_config.min_width } else { 1 };
+                        let min_h = if window_config.min_height > 0 { window_config.min_height } else { 1 };
+                        window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
+                    }
+                    if window_config.max_width > 0 && window_config.max_height > 0 {
+                        window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_config.max_width as f64, window_config.max_height as f64));
+                    }
+                    if !window_config.resizable {
+                        window_attrs = window_attrs.with_resizable(false);
+                    }
+
                     // display-mode=centered：动态建窗同样按主显示器尺寸推算居中物理偏移施加
                     // （未写 centered 时不改动，维持动态窗此前的系统默认落位，零回归）。
                     if window_config.display_mode == "centered" {

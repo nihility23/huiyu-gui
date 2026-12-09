@@ -116,6 +116,13 @@ pub struct Surface {
     /// 本框架为单渲染通道，实际叠放次序由 `.ui` 声明顺序决定；此字段作为
     /// 支持独立曲面后端的合成提示保留，可经运行时属性 `z-order-on-top` 更新。
     pub z_order_on_top: bool,
+    /// GPU 流层的合成次序（DSL `below-ui: true`）：默认 `false`，流层画在 UI 画面之上
+    /// （历史行为，零回归）；置 `true` 则流层画在 UI **之下**，UI 侧在本矩形打透明洞
+    /// （[`Render::punch_transparent`]）让视频透出——这样全窗 Passthrough overlay 上的
+    /// 协作光标等 UI 内容不会被视频帧抹掉。仅在 `stream: "true"` 时参与合成，
+    /// CPU 双缓冲通路下无意义。
+    #[bind(skip)]
+    pub below_ui: bool,
     /// 图像帧适配模式：影响 [`Surface::set_frame`] 系列的缩放与对齐；
     /// DSL 里通过 `fit: "contain|cover|fill|none"` 声明，默认 `contain`。
     #[bind(skip)]
@@ -173,6 +180,7 @@ impl Surface {
             border_width: None,
             border_radius: 0.0,
             z_order_on_top: false,
+            below_ui: false,
             fit: SurfaceFit::default(),
             stream_layer: None,
             stream_wanted: false,
@@ -551,7 +559,9 @@ impl Surface {
         };
         // 用带原因的入口（`advice §6.3`）：「层数超限」与「层序声明冲突」对使用方是不同的
         // 处置（减层 / 改声明），一律静默回落 CPU 正是台账抱怨的「只能靠截图发现」。
-        let layer = match hub.try_acquire_layer(&self.id, false) {
+        // 合成次序取 DSL `below-ui`（默认 false = 历史行为）：全窗 Passthrough overlay 之上
+        // 还要画协作光标时须声明 `below-ui: true`，让视频落到 UI 之下、不抹掉光标。
+        let layer = match hub.try_acquire_layer(&self.id, self.below_ui) {
             Ok(layer) => layer,
             Err(reason) => {
                 tracing::warn!("Surface `{}`: GPU 流层挂接失败（{reason}），本曲面回落 CPU 双缓冲通路", self.id);
@@ -644,6 +654,19 @@ impl Widget for Surface {
             return;
         }
 
+        // below_ui 流层：视频画在 UI 之下，须在 UI 画面上把本矩形擦为全透明（预乘 alpha=0），
+        // 否则不透明的 UI 底色会把下面的视频整块盖住（表现为「挂接成功却看不见」）。
+        // 与 Scene3D 的 z-order=below 同一套机制；不支持打洞的后端 punch_transparent 为 no-op，
+        // 下方流层自然退回「被 UI 遮盖」的旧表现，不会崩。
+        if self.below_ui && self.stream_layer.is_some() {
+            render.punch_transparent(
+                self.x as i32,
+                self.y as i32,
+                self.width.max(0.0) as u32,
+                self.height.max(0.0) as u32,
+            );
+        }
+
         // 绘制背景
         if let Some(bg_style) = self.background_color.clone() {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
@@ -733,6 +756,24 @@ impl Widget for Surface {
                 self.dirty = true;
                 return;
             }
+            "below-ui" => {
+                let want = value.eq_ignore_ascii_case("true");
+                if want != self.below_ui {
+                    // 同 id 的流层一旦按某个 below_ui 建过，后端拒绝语义相反的复用（见
+                    // StreamHub::try_acquire_layer）；已挂接时改声明会「改了不生效」。此处显式告警，
+                    // 并给出可操作建议（detach 后重新挂接），而不是静默失败。
+                    if self.stream_layer.is_some() {
+                        tracing::warn!(
+                            "Surface `{}`: below-ui 从 {} 改为 {} 但流层已挂接，层序不可热切换；\
+                             请先 detach_stream 再 attach_stream 生效",
+                            self.id, self.below_ui, want
+                        );
+                    }
+                    self.below_ui = want;
+                    self.dirty = true;
+                }
+                return;
+            }
             "create" => {
                 if value == "true" { self.create(); }
                 return;
@@ -789,6 +830,20 @@ mod tests {
         assert!(!s.stream_wanted, "默认不应有流层意图");
         assert_eq!(s.fit, SurfaceFit::Contain, "默认 fit 应为 contain");
         assert_eq!(s.state(), SurfaceState::Created);
+        assert!(!s.below_ui, "默认流层画在 UI 之上（历史行为），below_ui 应为 false");
+    }
+
+    /// DSL `below-ui: true` 须在挂接**之前**落地：工厂臂先于 `set_attr("stream","true")` 写它，
+    /// attach_stream 读取该字段决定层序。本用例钉住 set_attr 对两种布尔写法的解析（与
+    /// catalog 的 Bool 属性口径一致），保证「写 true 却仍画在上层抹掉协作光标」不再复发。
+    #[test]
+    fn below_ui_attr_parses_and_flips_back() {
+        let mut s = Surface::new(0.0, 0.0, 320.0, 180.0);
+        s.set_dsl_id("below_probe");
+        s.set_attr("below-ui", "true");
+        assert!(s.below_ui, "set_attr('below-ui','true') 应置位");
+        s.set_attr("below-ui", "false");
+        assert!(!s.below_ui, "set_attr('below-ui','false') 应复位");
     }
 
     /// DSL `stream: "true"` 在无 Application 单例（未起窗）时**记下意图但不挂接**，

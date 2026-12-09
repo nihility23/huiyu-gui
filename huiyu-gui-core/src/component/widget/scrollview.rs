@@ -3360,7 +3360,10 @@ impl ScrollView {
                         // 盖在内容之上，内容靠早退保留即可（否则触发清屏）。
                         let tid = self.template_id_of(&widget_ptr);
                         if select.is_expanded {
-                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(select.create_overlay_entry(tid)));
+                            // Overlay 画在窗口层，故视口取画布逻辑尺寸（= 窗口尺寸）而非本容器矩形：
+                            // 下拉贴底时自动上翻，不再整块掉出客户区（与内部 Pagination 同口径）
+                            let (vp_w, vp_h) = render.get_logical_size();
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(select.create_overlay_entry(tid, vp_w, vp_h)));
                         } else {
                             self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
                         }
@@ -8281,10 +8284,11 @@ mod child_coat_tests {
         }
     }
 
-    /// 溢出重叠页：SV 直接子级是 HLayout 摊平出来的两个 Label，A 的文字宽出自己的
-    /// 布局矩形（60）伸进 B 的地盘。行内第一个兄弟（A）此前无人绘制，省掉铺底是
-    /// **合法**的；B 与 A 的条带相交，必须照常自铺——否则 A 溢出的字形会从 B 的字间
-    /// 透出来，与参照缓冲必然不同。
+    /// 越盒文本页：SV 直接子级是 HLayout 摊平出来的两个 Label，A 的盒宽只有 60 却装了
+    /// 一句放不下的长文本。修复 Label 自身盒裁剪**之前**，A 的底色与字形会横穿到 B 的
+    /// 地盘上，B 与 A 的铺底条带相交，必须照常自铺才不会透出 A 的字；现在 `Label::render`
+    /// 全程 `push_clip` 且 `draw_w` 收在自身盒内，A 的记账带宽不再越出 60，两个条带
+    /// 互不相交——B 省掉铺底是**合法**的（见下方用例说明）。
     fn overflow_overlap(sv: &mut ScrollView) {
         let mut row = Component::new("HLayout".to_string());
         row.id = 91100;
@@ -8362,11 +8366,15 @@ mod child_coat_tests {
         assert_identical(card_list, 2.0, &offs, 0, 10);
     }
 
-    /// 兄弟矩形重叠（A 的文字溢出到 B 的地盘）：A 作为该行第一个被绘制的子件可以省，
-    /// B 与 A 的条带相交必须照常自铺；两者相加的画面必须与参照逐像素相同。
+    /// 越盒字形不得污染兄弟条带：A 装不下自己盒宽的长文本，但绘制已被 `Label::clip_box`
+    /// 裁在自身盒内，于是 A 的铺底记账带宽不再伸进 B 的地盘，B 的冗余铺底可以合法省掉。
+    ///
+    /// 逐像素对照（开/关 ChildCoat 两路）必须仍然相等；`min_paint = 0` 是本次修复后的
+    /// 新语义，反过来成为「A 的绘制不侵入兄弟条带」的守卫——哪天裁剪失效、`draw_w` 又
+    /// 按未裁剪的实测字宽记账，painted 会立刻回升到 ≥ 1 使本用例失败。
     #[test]
-    fn overlapping_siblings_never_skip() {
-        assert_identical(overflow_overlap, 2.0, &[0.0], 1, 1);
+    fn overflowing_text_no_longer_bleeds_into_sibling_band() {
+        assert_identical(overflow_overlap, 2.0, &[0.0], 1, 0);
     }
 
     /// 陈旧像素守护：把整块画布涂成毒色后逼一次全量重绘，结果里不得残留毒色。

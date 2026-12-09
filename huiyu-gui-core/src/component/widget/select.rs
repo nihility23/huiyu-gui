@@ -73,6 +73,19 @@ struct ChipGeom {
     orig_idx: usize,
 }
 
+/// 浮层视口可用性判定：`(右缘, 下缘)`；任一 ≤0 视为「宿主还没告诉我尺寸」。
+///
+/// 窗口尚未收到 resize（`window_width/height` 还是 0）、或测试探针的 render 直接返回
+/// `(0, 0)` 时，不能拿这个 0 去夹取面板——否则面板会被「夹」到坐标原点盖住整块控件。
+/// 尺寸未知时退回旧口径（锚主体下沿、不翻转不夹取），保证存量场景零回归。
+fn overlay_viewport(win_w: f32, win_h: f32) -> Option<(f32, f32)> {
+    if win_w > 0.0 && win_h > 0.0 {
+        Some((win_w, win_h))
+    } else {
+        None
+    }
+}
+
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Select {
     pub x: f32,
@@ -141,6 +154,13 @@ pub struct Select {
     /// 与 overlay render_fn 共享的滚动偏移（存储 偏移×100 的整数，保留亚像素）。
     /// 共享使滚动时无需重注册 overlay：render_fn 每帧读取最新值即可。
     dropdown_scroll_shared: Arc<AtomicI32>,
+    /// 本次展开落定的下拉面板矩形（**屏幕坐标** `x, y, w, h`），`None` = 尚未定锚。
+    ///
+    /// Overlay 的绘制/命中闭包在**注册那一刻**捕获几何 ⇒ 上下翻转与视口夹取必须在那时
+    /// 算定并钉住：事后再按「主体下沿」现算，面板就会有两份矩形，表现为「看得见却点不中」。
+    /// 由 [`Select::create_overlay_entry`] 写入，收起时清空。
+    #[bind(skip)]
+    dropdown_placed: Option<(f32, f32, f32, f32)>,
     /// 是否可清除（`clearable`，仅多选生效）：主体右侧的整体清除按钮，
     /// 以及已选项 chip 上的单个 ×。默认关闭，需 DSL 显式声明。
     #[bind("clearable")]
@@ -202,6 +222,7 @@ impl Select {
             filter_cursor: 0,
             dropdown_scroll: 0.0,
             dropdown_scroll_shared: Arc::new(AtomicI32::new(0)),
+            dropdown_placed: None,
             is_clearable: false,
             is_disabled: false,
             chip_font_size: None,
@@ -230,15 +251,29 @@ impl Select {
         (self.visible_option_count() as f32) * self.dropdown_item_height()
     }
 
-    /// 下拉列表实际可见高度：完整高度与行数上限钳制后的较小值。
+    /// 下拉列表实际可见高度：完整高度与行数上限钳制后的较小值（尚未考虑视口）。
     pub fn dropdown_visible_height(&self) -> f32 {
         let cap = (Self::MAX_DROPDOWN_ROWS as f32) * self.dropdown_item_height();
         self.dropdown_full_height().min(cap)
     }
 
-    /// 下拉列表最大可滚动偏移（完整高度减去可见高度）。
+    /// 面板的**生效**可见高度：展开且已定锚时取钉住的矩形高（可能为贴窗口上下缘而被收缩），
+    /// 否则为 `dropdown_visible_height()`。
+    ///
+    /// 可滚上限与「滚动到选中项」必须走本口径：面板被视口压矮后若仍按 8 行算，
+    /// 选中项会被滚到画不出来的位置（越滚越空）。
+    fn effective_visible_height(&self) -> f32 {
+        if self.is_expanded {
+            if let Some((_, _, _, ph)) = self.dropdown_placed {
+                return ph;
+            }
+        }
+        self.dropdown_visible_height()
+    }
+
+    /// 下拉列表最大可滚动偏移（完整高度减去生效可见高度）。
     pub fn dropdown_scroll_max(&self) -> f32 {
-        (self.dropdown_full_height() - self.dropdown_visible_height()).max(0.0)
+        (self.dropdown_full_height() - self.effective_visible_height()).max(0.0)
     }
 
     /// 把当前 dropdown_scroll 夹到 [0, max] 并同步到共享原子（供 render_fn 读取）。
@@ -273,7 +308,7 @@ impl Select {
     /// 滚动使当前选中项进入可见区域（展开时调用）。
     pub fn scroll_dropdown_to_selected(&mut self) {
         let item_h = self.dropdown_item_height();
-        let vis_h = self.dropdown_visible_height();
+        let vis_h = self.effective_visible_height();
         // 选中项在 filtered_indices 中的显示序号
         let display_idx = self.filtered_indices.iter()
             .position(|&i| i == self.selected_index)
@@ -288,6 +323,73 @@ impl Select {
         }
         self.dropdown_scroll = scroll;
         self.clamp_dropdown_scroll();
+    }
+
+    /// 按给定视口算定下拉面板几何（**屏幕坐标**）：`(x, y, w, h)`
+    ///
+    /// 旧实现恒挂在主体下沿（`list_y = y + display_h`）：控件一贴窗口底，整块面板就掉到
+    /// 客户区外，点开只见面板内滚动条、选项一条也看不见。
+    ///
+    /// 现在的策略：下方放得下 → 向下；下方不足而上方更宽裕 → 翻到主体上沿之上；上下都不够
+    /// （窗口被压得很矮）→ 留在更宽裕的一侧并把面板高度收进该侧空间（至少保住一行，余下
+    /// 选项靠面板内滚动查看）。最后统一夹进视口上下缘，保证**面板整体可见**；横向同理按
+    /// 右缘夹取，避免窄窗裁掉选项文字。
+    ///
+    /// `viewport` 为 `None`（宿主尚未告知尺寸）时退回旧口径：锚主体下沿、不翻转不夹取。
+    fn dropdown_rect_in(&self, viewport: Option<(f32, f32)>) -> (f32, f32, f32, f32) {
+        let body_h = self.wrap_content_height();
+        let body_y = self.y - self.scroll_offset;
+        let body_bottom = body_y + body_h;
+        let item_h = self.dropdown_item_height();
+        let full_h = self.dropdown_visible_height();
+        let pw = self.width;
+        let mut px = self.x;
+        let mut py = body_bottom;
+        let mut ph = full_h;
+
+        if let Some((right, bottom)) = viewport {
+            let below = (bottom - body_bottom).max(0.0);
+            let above = body_y.max(0.0);
+            // 至少保住一行：贴边时若只剩几像素高的缝，看着像没弹出来
+            let min_h = item_h.min(full_h).min(bottom);
+            if full_h <= below {
+                // 下方放得下：维持向下，与旧口径逐位一致
+                ph = full_h;
+            } else if above > below {
+                // 上方更宽裕：上翻，并收进上方可用空间
+                ph = full_h.min(above).max(min_h);
+                py = (body_y - ph).max(0.0);
+            } else {
+                // 上下都不够：留在下方，按可用空间收缩（余项靠面板内滚动）
+                ph = full_h.min(below).max(min_h);
+            }
+            ph = ph.min(bottom);
+            // 统一夹进视口：窗口矮到两侧都不够时，宁可盖住主体也别把面板画到屏外
+            py = py.clamp(0.0, (bottom - ph).max(0.0));
+            if px + pw > right {
+                px = (right - pw).max(0.0);
+            }
+        }
+        (px, py, pw, ph)
+    }
+
+    /// 下拉面板矩形（**屏幕坐标**）：展开且已定锚时返回注册时钉住的那份，否则按旧口径
+    /// 锚在主体下沿。Overlay 绘制/命中、bounds 与滚轮命中共用本函数，保证「看到的」
+    /// 就是「点得中的」。
+    pub fn dropdown_panel_rect(&self) -> (f32, f32, f32, f32) {
+        if self.is_expanded {
+            if let Some(rect) = self.dropdown_placed {
+                return rect;
+            }
+        }
+        self.dropdown_rect_in(None)
+    }
+
+    /// 下拉面板矩形（**内容坐标**）：屏幕坐标加回父容器滚动偏移，供组件内部
+    /// `handle_mouse_click` / `handle_mouse_move`（入参为内容坐标）命中。
+    fn dropdown_panel_hit_rect(&self) -> (f32, f32, f32, f32) {
+        let (px, py, pw, ph) = self.dropdown_panel_rect();
+        (px, py + self.scroll_offset, pw, ph)
     }
 
     pub fn add_option(&mut self, label: &str, value: &str) {
@@ -621,6 +723,9 @@ impl Clickable for Select {
                 self.reset_filter_state();
                 // 让当前选中项可见（选项过多时列表被钳制+滚动）
                 self.scroll_dropdown_to_selected();
+            } else if !self.is_expanded {
+                // 收起：丢弃本次定锚，下次展开时按视口重新算上下翻转
+                self.dropdown_placed = None;
             }
             tracing::debug!("Select toggled: is_expanded={}, options_count={}", self.is_expanded, self.options.len());
             return true;
@@ -628,16 +733,15 @@ impl Clickable for Select {
 
         if self.is_expanded {
             let item_h = self.dropdown_item_height();
-            let list_y = self.y + display_h;
+            // 面板几何取钉住的那份（可能已翻到主体上方/被视口收缩），
+            // 屏幕坐标加回滚动偏移换算成内容坐标
+            let (px, py, pw, ph) = self.dropdown_panel_hit_rect();
             let visible_count = self.visible_option_count();
-            // 钳制后的可见高度：命中判定不得超出该范围，否则点击到窗口内
-            // 面板外的空白会被误判为选项。
-            let list_height = self.dropdown_visible_height();
             let scroll = self.dropdown_scroll;
 
-            if mx >= self.x && mx <= self.x + self.width
-                && my >= list_y && my <= list_y + list_height {
-                let clicked_display_index = ((my - list_y + scroll) / item_h) as usize;
+            // 命中判定不得超出面板范围，否则点击到窗口内面板外的空白会被误判为选项。
+            if mx >= px && mx <= px + pw && my >= py && my <= py + ph {
+                let clicked_display_index = ((my - py + scroll) / item_h) as usize;
                 if clicked_display_index < visible_count {
                     // 通过 filtered_indices 映射回原始索引
                     let orig_idx = self.filtered_indices[clicked_display_index];
@@ -653,6 +757,7 @@ impl Clickable for Select {
                     }
                     self.selected_index = orig_idx;
                     self.is_expanded = false;
+                    self.dropdown_placed = None;
                     self.is_pressed = true;
                     self.reset_filter_state();
                     return true;
@@ -663,6 +768,7 @@ impl Clickable for Select {
         if self.is_expanded || self.is_focused {
             self.is_expanded = false;
             self.is_focused = false;
+            self.dropdown_placed = None;
             self.reset_filter_state();
         }
 
@@ -691,25 +797,23 @@ impl Hoverable for Select {
             && my >= self.y && my <= self.y + display_h;
 
         let item_h = self.dropdown_item_height();
-        let list_y = self.y + display_h;
+        // 面板可能已翻到主体上方，故 hover 命中必须走钉住的矩形，
+        // 不能再用「主体下沿」现算（屏幕坐标 + scroll_offset = 内容坐标）
+        let (px, py, pw, ph) = self.dropdown_panel_hit_rect();
         let visible_count = self.visible_option_count();
-        let list_height = self.dropdown_visible_height();
         let scroll = self.dropdown_scroll;
+        let in_list = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
 
         // 更新主体 hover 状态
-        self.is_hovered = in_main || (self.is_expanded && {
-            mx >= self.x && mx <= self.x + self.width
-                && my >= list_y && my <= list_y + list_height
-        });
+        self.is_hovered = in_main || (self.is_expanded && in_list);
 
         if !self.is_expanded {
             self.set_hovered_index(None);
             return;
         }
 
-        if mx >= self.x && mx <= self.x + self.width
-            && my >= list_y && my <= list_y + list_height {
-            let hovered_display_idx = ((my - list_y + scroll) / item_h) as usize;
+        if in_list {
+            let hovered_display_idx = ((my - py + scroll) / item_h) as usize;
             if hovered_display_idx < visible_count {
                 // 通过 filtered_indices 映射回原始索引；禁用项不登记 hover（不画高亮底）
                 let orig_idx = self.filtered_indices[hovered_display_idx];
@@ -1195,22 +1299,20 @@ impl Select {
         }
 
         let theme = crate::theme::get_theme();
-        let display_h = self.wrap_content_height();
         let item_h = self.dropdown_item_height();
-        let list_y = self.y + display_h;
-        let visible_count = self.visible_option_count();
-        let list_height = (visible_count as f32) * item_h;
+        // 与 Overlay 同源：展开且已定锚时取钉住的面板矩形（内容坐标），可能已上翻
+        let (list_x, list_y, list_w, list_height) = self.dropdown_panel_hit_rect();
 
         // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
         let border_color = theme.border_color;
         let border_width = 1.0;
-        let outer_rect = Rectangle::new(self.x as i32, list_y as i32, self.width as i32, list_height as i32);
+        let outer_rect = Rectangle::new(list_x as i32, list_y as i32, list_w as i32, list_height as i32);
         let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
 
-        let inner_x = self.x + border_width;
+        let inner_x = list_x + border_width;
         let inner_y = list_y + border_width;
-        let inner_w = self.width - 2.0 * border_width;
+        let inner_w = list_w - 2.0 * border_width;
         let inner_h = list_height - 2.0 * border_width;
         if inner_w > 0.0 && inner_h > 0.0 {
             let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
@@ -1226,7 +1328,7 @@ impl Select {
             let label_color = if option.disabled { theme.input_fg_disabled } else { theme.select_option_text_color };
 
             if Some(orig_idx) == self.hovered_index || self.is_option_selected(orig_idx) {
-                let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
+                let option_rect = Rectangle::new(list_x as i32, option_y as i32, list_w as i32, item_h as i32);
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
             }
@@ -1234,7 +1336,7 @@ impl Select {
             // 多选：为已选项绘制勾选标记
             if self.is_multiple && self.is_option_selected(orig_idx) {
                 let check = Text::new(
-                    (self.x + 8.0) as i32,
+                    (list_x + 8.0) as i32,
                     (option_y + (item_h - self.font_size) / 2.0) as i32,
                     "✓".to_string(),
                 ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -1243,7 +1345,7 @@ impl Select {
             }
 
             let text = Text::new(
-                (self.x + if self.is_multiple { 26.0 } else { 8.0}) as i32,
+                (list_x + if self.is_multiple { 26.0 } else { 8.0}) as i32,
                 (option_y + (item_h - self.font_size) / 2.0) as i32,
                 option.label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
@@ -1254,23 +1356,38 @@ impl Select {
 
     /// 创建 Overlay 条目（展开时调用）
     ///
-    /// 将下拉弹出内容注册到 Overlay 层，使其能覆盖兄弟节点
-    /// hovered_index 通过 Arc<AtomicI32> 共享，hover 变化时无需重新注册 overlay
-    pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
-        let display_h = self.wrap_content_height();
-        // 钳制后的可见高度：选项超过 MAX_DROPDOWN_ROWS 时列表固定高度 + 内部滚动，
-        // 不再无限拉长（溢出窗口/滚动残影 → 黑条）。
-        let list_height = self.dropdown_visible_height();
+    /// 将下拉弹出内容注册到 Overlay 层，使其能覆盖兄弟节点；hovered_index / dropdown_scroll
+    /// 通过 Arc<AtomicI32> 共享，hover / 面板内滚动变化时无需重新注册 overlay。
+    ///
+    /// `win_w`/`win_h` 是浮层所在视口的逻辑宽高（传 0 = 未知）。据此判断窗口底部是否放得下：
+    /// 放不下就翻到主体上方，上下都不够时把面板收进可用空间（余下选项靠面板内滚动查看），
+    /// 保证下拉**整体可见**；算定的矩形钉进 [`Select::dropdown_placed`]，使绘制、命中与
+    /// bounds 三处沿用同一份几何。视口未知时退回旧口径（锚主体下沿），存量场景零回归。
+    pub fn create_overlay_entry(
+        &mut self,
+        source_id: u64,
+        win_w: f32,
+        win_h: f32,
+    ) -> crate::component::widget::widget_trait::OverlayEntry {
+        // 注册那一刻算定面板几何并钉住：Overlay 的绘制/命中闭包捕获的就是这份矩形
+        let (px, py, pw, ph) = self.dropdown_rect_in(overlay_viewport(win_w, win_h));
+        self.dropdown_placed = Some((px, py, pw, ph));
+        // 面板高度可能已被视口收缩 ⇒ 可滚区间变了，重跑一次「让选中项可见」，
+        // 否则选中项仍停在旧偏移上、被滚出可见区
+        self.scroll_dropdown_to_selected();
+
+        let body_h = self.wrap_content_height();
         // 屏幕坐标：overlay 由 registry 以屏幕坐标渲染/命中，故 y 需减去滚动偏移。
-        // 顶层 Select scroll_offset=0，行为与之前一致。
-        let screen_y = self.y - self.scroll_offset;
-        // bounds 包含主体区域和（钳制后的）下拉列表区域，确保点击主体时也能被 overlay 检测到
-        let bounds = (self.x, screen_y, self.width, display_h + list_height);
+        let body_y = self.y - self.scroll_offset;
+        // bounds 取「主体 ∪ 面板」：上翻时面板整块在主体上方，按下沿叠加会漏掉面板脏区；
+        // 点击主体时也需被 overlay 检测到
+        let top = body_y.min(py);
+        let bottom = (body_y + body_h).max(py + ph);
+        let bounds = (self.x.min(px), top, self.width.max(pw), bottom - top);
+        let item_h = self.dropdown_item_height();
+        let full_h = self.dropdown_full_height();
 
         // 渲染回调：克隆 Select 的渲染所需数据（hovered_index / dropdown_scroll 通过共享原子读取，无需重新注册）
-        let x = self.x;
-        let y = screen_y;
-        let width = self.width;
         let options = self.options.clone();
         let selected_index = self.selected_index;
         let hovered_index_shared = Arc::clone(&self.hovered_index_shared);
@@ -1283,19 +1400,14 @@ impl Select {
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
-                if !is_expanded {
+                if !is_expanded || ph <= 0.0 {
                     return;
                 }
 
                 let theme = crate::theme::get_theme();
-                let display_h = font_size + Self::VERTICAL_PADDING * 2.0;
-                let item_h_val = display_h * 0.8;
-                let list_y = y + display_h;
-                let count = filtered_indices.len();
-                let full_height = (count as f32) * item_h_val;
-                let cap = (Self::MAX_DROPDOWN_ROWS as f32) * item_h_val;
-                let vis_h = full_height.min(cap);
-                let scroll_max = (full_height - vis_h).max(0.0);
+                // 面板高度/位置已在注册时按视口算定（可能已上翻或被收缩）：
+                // 绘制、裁剪与可滚区间全部以这份钉住的几何为准
+                let scroll_max = (full_h - ph).max(0.0);
                 // 从共享原子读取当前下拉滚动偏移（存储值 = 偏移×100）
                 let scroll = (dropdown_scroll_shared.load(Ordering::Relaxed) as f32 / 100.0)
                     .clamp(0.0, scroll_max);
@@ -1309,14 +1421,14 @@ impl Select {
                 // 下拉列表边框：外层矩形（边框色）+ 内层矩形（背景色）
                 let border_color = theme.border_color;
                 let border_width = 1.0;
-                let outer_rect = Rectangle::new(x as i32, list_y as i32, width as i32, vis_h as i32);
+                let outer_rect = Rectangle::new(px as i32, py as i32, pw as i32, ph as i32);
                 let outer_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(outer_rect, outer_draw_attr)));
 
-                let inner_x = x + border_width;
-                let inner_y = list_y + border_width;
-                let inner_w = width - 2.0 * border_width;
-                let inner_h = vis_h - 2.0 * border_width;
+                let inner_x = px + border_width;
+                let inner_y = py + border_width;
+                let inner_w = pw - 2.0 * border_width;
+                let inner_h = ph - 2.0 * border_width;
                 if inner_w > 0.0 && inner_h > 0.0 {
                     let inner_rect = Rectangle::new(inner_x as i32, inner_y as i32, inner_w as i32, inner_h as i32);
                     let inner_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_dropdown_bg)));
@@ -1324,11 +1436,11 @@ impl Select {
                 }
 
                 // 选项列表 - 裁剪到可见高度，超出部分随 scroll 位移，仅绘制可见范围内的项
-                render.push_clip(x as i32, list_y as i32, width as u32, vis_h as u32);
+                render.push_clip(px as i32, py as i32, pw as u32, ph as u32);
                 for (display_idx, &orig_idx) in filtered_indices.iter().enumerate() {
-                    let option_y = list_y + (display_idx as f32) * item_h_val - scroll;
+                    let option_y = py + (display_idx as f32) * item_h - scroll;
                     // 跳过完全不在可见窗口内的项（上下各留一行余量）
-                    if option_y + item_h_val < list_y || option_y > list_y + vis_h {
+                    if option_y + item_h < py || option_y > py + ph {
                         continue;
                     }
                     let option = &options[orig_idx];
@@ -1341,7 +1453,7 @@ impl Select {
                         orig_idx == selected_index
                     };
                     if Some(orig_idx) == hovered_index || is_selected {
-                        let option_rect = Rectangle::new(x as i32, option_y as i32, width as i32, item_h_val as i32);
+                        let option_rect = Rectangle::new(px as i32, option_y as i32, pw as i32, item_h as i32);
                         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
                         render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                     }
@@ -1349,8 +1461,8 @@ impl Select {
                     // 多选：为已选项绘制勾选标记
                     if is_multiple && is_selected {
                         let check = Text::new(
-                            (x + 10.0) as i32,
-                            (option_y + (item_h_val - font_size) / 2.0) as i32,
+                            (px + 10.0) as i32,
+                            (option_y + (item_h - font_size) / 2.0) as i32,
                             "✓".to_string(),
                         ).with_font(Font::new(theme.font_family.clone(), font_size));
                         let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
@@ -1358,8 +1470,8 @@ impl Select {
                     }
 
                     let text = Text::new(
-                        (x + if is_multiple { 28.0 } else { 10.0 }) as i32,
-                        (option_y + (item_h_val - font_size) / 2.0) as i32,
+                        (px + if is_multiple { 28.0 } else { 10.0 }) as i32,
+                        (option_y + (item_h - font_size) / 2.0) as i32,
                         option.label.clone(),
                     ).with_font(Font::new(theme.font_family.clone(), font_size));
                     let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
@@ -1370,29 +1482,26 @@ impl Select {
                 // 滚动条：仅当内容超过可见高度时绘制（提示可滚动，与主题浅色滚动条一致）
                 if scroll_max > 0.0 {
                     let sb_w = 6.0;
-                    let sb_x = x + width - sb_w - 2.0;
-                    let track_h = vis_h;
-                    let thumb_h = (track_h * (vis_h / full_height)).max(16.0);
-                    let thumb_y = list_y + (scroll / scroll_max) * (track_h - thumb_h);
+                    let sb_x = px + pw - sb_w - 2.0;
+                    let track_h = ph;
+                    let thumb_h = (track_h * (ph / full_h)).max(16.0).min(track_h);
+                    let thumb_y = py + (scroll / scroll_max) * (track_h - thumb_h);
                     let thumb = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w as i32, thumb_h as i32);
                     let thumb_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(thumb, thumb_attr)));
                 }
             });
 
-        // 点击检测回调
-        let click_x = self.x;
-        let click_y = self.y - self.scroll_offset;
-        let click_width = self.width;
-        let click_display_h = display_h;
-        let click_list_h = list_height;
+        // 点击检测回调：主体矩形 ∪ 钉住的面板矩形（上翻时两者不相连）
+        let body_x = self.x;
+        let body_w = self.width;
 
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
-                // 检测主体区域和（钳制后的）下拉列表区域
-                let list_y = click_y + click_display_h;
-                mx >= click_x && mx <= click_x + click_width
-                    && my >= click_y && my <= list_y + click_list_h
+                let in_body = mx >= body_x && mx <= body_x + body_w
+                    && my >= body_y && my <= body_y + body_h;
+                let in_panel = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
+                in_body || in_panel
             });
 
         crate::component::widget::widget_trait::OverlayEntry {
@@ -1882,5 +1991,100 @@ mod tests {
         assert!(!s.options[2].disabled);
         // 禁用项仍在可见列表里（只是点不动），不过滤掉
         assert_eq!(s.filtered_indices, vec![0, 1, 2]);
+    }
+
+    // ---- Overlay 下拉的视口翻转（贴窗口底不再掉出客户区） ----
+
+    /// 造一个 `n` 项单选下拉：主体左上 `(20, y)`、宽 160，已置为展开
+    fn select_with_n_options(y: f32, n: usize) -> Select {
+        let mut s = Select::new(20.0, y, 160.0, 32.0);
+        s.set_options((0..n)
+            .map(|i| SelectOption::new(&format!("opt{}", i), &format!("v{}", i)))
+            .collect());
+        s.is_expanded = true;
+        s
+    }
+
+    /// 下方放得下时维持向下展开（存量行为不得改变）
+    #[test]
+    fn dropdown_keeps_downward_when_room_below() {
+        let mut s = select_with_n_options(100.0, 4);
+        let entry = s.create_overlay_entry(1, 800.0, 600.0);
+        let body_bottom = s.y + s.wrap_content_height();
+        let (px, py, _, ph) = s.dropdown_panel_rect();
+
+        assert_eq!((px, py), (20.0, body_bottom), "空间充足时应仍挂在主体下沿");
+        assert_eq!(ph, s.dropdown_full_height(), "不触发收缩");
+        // bounds 从主体顶起、cover 到面板下缘（点击主体也要被 overlay 拦到）
+        assert_eq!(entry.bounds.1, s.y);
+        assert_eq!(entry.bounds.1 + entry.bounds.3, py + ph);
+    }
+
+    /// 控件贴在窗口底部：整块面板翻到主体上方，且不越出窗口上下缘
+    #[test]
+    fn dropdown_flips_above_when_no_room_below() {
+        let mut s = select_with_n_options(540.0, 5);
+        let body_top = s.y;
+        let body_bottom = s.y + s.wrap_content_height();
+        let full_h = s.dropdown_visible_height();
+
+        // 旧口径（恒挂下沿）在本场景把面板推到窗口外 —— 这才是翻转的前提
+        assert!(body_bottom + full_h > 600.0, "本场景下方确实放不下");
+
+        let entry = s.create_overlay_entry(1, 800.0, 600.0);
+        let (_, py, _, ph) = s.dropdown_panel_rect();
+        assert_eq!(py + ph, body_top, "上翻后面板下缘应贴主体上沿");
+        assert!(py >= 0.0, "上翻不得顶出窗口上缘");
+        assert_eq!(ph, full_h, "上方空间足够，高度不收缩");
+        // 命中/bounds 与绘制同源：面板整块落在 bounds 内
+        assert!(entry.bounds.1 <= py && entry.bounds.1 + entry.bounds.3 >= py + ph);
+    }
+
+    /// 上下都不够（窗口被压得很矮）：面板收进更宽裕的一侧，余下选项靠内滚
+    #[test]
+    fn dropdown_shrinks_into_viewport_when_both_sides_tight() {
+        let mut s = select_with_n_options(60.0, 8);
+        let full_h = s.dropdown_visible_height();
+        let item_h = s.dropdown_item_height();
+        assert!(full_h > 60.0, "本场景下方确实放不下");
+
+        let entry = s.create_overlay_entry(1, 800.0, 100.0);
+        let (_, py, _, ph) = s.dropdown_panel_rect();
+        assert!(ph < full_h, "上下都不够时必须收缩面板高度");
+        assert!(py >= 0.0 && py + ph <= 100.0, "收缩后面板整体落在视口内");
+        assert!(ph >= item_h - 0.01, "至少保住一行，不能缩成一条缝");
+        assert!(s.dropdown_scroll_max() > 0.0, "收缩后的余项应可内滚查看");
+        assert!(entry.bounds.1 >= 0.0);
+    }
+
+    /// 视口未知（0）：退回旧口径，不翻转也不夹取
+    #[test]
+    fn dropdown_keeps_legacy_anchor_when_viewport_unknown() {
+        let mut s = select_with_n_options(540.0, 5);
+        let body_bottom = s.y + s.wrap_content_height();
+        let entry = s.create_overlay_entry(1, 0.0, 0.0);
+        let (_, py, _, ph) = s.dropdown_panel_rect();
+
+        assert_eq!(py, body_bottom, "尺寸未知时锚主体下沿");
+        assert_eq!(ph, s.dropdown_visible_height());
+        assert_eq!(entry.bounds.1, 540.0);
+    }
+
+    /// 翻转后的几何钉住后，命中（内容坐标）必须落在同一块面板上：
+    /// 点上翻面板的行应命中对应选项，而不是被当作「点外部收起」。
+    #[test]
+    fn flipped_panel_option_still_hittable() {
+        let mut s = select_with_n_options(540.0, 5);
+        s.create_overlay_entry(1, 800.0, 600.0);
+        let (px, py, _, _) = s.dropdown_panel_hit_rect();
+        let item_h = s.dropdown_item_height();
+
+        s.handle_mouse_move(px + 10.0, py + item_h * 2.5);
+        assert_eq!(s.get_hovered_index(), Some(2), "上翻后 hover 仍按面板内行号命中");
+
+        assert!(s.handle_mouse_click(px + 10.0, py + item_h * 3.5));
+        assert_eq!(s.selected_index, 3, "上翻后点第四行应选中第 3 项");
+        assert!(!s.is_expanded);
+        assert!(s.dropdown_placed.is_none(), "收起应清掉定锚，下次展开重算");
     }
 }

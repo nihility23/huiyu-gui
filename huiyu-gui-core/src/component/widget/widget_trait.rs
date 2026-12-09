@@ -4726,10 +4726,11 @@ impl WidgetRegistry {
                 .or_else(|| self.overlay_inner_sources.get(&id).cloned());
             let overlay_to_register = {
                 if let Some(widget_ptr) = source {
-                    if let Ok(w) = widget_ptr.lock() {
-                        if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
+                    if let Ok(mut w) = widget_ptr.lock() {
+                        if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                             if select.is_expanded {
-                                Some(select.create_overlay_entry(id))
+                                // 视口传给组件：下拉贴底时上翻，避免整块面板掉出客户区
+                                Some(select.create_overlay_entry(id, self.window_width, self.window_height))
                             } else {
                                 None
                             }
@@ -4837,12 +4838,22 @@ impl WidgetRegistry {
         render.pop_alpha();
     }
 
+    /// 脏件渲染的**确定次序**：按 widget id 升序（id 在建树时按声明顺序低位递增分配，
+    /// 升序即 z-order）。`dirty_widgets` 是 `HashSet`，直接遍历次序随机；当脏件彼此重叠
+    /// （如全窗视频 Surface 与其上的协作光标 UI）时，随机次序会让覆盖关系逐帧翻转、
+    /// 光标被视频抹掉。两条脏渲染路径统一走此排序，与整树递归的声明次序一致。
+    fn sorted_dirty_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.dirty_widgets.iter().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn render_dirty_widgets(&self, render: &mut dyn Render) {
-        // 渲染脏 widgets（不渲染 overlay，由调用方负责）
-        for id in &self.dirty_widgets {
-            if let Some(widget_ptr) = self.widgets.get(id) {
+        // 渲染脏 widgets（不渲染 overlay，由调用方负责）；按 z-order 确定性排序。
+        for id in self.sorted_dirty_ids() {
+            if let Some(widget_ptr) = self.widgets.get(&id) {
                 if let Ok(mut widget) = widget_ptr.lock() {
-                    self.render_dirty_widget_one(*id, &mut **widget, render);
+                    self.render_dirty_widget_one(id, &mut **widget, render);
                 }
             }
         }
@@ -4850,10 +4861,10 @@ impl WidgetRegistry {
 
     /// 只渲染脏 widgets，不渲染 overlay 层
     pub fn render_dirty_widgets_only(&self, render: &mut dyn Render) {
-        for id in &self.dirty_widgets {
-            if let Some(widget_ptr) = self.widgets.get(id) {
+        for id in self.sorted_dirty_ids() {
+            if let Some(widget_ptr) = self.widgets.get(&id) {
                 if let Ok(mut widget) = widget_ptr.lock() {
-                    self.render_dirty_widget_one(*id, &mut **widget, render);
+                    self.render_dirty_widget_one(id, &mut **widget, render);
                 }
             }
         }
@@ -5502,7 +5513,7 @@ impl WidgetRegistry {
                         if let Some(cv) = select.take_pending_change() {
                             events.push(Event::new(EventType::Change, hit_source_id).with_value(cv));
                             if select.is_expanded {
-                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(hit_source_id)));
+                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(hit_source_id, self.window_width, self.window_height)));
                             }
                         }
                         // Select 仍在展开状态时无需重新注册 overlay
@@ -5952,7 +5963,7 @@ impl WidgetRegistry {
                     if let Some(cv) = select.take_pending_change() {
                         events.push(Event::new(EventType::Change, select_id).with_value(cv));
                         if select.is_expanded {
-                            overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id)));
+                            overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id, self.window_width, self.window_height)));
                         }
                     }
                 }
@@ -6758,15 +6769,15 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
                                 }
                             } else if !was_expanded && select.is_expanded {
-                                // Select 展开，注册 Overlay
-                                let overlay = select.create_overlay_entry(*id);
+                                // Select 展开，注册 Overlay（传视口：贴底时自动上翻）
+                                let overlay = select.create_overlay_entry(*id, self.window_width, self.window_height);
                                 overlay_actions.push(OverlayAction::Register(overlay));
                             }
                             // 多选：选项切换后保持展开，派发 @change 并重注册 Overlay 刷新高亮
                             if let Some(cv) = select.take_pending_change() {
                                 events.push(Event::new(EventType::Change, *id).with_value(cv));
                                 if select.is_expanded {
-                                    let overlay = select.create_overlay_entry(*id);
+                                    let overlay = select.create_overlay_entry(*id, self.window_width, self.window_height);
                                     overlay_actions.push(OverlayAction::Register(overlay));
                                 }
                             }
@@ -11331,13 +11342,11 @@ impl WidgetRegistry {
             let hit = {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                        // 屏幕坐标 -> 内容坐标（内部 Select 需加回父滚动偏移）
+                        // 面板几何取钉住的那份（可能已上翻/被视口收缩）；屏幕坐标 -> 内容坐标
+                        // 需加回父滚动偏移
+                        let (px, py, pw, ph) = select.dropdown_panel_rect();
                         let cy = y + select.scroll_offset;
-                        let display_h = select.wrap_content_height();
-                        let list_y = select.y + display_h;
-                        let list_h = select.dropdown_visible_height();
-                        let in_list = x >= select.x && x <= select.x + select.width
-                            && cy >= list_y && cy <= list_y + list_h;
+                        let in_list = x >= px && x <= px + pw && cy >= py && cy <= py + ph;
                         if in_list && select.dropdown_scroll_max() > 0.0 {
                             select.scroll_dropdown_by(-delta_y);
                             Some(sid)
@@ -11641,6 +11650,18 @@ impl WidgetRegistry {
                     if area.enabled && area.accepts_left_press() && area.is_inside(x, y) {
                         let lx = x - area.x;
                         let ly = y - area.y;
+                        events.push(Event::new(EventType::DoubleClick, *id)
+                            .with_value(format!("{:.1},{:.1}", lx, ly)));
+                    }
+                }
+                // Surface 双击：catalog 早已把 Surface 与 MouseArea/Canvas 同列声明支持 @doubleclick，
+                // 但双击合成过去只覆盖 MouseArea/Table/Tab/Scroll ⇒ Surface 上直接写的 @doubleclick
+                // 永不触发。此处按矩形命中补发（局部坐标），与 MouseArea 同口径。
+                if let Some(surface) = w.as_any().downcast_ref::<crate::component::widget::surface::Surface>() {
+                    if x >= surface.x && x <= surface.x + surface.width
+                        && y >= surface.y && y <= surface.y + surface.height {
+                        let lx = x - surface.x;
+                        let ly = y - surface.y;
                         events.push(Event::new(EventType::DoubleClick, *id)
                             .with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
@@ -16284,6 +16305,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             );
             label.set_h_align(h_align);
             label.set_v_align(v_align);
+
+            // 内容驱动轴：把「这一轴的盒尺寸是 wrap_content 撑出来的」这件事从 DSL 带到
+            // 控件上。缺这两个位，运行期改文本（`set_text` / `text: {{字段}}` 绑定）就不知道
+            // 自己能不能改写盒尺寸 —— 盒宽停在建件时那次布局量出的值，文字变长后越出自身盒
+            // （并盖住兄弟）、变短后盒内留一大片空白（见 `Label::remeasure_content`）。
+            // 位置必须在所有字形度量属性（font-size / letter-spacing / line-height /
+            // multiline）**之后**：建件期的盒尺寸以布局层算好的 `layout.width/height`（含
+            // padding/margin）为准，先挂标志会被那些 setter 触发一次「不含 padding」的重算
+            // 而把它覆盖掉。只认 `AttrValue::WrapContent`：定长 / 百分比 / match_parent 的轴
+            // 归布局所有，控件不得改写。
+            label.auto_width = matches!(component.attributes.get("width"), Some(AttrValue::WrapContent));
+            label.auto_height = matches!(component.attributes.get("height"), Some(AttrValue::WrapContent));
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
@@ -20025,6 +20058,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(on_top) = get_attr_bool(component, "z-order-on-top") {
                 surface.z_order_on_top = on_top;
+            }
+            // 流层合成次序：below-ui=true ⇒ 视频画在 UI 之下（UI 上打洞透出），
+            // 使 Passthrough overlay 上的协作光标等 UI 内容不被视频帧抹掉。须在 set_attr("stream")
+            // 触发挂接之前落地，否则 stream 臂按默认 false 建层、声明不生效。
+            if let Some(below) = get_attr_bool(component, "below-ui") {
+                surface.below_ui = below;
             }
             // `advice §4.3` / `§6.3` 前置：静态 `fit:` / `stream:` 也须在建件期落地。
             // 顺序有讲究——先 fit 再 stream，挂接时才能把正确的适配模式一并登记进层。
@@ -26432,6 +26471,22 @@ mod c3_hook_tests {
         assert!(render.damages.is_empty());
         assert!(probe.lock().unwrap().as_any().downcast_ref::<HintProbe>().unwrap().rendered.get());
     }
+
+    /// 脏件集合是 HashSet、迭代次序随机；重叠脏件（全窗视频与其上的协作光标）若按随机序渲染，
+    /// 覆盖关系会逐帧翻转。sorted_dirty_ids 须给出 id 升序（= 建树声明序 = z-order）的确定次序。
+    #[test]
+    fn dirty_ids_are_sorted_in_z_order() {
+        let mut registry = WidgetRegistry::new();
+        // 乱序插入
+        for id in [90u64, 12, 55, 3, 77] {
+            registry.dirty_widgets.insert(id);
+        }
+        assert_eq!(
+            registry.sorted_dirty_ids(),
+            vec![3, 12, 55, 77, 90],
+            "脏渲染必须按 id 升序（z-order）确定性进行，不得随 HashSet 迭代序漂移"
+        );
+    }
 }
 
 /// `advice §4.3` / `§6.3` 前置门禁：DSL **静态** `fit:` / `stream:` 必须到得了建件期。
@@ -26475,6 +26530,28 @@ mod surface_static_stream_attr_tests {
         // 非法值必须落回「不设置」（保持缺省 contain），绝不当成 cover/fill 猜一个。
         let c = surface_with(&[("fit", AttrValue::String("stretch".into()))]);
         assert_eq!(surface_static_stream_attrs(&c).0, None);
+    }
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        std::sync::Arc::new(std::sync::Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    /// catalog 声明 Surface 支持 @doubleclick，但双击合成过去只覆盖 MouseArea/Table/Tab/Scroll。
+    /// 本用例钉住 Surface 命中矩形派发 DoubleClick（局部坐标）、界外不派发的回归。
+    #[test]
+    fn surface_dispatches_doubleclick_when_hit() {
+        let mut reg = WidgetRegistry::new();
+        let surface = crate::component::widget::surface::Surface::new(10.0, 20.0, 100.0, 80.0);
+        reg.widgets.insert(900_101, ptr(surface));
+
+        let inside = reg.handle_mouse_dbclick(30.0, 40.0);
+        assert_eq!(inside.len(), 1, "命中 Surface 应派发恰好一次双击");
+        assert_eq!(inside[0].event_type, EventType::DoubleClick);
+        assert_eq!(inside[0].widget_id, 900_101);
+        assert_eq!(inside[0].text(), "20.0,20.0", "value 应为相对曲面左上角的局部坐标");
+
+        let outside = reg.handle_mouse_dbclick(500.0, 500.0);
+        assert!(outside.is_empty(), "界外命中不得派发双击");
     }
 }
 
