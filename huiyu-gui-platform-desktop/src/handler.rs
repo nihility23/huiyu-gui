@@ -33,6 +33,13 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// 是否发生过「resize 整轮让路」（`advice 10.10` ①）。
+///
+/// `handle_window_resize` 拿不到窗口锁时会原样保留 `pending_resize` 并返回 `false`，
+/// 由 `about_to_wait` 在空闲时补一次 `request_redraw()` 把它重新送进 `RedrawRequested`。
+/// 用一个自清位的原子量而不是每拍遍历窗口表：常态（从不让路）成本是一次原子读。
+static RESIZE_DEFERRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 取本次文件拖放的**落点**——当前光标在该窗口客户区内的逻辑坐标。
 ///
 /// 存在理由：OS 跨应用文件拖放期间，鼠标被源进程（资源管理器）的 OLE 拖放循环捕获，本窗口
@@ -754,9 +761,22 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     // 早退未绘制，则 Resized 置位的 needs_full_redraw 仍为真，继续向下走常规分支
                     // 兜底 draw()，保证窗口至少被绘制一次。
                     let pending = {
-                        let windows = app.windows.read().await;
+                        // ⚠ 只 **peek** 不 take（`advice 10.10` ①）：让路时绝不能把这次 resize
+                        // 消费掉，否则「锁被占一拍」就永久丢了一次整树重建。取窗一律非阻塞：
+                        // 主线程 park 在窗口锁上，就是 `main=resize-rebuild` 卡死数十秒的现场。
+                        let Ok(windows) = app.windows.try_read() else {
+                            RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        };
                         match windows.get(&window_id) {
-                            Some(window) => window.lock().unwrap().pending_resize.take(),
+                            Some(window) => match window.try_lock() {
+                                Ok(win) => win.pending_resize,
+                                Err(_) => {
+                                    // 让路：下一拍 / `about_to_wait` 的补投重试
+                                    RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    return;
+                                }
+                            },
                             None => None,
                         }
                     };
@@ -767,63 +787,114 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // draw()→resize_surface() 却按真实 inner_size() 物理尺寸调整 pixmap；两者不一致时
                         // 缓冲区比布局大，右/下新暴露区从未绘制，露出清空底色(30,30,35)→表现为「间断黑色」。
                         // 此处以实时 inner_size() 反推逻辑尺寸，令布局与缓冲区严格同尺，消除黑边。
-                        let (lw, lh, sf) = {
-                            let windows = app.windows.read().await;
-                            match windows.get(&window_id) {
-                                Some(window) => {
-                                    let win = window.lock().unwrap();
-                                    let (ipw, iph) = win.physical_client_size();
-                                    let inner = winit::dpi::PhysicalSize::new(ipw, iph);
-                                    if inner.width == 0 || inner.height == 0 {
-                                        // 最小化 / 不可见瞬间真实尺寸无效，回落到 pending 值
-                                        // （handle_window_resize 内的 draw 会自行按 0 尺寸跳过）。
-                                        (pw, ph, psf)
-                                    } else {
-                                        // 用 win.scale_factor（Resized 已借 GetDpiForWindow 校正），
-                                        // 不用 winit 的 scale_factor()（跨屏卡在陈旧值）。
-                                        let logical = inner.to_logical::<f32>(win.scale_factor as f64);
-                                        (logical.width, logical.height, win.scale_factor)
+                        let sized = match app.windows.try_read() {
+                            Ok(windows) => match windows.get(&window_id) {
+                                Some(window) => match window.try_lock() {
+                                    Ok(win) => {
+                                        let (ipw, iph) = win.physical_client_size();
+                                        let inner = winit::dpi::PhysicalSize::new(ipw, iph);
+                                        if inner.width == 0 || inner.height == 0 {
+                                            // 最小化 / 不可见瞬间真实尺寸无效，回落到 pending 值
+                                            // （handle_window_resize 内的 draw 会自行按 0 尺寸跳过）。
+                                            Some((pw, ph, psf))
+                                        } else {
+                                            // 用 win.scale_factor（Resized 已借 GetDpiForWindow 校正），
+                                            // 不用 winit 的 scale_factor()（跨屏卡在陈旧值）。
+                                            let logical = inner.to_logical::<f32>(win.scale_factor as f64);
+                                            Some((logical.width, logical.height, win.scale_factor))
+                                        }
+                                    }
+                                    Err(_) => None,
+                                },
+                                None => Some((pw, ph, psf)),
+                            },
+                            Err(_) => None,
+                        };
+                        let Some((lw, lh, sf)) = sized else {
+                            // 让路：连尺寸都读不到（窗口锁被泵占着）。挂起项保留 + 置位兜底标志，
+                            // 由 `about_to_wait` 空闲时补一次 request_redraw 重试。
+                            RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        };
+                        if !Application::handle_window_resize(&app.windows, window_id, lw, lh, sf).await {
+                            // handle_window_resize 整轮让路（窗口锁被泵占着）：pending 原样保留，
+                            // 什么都不改，等下一拍（`about_to_wait` 会补一次 request_redraw）。
+                            RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return;
+                        }
+                        // 处理成功 ⇒ 清掉挂起项。**只清掉自己消费的那一次**：重建期间 OS 可能已经
+                        // 写进一个更新的尺寸，无条件清空会把它吞掉（表现为「拖到最后反而停在中间尺寸」）。
+                        // 拿不到锁也无害：下一拍会再幂等重建一次。
+                        if let Ok(windows) = app.windows.try_read() {
+                            if let Some(window) = windows.get(&window_id) {
+                                if let Ok(mut win) = window.try_lock() {
+                                    if win.pending_resize == Some((pw, ph, psf)) {
+                                        win.pending_resize = None;
                                     }
                                 }
-                                None => (pw, ph, psf),
                             }
-                        };
-                        Application::handle_window_resize(&app.windows, window_id, lw, lh, sf).await;
+                        }
                         // handle_window_resize 内部已 draw() + on_dirty_update；若它因 view 缺失等
                         // 早退未绘制，needs_full_redraw（Resized 置位）仍为真，这里兜底补一次全量
                         // draw 后**直接返回**，不再落入下方增量 render_dirty_window —— 避免 resize
                         // 帧在整树重建之外再多跑一趟重绘（on_dirty_update 刚烘焙完，无需重复）。
-                        {
-                            let windows = app.windows.read().await;
-                            if let Some(window) = windows.get(&window_id) {
-                                let mut win = window.lock().unwrap();
-                                if win.needs_full_redraw {
-                                    let _d = main_phase::enter(StallPhase::FullDraw);
-                                    win.draw();
-                                }
-                            }
+                        let drew = match app.windows.try_read() {
+                            Ok(windows) => match windows.get(&window_id) {
+                                Some(window) => match window.try_lock() {
+                                    Ok(mut win) => {
+                                        if win.needs_full_redraw {
+                                            let _d = main_phase::enter(StallPhase::FullDraw);
+                                            win.draw();
+                                        }
+                                        true
+                                    }
+                                    Err(_) => false,
+                                },
+                                None => true,
+                            },
+                            Err(_) => false,
+                        };
+                        if !drew {
+                            // 拿不到窗口锁 ⇒ 交给补投队列（8ms 后一条 RenderRequest），主线程不 park。
+                            Application::defer_window_render(window_id, true);
                         }
                         return;
                     }
 
-                    let windows = app.windows.read().await;
-                    if let Some(window) = windows.get(&window_id) {
-                        let mut win = window.lock().unwrap();
-                        // 仅在首次创建/resize/DPI 变化等需要全量重绘时走昂贵的 draw() 路径；
-                        // 拖动移动（尺寸未变）只需把已渲染画面整幅重新上传（轻量 present），
-                        // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
-                        if win.needs_full_redraw {
-                            let _d = main_phase::enter(StallPhase::FullDraw);
-                            win.draw();
-                        } else if win.needs_full_present {
-                            let _s = main_phase::enter(StallPhase::Present);
-                            win.republish_existing();
-                        } else {
-                            drop(win);
-                            drop(windows);
-                            let _r = main_phase::enter(StallPhase::IncrementalRender);
-                            let _ = Application::render_dirty_window(&app.windows, window_id).await;
+                    // 常规重绘（非 resize 去抖项）：同样**不在主线程 park 窗口锁**（`advice 10.10`）。
+                    // 泵的一帧（整树光栅 + present）动辄几十毫秒、大窗上可达数秒；主线程排在这把
+                    // 锁后面，输入/定时器/窗口事件整条链一起停，就是「界面卡死不刷新」的读数来源。
+                    // 拿不到锁 ⇒ 登记补投（全量），主线程立刻回到事件循环。
+                    let mut handled = true;
+                    let mut incremental = false;
+                    if let Ok(windows) = app.windows.try_read() {
+                        if let Some(window) = windows.get(&window_id) {
+                            match window.try_lock() {
+                                Ok(mut win) => {
+                                    // 仅在首次创建/resize/DPI 变化等需要全量重绘时走昂贵的 draw() 路径；
+                                    // 拖动移动（尺寸未变）只需把已渲染画面整幅重新上传（轻量 present），
+                                    // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
+                                    if win.needs_full_redraw {
+                                        let _d = main_phase::enter(StallPhase::FullDraw);
+                                        win.draw();
+                                    } else if win.needs_full_present {
+                                        let _s = main_phase::enter(StallPhase::Present);
+                                        win.republish_existing();
+                                    } else {
+                                        incremental = true;
+                                    }
+                                }
+                                Err(_) => handled = false,
+                            }
                         }
+                    } else {
+                        handled = false;
+                    }
+                    if !handled {
+                        Application::defer_window_render(window_id, true);
+                    } else if incremental {
+                        let _r = main_phase::enter(StallPhase::IncrementalRender);
+                        let _ = Application::render_dirty_window(&app.windows, window_id).await;
                     }
                 });
             }
@@ -1366,6 +1437,22 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // resize 让路（`advice 10.10` ①）的兜底：`handle_window_resize` 因窗口锁被占而 bail 时
+        // 挂起项仍留在窗口里，等下一拍 `RedrawRequested` 消费；但「拖拽结束那一拍」之后 OS 未必
+        // 再发 WM_PAINT，光等就可能永久停在旧布局。故这里在空闲时补一次 request_redraw，
+        // 让它有机会被消费。只在**确实让路过**时走一次（一个原子读，常态零成本）。
+        if RESIZE_DEFERRED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(windows) = app.windows.try_read() {
+                let handles: Vec<_> = windows.values().cloned().collect();
+                for window in handles {
+                    if let Ok(win) = window.try_lock() {
+                        if win.pending_resize.is_some() {
+                            win.winit_window.request_redraw();
+                        }
+                    }
+                }
+            }
+        }
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()

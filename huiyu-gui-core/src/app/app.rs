@@ -624,24 +624,42 @@ impl Application {
             }
             UiMessage::RenderRequest(window_id) => {
                 // 惰性构建常驻层：首次有真实窗口尺寸时按当前大小创建 RailView（已建则幂等早退）。
-                {
-                    let windows_read = windows.read().await;
-                    if let Some(window) = windows_read.get(&window_id) {
-                        let (w, h, view_id) = {
-                            let win = window.lock().unwrap();
-                            let (w, h) = win.get_size();
-                            (w, h, win.view_id)
-                        };
-                        drop(windows_read);
-                        // 带上 window/内容视图两维：本窗当前界面不显示常驻层时整函数早退——rail 是
-                        // 按 ui_name 全局去重的进程单例，让一个不显示它的窗口抢着构建，会用该窗尺寸
-                        // 烘死其几何（多窗串扰的一种）。`view_id` 为 `None`（尚未绑定视图）时不设门。
-                        WidgetFactory::ensure_persistent_layer(Some(window_id), view_id, w, h).await;
-                    }
-                }
-                let windows_read = windows.read().await;
+                // 与 `render_dirty_window` 同一条让路口径（`advice 10.10`）：整帧请求也不 park 在
+                // 窗口表/窗口锁上，拿不到就登记一次补投（`full=true`），不把泵拖进主线程那一帧。
+                let head = match windows.try_read() {
+                    Ok(windows_read) => match windows_read.get(&window_id) {
+                        Some(window) => match window.try_lock() {
+                            Ok(win) => {
+                                let (w, h) = win.get_size();
+                                Some((w, h, win.view_id))
+                            }
+                            Err(_) => None,
+                        },
+                        // 窗口已摘表（关闭中）：本条请求作废，与改前「第二个 if let 落空」同义。
+                        None => return,
+                    },
+                    Err(_) => None,
+                };
+                let Some((w, h, view_id)) = head else {
+                    Self::defer_window_render(window_id, true);
+                    return;
+                };
+                // 带上 window/内容视图两维：本窗当前界面不显示常驻层时整函数早退——rail 是
+                // 按 ui_name 全局去重的进程单例，让一个不显示它的窗口抢着构建，会用该窗尺寸
+                // 烘死其几何（多窗串扰的一种）。`view_id` 为 `None`（尚未绑定视图）时不设门。
+                WidgetFactory::ensure_persistent_layer(Some(window_id), view_id, w, h).await;
+                let Ok(windows_read) = windows.try_read() else {
+                    Self::defer_window_render(window_id, true);
+                    return;
+                };
                 if let Some(window) = windows_read.get(&window_id) {
-                    let mut win = window.lock().unwrap();
+                    let mut win = match window.try_lock() {
+                        Ok(win) => win,
+                        Err(_) => {
+                            Self::defer_window_render(window_id, true);
+                            return;
+                        }
+                    };
                     win.resize_surface();
                     // 整帧 clear 重建，旧背景快照作废：先清除，避免后续 overlay 帧 restore 回陈旧画面。
                     win.render.clear_saved_background();
@@ -1444,6 +1462,65 @@ impl Application {
         windows_write.remove(&window_id);
     }
 
+    /// 因窗口锁让路而**跳过**的一帧，登记一次延迟补投（每窗至多一个在途）。
+    ///
+    /// 用途（`advice 10.10`）：resize 重建 / 脏渲染两条路径原来是「阻塞等 `Mutex<Window>`」。
+    /// 主线程与 UI 泵都会长时间握这把锁（整树光栅 + present，大窗上几十毫秒到数秒），于是
+    /// 两边互相排队，表现为「UI 线程卡死数秒~数十秒、顶栏时钟不走、视频凝固」。改成
+    /// `try_lock` + 让路后，本帧必须有一条**可重试**的路径把画面补回来，否则一次让路就永久丢帧。
+    ///
+    /// 为什么不在失败点直接 `send` 原消息：那会在「锁仍被占」时形成同轮紧密重投（泵忙转、
+    /// 白烧 CPU）。这里挂一个 8ms 后的补投任务（跑在 UI Runtime 上，与泵同一线程驱动），
+    /// 主线程那一帧通常已经 present 完；`INFLIGHT` 集合保证同一窗口同时只有一个在途补投。
+    ///
+    /// `full=true` 走 `RenderRequest`（整帧 clear 重建），`false` 走 `RenderDirtyRequest`
+    /// （脏件增量）。让路时未改动的脏位/`needs_full_render` 仍留在注册表里，补投那一轮会照样重绘。
+    pub fn defer_window_render(window_id: u64, full: bool) {
+        // 仪表：让路记一笔，真机复核直接 `grep render.defer` 就能回答「到底让了几次、
+        // 是整帧还是增量」——不必再靠看门狗 dump 反推。门关时零开销。
+        crate::common::perf::mark(
+            "render.defer",
+            0,
+            &format!("win={window_id},full={},reason=window_busy", full as u8),
+        );
+        static INFLIGHT: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashSet<u64>>> =
+            once_cell::sync::Lazy::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        {
+            let mut guard = INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(window_id) {
+                return; // 已有在途补投：叠加上去只会多打几拍空转
+            }
+        }
+        if crate::platform::has_task_ops() {
+            crate::platform::spawn_ui(Box::pin(async move {
+                crate::common::task::sleep_ms(8).await;
+                INFLIGHT
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&window_id);
+                if let Some(sender) = Application::get_ui_sender() {
+                    let msg = if full {
+                        UiMessage::RenderRequest(window_id)
+                    } else {
+                        UiMessage::RenderDirtyRequest(window_id)
+                    };
+                    let _ = sender.send(msg);
+                }
+            }));
+        } else {
+            // headless（core 单测 / 无 UI 队列）：退化为就地重投，由调用方的队列自己收敛。
+            INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&window_id);
+            if let Some(sender) = Self::get_ui_sender() {
+                let msg = if full {
+                    UiMessage::RenderRequest(window_id)
+                } else {
+                    UiMessage::RenderDirtyRequest(window_id)
+                };
+                let _ = sender.send(msg);
+            }
+        }
+    }
+
     /// 对指定窗口执行脏渲染：仅重新渲染标记为脏的 Widget，优化渲染性能。
     ///
     /// 供平台 backend 使用（渲染请求回调/事件处理路径调用）。
@@ -1456,11 +1533,24 @@ impl Application {
         if hang_ms > 0 {
             crate::app::main_phase::spin_for_ms(hang_ms);
         }
-        let windows_read = windows.read().await;
+        // 让路式取窗（`advice 10.10`）：本帧**绝不 park** 在窗口表 / 窗口锁上。
+        // 主线程的整树光栅 + present 会把 `Mutex<Window>` 握上几十毫秒到数秒（大窗尤甚），
+        // 泵一旦排队等它，心跳连同全部定时器/输入一起停摆（实测 `pump.stall` 常态化 18s+）。
+        // 拿不到 ⇒ 整帧让路 + 登记补投：脏位与 `needs_full_render` 都还留在注册表里，
+        // 补投那一轮会照样把这一帧画出来，语义上只晚一拍。
+        // ⚠ 只在**入口**探测：进了分支就不再让路（半途退出会留下 clear 过但未 present 的
+        // 半帧）。入口探测已覆盖「主线程长时间持锁」这一唯一会致死的场景。
+        let Ok(windows_read) = windows.try_read() else {
+            Self::defer_window_render(window_id, false);
+            return;
+        };
         if let Some(window) = windows_read.get(&window_id) {
-            let view_id = {
-                let win = window.lock().unwrap();
-                win.view_id
+            let view_id = match window.try_lock() {
+                Ok(win) => win.view_id,
+                Err(_) => {
+                    Self::defer_window_render(window_id, false);
+                    return;
+                }
             };
             
             if let Some(view_id) = view_id {
@@ -2609,15 +2699,35 @@ impl Application {
     /// 异步处理窗口大小变化事件：重新计算布局并重建 Widget 树。
     ///
     /// 供平台 backend 使用（Resized 事件路径调用）。
-    pub async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) {
-        let view_id = {
-            let windows_read = windows.read().await;
-            match windows_read.get(&window_id) {
-                Some(window) => window.lock().unwrap().view_id,
-                None => return,
+    /// # 返回值（`advice 10.10` ①）
+    ///
+    /// `false` = 本轮**因窗口锁被占而整轮让路**，什么都没改。调用方必须把这次 resize 原封不动
+    /// 留在窗口的 `pending_resize` 里（不得消费），下一拍 `RedrawRequested` 再试——这条让路是
+    /// 「主线程绝不 park 在窗口锁上」的落点，也是 `main=resize-rebuild` 卡死数十秒的根因面。
+    pub async fn handle_window_resize(windows: &WindowMap, window_id: u64, logical_width: f32, logical_height: f32, scale_factor: f32) -> bool {
+        // 让路式取窗：不再无限期 park 在 `Mutex<Window>` 上（那是主线程与泵互相排队的现场）。
+        // 但 resize 的**最终尺寸不可丢**，故保留一段**有界**重试（10 × 2ms ≈ 20ms）：
+        // 恰好跨过泵的一帧常驻开销就当场做完；真撞上“整帧 present 数秒”的极端情形才放弃，
+        // 由调用方重挂 pending（桌面）或等下一次 Resized（移动端）。
+        let mut got_view = None;
+        for _ in 0..10 {
+            match windows.try_read() {
+                Ok(windows_read) => match windows_read.get(&window_id) {
+                    Some(window) => match window.try_lock() {
+                        Ok(win) => {
+                            got_view = Some(win.view_id);
+                            break;
+                        }
+                        Err(_) => {}
+                    },
+                    None => return true, // 窗口已摘表：没有可重建的对象，视作完成
+                },
+                Err(_) => {}
             }
-        };
-        let Some(view_id) = view_id else { return };
+            crate::common::task::sleep_ms(2).await;
+        }
+        let Some(view_id) = got_view else { return false };
+        let Some(view_id) = view_id else { return true };
 
         let new_width = logical_width as u32;
         let new_height = logical_height as u32;
@@ -2626,7 +2736,7 @@ impl Application {
         // 随后仍会从全局读到旧宽度并把 widget_registry.window_width 覆盖回旧值，
         // 导致最大化后滚动条“外挂”位置停在旧窗口右边缘（视觉上落在中间区域）。
         let Some((old_width, old_height, mut components)) =
-            WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return };
+            WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return true };
 
         // 窗口大小未实际变化时，跳过昂贵的整树重建，避免 TabControl 等内部状态丢失导致布局抖动。
         //
@@ -2719,15 +2829,36 @@ impl Application {
         // 表现为最大化/还原时约 1s 的白屏闪现。
         WidgetFactory::on_dirty_update(view_id).await;
 
-        {
-            let windows_read = windows.read().await;
-            if let Some(window) = windows_read.get(&window_id) {
-                let mut win = window.lock().unwrap();
-                // 无论逻辑尺寸是否变化，都要按当前物理 inner_size() 重新 resize_surface + draw，
-                // 保证缓冲区物理尺寸与 OS 侧窗口客户区严格一致（DPI 变化后尤为关键，见上方注释）。
-                win.draw();
-            }
+        // 收尾整幅 draw()：**让路式取窗**（`advice 10.10` ①）。
+        //
+        // 这里原来是 `windows.read().await` + `window.lock().unwrap()`：resize 路径因此会
+        // park 在窗口锁上，而 UI 泵正为同一扇窗做脏渲染/present（大窗上单帧几十毫秒到数秒），
+        // 于是主线程的 `main=resize-rebuild` 与泵的 `on_render_tick` 互相排队数秒~数十秒
+        // （看门狗 11 份 dump 的共同现场）。
+        //
+        // 拿不到锁的正确处置不是等，而是「这一帧让给别人、自己登记补投」：本函数的重建结果
+        // 已落在 `VIEW_REGISTRY`（新组件树 + 新布局），泵那一帧读到的就是新树；但它的脏判定
+        // 可能早于本次重建，故补投一次**全量** `RenderRequest` 兜底，确保新树被整幅画出来。
+        // 顺序上也安全：补投一定晚于本次重建。
+        let drawn = match windows.try_read() {
+            Ok(windows_read) => match windows_read.get(&window_id) {
+                Some(window) => match window.try_lock() {
+                    Ok(mut win) => {
+                        // 无论逻辑尺寸是否变化，都要按当前物理 inner_size() 重新 resize_surface + draw，
+                        // 保证缓冲区物理尺寸与 OS 侧窗口客户区严格一致（DPI 变化后尤为关键，见上方注释）。
+                        win.draw();
+                        true
+                    }
+                    Err(_) => false,
+                },
+                None => true, // 窗口已摘表：没有可画的了
+            },
+            Err(_) => false,
+        };
+        if !drawn {
+            Self::defer_window_render(window_id, true);
         }
+        true
     }
 
     /// 组装 @keydown/@keyup 携带的按键名：统一「修饰键前缀 + 基础键」组合编码，

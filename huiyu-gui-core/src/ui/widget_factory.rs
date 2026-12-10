@@ -1661,6 +1661,21 @@ impl WidgetFactory {
         registry.views.values().map(|v| v.widget_registry.clone()).collect()
     }
 
+    /// [`snapshot_widget_registries`] 的**让路版**：`VIEW_REGISTRY` 读锁走 `try_read`，拿不到
+    /// （正被整树重建的写锁占着）返回 `None`，调用方按「本轮跳过」处理。
+    ///
+    /// 存在理由（`advice 10.10` ②）：视频 / 摄像头的 Surface 帧提交与只读探测是**每拍都跑**的
+    /// 通道（30~120Hz），而主线程 resize 整树重建会持 `VIEW_REGISTRY` **写锁**做全量重建
+    /// （大窗上百毫秒到数秒）。泵若在这把锁上 park，握着 `view_ref` 一起停摆 —— 心跳、定时器、
+    /// 输入、回调全部停（实测卡死 72s 后仍不自愈，页面等同假死）。跳过一拍零副作用：
+    /// 下一拍（或 `defer_window_render` 的补投）会重来一次。
+    ///
+    /// ⚠ 只给「丢一拍无害」的高频通道用；一次性命令（写完就不能丢）仍走阻塞版。
+    fn snapshot_widget_registries_try() -> Option<Vec<Arc<Mutex<WidgetRegistry>>>> {
+        let registry = VIEW_REGISTRY.try_read().ok()?;
+        Some(registry.views.values().map(|v| v.widget_registry.clone()).collect())
+    }
+
     pub fn clear_registry_sync() {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.clear();
@@ -2321,6 +2336,48 @@ impl WidgetFactory {
         None
     }
 
+    /// 按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调的**让路版**（`advice 10.10` ②）。
+    ///
+    /// 与 [`Self::with_widget_by_id`] 的唯一差别：`VIEW_REGISTRY` 读锁与 `widget_registry`
+    /// 互斥锁都用 `try_*`，任一拿不到即**本轮跳过**（返回 `false`），绝不 park。
+    ///
+    /// 只给「每拍都跑、丢一拍无害」的通道用 —— 典型是 Surface 视频帧提交（视频/共享屏以
+    /// 30~120Hz 推帧，而主线程 resize 重建会持 VIEW 写锁数百毫秒到数秒）。一次性命令
+    /// （按钮回调里改控件等）必须继续用阻塞版：那里跳过就是丢用户操作。
+    pub(crate) fn with_widget_by_id_try<T, F>(id: &str, mut f: F) -> bool
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: FnMut(&mut T),
+    {
+        let Some(widget_registries) = Self::snapshot_widget_registries_try() else {
+            return false;
+        };
+        for widget_registry in widget_registries {
+            let Ok(mut reg) = widget_registry.try_lock() else { continue };
+            if reg.with_widget_by_id::<T, _>(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// [`Self::peek_widget_by_id`] 的**让路版**：只读取值，拿不到锁返回 `None`（= 本轮未知），
+    /// 语义与上面 [`Self::with_widget_by_id_try`] 同源。给每拍轮询的几何/状态探测用。
+    pub(crate) fn peek_widget_by_id_try<T, R, F>(id: &str, f: F) -> Option<R>
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: Fn(&T) -> R,
+    {
+        let widget_registries = Self::snapshot_widget_registries_try()?;
+        for widget_registry in widget_registries {
+            let Ok(reg) = widget_registry.try_lock() else { continue };
+            if let Some(out) = reg.peek_widget_by_id::<T, R, _>(id, &f) {
+                return Some(out);
+            }
+        }
+        None
+    }
+
     /// 按 DSL `id:` 寻址**全部视图都没命中**时的一次告警。
     ///
     /// 为何需要：`with_widget_by_id*` / `peek_widget_by_id` 返回的是 `bool`/`Option`，落空时
@@ -2710,11 +2767,15 @@ impl WidgetFactory {
     /// // 只更新一格视频：从采集队列取一帧贴上去
     /// global_api::update_surface("rtc_cell_0", |s| s.set_frame_premultiplied(frame, w, h));
     /// ```
+    ///
+    /// **让路**（`advice 10.10` ②）：本入口是每拍都跑的高频通道，故走
+    /// [`Self::with_widget_by_id_try`]——整树重建持 VIEW 写锁那几百毫秒~几秒里，本拍直接
+    /// 跳过（返回 `false`）而不是 park 住泵。丢的这一帧由下一拍或补投补回，视频不会冻。
     pub(crate) fn update_surface<F>(id: &str, f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::surface::Surface),
     {
-        Self::with_widget_by_id::<crate::component::widget::surface::Surface, _>(id, f)
+        Self::with_widget_by_id_try::<crate::component::widget::surface::Surface, _>(id, f)
     }
 
     /// [`update_surface`] 的**多 id 版**：按给定 id 列表逐个命中并回调，命中即各自标脏走
@@ -2794,14 +2855,16 @@ impl WidgetFactory {
     pub(crate) fn surface_stream_handle(
         id: &str,
     ) -> Option<std::sync::Arc<dyn huiyu_gui_graphics::render::StreamHandle>> {
-        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.stream_handle())
+        // 让路版读取（`advice 10.10` ②）：本入口在视频/共享面的每拍路径上，
+        // 整树重建持 VIEW 写锁时返回 None ⇒ 调用方本拍回落 CPU/跳过，不 park 泵。
+        Self::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(id, |s| s.stream_handle())
             .flatten()
     }
 
     /// 按 DSL `id` 只读探测：该 Surface 是否已挂接 GPU 流层。可用于业务在 tick 里判断
     /// 「走 GPU 直传成功」还是「回落 CPU」。未命中 id / 未挂接均返回 `false`。
     pub(crate) fn is_surface_stream_attached(id: &str) -> bool {
-        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
+        Self::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
             .unwrap_or(false)
     }
 
@@ -16699,5 +16762,48 @@ mod advice7_state_tests {
             PENDING_INPUT_SYNC.read().unwrap().get(&view_id).is_none(),
             "unregister 必须回收该视图的待补做条目"
         );
+    }
+}
+
+#[cfg(test)]
+mod let_go_on_view_lock_tests {
+    //! `advice 10.10` ② 的回归闸：高频 Surface 推送通道在「整树重建持 VIEW 写锁」期间
+    //! 必须**让路**（立刻返回），绝不允许 park —— 那是泵握 `view_ref` 一起停摆、
+    //! 页面假死数十秒的根因面。
+
+    use super::*;
+
+    /// 持有 `VIEW_REGISTRY` 写锁（= 模拟主线程 resize 整树重建进行中）时：
+    /// 让路版快照/寻址必须**立即**返回 `None`/`false`，而不是排队等写锁。
+    ///
+    /// `std::sync::RwLock` 的 `try_read` 在「本线程正持写锁」时返回 `Err`（不自锁、不 panic），
+    /// 故本用例单线程即可精确复现该时序，且只要实现退化成 `read()` 就会当场自锁失败。
+    #[test]
+    fn surface_push_path_lets_go_while_rebuild_holds_view_write_lock() {
+        let write = VIEW_REGISTRY.write().unwrap();
+
+        assert!(
+            WidgetFactory::snapshot_widget_registries_try().is_none(),
+            "写锁在持时让路版快照必须返回 None（返回空表则会静默丢寻址）"
+        );
+        assert!(
+            !WidgetFactory::with_widget_by_id_try::<crate::component::widget::surface::Surface, _>(
+                "rtc_c0_0",
+                |_| {}
+            ),
+            "写锁在持时 Surface 推送必须让路（返回 false），不得阻塞泵"
+        );
+        assert!(
+            WidgetFactory::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(
+                "rtc_c0_0",
+                |s| s.is_stream_attached()
+            )
+            .is_none(),
+            "写锁在持时只读探测同样让路（None = 本轮未知）"
+        );
+
+        drop(write);
+        // 放开写锁后恢复「查不到就 None/false」的常规语义（空注册表下同样不命中，但不再让路）。
+        assert!(WidgetFactory::snapshot_widget_registries_try().is_some());
     }
 }
