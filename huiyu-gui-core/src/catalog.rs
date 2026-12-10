@@ -151,7 +151,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Steps", &["current"]),
     // `fit` / `stream` 是 `advice §4.3` / `§6.3` 的声明源：静态写法由工厂臂
     // `surface_static_stream_attrs` 在建件期消费（运行期绑定重放走 `Surface::set_attr` 同名臂）。
-    pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "fit", "id", "stream", "z-order-on-top"]),
+    pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "fit", "id", "stream", "stream-below-ui", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
     pair("Switch", &["active-image", "active-text", "checked", "color", "font-size", "inactive-color", "inactive-image", "inactive-text", "inline-prompt", "inline-text", "text-color"]),
     pair("Tab", &[ "addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-bg-color", "tab-height", "tab-item-width", "tab-overflow", "tab-padding", "tab-position", "tab-style", "tab-text-active-color", "tab-text-color", "tab-width"]),

@@ -827,6 +827,26 @@ pub fn detach_surface_stream(id: &str) -> bool {
     WidgetFactory::detach_surface_stream(id)
 }
 
+/// 设置某个 Surface 的**流层层序**：`below_ui = true` ⇒ 视频合成在 UI 之下，UI 帧在该矩形
+/// `punch_transparent` 打洞。于是下拉 / Tooltip / 右键菜单这些浮层能**压在视频之上**，
+/// 而不是被视频帧盖住（`advice 10.3`：顶栏下拉往下展开必然进视频区）。
+///
+/// - 缺省 `false`（above-ui）：视频盖住一切 UI，与改造前逐位相同；
+/// - 已挂接时本调用会「解挂 → 改层序 → 重挂」（层的 `below_ui` 建层即定死，
+///   `try_acquire_layer` 拒绝反向复用），故只在**切换时**调一次，别每 tick 调；
+/// - 返回 `false` = id 未命中（未建件 / 已销毁）。后端不支持打洞时（无 `punch_transparent`
+///   实现）不要开这个开关——洞背后没有视频，只会露出清屏色。
+pub fn set_surface_stream_below_ui(id: &str, below_ui: bool) -> bool {
+    WidgetFactory::with_widget_by_id::<crate::component::widget::surface::Surface, _>(
+        id,
+        |s: &mut crate::component::widget::surface::Surface| {
+            // `set_attr` 在 `Widget` trait 上（与运行期绑定重放同一条入口）。
+            use crate::component::widget::widget_trait::Widget as _;
+            s.set_attr("stream-below-ui", if below_ui { "true" } else { "false" });
+        },
+    )
+}
+
 /// 按 DSL `id` **只读**取出 Surface 的 GPU 流层句柄拷贝（转发
 /// [`WidgetFactory::surface_stream_handle`]）；这是「高频刷新」的**正解**入口：
 /// 视频/摄像头**生产者线程**（openh264 解码 / MediaRecorder / 采集回调）拿到

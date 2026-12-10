@@ -20052,6 +20052,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(raw) = static_fit {
                 surface.set_attr("fit", &raw);
             }
+            // 层序必须在 `stream` 之前落地：`attach_stream` 建层时读 `stream_below_ui`，
+            // 反过来写就会先按 above_ui 建层、再被 `try_acquire_layer` 的层序冲突拒掉。
+            if surface_static_below_ui(component) {
+                surface.set_attr("stream-below-ui", "true");
+            }
             if static_stream {
                 surface.set_attr("stream", "true");
             }
@@ -20917,6 +20922,19 @@ fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
 /// - `fit` 只认 `contain` / `cover` / `fill` / `none`（大小写与首尾空白容错），
 ///   非法值 `warn` 后按缺省 `contain` 处理——写错属性名不该毫无动静；
 /// - `stream` 同时接受 DSL 布尔 `stream: true` 与字符串 `stream: "true"`（写法两可）。
+/// Surface 的 `stream-below-ui`（层序）静态声明解析。
+///
+/// `true` = 视频画在 UI 之下、本件在 UI 帧里打透明洞 ⇒ 浮层（下拉 / Tooltip / 菜单）
+/// 能压在视频之上，而不是被视频帧盖住（`advice 10.3`：顶栏下拉往下展开必进视频区）。
+/// 缺省 `false` = 与改造前逐位相同（视频盖住一切 UI）。
+fn surface_static_below_ui(component: &Component) -> bool {
+    match component.attributes.get("stream-below-ui") {
+        Some(AttrValue::Bool(b)) => *b,
+        Some(AttrValue::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
 fn surface_static_stream_attrs(component: &Component) -> (Option<String>, bool) {
     let fit = get_attr_string(component, "fit").and_then(|raw| {
         if crate::component::widget::surface::SurfaceFit::parse(&raw).is_some() {
@@ -26482,6 +26500,14 @@ mod surface_static_stream_attr_tests {
         let off = surface_with(&[("stream", AttrValue::String("false".into()))]);
         assert!(!surface_static_stream_attrs(&off).1, "显式 false ⇒ 不挂，与运行期 detach 同口径");
         assert!(!surface_static_stream_attrs(&surface_with(&[])).1, "未写 ⇒ 保持 CPU 双缓冲");
+    }
+
+    #[test]
+    fn static_below_ui_accepts_bool_and_string_forms() {
+        assert!(surface_static_below_ui(&surface_with(&[("stream-below-ui", AttrValue::Bool(true))])));
+        assert!(surface_static_below_ui(&surface_with(&[("stream-below-ui", AttrValue::String("TRUE".into()))])));
+        assert!(!surface_static_below_ui(&surface_with(&[("stream-below-ui", AttrValue::String("false".into()))])));
+        assert!(!surface_static_below_ui(&surface_with(&[])), "未写 ⇒ 默认 above-ui（与改造前逐位相同）");
     }
 
     #[test]
