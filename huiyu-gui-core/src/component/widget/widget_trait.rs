@@ -454,7 +454,7 @@ pub trait Widget: Send {
     //   类型擦除载荷（沿用 `bound_attrs` 判据 —— `visible` 已声明 `{{}}` 绑定的不认领，
     //   显隐归模型所有、由绑定重放在回注前矫正，避免旧值盖新值）。
     // - 回注：宿主覆写 [`Self::restore_runtime_state`]（downcast 成 `OverlayHostState`
-    //   后调 [`Self::apply_overlay_host_state`] 写回显隐与坐标）。
+    //   后调 [`Self::apply_overlay_host_state`] 写回显隐；坐标**只给非布局驱动的宿主**用）。
     // - Overlay 同步：注册表在 [`WidgetRegistry::apply_runtime_states`] 里回注后统一调
     //   [`Self::overlay_host_state`] 判向：可见 ⇒ [`Self::show_host_create_overlay`] 产出
     //   条目并注册；隐藏 ⇒ 注销 + 兼并清理孤儿浮层。
@@ -469,8 +469,13 @@ pub trait Widget: Send {
         None
     }
 
-    /// 把快照载荷写回本（全新）实例：显隐 + 坐标。只改字段、不触发事件 / 回调 /
-    /// Overlay 注册（那是注册表在 [`WidgetRegistry::apply_runtime_states`] 里的统一职责）。
+    /// 把快照载荷写回本（全新）实例：至少写回显隐，坐标按宿主种类取舍。只改字段、
+    /// 不触发事件 / 回调 / Overlay 注册（那是注册表在 [`WidgetRegistry::apply_runtime_states`] 里的统一职责）。
+    ///
+    /// **坐标回注的边界**：只能由「位置不归布局管」的宿主回注（Dialog/Popup 被用户拖过、
+    /// ContextMenu 按点击坐标定锚），否则弹层会跳回 DSL 原位；而位置由布局解算给出的宿主
+    /// （Select/Dropdown）**必须不回注** —— 本钩子排在 layout 之后执行，写回旧坐标等于把上一帧
+    /// 的位置冻结下来（缩窗后组件整件掉出窗外、压住右邻即此病）。
     /// 默认 no-op（非浮层宿主无需覆写）。
     fn apply_overlay_host_state(&mut self, _state: &OverlayHostState) {}
 
@@ -864,7 +869,10 @@ pub struct OverlayHostState {
     pub kind: &'static str,
     /// 此刻是否可见（重建前抓的是「真实运行期态」，重建后新实例按 DSL 复位）
     pub is_visible: bool,
-    /// 宿主坐标（拖过的弹框不跳回 DSL 原位；无坐标语义的宿主如 Drawer 填 0）
+    /// 宿主坐标（拖过的弹框不跳回 DSL 原位；无坐标语义的宿主如 Drawer 填 0）。
+    ///
+    /// 是否回注由宿主种类决定：非布局驱动宿主（Dialog/Popup/ContextMenu）需要它保住位置，
+    /// 布局驱动宿主（Select/Dropdown）只把它当诊断日志读，**不得**写回实例坐标。
     pub x: f32,
     pub y: f32,
 }
@@ -10354,7 +10362,9 @@ impl WidgetRegistry {
 
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     let was_hovered = select.is_hovered;
-                    let display_h = select.wrap_content_height();
+                    // 命中矩形必须与落笔矩形同源（显式 height 优先，未声明才按字号推导），
+                    // 否则声明了 `height: 24px` 的 Select 下半截「看得见却点不中」。
+                    let display_h = select.body_height();
                     let is_hovered = x >= select.x && x <= select.x + select.width
                         && y >= select.y && y <= select.y + display_h;
                     if was_hovered != is_hovered {
@@ -18272,6 +18282,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
         "Select" => {
             let mut select = crate::component::widget::select::Select::new(
                 layout.x, layout.y, layout.width, layout.height
+            );
+            // 主体高度口径：DSL 显式声明了 `height`（定长 / 百分比 / match_parent）时采信
+            // 布局给的盒高；写成 `wrap_content` 或干脆没写才按字号推导。缺了这一步，
+            // `height: 24px` 会画成 `font-size + 20` 并把所在行顶穿。
+            // 运行期 `{{height}}` 绑定重放走 `Select::set_attr`，那里另行置位。
+            select.height_explicit = !matches!(
+                component.attributes.get("height"),
+                None | Some(AttrValue::WrapContent)
             );
             
             let mut options: Vec<crate::component::widget::select::SelectOption> = Vec::new();

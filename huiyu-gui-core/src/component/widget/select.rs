@@ -92,6 +92,13 @@ pub struct Select {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// `height` 是否来自**显式声明**（建件期见 DSL 写了 `height`，运行期见 `set_attr("height")`）。
+    ///
+    /// 本件只有 `f32` 的 height，分不出「DSL 写了 24px」与「没写、布局按内容量出来的值」，
+    /// 故由这两处置旗标，主体高度在 [`Select::body_height`] 里据此二选一。
+    /// 不参与绑定回填：`{{}}` 重放走 `set_attr("height")`，那时自行置位。
+    #[bind(skip)]
+    pub height_explicit: bool,
 
     pub options: Vec<SelectOption>,
     // 选中索引直写可能越界触发 options[..] 取用 panic，绑定层不自动写此字段（两
@@ -195,6 +202,9 @@ impl Select {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
+            // 构造期无从得知 DSL 是否声明过 height（`new` 的调用方既有布局建件也有纯代码），
+            // 一律按「未声明」起步，由 create_widget / set_attr 显式置位，保持 wrap 历史口径。
+            height_explicit: false,
             options: Vec::new(),
             selected_index: 0,
             is_expanded: false,
@@ -241,7 +251,24 @@ impl Select {
         self.font_size + Self::VERTICAL_PADDING * 2.0
     }
 
-    /// 下拉选项高度：主体高度的80%
+    /// 主体的**实际**盒高：落笔矩形、鼠标命中、弹层锚点三处必须共用本口径。
+    ///
+    /// DSL 显式声明过 `height` 就以布局给的盒高为准——旧实现一律用推导值，写 `height: 24px`
+    /// 与不写画出来都是 `font-size + 20`，比所在行还高一截，被 `v-align: center` 顶上半空。
+    /// 未声明（或量为 0）时退回 [`Select::wrap_content_height`]，wrap 场景表现不变。
+    pub fn body_height(&self) -> f32 {
+        if self.height_explicit && self.height > 0.0 {
+            self.height
+        } else {
+            self.wrap_content_height()
+        }
+    }
+
+    /// 下拉选项高度：wrap 行高的 80%
+    ///
+    /// 刻意按 [`Select::wrap_content_height`] 而非 [`Select::body_height`] 推导：面板行高与主体
+    /// 盒高无必然关系，主体被压到 24px 时也不该把选项行一起压扁（否则文字贴边、
+    /// 可见行数与 `MAX_DROPDOWN_ROWS` 的钳制也会跟着漂）。
     pub fn dropdown_item_height(&self) -> f32 {
         self.wrap_content_height() * 0.8
     }
@@ -337,7 +364,7 @@ impl Select {
     ///
     /// `viewport` 为 `None`（宿主尚未告知尺寸）时退回旧口径：锚主体下沿、不翻转不夹取。
     fn dropdown_rect_in(&self, viewport: Option<(f32, f32)>) -> (f32, f32, f32, f32) {
-        let body_h = self.wrap_content_height();
+        let body_h = self.body_height();
         let body_y = self.y - self.scroll_offset;
         let body_bottom = body_y + body_h;
         let item_h = self.dropdown_item_height();
@@ -495,7 +522,7 @@ impl Select {
         let size = Self::CLEAR_BTN_SIZE;
         // 让开右侧下拉箭头（箭头中心固定在 width-10）
         let x = self.x + self.width - 26.0 - size;
-        let y = self.y + (self.wrap_content_height() - size) / 2.0;
+        let y = self.y + (self.body_height() - size) / 2.0;
         Some((x, y))
     }
 
@@ -686,7 +713,7 @@ impl Clickable for Select {
         if self.is_disabled {
             return false;
         }
-        let display_h = self.wrap_content_height();
+        let display_h = self.body_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
 
@@ -792,7 +819,7 @@ impl Hoverable for Select {
             self.set_hovered_index(None);
             return;
         }
-        let display_h = self.wrap_content_height();
+        let display_h = self.body_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
 
@@ -855,7 +882,7 @@ impl Widget for Select {
     }
 
     fn get_size(&self) -> (f32, f32) {
-        (self.width, self.wrap_content_height())
+        (self.width, self.body_height())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -887,14 +914,19 @@ impl Widget for Select {
         Some(crate::component::widget::widget_trait::OverlayHostState {
             kind: "Select",
             is_visible: self.is_expanded,
+            // 坐标只供重建诊断日志阅读；本件作为布局驱动宿主**不回注**它们（见下方
+            // `apply_overlay_host_state`），否则弹层会锚到上一帧的窗外位置。
             x: self.x,
             y: self.y,
         })
     }
 
     fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
-        self.x = state.x;
-        self.y = state.y;
+        // 只回注展开态，**不回注 x/y**：本件位置由布局解算给出，而回注时机排在 layout
+        // 与 `{{}}` 绑定重放之后（见 `WidgetRegistry::apply_runtime_states` 注释），写回
+        // 旧坐标会让整树重建后位置永久冻结（缩窗时组件整件掉出窗外、压住右邻）。
+        // 弹层锚点由紧随其后的 `show_host_create_overlay` 按当期 rect 现算，
+        // 无需快照坐标来维持（§10.11 锚点与命中同源）。
         self.is_expanded = state.is_visible;
         if !self.is_expanded {
             self.dropdown_placed = None;
@@ -971,6 +1003,16 @@ impl Widget for Select {
             }
             return;
         }
+        // 显式 height：置旗标让主体按声明值落笔（而不是继续用字号推导值）。
+        // 公共兜底 `widget_common_attr` 只会 `set_size`、带不出「这是声明值」的语义，
+        // 故必须在此拦下；width 没有两种口径之争，照旧走兜底。
+        if attr_name == "height" {
+            if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                self.height = v;
+                self.height_explicit = true;
+            }
+            return;
+        }
         // 其余可解析字段（placeholder/color/border-color/filterable/searchable/filter-method 等）
         // 交由派生宏统一绑定。
         if self.set_bound_attr(attr_name, value) {
@@ -995,7 +1037,7 @@ impl Select {
         use crate::component::widget::widget_trait::parse_color;
 
         let theme = crate::theme::get_theme();
-        let display_h = self.wrap_content_height();
+        let display_h = self.body_height();
         // 禁用态：正文降到禁用前景色（否则灰底上黑字看着仍可点）
         let fg_color = if self.is_disabled { theme.input_fg_disabled } else { theme.select_option_text_color };
 
@@ -1193,7 +1235,7 @@ impl Select {
         use huiyu_gui_graphics::basic_shape::point::Point;
 
         let theme = crate::theme::get_theme();
-        let display_h = self.wrap_content_height();
+        let display_h = self.body_height();
 
         let (disp, color) = if self.filter_text.is_empty() {
             (
@@ -1445,7 +1487,7 @@ impl Select {
         // 否则选中项仍停在旧偏移上、被滚出可见区
         self.scroll_dropdown_to_selected();
 
-        let body_h = self.wrap_content_height();
+        let body_h = self.body_height();
         // 屏幕坐标：overlay 由 registry 以屏幕坐标渲染/命中，故 y 需减去滚动偏移。
         let body_y = self.y - self.scroll_offset;
         // bounds 取「主体 ∪ 面板」：上翻时面板整块在主体上方，按下沿叠加会漏掉面板脏区；
@@ -1608,14 +1650,20 @@ mod tests {
             .expect("Select 作为浮层宿主必须认领运行期态");
         assert_eq!(snap.downcast_ref::<OverlayHostState>().unwrap().kind, "Select");
 
-        // 新实例 = 整树重建后的默认态（未展开）
-        let mut fresh = Select::new(0.0, 0.0, 100.0, 30.0);
+        // 新实例 = 整树重建后按**当期布局**重新摆好位置的实例（未展开）
+        let mut fresh = Select::new(640.0, 480.0, 100.0, 30.0);
         fresh.set_options(vec![SelectOption::new("A", "a"), SelectOption::new("B", "b")]);
         assert!(!fresh.is_expanded, "新实例默认收起");
         fresh.restore_runtime_state(snap);
         assert!(fresh.is_expanded, "回注后必须保持展开，否则表现为「刷新后自动收回」");
-        assert_eq!(fresh.overlay_host_state().unwrap().x, 10.0);
-        assert_eq!(fresh.overlay_host_state().unwrap().y, 20.0);
+        // 护栏：Select 是布局驱动宿主，回注**不得**把上一帧快照的旧坐标盖回去——
+        // 否则每 1s 一次的整树重建会让位置永久冻结（缩窗后组件掉出窗外、压住右邻）。
+        assert_eq!(
+            (fresh.x, fresh.y),
+            (640.0, 480.0),
+            "回注只能拾回展开态，位置必须沿用当期布局算出的新坐标"
+        );
+        assert_eq!(fresh.overlay_host_state().unwrap().y, 480.0);
     }
 
     #[test]
@@ -1786,6 +1834,68 @@ mod tests {
         let s = guard.as_any_mut().downcast_mut::<Select>().expect("应为 Select");
         assert_eq!(s.chip_font_size, None);
         assert_eq!(s.chip_font(), 14.0, "16 - 2");
+    }
+
+    /// 缺陷 A 护栏：显式声明的 `height` 必须成为主体盒高，未声明时才按字号推导。
+    /// 落笔矩形、鼠标命中、清除按钮、chip 居中、弹层锚点共用同一口径（量到 = 画到 = 点中）。
+    #[test]
+    fn explicit_height_drives_body_geometry() {
+        let mut s = Select::new(0.0, 0.0, 240.0, 24.0);
+        s.options = vec![SelectOption::new("a", "a"), SelectOption::new("b", "b")];
+        s.update_filtered_indices();
+        assert!(!s.height_explicit, "裸构造不算显式声明");
+        assert_eq!(s.body_height(), 32.0, "未声明 height 时保持 wrap 口径（12 + 10*2）");
+
+        s.height_explicit = true;
+        assert_eq!(s.body_height(), 24.0);
+        assert_eq!(s.get_size(), (240.0, 24.0), "get_size 得回吐声明高，否则外层仍按推导值排布");
+        // 面板锚在主体下沿 ⇒ 锚点随声明盒一起上移（旧实现恒按 32 算，面板与主体之间空一截）
+        let (_px, py, _pw, _ph) = s.dropdown_rect_in(None);
+        assert_eq!(py, 24.0);
+
+        // chip 与整体清除按钮的行内居中同样改用声明高
+        s.is_multiple = true;
+        s.is_clearable = true;
+        s.set_selected_indices(vec![0]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        assert_eq!(s.chip_rects.borrow()[0].y, (24.0 - 18.0) / 2.0, "chip 按声明盒高居中");
+        s.is_hovered = true;
+        assert_eq!(
+            s.clear_button_rect().map(|(_, by)| by),
+            Some((24.0 - Select::CLEAR_BTN_SIZE) / 2.0),
+            "清除按钮居中基准也得跟着盒高，否则压出框外"
+        );
+    }
+
+    /// 建件期口径：DSL 写了 `height` ⇒ 主体采信布局盒高；写 `wrap_content` 或未写才按字号推导。
+    #[test]
+    fn dsl_height_declaration_is_consumed_by_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let probe = |src: &str| -> (bool, f32) {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Select 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let s = guard.as_any_mut().downcast_mut::<Select>().expect("应为 Select");
+            (s.height_explicit, s.body_height())
+        };
+
+        // 实测场景：`font-size: 11px` + `height: 24px`，旧实现画成 11 + 20 = 31，把 24 的行顶穿
+        let (explicit, h) = probe(r#"Select { font-size: 11px width: 120px height: 24px }"#);
+        assert!(explicit, "DSL 写了 height 应被承认为显式声明");
+        assert_eq!(h, 24.0, "主体应按声明的 24px 落笔");
+
+        // 显式 wrap_content：高度交回组件推导
+        let (explicit, h) = probe(r#"Select { font-size: 11px width: 120px height: wrap_content }"#);
+        assert!(!explicit, "wrap_content 不是显式盒高");
+        assert_eq!(h, 31.0, "11 + 10*2");
+
+        // 干脆没写 height：同样按推导（布局那侧给的是另一套估算值，不可采信）
+        let (explicit, _) = probe(r#"Select { font-size: 11px width: 120px }"#);
+        assert!(!explicit);
     }
 
     /// 溢出裁剪：放不下的 chip 不画，避免压到右侧清除按钮/下拉箭头。

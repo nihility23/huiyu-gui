@@ -1097,14 +1097,16 @@ impl Widget for Dropdown {
         Some(crate::component::widget::widget_trait::OverlayHostState {
             kind: "Dropdown",
             is_visible: self.is_expanded,
+            // 坐标只供重建诊断日志阅读；本件是布局驱动宿主，不回注它们。
             x: self.x,
             y: self.y,
         })
     }
 
     fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
-        self.x = state.x;
-        self.y = state.y;
+        // 只回注展开态，**不回注 x/y**（与 `select.rs` 同款教训）：回注时机排在 layout 与
+        // `{{}}` 绑定重放之后，写回旧坐标会让整树重建后位置永久冻结；面板锚点由紧随
+        // 其后的 `show_host_create_overlay` 按当期 rect 现算。
         self.is_expanded = state.is_visible;
     }
 
@@ -1259,6 +1261,31 @@ mod tests {
         let mut d = Dropdown::new(0.0, 0.0, 100.0, 32.0);
         d.show();
         assert!(!d.is_expanded());
+    }
+
+    /// 缺陷 B 护栏：Dropdown 与 Select 同为布局驱动宿主，整树重建的回注只拾回展开态，
+    /// 不得把上一帧快照的旧坐标盖回去（那会让位置永久冻结、缩窗后掉出窗外）。
+    #[test]
+    fn dropdown_reinjection_keeps_layout_position() {
+        use crate::component::widget::widget_trait::{RuntimeState, Widget};
+
+        let mut old = Dropdown::new(3072.0, 900.0, 160.0, 32.0);
+        old.add_item(ContextMenuItem::leaf("Item"));
+        old.is_expanded = true;
+        let snap: RuntimeState = old
+            .runtime_state_snapshot(&[])
+            .expect("Dropdown 作为浮层宿主必须认领运行期态");
+
+        // 新实例 = 缩窗后按当期布局重新定位的实例
+        let mut fresh = Dropdown::new(2650.0, 900.0, 160.0, 32.0);
+        fresh.add_item(ContextMenuItem::leaf("Item"));
+        fresh.restore_runtime_state(snap);
+        assert!(fresh.is_expanded, "回注后必须保持展开");
+        assert_eq!(
+            (fresh.x, fresh.y),
+            (2650.0, 900.0),
+            "位置必须沿用当期布局算出的新坐标，不被旧快照冻结"
+        );
     }
 
     #[test]
