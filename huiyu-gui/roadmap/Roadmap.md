@@ -2,8 +2,9 @@
 
 > 仅维护未完成项。全部交付记录见 [RoadmapFinished.md](RoadmapFinished.md)，性能读数见 [CpuPerfReport.md](CpuPerfReport.md)。
 > 2026-12-09：M103 实现归档，M31/M40/M101 仅留剩余验收；历史授权结清不等于新增真机验证。
+> 2026-12-10：M106 立项（Repeater 行集变化的增量建件），两条开工前提已代码取证闭合，见该章「前提确认」；同日交付改动 A（抽落位/烘值例程）与改动 B（按稳定 id 的子集 diff），两件均未接线。
 
-**在册**：11 个章节，31 条待办、7 条部分交付或待验。
+**在册**：12 个章节，34 条待办、9 条部分交付或待验。
 
 | 章节 | 待办 | 部分/待验 |
 |---|---|---|
@@ -18,6 +19,7 @@
 | advice 驱动批次（P2） | 1 | 2 |
 | M104 · 流媒体接帧（P2） | 6 | 0 |
 | M105 · 独立呈现面扩展（P1） | 4 | 0 |
+| M106 · Repeater 增量建件（P1，A/B 已交付未接线） | 3 | 2 |
 
 ---
 
@@ -208,6 +210,121 @@
 **验收约束**：同页 A/B 或像素金标；core 渲染门与 present 的 stream_dirty 两级判断一致；active_count()==0 保持原 copy 路径，不为静态页增加合成 pass；工作区与 3d 矩阵无回退。
 
 **边界**：编解码/协议栈归 M104，采集帧契约与文档归 S5/S6，延迟归 S7；不改默认后端、不实现其余五后端 stream_hub、不将 ring 纹理并回 image_cache。P0 合成、纹理池化及零拷贝记录见 [完成归档](RoadmapFinished.md#m105)。
+
+---
+
+## M106 · Repeater 行集变化的增量建件（P1）——进行中（A/B 已交付、未接线）
+
+> 来源：2026-12-10 应用侧（huiyu-meetting 会议房间聊天）真机 `HYGUI_PERF` 取证——展开/收起一次 Repeater：
+> `expand_repeater_content` 4.58ms + locate 3.25ms + 建件同步 1.92ms，而 `changed_widgets=3`。
+> 病灶不在布局，在「行集一变就把整视图件表清空重烘」：`widget_factory.rs` L7326 直调
+> `build_widgets_for_view_sync`（L4234），内部 L4335 `widget_registry.clear()` + 四条绑定表 clear + L4349 全量建件，
+> 而快路径判据 `repeater_expansion_needed`（L8527）在「无记账 L8554 / 嵌套或长度变 L8556 / 签名变 L8564」
+> 三处一律 `true`、不区分变化幅度。**本条只治「建件」这一腿，不改「布局」与「渲染」。**
+
+条目严格有序，A 可独立提交（纯重构、零行为变化）。**裸行号已在 2026-12-10 B 交付后按当前文件重新校正**
+（A/B 均为纯新增，故其插入点之后的旧锚点整体后移：`widget_factory.rs` L178 之后 +35、L8456 之后 +102，
+`widget_trait.rs` `create_widget` 之前 +618）：
+
+- [~] **A · 抽公共落位/烘值例程**：`create_widget` 各 tag 分支把 `LayoutResult` 摊进字段是逐分支手写的
+  （如 L17024 `input.x = layout.x`），无通用出口。抽 `apply_widget_rect(&mut dyn Widget, &LayoutResult)`
+  （借 L326-327 的 `set_position`/`set_size`）与 `apply_baked_attrs(&mut dyn Widget, &Component) -> BakedFingerprint`
+  （只重推烘值属性）。验收：抽取前后同一 DSL 逐字段相等（等价性单测）+ 既有 core/ui 全绿。
+  **2026-12-10 交付**：六个条目落在 `widget_trait.rs` 的 `create_widget` 前（`BakedFingerprint` /
+  `baked_attr_text` / `baked_attrs_of` / `apply_widget_rect` / `apply_baked_attrs` / `apply_baked_attrs_if_changed`），**未接入任何
+  现有路径**（纯新增 618 行、零行为变更，待 C 接线）；等价性单测 `baked_survivor_update_tests` 9 例，core 1414 / ui 156 全绿。
+  实施口径修正一处：烘值通道**不搬 tag 分支**，直接复用既有 `Widget::set_attr`（49 个覆写 + `widget_common_attr`
+  兜底），故 A 的产物是「按 `set_attr` 重推」而非「按字段直写」。
+
+  **A 阶段核出的四处偏差**（C 接线与 D 闸门的直接依据，逐条已落进函数文档注释）：
+  1. **单位口径差**：`get_attr_float` 把 `dp` 折 ×96/160、`pt` 折 ×96/72，而运行期侧
+     `attr_parse::parse_f32` 只 `strip_unit` 不换算 ⇒ 烘值文本必须**先折成裸像素**；不变式
+     `parse_f32(baked) == get_attr_float` 由单测逐单位钉住。
+  2. **布局族吞掉控件字段**：`is_layout_attr` 把 `padding`/`padding-*`/`margin`/`space`/`gap` 归布局，
+     但 `Button.padding_*`、`Layout.padding`/`space` 同样是**控件字段**且在建件臂消费 ⇒ 这类属性
+     发生行变化时增量拿不到新值，须归 D 闸门（或不增量的回落条件）。
+  3. **`elide` / `max-lines` 建件腿零引用**（存量缺陷，非本批次引入）：`widget_trait.rs` 全篇不读这两个
+     属性名 ⇒ 静态声明静默无效、而 `{{}}` 绑定腿却能写进字段。tripwire 单测
+     `elide_and_max_lines_are_build_leg_gaps` 钉住现状；补建件腿属**改行为**，不夹在重构批次里做。
+  4. **方法型 setter 非同值幂等**：`Image::set_src` 每次都清 `decoded`/`scaled_cache` 并可能起重解码线程
+     （`Button::set_icon`、`Image::set_tint` 同类）⇒ C **只能**调 `apply_baked_attrs_if_changed`，
+     无条件重推会把稳定行的图缓存反复抹掉。另：`Button::apply_size()` 是建件臂独有副作用
+     （按 `size` 预设反改 height/font-size），含 `size` 的模板不在首版范围。
+- [~] **B · 按稳定 id 的子集 diff**：左右两集同取 `ViewInfo.repeater_item_index`（id → (rid, item_index)，
+  登记含注入项的**全部后代**）——`expand_repeater_content`（L7247）每轮**新建**这张表（L7292）、建件后才
+  整体覆盖回 ViewInfo（L7332）⇒ **展开前读到的就是上轮注入全集**，天然满足「必须赶在覆盖前取」；
+  逐槽对齐后得 `created / survivor / removed` 三列（另带 `slot_of` 与 `index_aligned`）。
+  **不复用 `parse_cache::compute_incremental_update`（L294）**——它按 tag/属性差异算，与「骨架 id 保号 +
+  尾部增删」（L8313-8327 已具备）不是一回事；且当前**有两处**调用者（`reload_view` L4697、
+  `reload_view_sync` L4785，原记「只在 `reload_view` 打日志」不准）。
+  **2026-12-10 交付**：`RepeaterDelta`（L188，紧跟 `RepeaterRenderState`）+ `repeater_slot_groups`（L8466）+
+  `diff_repeater_slots`（L8494），**未接入任何现有路径**（纯新增 102 行、零行为变更，待 C 接线）；单测
+  `repeater_expand_tests` 新增 9 例（含两例走真实展开的端到端），core 1423 / ui 156 全绿。算法定为
+  **集合比 + `index_aligned` 自检**而非「按槽数算前缀长度」：后者把今天「前缀保号 + 尾部增删」的复用策略
+  硬编码进 diff，将来改成按业务 key 复用就会把漂移静默算成保号。
+
+  **B 阶段核出的四处事实**（C 接线与 D 闸门的直接依据，已落进函数文档注释）：
+  1. **立项条目里的字段名不存在**：无 `ViewInfo.repeater_expansions`，实际是 `repeater_state`（L7280 读、
+     L7331 覆盖），而它存的是骨架 `slots` 不是已建件 id，不能直接当集合用 ⇒ 左右两集改取 `repeater_item_index`。
+  2. **不再遍历 `Component` 判「会不会建件」**：那等于抄第二份 `build_widgets_recursive` 跳过名单
+     （`hidden` 截断 L9315 + 模板 tag 名单 L9293）而分叉。代价是把「判不准」推给 C：
+     `survivor` 必须过 `registry.get(id)` 复核，查无此件即转建件（未知即全量）。
+  3. **`survivor` 只代表 id 层面可复用，不代表件表真有实例**：`collect_ids_into`（L8444）无条件递归，
+     静态 `hidden` 子树、`TabPage`/`ListItemLayout` 类模板 tag、内层 Repeater 的委托母版都进账却不建件
+     （`nested_template_blinds_outer_delta_to_inner_churn` 断言每槽 4 个 id 里有 1 个不建件）。
+  4. **内层 Repeater 的翻动对外层 delta 完全失明**（外层 `created/removed` 全空、`index_aligned` 仍为真，
+     而内层 id 每轮整批改号）⇒ D 的闸门条件② `!st.nested` 是正确性所需、不是保守，已由同一例钉住。
+
+  **顺带根治一处存量测试缺陷**：`COMPONENT_ID_COUNTER` 是进程级 `AtomicU64` 从 1 递增，而既有夹具把
+  Repeater 锚点硬编码成 50 这类小值 ⇒ **并行跑窄子集**时计数器可能在同一棵树换号途中正好发出 50，骨架与
+  锚点同号 ⇒ `expand_repeaters_in` 的 `children.retain(|c| !old_top_ids.contains(&c.id))` 把锚点自己摘掉
+  （表现为注入项少一行）。全量跑时计数器早已越过该区间故不复现——即 E 的「`incremental_reuse_keeps_head_ids_and_appends_tail`
+  不红」此前只在默认全量档成立。处置：`repeater_expand_tests` 引入 `const FID: u64 = 4_000_000_000` 统一抬号
+  （只动夹具与注释、不动任何断言），现该模块**任意子集**可复现。
+- [ ] **C · 增量建件入口 `build_widgets_incremental_for_view_sync`**：不清件表；`removed` 摘 registry 与
+  attr/options/layout/data 四张绑定表条目；`survivor` 就地跑 A 的两件例程刷几何与烘值；`created` 走全路径建件并登记。
+  **按触及 id 保留绑定重放**（前提 1/2）⇒ 得先把 L4263-4377 的十几条 snapshot/restore 腿与 L4379+ 的 RE-SYNC
+  闭包化（`view_ref` 借用范围收窄，避免与 factory 自持 `RwLock<ViewInfo>` 撞锁序）。收尾仍调
+  `set_focus_source`、overlay diff、`close_stale_overlays`，并置 `attr_index_ready = false`（同 L4344 口径）。
+- [ ] **D · 分流闸门（首版从严）**：`expand_repeater_content` L7326 前判，全满足才走增量，否则**原路全量**：
+  ① 本轮仅一个顶层 Repeater 变化；② `!st.nested`；③ delta 全落在其注入子树；④ 注入子树无浮层宿主 tag
+  （Dialog/Drawer/ContextMenu…）；⑤ 烘值后**无残留绑定形态**（`Interpolation`、含 `{{` 的 `Template`、
+  视图作用域 `Expression`）——否则需重放视图绑定，回落；⑥ 模板内无 B 通道自定义组件（前提 3）；
+  ⑦ delta 占比超阈值（0.6 口径见 L315，本条自定并写进注释）。
+- [ ] **E · 复验与常驻门禁**：新增三例（6→64 只 created；64→6 只 removed 且 survivor 保号；行值翻转时
+  survivor 烘值刷新且反查仍命中）；现有 L13331 `incremental_reuse_keeps_head_ids_and_appends_tail` 不红；
+  真机 `HYGUI_PERF` 复采同段交互，`sync` 腿耗时与建件次数下降（`changed_widgets` **不该**降，见判据 4）。
+
+**前提确认（2026-12-10 代码取证）**
+
+1. **模板内 `{{行字段}}`/`{{index}}` 被烘成字面量、不再是绑定**（repeater.rs L284-321，数字型布局属性经
+   `coerce_baked_layout_value` L387 还原为 `Number/Weight/MatchParent/Values`）⇒ survivor 不会自动跟数据刷新，
+   须靠 B 的重烘比对 + A 的 `apply_baked_attrs`；**指纹要在类型化之后比**，比原始串会把 `Number(24,"px")`
+   与 `"24px"` 判成变化。
+2. **行数据解不出的字段原样保留绑定形态**（L242、L287-291；`Expression` 只有 `hidden` 键按行求值 L297-302）
+   ⇒ 这类件仍进 `attr_bindings` 走绑定重放 ⇒ 增量路径**不能整段跳过 RE-SYNC**（立项前的一版判断据此修正），
+   只能按触及 id 收窄，或在闸门⑤直接回落。
+3. **`set_position`/`set_size` 是必填 trait 方法**（widget_trait.rs L326-327，无默认体），全仓 6 处空实现
+   （L25011/L25077/L25417/L25970/L27077、custom_widget.rs L356）**均为 `#[cfg(test)]` 探针**，内置件无一空转
+   ⇒ survivor 刷几何对内置件普遍成立；唯一风险面是 B 通道 `register_custom_widget` 的自实现（factory 签名
+   custom_widget.rs L381 能拿到 `&LayoutResult` 却可无视），故入 D 条件⑥。
+   **已被 A 的等价单测证实**：`apply_widget_rect_tracks_layout_and_moves_the_widget` 对 Label/Button/Image/
+   MouseArea/HLayout 跳例断言「建件矩形 == `layout.*`」+「刷同矩形不变 / 刷新矩形生效」——即各 tag 臂
+   确实只直传 `layout.x/y/width/height`（该函数内 `layout.` 仅此四种形态、共 93 处）。
+
+**验收判据**
+
+1. **件表守恒**：增量前后非该 Repeater 作用域的件 **id 与实例指针均不变**（`Arc::ptr_eq`），防误伤他树。
+2. **反查不变**：`repeater_context`（L8650）/ `repeater_item_field`（L8668）在增删行后仍指对行与字段
+   （应用侧 `open_attachment` 这类按 `widget_id` 反查的回调不得失效）。
+3. **行为等价**：同一交互序列在闸门「强开 / 强关」两档下像素一致（同 exe A/B，仿附录 A.6 的 `*_STRICT` 口径）。
+4. **收益口径**：本条省的是建件 + 十余条状态搬运，**不是重绘**；收起/展开会让内容整体位移，survivor 几何必变，
+   故不以渲染读数充当证据。
+
+**边界与不做**：不动 GridView 的可视区重注（`bake_window` 那条链属 M31）；不收窄整树 `locate`（`locate.rs` L1286 起
+全部 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 / 绑定重放 / Table 变高；
+**不拆 L4589 的 `request_full_render()`**——其成因注释 L4585-4588（新实例防残影态归零 ⇒ 增量渲染不刷父底 ⇒
+文字变短留残影）仍成立，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动另立 1b 子项并附残影复现用例。
 
 ---
 

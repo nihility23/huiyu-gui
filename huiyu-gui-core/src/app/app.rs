@@ -2410,6 +2410,25 @@ impl Application {
         win.stream_hub()
     }
 
+    /// [`Application::stream_surface_of_window`] 的**非阻塞**变体：窗口 Mutex 正被占用时返 `None`，
+    /// 绝不在重建 / 注销的收尾处 park 等锁。
+    ///
+    /// 存在理由：阻塞版走 `window.lock()`，而唯一的框架内调用方是流层孤儿回收
+    /// （`WidgetFactory::release_orphan_stream_layers`，`advice 10.6`），它挂在整树重建与视图注销的
+    /// **收尾**——那正是本文件 `handle_window_resize` 改成「让路式取窗、拿不到就返 `false`」的同一条
+    /// 纪律：顺手活计不许把主线程挂在窗口锁上，否则等于把 §10.10 的数十秒卡顿从「重建中」搬到
+    /// 「重建后」。拿不到的后果仅「本轮不回收」，下一轮重建自动补做，零正确性代价。
+    pub(crate) fn try_stream_surface_of_window(window_id: u64) -> Option<Arc<dyn StreamSurface>> {
+        // 锁序铁律同阻塞版：持 `windows` 读锁只摘出句柄、立即释放，再对窗口 `try_lock`。
+        let windows = Self::peek_windows()?;
+        let window = {
+            let guard = windows.try_read().ok()?;
+            guard.get(&window_id).cloned()
+        }?;
+        let win = window.try_lock().ok()?;
+        win.stream_hub()
+    }
+
     /// 局部更新当前窗口视图中的某个插槽区域（不刷新 header/左侧等其它区域）。
     ///
     /// - `slot`：目标插槽名，对应 .ui 中某组件（推荐 ScrollView）的 `id` 属性。

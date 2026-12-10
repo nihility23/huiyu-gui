@@ -16007,6 +16007,624 @@ pub fn render_child_in_alpha(widget: &dyn Widget, render: &mut dyn Render, id: u
     render.pop_alpha();
 }
 
+/// 一次「可重推字面属性集」的快照：`(属性名, 下发文本)` 按属性名**升序**排列。
+///
+/// 为什么必须排序：来源是 `Component.attributes`（`HashMap`），迭代序在两轮之间不稳定。
+/// 不排序的话「DSL 一字未改」也会产出不相等的指纹，增量路径的「值没变就跳过」判据当场失效
+/// ——而且是随机红/随机重推，比恒定错更难查。
+pub type BakedFingerprint = Vec<(String, String)>;
+
+/// 把一条**已烘成字面值**的 `AttrValue` 折成 [`Widget::set_attr`] 能吃的文本；认不出返 `None`。
+///
+/// 这里的取值口径**逐字对齐**建件侧的私有助手（[`get_attr_string`] / [`get_attr_float`] /
+/// [`get_attr_bool`]），因为本函数的产物要经 `Widget::set_attr` 的文本口（内部多用
+/// [`crate::ui::attr_parse::parse_f32`]）再解析回来，两条口一旦分叉，「重推一遍」就会把控件
+/// 写成与建件期不同的值。最需要警惕的是**单位口径差**：
+/// - 建件侧 `get_attr_float` 把 `dp` 折成 `v*96/160`、`pt` 折成 `v*96/72`，裸数与 `px`/`hx`/`%` 原样；
+/// - 运行期侧 `attr_parse::parse_f32` 只 `strip_unit` 剥掉 `px`/`hx`/`dp`/`pt`/`xh` 后缀、**不做换算**。
+///
+/// 所以数值必须在这里就先折成**裸像素文本**（`160dp` ⇒ `"96"`），否则重推会把未折算的大值写进
+/// 控件。不变式（有单测 `baked_number_text_matches_buildtime_reader` 钉住）：
+/// 对任何 `Number`，`parse_f32(baked_attr_text(v)) == get_attr_float(component, key)`。
+///
+/// **刻意不折的形态**（一律 `None`，宁可少写也不写歪）：
+/// - `Interpolation` / `Expression` / `Template`：绑定形态，归属性绑定重放所有。把字段名
+///   （`"name"`）当值写进控件是硬错，且会清空绑定（见 `repeater::bake_attr_value` 的保留契约）；
+/// - `Border`：三元组（厚度/样式/颜色），建件侧经 `get_attr_border` 拆成 `set_border(w, c)` 两步，
+///   单条文本复刻不了；
+/// - `Values`：CSS 简写（`8px 16px`）。建件侧只有个别臂（`Popup.padding`）认它，且只认**布局族**
+///   键——而布局族在上面已被 `is_layout_attr` 挡掉，故本口一旦下发就是「建件期不会写、这里却写」。
+///   出现条件是 `repeater::coerce_baked_layout_value` 把多值行数据烘进了
+///   `is_typed_layout_attr` 但**不在** `is_layout_attr` 的键（`border-radius`/`font-size` 一类），
+///   属边角形态；增量批次须把它当**不合规**拦下（见 Roadmap M106·D 闸门条件 5）；
+/// - `MatchParent` / `WrapContent`：只出现在几何轴上，同已被布局族挡掉。
+fn baked_attr_text(value: &AttrValue) -> Option<String> {
+    match value {
+        AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Url(s) => Some(s.clone()),
+        AttrValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_string()),
+        // 折算分支必须与 get_attr_float 逐字同构（连 `_ =>` 兜底一起抄），否则等价性只成立于常见单位。
+        AttrValue::Number(v, unit) => Some(match unit.as_deref() {
+            Some("dp") => v * 96.0 / 160.0,
+            Some("pt") => v * 96.0 / 72.0,
+            _ => *v,
+        }
+        .to_string()),
+        _ => None,
+    }
+}
+
+/// 该属性名是否**不该**由属性通道重推（归布局矩形、事件表、标识或宿主内部标记所有）。
+///
+/// 四条排除线各自对应一条「已经有别的口子在管」的事实，漏掉任一条都会造成同一属性被写两次
+/// 且两次口径不同：
+/// - [`WidgetFactory::is_layout_attr`](crate::ui::widget_factory::WidgetFactory::is_layout_attr)：
+///   `width/height/x/y/padding/margin/weight/hidden/opacity…` 由 locate 在**建件前**消费，几何结果
+///   经 [`apply_widget_rect`] 落件；`opacity` 更是全局表 `ALPHA_OWN` 的私有账（不是任何控件字段），
+///   走属性通道必然静默落空。
+/// - `@` 前缀：事件回调名，进 `callback_handlers` 表，与控件字段无关。
+/// - `id`：DSL 字符串标识，建件侧经 [`Widget::set_dsl_id`] 回填，不走 `set_attr`。
+/// - `GRID_CELL_MARKER` / `GRID_ITEM_INDEX_ATTR`（`huiyu_gui_ui::tree::tokenizer`）：GridView 注入单元
+///   的几何/下标旁路标记，只有 locate 读它，任何控件都不认得这两个属性名。
+///
+/// ⚠ 一个已登记的口径缺口：`is_layout_attr` 把 `padding` / `padding-*` / `margin` / `space` / `gap`
+/// 全归为布局族，但 `Button.padding_*`、`Layout.padding` / `Layout.space` 这些**控件字段**也在建件臂
+/// 里消费它们。于是模板里按行变化的 `padding-left: {{pad}}` 会被本表排除、重推得不到——它靠
+/// locate 重解 + 重建覆盖。增量批次须把「布局族属性发生行间变化」归入不增量条件（见 Roadmap M106·D）。
+fn is_non_attr_channel_key(name: &str) -> bool {
+    crate::ui::widget_factory::WidgetFactory::is_layout_attr(name)
+        || name.starts_with('@')
+        || name == "id"
+        || name == huiyu_gui_ui::tree::tokenizer::GRID_CELL_MARKER
+        || name == huiyu_gui_ui::tree::tokenizer::GRID_ITEM_INDEX_ATTR
+}
+
+/// 收集某组件节点上**可经运行期通道重推**的字面属性集（升序、已折单位、已滤绑定形态）。
+///
+/// 纯函数，不碰控件、不建件：既能供 [`apply_baked_attrs`] 下发，也能单独拿来当变更指纹。
+/// 只遍历 `component.attributes`（根属性表）——`:hover` / `:clicked` / `:pressed` / `:active`
+/// 四张伪类表由工厂在建件期一次性折进控件的专用字段，没有对应的运行期属性名，故不在本表内。
+pub fn baked_attrs_of(component: &Component) -> BakedFingerprint {
+    let mut out: BakedFingerprint = component
+        .attributes
+        .iter()
+        .filter(|(name, _)| !is_non_attr_channel_key(name))
+        .filter_map(|(name, value)| Some((name.clone(), baked_attr_text(value)?)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// 把布局解算出的矩形原样写进已建控件：增量路径下 survivor 的**几何**更新入口。
+///
+/// 为什么这是一条独立原语而不是「把 `x/y/width/height` 也当属性推下去」：几何的唯一真源是
+/// locate 解出的 [`LayoutResult`]，而 `set_position` / `set_size` 是 [`Widget`] 的**必填方法**
+/// （trait 里无默认体），任何控件都必须实现 ⇒ 这条通道对全部内置件无条件成立。走属性通道反而
+/// 要靠 `set_attr` 的默认体（只认 `width`/`height` 两个名字、且 `x`/`y` 根本不认）。
+///
+/// 与建件期的等价性有代码依据：`create_widget_inner` 的每个 tag 臂都是把 `layout.x/y/width/height`
+/// 直传构造函数（该函数内 `layout.` 只出现这四种形态、共 93 处，无第五种读法），所以「先按解算
+/// 结果建件」与「建完再刷一次同一个矩形」是同一个写操作跑两遍，幂等。
+pub fn apply_widget_rect(widget: &mut dyn Widget, layout: &LayoutResult) {
+    widget.set_position(layout.x, layout.y);
+    widget.set_size(layout.width, layout.height);
+}
+
+/// 把组件节点上的字面属性重推给已建控件：增量路径下 survivor 的**非几何属性**更新入口。
+///
+/// 走的是既有运行期写入口 [`Widget::set_attr`]（49 个覆写 + `widget_common_attr` 公共兜底），
+/// 不新建第三条通道。返回值是本次下发的指纹，交给调用方存着与下轮比对（见
+/// [`apply_baked_attrs_if_changed`]）。
+///
+/// **本函数刻意不管的事**（都属于注册表职责，增量批次接线时在 `set_widget_attr` 那一侧补）：
+/// - 标脏 / 整帧请求、`attr_value_memo` 同值短路、隐式动画起补、`visible` 触发的 Overlay 开合、
+///   DnD 能力位与 `draggable` 之类的注册表拦截 —— 本函数只管把值写进控件实例；
+/// - `width` 一类的布局族属性（含 `wrap_content` 派生位，如 `Label::auto_width`）：它们要 locate
+///   重解才有正确尺寸，只刷矩形改不掉派生位。survivor 的这类属性若发生变化，须按**重建**处理。
+/// - 建件期副作用（如 `Button::apply_size()` 按 `size` 预设反改 `height`）只在建件臂跑一次，
+///   `set_attr("size", …)` 那一臂是各控件自己覆写的，覆盖度不等 ⇒ 含这类属性的模板不在首版范围。
+pub fn apply_baked_attrs(widget: &mut dyn Widget, component: &Component) -> BakedFingerprint {
+    let baked = baked_attrs_of(component);
+    for (name, text) in &baked {
+        widget.set_attr(name, text);
+    }
+    baked
+}
+
+/// 指纹相同 ⇒ 整轮跳过重推（返回 `(false, 旧指纹)`）；不同 ⇒ 重推并返回新指纹。
+///
+/// 「值没变就不动控件」是增量路径的主要收益来源，也是安全垫：跳过时控件一个字段都不碰，
+/// 自然不可能出现「增量帧与整树帧画得不一样」。`prev` 为 `None` 表示上轮没记过指纹
+/// （件是别的途径建的），一律按「可能变过」处理、照常重推一次。
+///
+/// 只管非几何属性：几何轴按 survivor 的 [`LayoutResult`] 比（见 [`apply_widget_rect`]），
+/// 显隐轴（`hidden`）根本不产生命中——它决定件**存不存在**，归增量对账的 created/removed 集。
+///
+/// ⚠ 增量路径**必须**调本函数而不是 [`apply_baked_attrs`]：部分属性的 setter 是「方法型」的，
+/// 同值重推并不幂等——`Image::set_src` 每次都清 `decoded` / `scaled_cache` 并可能起重解码线程，
+/// `Button::set_icon` / `Image::set_tint` 同类。无闸门时每轮重放会把已就绪的位图缓存抹掉、
+/// 表现成「图片一闪一闪反复重解」。
+pub fn apply_baked_attrs_if_changed(
+    widget: &mut dyn Widget,
+    component: &Component,
+    prev: Option<&BakedFingerprint>,
+) -> (bool, BakedFingerprint) {
+    let current = baked_attrs_of(component);
+    if prev == Some(&current) {
+        return (false, current);
+    }
+    for (name, text) in &current {
+        widget.set_attr(name, text);
+    }
+    (true, current)
+}
+
+/// 钉住上面两条 survivor 原语的等价性。三件事分开钉：
+///
+/// 1. **指纹口径**（过滤规则、单位折算、排序稳定性）—— 它是增量路径「值没变就跳过」的判据本身；
+/// 2. **几何等价**（`apply_widget_rect` 与建件臂直传 `layout.*` 同值）—— 直接对照工厂产物；
+/// 3. **属性等价**（同份 DSL 重推不改字段 / 改了值能真的落件）—— 对五种常用 tag 跑字段探针。
+///
+/// 用例集刻意取应用侧 Repeater 模板实际用到的那组 tag（HLayout/VLayout/Label/Button/Image/MouseArea），
+/// 而不是随手抽几个冷门控件——本批次的目标就是让那条链路能走增量。
+#[cfg(test)]
+mod baked_survivor_update_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use crate::component::widget::image::Image;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::layout::Layout;
+    use crate::component::widget::mouse_area::MouseArea;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    /// 手工拼一个只操 `attributes` 表的节点：要精确造出 `Values` / `Border` / 各单位形态，
+    /// 光靠 DSL 文本造不齐全（`border` 会被解析成三元组、`grid-cell` 需要 GridView 注入流程）。
+    fn node(tag: &str, pairs: &[(&str, AttrValue)]) -> Component {
+        let mut c = Component::new(tag.to_string());
+        for (k, v) in pairs {
+            c.attributes.insert(k.to_string(), v.clone());
+        }
+        c
+    }
+
+    /// DSL 文本 → （首件、其解算矩形、建好的控件），三个返回值同属一次建件，供下面各用例复用。
+    fn build(dsl: &str) -> (Component, LayoutResult, WidgetPtr) {
+        let mut comps = parse_layout(dsl);
+        let mut layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出控件");
+        (comps.remove(0), layouts.remove(0), ptr)
+    }
+
+    /// 跳 tag 字段探针：能 downcast 成哪个就取哪组字段。字段均为 `pub`，无需额外测试钩子。
+    /// 探不到任何已知类型即响——那说明工厂把 tag 建成了预期外的件，用例本身就得红。
+    fn probe(widget: &dyn Widget) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(l) = widget.as_any().downcast_ref::<Label>() {
+            out.extend([
+                format!("label.text={}", l.text),
+                format!("label.font_size={}", l.font_size),
+                format!("label.color={:?}", l.color),
+                format!("label.background={:?}", l.background_color),
+                format!("label.multiline={}", l.multiline),
+                format!("label.line_height={}", l.line_height),
+                format!("label.letter_spacing={}", l.letter_spacing),
+                format!("label.elide={}", l.elide),
+                format!("label.max_lines={}", l.max_lines),
+                format!("label.h_align={:?}", l.h_align),
+                format!("label.v_align={:?}", l.v_align),
+                format!("label.border_width={:?}", l.border_width),
+                format!("label.border_color={:?}", l.border_color),
+                format!("label.border_radius={}", l.border_radius),
+                // wrap_content 派生位：属布局族，不经属性通道 ⇒ 在此记下以便观察它不被抹掉。
+                format!("label.auto_width={}", l.auto_width),
+                format!("label.auto_height={}", l.auto_height),
+            ]);
+        }
+        if let Some(b) = widget.as_any().downcast_ref::<Button>() {
+            out.extend([
+                format!("button.label={}", b.label),
+                format!("button.font_size={}", b.font_size),
+                format!("button.text_color={:?}", b.text_color),
+                format!("button.bg_color={:?}", b.bg_color),
+                format!("button.btn_type={}", b.btn_type),
+                format!("button.is_disabled={}", b.is_disabled),
+                format!("button.is_active={}", b.is_active),
+                format!("button.border_radius={}", b.border_radius),
+                format!("button.h_align={}", b.h_align),
+                format!("button.v_align={}", b.v_align),
+            ]);
+        }
+        // Image 的 `src` 不进探针也不进用例 DSL：`set_src` 同值重推会清解码缓存（非幂等），
+        // 那正是本批次要防的事，靠指纹闸门拦（见 [`apply_baked_attrs_if_changed`] 注释）。
+        if let Some(i) = widget.as_any().downcast_ref::<Image>() {
+            out.extend([
+                format!("image.fit={:?}", i.fit),
+                format!("image.tint={:?}", i.tint),
+                format!("image.rotate={}", i.rotate),
+                format!("image.border_radius={}", i.border_radius),
+                format!("image.border_color={:?}", i.border_color),
+            ]);
+        }
+        if let Some(m) = widget.as_any().downcast_ref::<MouseArea>() {
+            out.extend([
+                format!("mouse.enabled={}", m.enabled),
+                format!("mouse.hover_enabled={}", m.hover_enabled),
+                format!("mouse.accepted_buttons={}", m.accepted_buttons),
+                format!("mouse.throttle={}", m.event_throttle_ms),
+            ]);
+        }
+        if let Some(l) = widget.as_any().downcast_ref::<Layout>() {
+            out.extend([
+                format!("layout.background={:?}", l.background),
+                format!("layout.border_width={:?}", l.border_width),
+                format!("layout.border_color={:?}", l.border_color),
+                format!("layout.border_radius={:?}", l.border_radius),
+                format!("layout.box_shadow={:?}", l.box_shadow),
+            ]);
+        }
+        assert!(!out.is_empty(), "探针未覆盖该控件类型，用例的 tag 预期与实际不符");
+        out
+    }
+
+    /// 指纹只收录「能经 `set_attr` 重推」的字面值：布局族、`@事件`、`id`、GridView 旁路标记、
+    /// 以及绑定/复合形态一律不得出现。漏一条就是「把字段名当值写进控件」或「同一属性写两次」。
+    #[test]
+    fn fingerprint_keeps_only_replayable_literals() {
+        let c = node(
+            "Label",
+            &[
+                ("id", AttrValue::String("lbl".into())),
+                ("width", AttrValue::WrapContent),
+                ("height", AttrValue::Number(30.0, Some("px".into()))),
+                ("x", AttrValue::Number(10.0, Some("px".into()))),
+                ("weight", AttrValue::Weight(1)),
+                (
+                    "padding",
+                    AttrValue::Values(vec![AttrValue::Number(4.0, None), AttrValue::Number(8.0, None)]),
+                ),
+                ("opacity", AttrValue::Number(0.5, None)),
+                ("hidden", AttrValue::Bool(true)),
+                ("@click", AttrValue::String("open".into())),
+                ("grid-cell", AttrValue::String("1,2,3,4".into())),
+                ("grid-item", AttrValue::Number(7.0, None)),
+                (
+                    "border",
+                    AttrValue::Border(
+                        Box::new(AttrValue::Number(1.0, None)),
+                        Box::new(AttrValue::String("solid".into())),
+                        Box::new(AttrValue::Color("#00ff00".into())),
+                    ),
+                ),
+                // 未烘净值的绑定形态：必须保留给绑定重放，不得被烘成文本。
+                ("text", AttrValue::Interpolation("name".into())),
+                ("background-color", AttrValue::Expression("a > b".into())),
+                ("font-size", AttrValue::Template("{{fs}}".into())),
+                // 以下四条才是应入选的。
+                ("multiline", AttrValue::Bool(true)),
+                ("elide", AttrValue::String("end".into())),
+                ("line-height", AttrValue::Number(20.0, Some("px".into()))),
+                ("color", AttrValue::Color("#ff0000".into())),
+            ],
+        );
+        assert_eq!(
+            baked_attrs_of(&c),
+            vec![
+                ("color".to_string(), "#ff0000".to_string()),
+                ("elide".to_string(), "end".to_string()),
+                ("line-height".to_string(), "20".to_string()),
+                ("multiline".to_string(), "true".to_string()),
+            ],
+            "指纹必须只含可重推的字面属性，且按名升序"
+        );
+    }
+
+    /// 单位口径：序列化后的文本经运行期 `parse_f32` 解回来，必须与建件侧 `get_attr_float` 逐位相等。
+    /// 这条不变式是「重推不改变量值」的数值腿：少折算一个 `dp`，重推就把未折算的大值写进控件。
+    #[test]
+    fn baked_number_text_matches_buildtime_reader() {
+        let cases = [
+            (16.0, None),
+            (20.0, Some("px")),
+            (8.0, Some("hx")),
+            (160.0, Some("dp")),
+            (72.0, Some("pt")),
+            (70.0, Some("%")),
+            (-5.5, None),
+        ];
+        for (v, unit) in cases {
+            let key = "font-size";
+            let c = node("Label", &[(key, AttrValue::Number(v, unit.map(str::to_string)))]);
+            let text = baked_attr_text(&c.attributes[key]).unwrap_or_else(|| panic!("{v:?} {unit:?} 应能折成文本"));
+            let runtime = crate::ui::attr_parse::parse_f32(&text);
+            let build = get_attr_float(&c, key);
+            assert_eq!(runtime, build, "数值 {v:?}{unit:?} 两条口读回来的值必须一致（文本={text:?}）");
+        }
+        // `dp`/`pt` 确实被折成了裸像素（而不仅仅是能解）：160dp ≡ 96px、96pt ≡ 128px。
+        let dp = node("Label", &[("font-size", AttrValue::Number(160.0, Some("dp".into())))]);
+        assert_eq!(get_attr_float(&dp, "font-size"), Some(96.0));
+        assert_eq!(baked_attr_text(&dp.attributes["font-size"]).as_deref(), Some("96"));
+        let pt = node("Label", &[("font-size", AttrValue::Number(96.0, Some("pt".into())))]);
+        assert_eq!(baked_attr_text(&pt.attributes["font-size"]).as_deref(), Some("128"));
+    }
+
+    /// 来源是 `HashMap`，指纹必须与插入序无关且自身升序——否则「值未变」会被误判成「变了」。
+    #[test]
+    fn fingerprint_is_sorted_and_order_independent() {
+        let pairs: &[(&str, AttrValue)] = &[
+            ("text", AttrValue::String("甲".into())),
+            ("font-size", AttrValue::Number(14.0, None)),
+            ("multiline", AttrValue::Bool(true)),
+            ("elide", AttrValue::String("end".into())),
+            ("color", AttrValue::Color("#112233".into())),
+            ("letter-spacing", AttrValue::Number(1.5, None)),
+            ("max-lines", AttrValue::Number(2.0, None)),
+        ];
+        let forward = node("Label", pairs);
+        let reversed: Vec<(&str, AttrValue)> = pairs.iter().rev().cloned().collect();
+        let backward = node("Label", &reversed);
+
+        let fp = baked_attrs_of(&forward);
+        assert!(fp.windows(2).all(|w| w[0].0 <= w[1].0), "指纹必须按属性名升序：{fp:?}");
+        assert_eq!(fp, baked_attrs_of(&backward), "插入序不得影响指纹内容");
+        assert_eq!(fp.len(), pairs.len(), "七条字面属性应全部入选");
+    }
+
+    /// 几何轴：工厂产出的控件矩形已等于解算值（证实各 tag 臂都是直传 `layout.*`），
+    /// `apply_widget_rect` 刷同一矩形是空操作，刷另一个矩形则真的能动件。
+    #[test]
+    fn apply_widget_rect_tracks_layout_and_moves_the_widget() {
+        for dsl in [
+            r#"Label { text: "甲" width: 120px height: 30px }"#,
+            r#"Button { text: "提" width: 100px height: 34px }"#,
+            r#"Image { fit: "cover" width: 64px height: 64px }"#,
+            r#"MouseArea { width: 200px height: 100px }"#,
+            r#"HLayout { width: 300px height: 120px }"#,
+        ] {
+            let (comp, layout, ptr) = build(dsl);
+            let read = || {
+                let g = ptr.lock().unwrap();
+                let w: &dyn Widget = &**g;
+                (w.get_position(), w.get_size())
+            };
+
+            let (pos, size) = read();
+            assert_eq!(pos, (layout.x, layout.y), "{}：建件期位置即解算值", comp.tag);
+            assert_eq!(size, (layout.width, layout.height), "{}：建件期尺寸即解算值", comp.tag);
+
+            // 同矩形再刷一次必须逐位不变（增量帧里 survivor 每轮都会被刷）。
+            {
+                let mut g = ptr.lock().unwrap();
+                apply_widget_rect(&mut **g, &layout);
+            }
+            assert_eq!(read(), (pos, size), "{}：刷同一矩形不得改动控件", comp.tag);
+
+            // 换新矩形要真的动得了（内置件都支持就地刷几何，无需重建）。
+            let moved = LayoutResult {
+                id: layout.id,
+                name: layout.name.clone(),
+                x: 40.0,
+                y: 60.0,
+                width: 210.0,
+                height: 90.0,
+                children: Vec::new(),
+            };
+            {
+                let mut g = ptr.lock().unwrap();
+                apply_widget_rect(&mut **g, &moved);
+            }
+            assert_eq!(read(), ((40.0, 60.0), (210.0, 90.0)), "{}：就地刷新矩形应生效", comp.tag);
+        }
+    }
+
+    /// 核心等价用例：同一份 DSL 一次成型的控件，再经两条原语刷一遍，字段必须逐条不变。
+    ///
+    /// 这正是增量路径对 survivor 做的事：件是上轮建的、本轮属性值未变 ⇒ 刷下去应当完全无操作。
+    /// 出现差异即说明「建件臂」与「`set_attr` 臂」对同一属性写的不是同一个表示（或建件臂有
+    /// 独有副作用），该类模板就不能走增量。
+    ///
+    /// 用例集**不含** [`elide_and_max_lines_are_build_leg_gaps`] 钉住的那两条（`elide` /
+    /// `max-lines`）：它们是已登记的「建件腿根本不读、运行期腿却读」存量缺口，不属于 survivor
+    /// 原语的回归面。两边同时钉才能既不放走新差异、也不把旧缺口当成本批次引入的问题。
+    #[test]
+    fn repushing_the_same_dsl_changes_no_field() {
+        // Image 不写 `src`（同值重推会清解码缓存，见 [`apply_baked_attrs_if_changed`] 注释）；
+        // Button 不写 `size`（`apply_size()` 是建件臂独有的副作用，会反改 height/font-size）。
+        let cases = [
+            r#"Label { text: "心电" font-size: 18px color: #ff0000 background-color: #102030 multiline: true line-height: 26px letter-spacing: 1.5px h-align: center }"#,
+            r#"Button { text: "提交" font-size: 14px type: "primary" disabled: false h-align: left }"#,
+            r#"Image { fit: "cover" rotate: 30 border-radius: 6px }"#,
+            r#"MouseArea { enabled: false hover-enabled: true accepted-buttons: "left|right" event-throttle: 16 }"#,
+            r#"HLayout { background-color: #0a1428 border-color: #304050 border-width: 2px border-radius: 8px }"#,
+            r#"VLayout { background-color: #202020 border-radius: 4px }"#,
+        ];
+        for dsl in cases {
+            let (comp, layout, ptr) = build(dsl);
+            let before = {
+                let g = ptr.lock().unwrap();
+                probe(&**g)
+            };
+            {
+                let mut g = ptr.lock().unwrap();
+                let w: &mut dyn Widget = &mut **g;
+                apply_widget_rect(w, &layout);
+                apply_baked_attrs(w, &comp);
+            }
+            let after = {
+                let g = ptr.lock().unwrap();
+                probe(&**g)
+            };
+            assert_eq!(before, after, "同一份 DSL 重推后字段必须逐条相同：\n{dsl}");
+        }
+    }
+
+    /// 反方向：烘值变了（行数据换了一行）时必须真的落到控件上——否则增量路径只是「不重建但也不更新」。
+    #[test]
+    fn changed_baked_values_reach_the_widget() {
+        // Label：文本走 `set_text`、字号/多行走派生宏，三条都是 Repeater 模板里最常见的烘值。
+        let (_, _, ptr) = build(r#"Label { text: "旧" font-size: 14px }"#);
+        let fresh = node(
+            "Label",
+            &[
+                ("text", AttrValue::String("新".into())),
+                ("font-size", AttrValue::Number(20.0, Some("px".into()))),
+                ("multiline", AttrValue::Bool(true)),
+                ("width", AttrValue::Number(200.0, None)),
+            ],
+        );
+        let before = {
+            let g = ptr.lock().unwrap();
+            probe(&**g)
+        };
+        let fp = {
+            let mut g = ptr.lock().unwrap();
+            apply_baked_attrs(&mut **g, &fresh)
+        };
+        let after = {
+            let g = ptr.lock().unwrap();
+            probe(&**g)
+        };
+        assert_ne!(before, after, "新烘值必须真的改变控件字段");
+        assert_eq!(
+            fp,
+            vec![
+                ("font-size".to_string(), "20".to_string()),
+                ("multiline".to_string(), "true".to_string()),
+                ("text".to_string(), "新".to_string()),
+            ],
+            "`width` 属布局族，不得出现在属性指纹里（它归 locate/rect 管）"
+        );
+        let g = ptr.lock().unwrap();
+        let l = g.as_any().downcast_ref::<Label>().unwrap();
+        assert_eq!(l.text, "新");
+        assert_eq!(l.font_size, 20.0, "px 后缀应被剥掉");
+        assert!(l.multiline);
+
+        // Button：DSL `text` 经 `#[bind("text")]` 别名落到 `label` 字段。
+        let (_, _, btn) = build(r#"Button { text: "提交" }"#);
+        let new_btn = node(
+            "Button",
+            &[("text", AttrValue::String("取消".into())), ("disabled", AttrValue::Bool(true))],
+        );
+        {
+            let mut g = btn.lock().unwrap();
+            apply_baked_attrs(&mut **g, &new_btn);
+        }
+        let g = btn.lock().unwrap();
+        let b = g.as_any().downcast_ref::<Button>().unwrap();
+        assert_eq!(b.label, "取消", "重推应经别名改到 label 字段");
+        assert!(b.is_disabled);
+
+        // Image：`fit` 是枚举 setter、不在派生宏白名单里，单独钉一条。
+        let (_, _, img) = build(r#"Image { fit: "cover" }"#);
+        let new_img = node("Image", &[("fit", AttrValue::String("none".into()))]);
+        {
+            let mut g = img.lock().unwrap();
+            apply_baked_attrs(&mut **g, &new_img);
+        }
+        let g = img.lock().unwrap();
+        assert_eq!(
+            g.as_any().downcast_ref::<Image>().unwrap().fit,
+            crate::component::widget::image::ImageFit::None
+        );
+    }
+
+    /// 指纹闸门：同一节点重复取指纹 ⇒ 判定「未变」、不动控件；值一跳 ⇒ 判定「变了」。
+    /// 增量路径的零开销（稳定行一个字段都不碰）全靠这一条。
+    #[test]
+    fn fingerprint_gate_skips_unchanged_and_fires_on_change() {
+        let (_, layout, ptr) = build(r#"Label { text: "甲" font-size: 14px }"#);
+        let same = parse_layout(r#"Label { text: "甲" font-size: 14px }"#).remove(0);
+        let other = parse_layout(r#"Label { text: "乙" font-size: 14px }"#).remove(0);
+
+        let mut prev = {
+            let mut g = ptr.lock().unwrap();
+            let w: &mut dyn Widget = &mut **g;
+            apply_widget_rect(w, &layout);
+            apply_baked_attrs(w, &same)
+        };
+        assert!(!prev.is_empty());
+
+        {
+            let mut g = ptr.lock().unwrap();
+            let w: &mut dyn Widget = &mut **g;
+            let (changed, next) = apply_baked_attrs_if_changed(w, &same, Some(&prev));
+            assert!(!changed, "同值重推必须被判为未变");
+            prev = next;
+            let (changed, next) = apply_baked_attrs_if_changed(w, &other, Some(&prev));
+            assert!(changed, "文本变了必须被判为已变");
+            prev = next;
+            assert_eq!(w.as_any().downcast_ref::<Label>().unwrap().text, "乙");
+        }
+        assert_eq!(prev, baked_attrs_of(&other));
+        assert_ne!(prev, baked_attrs_of(&same));
+    }
+
+    /// **已登记的通道不对称（tripwire）**：`elide` / `max-lines` 在 Label 上只有运行期腿有人读。
+    ///
+    /// 取证：本文件全篇（含 `create_widget_inner` 的各 tag 臂）对字面量 `"elide"` /
+    /// `"max-lines"` / `"max_lines"` **零引用** ⇒ 静态 `Label { elide: "end" max-lines: 2 }` 建出来
+    /// 两字段仍是缺省；而 `Label` 覆写的 `set_attr` 走派生宏，这两条都能写入。于是同一属性
+    /// 「绑定腿通、静态腿断」——整树重建把值打回缺省、绑定重放又把值写回来，画面在两条路径间分叉。
+    ///
+    /// 为什么用「断言差异存在」而不是「断言值相等」来钉：本批次是零行为变更的重构，顺手补
+    /// 建件腿属于改行为。这条 tripwire 的价值在于：**谁把建件腿接通了，本用例就红**，
+    /// 提醒同时去收 Roadmap M106·D 闸门条件 5 里「含 elide/max-lines 的模板不增量」那一条——
+    /// 否则闸门会白拦，而没人知道它已经多余。
+    #[test]
+    fn elide_and_max_lines_are_build_leg_gaps() {
+        let (comp, layout, ptr) = build(r#"Label { text: "长文本" elide: "end" max-lines: 2 }"#);
+        {
+            let g = ptr.lock().unwrap();
+            let l = g.as_any().downcast_ref::<Label>().unwrap();
+            assert_eq!(l.elide, "none", "建件腿不读 elide ⇒ 停在缺省（本条即缺口本身）");
+            assert_eq!(l.max_lines, 0, "建件腿不读 max-lines ⇒ 停在缺省（0 = 不限行）");
+        }
+        // 但它们在可重推指纹里：一旦走增量，survivor 会拿到这两个值，与整树重建结果不同。
+        let fp = baked_attrs_of(&comp);
+        assert_eq!(
+            fp,
+            vec![
+                ("elide".to_string(), "end".to_string()),
+                ("max-lines".to_string(), "2".to_string()),
+                ("text".to_string(), "长文本".to_string()),
+            ],
+            "指纹本身应收录它们（不收录就是把属性弄丢了）"
+        );
+        {
+            let mut g = ptr.lock().unwrap();
+            apply_widget_rect(&mut **g, &layout);
+            apply_baked_attrs(&mut **g, &comp);
+        }
+        let g = ptr.lock().unwrap();
+        let l = g.as_any().downcast_ref::<Label>().unwrap();
+        assert_eq!((l.elide.as_str(), l.max_lines), ("end", 2), "重推确实会改字段 ⇒ 增量前必须先收建件腿");
+    }
+
+    /// 只有几何/显隐属性的节点（典型即纯布局壳）指纹为空——它根本不需走属性通道。
+    /// 顺带钉住 `Layout.padding` / `Button.padding-*` 这类「控件字段但被归为布局族」的属性也不在表内
+    /// （已登记的口径缺口，增量批次须拦）。
+    #[test]
+    fn geometry_and_padding_family_are_out_of_the_fingerprint() {
+        let shell = node(
+            "HLayout",
+            &[
+                ("width", AttrValue::MatchParent),
+                ("height", AttrValue::WrapContent),
+                ("weight", AttrValue::Weight(1)),
+                ("space", AttrValue::Number(8.0, None)),
+                ("padding", AttrValue::Values(vec![AttrValue::Number(4.0, None)])),
+                ("padding-left", AttrValue::Number(12.0, None)),
+                ("margin", AttrValue::Number(6.0, None)),
+                ("hidden", AttrValue::Bool(false)),
+                ("opacity", AttrValue::Number(1.0, None)),
+            ],
+        );
+        assert!(baked_attrs_of(&shell).is_empty(), "纯布局壳不应产生任何属性下发");
+
+        let btn = node("Button", &[("padding-left", AttrValue::Number(10.0, None)), ("text", AttrValue::String("提".into()))]);
+        assert_eq!(baked_attrs_of(&btn), vec![("text".to_string(), "提".to_string())], "Button 的 padding-left 被布局族吃掉（已知缺口）");
+    }
+}
+
 /// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
 /// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Button/Tree/List/Tab/Table/ScrollView/
 /// MenuBar/Canvas/Code/Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带
