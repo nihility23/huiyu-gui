@@ -3546,6 +3546,15 @@ impl WidgetRegistry {
         dd.clamp_panel_scroll();
     }
 
+    /// 把窗口逻辑尺寸注入 Select —— `advice 10.7` 的贴屏翻转输入，口径与
+    /// [`Self::sync_dropdown_viewport`] 完全一致（`Dropdown` 早就有这套，`Select` 一直缺）。
+    ///
+    /// 只在**即将处理该 Select 的鼠标事件**时注入，不做「每拍遍历所有件」的 sweep：
+    /// 鼠标移动是高频路径，全表扫会平白多出 N 次加锁；而翻转只对「展开中的那一个」有意义。
+    fn sync_select_viewport(&self, select: &mut crate::component::widget::select::Select) {
+        select.viewport = (self.window_width, self.window_height);
+    }
+
     /// 收集所有处于展开态的可搜索 Select：顶层注册表 + 容器内部。
     ///
     /// ScrollView 等容器缓存的 Select **不在** `widgets` 中，只在展开时经
@@ -5455,6 +5464,7 @@ impl WidgetRegistry {
                         let old_index = select.selected_index;
                         // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
                         let so = select.scroll_offset;
+                        self.sync_select_viewport(select);
                         use crate::operation::clickable::Clickable;
                         select.handle_mouse_click(x, y + so);
                         // 内部件的 id 不在 `widgets` 里，直接塞 dirty_widgets 画不出来（多选切选项
@@ -5906,6 +5916,7 @@ impl WidgetRegistry {
                     let old_index = select.selected_index;
                     // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
                     let so = select.scroll_offset;
+                    self.sync_select_viewport(select);
                     use crate::operation::clickable::Clickable;
                     select.handle_mouse_click(x, y + so);
                     // 内部件的 id 不在 `widgets` 里，直接塞 dirty_widgets 画不出来，
@@ -6726,6 +6737,7 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             let was_expanded = select.is_expanded;
                             let old_index = select.selected_index;
+                            self.sync_select_viewport(select);
                             select.handle_mouse_click(x, y);
                             self.dirty_widgets.insert(*id);
                             if was_expanded && !select.is_expanded {
@@ -9689,6 +9701,7 @@ impl WidgetRegistry {
                         let was_hovered_index = select.get_hovered_index();
                         // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
                         let so = select.scroll_offset;
+                        self.sync_select_viewport(select);
                         select.handle_mouse_move(x, y + so);
                         let is_hovered = select.is_hovered;
                         let is_hovered_index = select.get_hovered_index();
@@ -11663,6 +11676,54 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Change, tid)
                             .with_item(row, format!("{}={}", field, value))
                             .with_value(value));
+                    }
+                }
+            }
+        }
+
+        // 通用派发（`advice 10.4`）：`catalog.rs` 早就声称 Canvas / Surface / Button / Link /
+        // SpeedDial / ToolBar 支持 `doubleclick`，但此前只有 MouseArea 与 Table 会真的合成该事件
+        // —— 其余控件写 `@doubleclick` 永远静默不触发（本项目为此在宫格外层加了一层透明
+        // MouseArea 绕开，`Surface` 双击进全屏之类的写法根本写不了）。这里补一次「命中即派发」：
+        //
+        // - 只取**最深命中**（父链最长者）：容器与子件同时命中时语义等同点击冒泡——子件先收到、
+        //   再由 `bubble_events` 上抛祖先，不会让整层容器各自跑一遍回调；
+        // - 未注册该回调的件在 `dispatch_event_status` 里判 `Miss`、零副作用，故不必按标签白名单
+        //   过滤，后续新增可交互控件自动获得该能力；
+        // - 上面四类自行合成/转发的件跳过，避免同一次双击被派发两遍。
+        {
+            let mut hits: Vec<(u64, usize, f32, f32)> = Vec::new();
+            for (id, widget) in self.widgets.iter() {
+                let Ok(w) = widget.lock() else { continue };
+                if w.as_any().is::<crate::component::widget::mouse_area::MouseArea>()
+                    || w.as_any().is::<crate::component::widget::table::Table>()
+                    || w.as_any().is::<crate::component::widget::tab::TabControl>()
+                    || w.as_any().is::<crate::component::widget::scrollview::ScrollView>()
+                {
+                    continue;
+                }
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                if ww <= 0.0 || wh <= 0.0 || x < wx || x > wx + ww || y < wy || y > wy + wh {
+                    continue;
+                }
+                // 父链长度 = 嵌套深度（环保护：最多走 32 层）
+                let mut depth = 0usize;
+                let mut node = *id;
+                while let Some(parent) = self.widget_parents.get(&node).copied() {
+                    depth += 1;
+                    node = parent;
+                    if depth >= 32 {
+                        break;
+                    }
+                }
+                hits.push((*id, depth, x - wx, y - wy));
+            }
+            if let Some(max_depth) = hits.iter().map(|(_, d, _, _)| *d).max() {
+                for (id, depth, lx, ly) in hits {
+                    if depth == max_depth {
+                        events.push(Event::new(EventType::DoubleClick, id)
+                            .with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
                 }
             }
@@ -26535,5 +26596,75 @@ mod label_text_incr_leg_tests {
             reg.dirty_widgets.contains(&id),
             "memo 判「未变」但控件真变了 ⇒ 必须补标脏（否则画面停在旧值且不报错）"
         );
+    }
+}
+
+/// `advice 10.4`：`@doubleclick` 必须派发到**任意命中件**，而不只是 MouseArea / Table。
+///
+/// `catalog.rs` 早就把 `doubleclick` 声明给了 Canvas / Surface / Button / Link / SpeedDial /
+/// ToolBar，但派发端只有 MouseArea 与 Table 会合成该事件 —— 其余控件写 `@doubleclick`
+/// 一直静默不触发（本项目不得不在宫格外层套一层透明 MouseArea 绕开）。
+#[cfg(test)]
+mod dbclick_dispatch_tests {
+    use super::*;
+    use crate::component::widget::surface::Surface;
+    use crate::event::event::EventType;
+    use std::sync::{Arc, Mutex};
+
+    fn surface(id: u64, x: f32, y: f32, w: f32, h: f32) -> (u64, WidgetPtr) {
+        let mut s = Surface::new(x, y, w, h);
+        s.id = format!("surf{id}");
+        let boxed: Box<dyn Widget> = Box::new(s);
+        (id, Arc::new(Mutex::new(boxed)))
+    }
+
+    #[test]
+    fn dbclick_reaches_hit_surface_and_carries_local_coords() {
+        let mut reg = WidgetRegistry::new();
+        let (id, w) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(id, w);
+
+        let evs = reg.handle_mouse_dbclick(50.0, 70.0);
+        let hit = evs
+            .iter()
+            .find(|e| e.event_type == EventType::DoubleClick && e.widget_id == id)
+            .expect("命中 Surface 必须派发 @doubleclick（catalog 早已声明支持）");
+        assert!(hit.value.is_some(), "应携带画布局部坐标");
+    }
+
+    #[test]
+    fn dbclick_skips_points_with_no_hit() {
+        let mut reg = WidgetRegistry::new();
+        let (id, w) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(id, w);
+        let evs = reg.handle_mouse_dbclick(900.0, 900.0);
+        assert!(
+            evs.iter().all(|e| e.event_type != EventType::DoubleClick),
+            "落点不在任何件内不得凭空派发"
+        );
+    }
+
+    /// 容器与子件同时命中时只发**最深**那一件：语义等同点击冒泡（子件先收、再由
+    /// `bubble_events` 上抛祖先），不会让整层容器各跑一遍回调。
+    #[test]
+    fn dbclick_targets_deepest_hit_only() {
+        let mut reg = WidgetRegistry::new();
+        // 全窗容器（父链根，深度 0）
+        let (outer, ow) = surface(1, 0.0, 0.0, 800.0, 600.0);
+        reg.insert(outer, ow);
+        // 容器内的子件（深度 2）
+        let (inner, iw) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(inner, iw);
+        reg.set_parent(inner, 5);
+        reg.set_parent(5, outer);
+
+        let evs = reg.handle_mouse_dbclick(50.0, 70.0);
+        let targets: Vec<u64> = evs
+            .iter()
+            .filter(|e| e.event_type == EventType::DoubleClick)
+            .map(|e| e.widget_id)
+            .collect();
+        assert!(targets.contains(&inner), "最深层子件必须收到 @doubleclick");
+        assert!(!targets.contains(&outer), "同一拍不得给外层容器再补一条（祖先靠冒泡）");
     }
 }

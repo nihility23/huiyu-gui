@@ -91,6 +91,13 @@ pub struct Select {
     /// 渲染/命中，故下拉列表的 y 需减去该偏移换算回屏幕坐标。顶层 Select 该值为 0。
     #[bind(skip)]
     pub scroll_offset: f32,
+    /// 视口逻辑尺寸 `(宽, 高)`，由注册表在鼠标链上注入（口径与 `Dropdown::viewport` 一致）。
+    ///
+    /// 宽高均 > 0 时才做「下方放不下 ⇒ 上翻 ⇒ 夹进视口」的贴屏处理（`advice 10.7`：
+    /// 控制条贴底时下拉选项会画到窗口外，`pagination` 早就有这套翻转、`Select` 一直缺）；
+    /// 未注入（`(0, 0)`）时逐字退回一期行为——始终向下、不翻不夹，既有单测与早期帧不受影响。
+    #[bind(skip)]
+    pub viewport: (f32, f32),
     #[bind(skip)]
     pub is_focused: bool,
     #[bind(skip)]
@@ -179,6 +186,7 @@ impl Select {
             selected_index: 0,
             is_expanded: false,
             scroll_offset: 0.0,
+            viewport: (0.0, 0.0),
             is_focused: false,
             is_hovered: false,
             hovered_index: None,
@@ -239,6 +247,56 @@ impl Select {
     /// 下拉列表最大可滚动偏移（完整高度减去可见高度）。
     pub fn dropdown_scroll_max(&self) -> f32 {
         (self.dropdown_full_height() - self.dropdown_visible_height()).max(0.0)
+    }
+
+    /// 下拉列表（**屏幕坐标**）矩形 `(x, y, w, h)`——绘制 / 命中 / hover / overlay bounds 的
+    /// **唯一几何源**（`advice 10.7`）。
+    ///
+    /// `viewport` 已注入（宽高均 > 0）时做贴屏处理，口径与
+    /// [`Dropdown::panel_rect`](crate::component::widget::dropdown::Dropdown::panel_rect) 一致：
+    /// ① 首选正下方；② 下方放不下、上方放得下 ⇒ 翻到主体上方；③ 两侧都放不下 ⇒ 夹进视口；
+    /// ④ 横向右缘越界 ⇒ 左移回视口内。
+    /// 未注入时返回一期几何（`self.y - scroll_offset + display_h`），逐位不变。
+    ///
+    /// 之所以要收敛成单一出口：翻转一旦只改绘制、不改命中/bounds，就会出现「画在上方、
+    /// 点在上方却命不中、脏区还留在下方」的三方分叉（与浮层 `bounds` 快照同一类坑）。
+    pub fn dropdown_rect(&self) -> (f32, f32, f32, f32) {
+        let display_h = self.wrap_content_height();
+        let screen_y = self.y - self.scroll_offset;
+        let w = self.width;
+        let h = self.dropdown_visible_height();
+        let mut x = self.x;
+        let mut list_y = screen_y + display_h;
+
+        let (vw, vh) = self.viewport;
+        if vh > 0.0 {
+            let above = screen_y - h;
+            // 下方放不下且上方放得下 → 上翻；上方也放不下 → 留在下方交给下面的夹取收边
+            if list_y + h > vh && above >= 0.0 {
+                list_y = above;
+            }
+            list_y = list_y.clamp(0.0, (vh - h).max(0.0));
+        }
+        if vw > 0.0 {
+            if x + w > vw {
+                x = (vw - w).max(0.0);
+            }
+            if x < 0.0 {
+                x = 0.0;
+            }
+        }
+        (x, list_y, w, h)
+    }
+
+    /// 下拉列表在**内容坐标系**下的矩形（命中 / hover 用）。
+    ///
+    /// 注册表把鼠标 y 加回 `scroll_offset` 后才进 `handle_mouse_click` / `handle_mouse_move`
+    /// （内容坐标），而 [`Self::dropdown_rect`] 给的是屏幕坐标；两者必须换算一致，否则
+    /// ScrollView 内嵌时命中会整体偏移 `2 × scroll_offset`（与 `Dropdown::panel_hit_rect` 同因）。
+    /// 顶层未滚动时 `scroll_offset = 0`，两矩形逐字相同。
+    pub fn dropdown_hit_rect(&self) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.dropdown_rect();
+        (x, y + self.scroll_offset, w, h)
     }
 
     /// 把当前 dropdown_scroll 夹到 [0, max] 并同步到共享原子（供 render_fn 读取）。
@@ -628,14 +686,13 @@ impl Clickable for Select {
 
         if self.is_expanded {
             let item_h = self.dropdown_item_height();
-            let list_y = self.y + display_h;
+            // 命中几何与绘制同源（`advice 10.7`）：翻转后的下拉画在主体上方，命中也要在上方；
+            // 钳制后的可见高度同样取该矩形，不得超出——否则点到面板外空白会被误判成选项。
+            let (lx, list_y, lw, list_height) = self.dropdown_hit_rect();
             let visible_count = self.visible_option_count();
-            // 钳制后的可见高度：命中判定不得超出该范围，否则点击到窗口内
-            // 面板外的空白会被误判为选项。
-            let list_height = self.dropdown_visible_height();
             let scroll = self.dropdown_scroll;
 
-            if mx >= self.x && mx <= self.x + self.width
+            if mx >= lx && mx <= lx + lw
                 && my >= list_y && my <= list_y + list_height {
                 let clicked_display_index = ((my - list_y + scroll) / item_h) as usize;
                 if clicked_display_index < visible_count {
@@ -691,14 +748,14 @@ impl Hoverable for Select {
             && my >= self.y && my <= self.y + display_h;
 
         let item_h = self.dropdown_item_height();
-        let list_y = self.y + display_h;
+        // 与绘制/命中共用同一矩形（`advice 10.7`）：翻转后 hover 也必须跟到上方。
+        let (lx, list_y, lw, list_height) = self.dropdown_hit_rect();
         let visible_count = self.visible_option_count();
-        let list_height = self.dropdown_visible_height();
         let scroll = self.dropdown_scroll;
 
         // 更新主体 hover 状态
         self.is_hovered = in_main || (self.is_expanded && {
-            mx >= self.x && mx <= self.x + self.width
+            mx >= lx && mx <= lx + lw
                 && my >= list_y && my <= list_y + list_height
         });
 
@@ -707,7 +764,7 @@ impl Hoverable for Select {
             return;
         }
 
-        if mx >= self.x && mx <= self.x + self.width
+        if mx >= lx && mx <= lx + lw
             && my >= list_y && my <= list_y + list_height {
             let hovered_display_idx = ((my - list_y + scroll) / item_h) as usize;
             if hovered_display_idx < visible_count {
@@ -1258,19 +1315,24 @@ impl Select {
     /// hovered_index 通过 Arc<AtomicI32> 共享，hover 变化时无需重新注册 overlay
     pub fn create_overlay_entry(&self, source_id: u64) -> crate::component::widget::widget_trait::OverlayEntry {
         let display_h = self.wrap_content_height();
-        // 钳制后的可见高度：选项超过 MAX_DROPDOWN_ROWS 时列表固定高度 + 内部滚动，
-        // 不再无限拉长（溢出窗口/滚动残影 → 黑条）。
-        let list_height = self.dropdown_visible_height();
+        // 列表几何（屏幕坐标）的唯一来源：翻转 / 夹取在 `dropdown_rect` 里就已定案
+        // （`advice 10.7`）。此处只消费结果——绘制、命中、hover、bounds 四方必须同源，
+        // 否则「画在上方、却按下方算 bounds」会让浮层命中链断在自己画出来的外面。
+        let (list_x, list_y, list_w, list_height) = self.dropdown_rect();
         // 屏幕坐标：overlay 由 registry 以屏幕坐标渲染/命中，故 y 需减去滚动偏移。
         // 顶层 Select scroll_offset=0，行为与之前一致。
         let screen_y = self.y - self.scroll_offset;
-        // bounds 包含主体区域和（钳制后的）下拉列表区域，确保点击主体时也能被 overlay 检测到
-        let bounds = (self.x, screen_y, self.width, display_h + list_height);
+        // bounds = 主体矩形 ∪ 列表矩形：列表可能已翻到主体上方，故取上缘最小值、下缘最大值。
+        let bx = list_x.min(self.x);
+        let bw = (self.x + self.width).max(list_x + list_w) - bx;
+        let by = screen_y.min(list_y);
+        let bh = (screen_y + display_h).max(list_y + list_height) - by;
+        let bounds = (bx, by, bw, bh);
 
         // 渲染回调：克隆 Select 的渲染所需数据（hovered_index / dropdown_scroll 通过共享原子读取，无需重新注册）
-        let x = self.x;
-        let y = screen_y;
-        let width = self.width;
+        let x = list_x;
+        let y = list_y;
+        let width = list_w;
         let options = self.options.clone();
         let selected_index = self.selected_index;
         let hovered_index_shared = Arc::clone(&self.hovered_index_shared);
@@ -1290,7 +1352,8 @@ impl Select {
                 let theme = crate::theme::get_theme();
                 let display_h = font_size + Self::VERTICAL_PADDING * 2.0;
                 let item_h_val = display_h * 0.8;
-                let list_y = y + display_h;
+                // 上缘来自 `dropdown_rect`（可能已翻到主体上方，`advice 10.7`），闭包内不再自行推算。
+                let list_y = y;
                 let count = filtered_indices.len();
                 let full_height = (count as f32) * item_h_val;
                 let cap = (Self::MAX_DROPDOWN_ROWS as f32) * item_h_val;
@@ -1380,19 +1443,12 @@ impl Select {
                 }
             });
 
-        // 点击检测回调
-        let click_x = self.x;
-        let click_y = self.y - self.scroll_offset;
-        let click_width = self.width;
-        let click_display_h = display_h;
-        let click_list_h = list_height;
-
+        // 点击检测回调：命中范围 = 主体 ∪ 列表，直接复用上面算好的 `bounds`
+        // （第三份几何推算就是「画在上方、命中按下方」这类分叉的来源）。
+        let (cb_x, cb_y, cb_w, cb_h) = bounds;
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
-                // 检测主体区域和（钳制后的）下拉列表区域
-                let list_y = click_y + click_display_h;
-                mx >= click_x && mx <= click_x + click_width
-                    && my >= click_y && my <= list_y + click_list_h
+                mx >= cb_x && mx <= cb_x + cb_w && my >= cb_y && my <= cb_y + cb_h
             });
 
         crate::component::widget::widget_trait::OverlayEntry {
@@ -1412,6 +1468,81 @@ impl Select {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- 下拉贴屏（§10.7：控制条贴底时选项落到窗口外）----
+
+    /// `advice 10.7`：注入视口后下拉必须「下方放不下 → 上翻 → 夹进视口」，
+    /// 且绘制 / 命中 / overlay bounds 用的是**同一个**矩形。
+    #[test]
+    fn dropdown_rect_flips_and_clamps_inside_viewport() {
+        let mut s = Select::new(100.0, 600.0, 160.0, 32.0);
+        s.set_options(vec![
+            SelectOption::new("A", "a"),
+            SelectOption::new("B", "b"),
+            SelectOption::new("C", "c"),
+        ]);
+        let body = s.wrap_content_height();
+        let h = s.dropdown_visible_height();
+        assert!(h > 0.0);
+
+        // ① 未注入视口（0,0）⇒ 逐字退回一期几何：正下方、不翻不夹。
+        let (x0, y0, w0, h0) = s.dropdown_rect();
+        assert_eq!((x0, w0, h0), (100.0, 160.0, h));
+        assert!((y0 - (600.0 + body)).abs() < 0.01, "未注入视口必须始终向下");
+
+        // ② 下方溢出、上方放得下 ⇒ 翻到主体上方（列表下缘贴住主体上缘）。
+        s.y = 100.0;
+        s.viewport = (1000.0, 100.0 + body + h - 1.0);
+        let (_, y_up, _, h_up) = s.dropdown_rect();
+        assert!((y_up - (100.0 - h)).abs() < 0.01, "应翻到主体上方：y={y_up}, 期望 {}", 100.0 - h);
+        assert!((y_up + h_up - 100.0).abs() < 0.01, "翻转后列表下缘必须贴住主体上缘");
+
+        // ③ 上方也放不下 ⇒ 夹进视口（下缘齐视口底，不越界）。
+        s.y = 10.0;
+        s.viewport = (1000.0, 10.0 + body + h - 8.0);
+        let (_, y_clamped, _, h_clamped) = s.dropdown_rect();
+        assert!(y_clamped >= 0.0, "夹取后上缘不得为负");
+        assert!(
+            (y_clamped + h_clamped - (10.0 + body + h - 8.0)).abs() < 0.01,
+            "两侧都放不下时必须夹到视口下缘"
+        );
+
+        // ④ 横向右缘越界 ⇒ 左移回视口内。
+        s.y = 100.0;
+        s.x = 950.0;
+        s.viewport = (1000.0, 800.0);
+        let (x_in, _, w_in, _) = s.dropdown_rect();
+        assert!(x_in + w_in <= 1000.0 + 0.01, "横向必须夹进视口");
+
+        // ⑤ 命中矩形 = 屏幕矩形 + scroll_offset（注册表把鼠标 y 加回滚动偏移后才命中）。
+        s.scroll_offset = 25.0;
+        let (_, y_screen, _, _) = s.dropdown_rect();
+        let (_, y_hit, _, _) = s.dropdown_hit_rect();
+        assert!((y_hit - (y_screen + 25.0)).abs() < 0.01, "内容坐标 = 屏幕坐标 + scroll_offset");
+    }
+
+    /// overlay 的 bounds 必须同时覆盖主体与（可能已翻到上方的）列表，否则点击主体就落不到浮层上。
+    #[test]
+    fn overlay_bounds_cover_body_and_flipped_list() {
+        let mut s = Select::new(100.0, 300.0, 160.0, 32.0);
+        s.set_options(vec![
+            SelectOption::new("A", "a"),
+            SelectOption::new("B", "b"),
+            SelectOption::new("C", "c"),
+        ]);
+        s.is_expanded = true;
+        let body = s.wrap_content_height();
+        let h = s.dropdown_visible_height();
+        s.viewport = (1000.0, 300.0 + body + h - 1.0); // 触发上翻
+        let entry = s.create_overlay_entry(7);
+        let (bx, by, bw, bh) = entry.bounds;
+        let (lx, ly, lw, _) = s.dropdown_rect();
+        assert!(by <= ly + 0.01, "bounds 上缘必须覆盖翻转后的列表上缘");
+        assert!(by + bh >= 300.0 + body - 0.01, "bounds 下缘必须覆盖主体下缘");
+        assert!(bx <= lx + 0.01 && bx + bw >= lx + lw - 0.01, "bounds 横向必须覆盖列表");
+        // 列表下缘 = 主体上缘 ⇒ 主体 ∪ 列表是一块连续矩形，中间不留命中空洞
+        assert!((ly + h - 300.0).abs() < 0.01);
+    }
 
     // ---- 声明式 value 回显（§28 双向绑定的模型→控件腿） ----
 
