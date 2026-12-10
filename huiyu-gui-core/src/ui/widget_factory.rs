@@ -2832,12 +2832,66 @@ impl WidgetFactory {
     /// 返回 `true` = 命中且挂接成功；`false` = id 未命中或后端不支持（后者会自动回落
     /// CPU 双缓冲，`set_surface_frame_premultiplied` 依然有效）。同 id 幂等。
     /// 常见调用时机：`on_create` 后手动挂接；也可由 DSL `stream: "true"` 自动触发。
+    ///
+    /// **与 `update_surface` 的差别（`advice 10.10` ②）**：挂接是**一次性 API**（丢一次就
+    /// 永久回落 CPU 腿），故这里不能像推帧那样「忙就跳过」。做法：先让路式取锁；若撞上整树
+    /// 重建（`VIEW_REGISTRY` 写锁在持）就**记一次 8ms 后的重试**，既不 park 泵、也不丢意图。
     pub(crate) fn attach_surface_stream(id: &str) -> bool {
         let mut ok = false;
-        let hit = Self::update_surface(id, |s| {
-            ok = s.attach_stream();
-        });
-        hit && ok
+        let mut pending = false;
+        match Self::snapshot_widget_registries_try() {
+            Some(registries) => {
+                for widget_registry in registries {
+                    let Ok(mut reg) = widget_registry.try_lock() else {
+                        pending = true;
+                        continue;
+                    };
+                    if reg.with_widget_by_id::<crate::component::widget::surface::Surface, _>(
+                        id,
+                        &mut |s: &mut crate::component::widget::surface::Surface| ok = s.attach_stream(),
+                    ) {
+                        return ok;
+                    }
+                }
+            }
+            None => pending = true,
+        }
+        if pending {
+            Self::retry_attach_stream_later(id);
+        }
+        false
+    }
+
+    /// [`Self::attach_surface_stream`] 撞锁后的补偿：8ms 后再试一次（有界，最多 20 轮）。
+    ///
+    /// 为什么需要：`attach_stream` 的一次性调用（典型是视图 `on_create`）若恰好落在整树重建的
+    /// 写锁窗口里而被跳过，该曲面会**永久**走 CPU 双缓冲——没有任何后续路径会再来挂一次。
+    /// 有界重试把「撞锁」与「id 写错 / 后端不支持」区分开：后者每轮都会立刻返回不命中并停止。
+    fn retry_attach_stream_later(id: &str) {
+        static RETRIES: once_cell::sync::Lazy<Mutex<std::collections::HashMap<String, u32>>> =
+            once_cell::sync::Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+        const MAX_ROUNDS: u32 = 20; // ≈160ms，覆盖一次 resize 全量重建
+        {
+            let mut guard = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+            let n = guard.entry(id.to_string()).or_insert(0);
+            if *n >= MAX_ROUNDS {
+                guard.remove(id);
+                return;
+            }
+            *n += 1;
+        }
+        if !crate::platform::has_task_ops() {
+            RETRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+            return;
+        }
+        let id = id.to_string();
+        crate::platform::spawn_ui(Box::pin(async move {
+            crate::common::task::sleep_ms(8).await;
+            if Self::attach_surface_stream(&id) {
+                // 挂上了 ⇒ 清掉重试账，别让同一个 id 以后被一个陈旧计数挡住。
+                RETRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            }
+        }));
     }
 
     /// 按 DSL `id` 解挂一个 Surface 的 GPU 流层；后续 `set_surface_frame*` 回到
