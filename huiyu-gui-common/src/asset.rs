@@ -102,25 +102,60 @@ pub fn crate_asset_roots() -> &'static [PathBuf] {
 }
 
 /// 从可执行文件目录逐级上溯，收集「最近的、其下有带 `assets/` 的成员目录」的那一层的这些成员目录。
+///
+/// **两级布局（`advice 10.8`）**：只扫「某层目录的直接子目录里有没有 `assets/`」对
+/// `<workspace>/crates/<member>/assets/` 这种**成员 crate 深一层**的常见布局是盲的——
+/// 「原样路径 / exe 祖先拼接 / crate 资源根」三档全 miss，`assets/images/*.png` 运行期一律读不到，
+/// 应用只能靠 `include_bytes!` 内嵌表绕过。故这里补一次**有界的两级发现**：
+///
+/// - 一级：`<base>/<member>/assets/`（一期口径，逐位不变）；
+/// - 二级：`<base>/<container>/<member>/assets/`，且要求 `<member>` 自身是个 crate
+///   （同目录有 `Cargo.toml`）。这一条把 `crates/`、`lib/`、`members/` 之类容器目录一并覆盖，
+///   而不必硬编码容器名。
+///
+/// 二级扫描只在 `<base>` 自己就是 cargo 工作区根（含 `Cargo.toml`）时才做：盘根、用户目录这类
+/// 祖先即使上溯到也绝不逐层下钻，避免「资源没找到 → 扫爆整块盘 → 启动卡死」。`target` /
+/// `node_modules` / 隐藏目录照旧跳过。
 fn discover_crate_asset_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+    /// 目录是否是「跳过名单」里的噪音目录（隐藏、构建产物、依赖缓存）。
+    fn is_noise(sub: &std::path::Path) -> bool {
+        match sub.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.starts_with('.') || n == "target" || n == "node_modules",
+            None => true,
+        }
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
     let Some(exe) = exe_dir() else { return roots };
     for base in exe.ancestors() {
         let Ok(rd) = std::fs::read_dir(base) else { continue };
         let mut found_here = false;
+        let is_workspace_root = base.join("Cargo.toml").is_file();
         for entry in rd.flatten() {
             let sub = entry.path();
-            // 跳过隐藏目录与构建/依赖噪音目录，避免误入 target 等巨型目录树。
-            let name = match sub.file_name().and_then(|s| s.to_str()) {
-                Some(n) => n,
-                None => continue,
-            };
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
+            if is_noise(&sub) || !sub.is_dir() {
                 continue;
             }
-            if sub.is_dir() && sub.join("assets").is_dir() {
-                roots.push(sub);
+            // 一级：`<base>/<member>/assets/`
+            if sub.join("assets").is_dir() {
+                roots.push(sub.clone());
                 found_here = true;
+            }
+            // 二级：`<base>/<container>/<member>/assets/`（仅工作区根，且成员自身是 crate）
+            if is_workspace_root {
+                let Ok(sub_rd) = std::fs::read_dir(&sub) else { continue };
+                for member_entry in sub_rd.flatten() {
+                    let member = member_entry.path();
+                    if is_noise(&member) || !member.is_dir() {
+                        continue;
+                    }
+                    if member.join("Cargo.toml").is_file() && member.join("assets").is_dir() {
+                        if !roots.contains(&member) {
+                            roots.push(member);
+                        }
+                        found_here = true;
+                    }
+                }
             }
         }
         // 最近的含成员 crate 资源根的祖先即 workspace 根；更上层无意义，停止上溯。
