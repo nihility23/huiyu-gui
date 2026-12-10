@@ -185,6 +185,35 @@ enum ItemSource<'a> {
     Outer(&'a std::sync::Arc<dyn crate::component::widget::list::ListItemData>),
 }
 
+/// 一轮 Repeater 展开的**槽位差分**产物：`created / survivor / removed` 三列 + 两份自检。
+///
+/// 存在理由（M106·B）：增量建件要回答的不是「哪些行的值变了」，而是**哪些 id 该新建、哪些 id
+/// 上一轮就活着、哪些 id 已随旧树消失**。左右两集同取 `ViewInfo.repeater_item_index`
+/// （`id → (repeater_id, item_index)`，登记注入项的**全部后代**），而这张表每轮展开都是新建、
+/// 建件后才整体覆盖回 `ViewInfo` ⇒ 展开前读到的天然就是上轮注入全集，不必另存快照。
+///
+/// ⚠ 算法是**集合比 + `index_aligned` 自检**，而不是「按槽数算一个前缀长度」：后者等于把今天
+/// 「前缀保号 + 尾部增删」这条复用策略硬编码进 diff。一旦复用策略改成按业务 key（G7/G8 方向），
+/// 整体位移就会被静默算成保号，增量路径据此把 widget 复用给错行——画面不报错，只是数据串门。
+///
+/// ⚠ 本结构**刻意不接线、也不加 `#[allow(dead_code)]` 消音**：那条未使用警告就是 C 的待办标记。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RepeaterDelta {
+    /// 本轮新出现的注入 id（右有左无）：C 侧走全路径建件并登记四张绑定表。
+    pub created: Vec<u64>,
+    /// 两侧都在的 id。⚠ 它**只代表 id 层面可复用**——件表里有没有实例要 C 用 `registry.get(id)`
+    /// 复核，内容有没有变更要 A 的烘值指纹才知道（口径见 [`WidgetFactory::diff_repeater_slots`]）。
+    pub survivor: Vec<u64>,
+    /// 左有右无的 id：C 侧摘 registry 条目与 attr/options/layout/data 四张绑定表登记。
+    pub removed: Vec<u64>,
+    /// 右集里每个 id 落在哪一槽（`id → item_index`）。建完件要把骨架补记回 `repeater_state.slots`，
+    /// 本表让 C 无需重扫组件树就能定位行位（`removed` 不在此表内——右集已无其踪迹）。
+    pub slot_of: HashMap<u64, usize>,
+    /// 右集是否仍与左集**逐槽对齐**：任一 survivor 换了槽位、或右集自身不自洽（同 id 出现在两处）
+    /// 即置 `false`。调用方见此必须整轮回落全量，不得按本 diff 增量建件。
+    pub index_aligned: bool,
+}
+
 ///  一轮装载决策的产物：要把哪个 `Loader` 改成什么装载态。
 ///
 /// 为什么折成结构体而不是让 [`WidgetFactory::sync_loaders`] 直接改树：求值必须持视图锁、
@@ -3001,6 +3030,120 @@ impl WidgetFactory {
         crate::app::app::Application::peek_stream_surface().map(|hub| hub.max_layers()).unwrap_or(0)
     }
 
+    /// 收集 `nodes` 及其**全部后代**里声明了 `id:` 的 `Surface` 节点，作为流层的「在册宿主名单」
+    /// （`advice 10.6` 的取数体：纯函数、不碰任何锁，故可直接单测）。
+    ///
+    /// 为何取**组件树**而不是 widget 注册表：全框架只有 `Surface` 会申请流层，而 `Dialog`/`Drawer`/
+    /// `Splitter`/`Tab` 这类宿主自持的内容子件根本不进主注册表（`build_widgets_recursive` 对它们只调
+    /// `register_dialog_inner_bindings`）——只扫注册表就会把这类**还活着的层**误判成孤儿并摘掉，
+    /// 表现为一次无关的整树重建把对话框里的视频打回 CPU 通路。而任何 `Surface.id` 都来自 DSL `id:`
+    /// （`create_widget` 统一经 `set_dsl_id` 回填），所以组件树侧一份名单就能覆盖所有宿主形态，
+    /// 也不必给 `WidgetRegistry` 新增一个遍历口，更不必碰任何单件锁（锁序天然安全）。
+    ///
+    /// 取值的属性形态与 `create_widget` 回填 `set_dsl_id` 用的 `get_attr_string` **保持同一口径**
+    /// （`String`/`Color`/`Url` 三种）：少了后两种就会把 `id: #player` 这类声明漏名单，
+    /// 而它确实是能挂上层的合法宿主名。`Interpolation`/`Expression` 形态不收：那种 `id:` 不会回填
+    /// `dsl_id`，`attach_stream` 因 `self.id.is_empty()` 直接返回 `false`，本就无层可回收。
+    fn collect_hosted_surface_ids(nodes: &[Component], out: &mut HashSet<String>) {
+        for node in nodes {
+            if node.tag == "Surface" {
+                let name = match node.attributes.get("id") {
+                    Some(AttrValue::String(s)) | Some(AttrValue::Color(s)) | Some(AttrValue::Url(s)) => s.as_str(),
+                    _ => "",
+                };
+                if !name.is_empty() {
+                    out.insert(name.to_string());
+                }
+            }
+            // 递归进所有子节点，**包括委托模板母版与 `hidden` 子树**：Repeater 的注入项每轮换 id，
+            // 但层名是按 DSL `id:` 记账的（同 `id` 重复申请返回同一句柄），模板里声明的宿主名恒定；
+            // 而 `hidden` 子树里的 `Surface` 虽本轮不建件，其层名仍可能被上一轮留册，宁保守不误杀。
+            Self::collect_hosted_surface_ids(&node.children, out);
+        }
+    }
+
+    /// 从在册层名里挑出「活组件树上已无宿主」的那些；`hosted == None` 代表名单**拿不全**
+    /// （`VIEW_REGISTRY` 被写锁占用，让路失败）⇒ 一个也不归还。
+    ///
+    /// 这条「未知即不动」的政策是本函数存在的核心而不是尾注：误杀一个活层的代价（正在播的视频
+    /// 静默降级、要等下一次挂接才恢复）远高于晚一轮回收（层数上限很小、且下一轮重建/注销会自动补做）。
+    /// 空串层名一并滤掉：`Surface` 挂接前就卡 `!self.id.is_empty()`，正常路径登记不出空名；
+    /// 真出现了只可能是应用直接 `hub.acquire_layer("")` 自管的层，不归本回收路径处置。
+    fn plan_stream_layer_release(layers: &[String], hosted: Option<&HashSet<String>>) -> Vec<String> {
+        let Some(hosted) = hosted else { return Vec::new() };
+        layers
+            .iter()
+            .filter(|id| !id.is_empty() && !hosted.contains(id.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// 逐个归还给呈现面（[`StreamSurface::drop_layer`] 幂等：id 不存在时后端静默返回）。
+    ///
+    /// 单独拆出来是为了给「归还循环」一个可断言的出口：摘表与封层都在 `drop_layer` 里，
+    /// 但「哪些名字会被送到那里」才是本改动的行为面（后端侧 `drop_layer` 同时摘项并对
+    /// 仍可升级的层调 `release()`，故生产者还握着句柄时也不会继续参与合成）。
+    ///
+    /// [`StreamSurface::drop_layer`]: huiyu_gui_graphics::render::StreamSurface::drop_layer
+    fn release_stream_layers(hub: &dyn huiyu_gui_graphics::render::StreamSurface, ids: &[String]) -> usize {
+        for id in ids {
+            hub.drop_layer(id);
+        }
+        ids.len()
+    }
+
+    /// 回收「呈现面上还挂着、但活组件树上已无宿主」的 GPU 流层（`advice 10.6`）。
+    ///
+    /// 病灶：流层挂在**呈现面**而不是视图上，其寿命由「还有没有人握着 `Arc<StreamLayer>`」决定
+    /// （`stream.rs` 的登记表存 `Weak`，`layer_ids()` 只报仍存活的层）。而视频/摄像头生产者线程会
+    /// `Arc::clone` 长期持有句柄，于是整树重建、原地导航、甚至视图注销之后，只要生产者还握着句柄，
+    /// 那块纹理就一直占着 `HYGUI_STREAM_MAX_LAYERS` 的名额并参与合成——而屏幕上早已没有对应的曲面。
+    /// 框架侧此前只有「`Surface` 自己 `detach`/`destroy`」一条释放路径，宿主根本不进主表的场景
+    /// （导航换页、孤儿视图、浮层随树一起被扔）就永远没人调它。本函数即在每个会改组件树的入口
+    /// **收尾**处对照活树补一次归还。
+    ///
+    /// 锁序纪律：一律让路（`windows → window → VIEW_REGISTRY` 逐环 `try_read`/`try_lock`），
+    /// 任一环拿不到即本轮放弃。绝不持窗口锁或 VIEW 写锁调用——`advice §10.10` 那条数十秒假死就是把
+    /// 顺手活计挂在了锁上；本函数的「拿不到」后果仅「本轮不回收」（见
+    /// [`Application::try_stream_surface_of_window`] 的同一条纪律）。无流层的应用在第一次
+    /// `layer_ids()` 就返回，不碰注册表，重建热路径零额外成本。
+    ///
+    /// ⚠ 已知边界：应用若**绕开 `Surface` 组件**自行 `hub.acquire_layer("camera", ..)` 自管一层
+    /// （`window.rs` 的文档示例、M105/M104「生产者直写」方向），该层名不在任何组件上 ⇒ 首轮即被回收。
+    /// 这类自管层需应用自己保持声明，或等本条后续补一个显式 pin 出口（尚未做，故在此点名）。
+    ///
+    /// [`Application::try_stream_surface_of_window`]: crate::app::app::Application::try_stream_surface_of_window
+    /// 返回本轮实际归还的层数。
+    pub(crate) fn release_orphan_stream_layers(window: Option<u64>) -> usize {
+        // 窗口归属由调用方**在改树之前**捕获（注销站点此后已查不到），拿不到则回落当前活跃窗口；
+        // 两者都无（headless 单测 / 应用未起）即静默 0，绝不 `get_instance().unwrap()`。
+        let Some(hub) = window
+            .or_else(crate::app::app::Application::get_current_window_id)
+            .and_then(crate::app::app::Application::try_stream_surface_of_window)
+        else {
+            return 0;
+        };
+        let layers = hub.layer_ids();
+        if layers.is_empty() {
+            return 0;
+        }
+        // 名单覆盖**全部存活视图**（不只本轮这一页）：同一呈现面的层可由别的视图持有宿主，
+        // 按单视图判定就会误杀。让路失败时得到 `None`，交 [`Self::plan_stream_layer_release`] 按「未知」处置。
+        let hosted = VIEW_REGISTRY.try_read().ok().map(|reg| {
+            let mut set = HashSet::new();
+            for vi in reg.views.values() {
+                Self::collect_hosted_surface_ids(&vi.components, &mut set);
+            }
+            set
+        });
+        let orphans = Self::plan_stream_layer_release(&layers, hosted.as_ref());
+        let n = Self::release_stream_layers(&*hub, &orphans);
+        if n > 0 {
+            tracing::debug!("stream_gc: 归还 {n} 个已无宿主的孤儿流层 {orphans:?}");
+        }
+        n
+    }
+
     /// 只读探测：当前所有视图中是否存在「已创建但前台缓冲为空（尚未成功提交一帧）」的 Surface。
     ///
     /// 用途：宿主（如 `all_components` 的 `on_update`）用它判断**是否需要补绘**，而不是仅依赖
@@ -4603,6 +4746,9 @@ impl WidgetFactory {
             &overlays_before.1,
             &overlays_after.1,
         );
+        // advice 10.6：本轮重建可能已把某个 `Surface` 从树上摘掉，而它的流层仍被生产者线程握着句柄活着——
+        //  在收尾处对照活树归还（释放 VIEW 写锁之后、且全程让路，无流层时一次 `layer_ids()` 即返回）。
+        Self::release_orphan_stream_layers(crate::app::app::Application::try_window_id_of_view(view_id));
     }
 
     pub async fn reload_view(view_id: ViewId) -> bool {
@@ -8418,6 +8564,104 @@ impl WidgetFactory {
         }
     }
 
+    /// 把 `index_map` 里属于 `rid` 的 id 按**槽位**聚成 `Vec<Vec<u64>>`（下标即 `item_index`），
+    /// 供 [`WidgetFactory::diff_repeater_slots`] 取数。三点口径：
+    ///
+    /// - 只认 `rid` 自己登记的槽；同一棵树里的**内层** Repeater 注入项登记的是 `(inner_rid, j)`，
+    ///   一概不进本表（后果见 [`WidgetFactory::diff_repeater_slots`] 事实 4）。
+    /// - 槽数取出现过的最大槽位 + 1，中途没登记的槽留空 `Vec`——留着而不是压缩，差分才能对齐
+    ///   「第 3 行被删、第 4 行仍在」这类真实形态（压缩后槽位含义就丢了）。
+    /// - `index_map` 是 `HashMap`，迭代序随机 ⇒ **槽内按 id 定序**。不排序的话 `created/survivor`
+    ///   的元素顺序随哈希种子漂移，单测无法逐位断言，C 侧的建件顺序也会跟着抖。
+    ///
+    /// `None` = 该视图还没展开过（首轮）⇒ 空表，差分自然得到「全部 created」。
+    fn repeater_slot_groups(
+        index_map: Option<&HashMap<u64, (u64, usize)>>,
+        rid: u64,
+    ) -> Vec<Vec<u64>> {
+        let Some(index_map) = index_map else { return Vec::new() };
+        // 两趟遍历：先探槽数上界，再按槽装填。折成一趟 `Vec<(u64, usize)>` 收集再多排一次反而多一次分配。
+        let mut last: Option<usize> = None;
+        for (_, (r, slot)) in index_map {
+            if *r == rid {
+                last = Some(last.map_or(*slot, |m| m.max(*slot)));
+            }
+        }
+        let mut groups = vec![Vec::new(); last.map_or(0, |m| m + 1)];
+        for (id, (r, slot)) in index_map {
+            if *r == rid {
+                groups[*slot].push(*id);
+            }
+        }
+        for g in groups.iter_mut() {
+            g.sort_unstable();
+        }
+        groups
+    }
+
+    /// 左右两份 [`WidgetFactory::repeater_slot_groups`] 的集合差分（M106·B 的产物，接线前的纯函数）。
+    ///
+    /// 立项取证核出的四处事实，是 C 接线与 D 分流的直接依据：
+    ///
+    /// 1. **左集不能取 `RepeaterRenderState`**：立项条目点名的 `ViewInfo.repeater_expansions` 并不存在
+    ///    （实际字段是 `repeater_state`），而它存的又是**未烘值骨架**而非已建件 id，不能当集合用。
+    ///    故左右两集一律取 `repeater_item_index`——它登记的正是注入子树的全部后代，与建件粒度一致。
+    /// 2. **不在此判「这个组件会不会建件」**：那等于抄第二份 `build_widgets_recursive` 的跳过名单
+    ///    （`hidden` 截断 + `TabPage`/`ListItemLayout` 那类模板 tag），两份名单迟早分叉。代价是把
+    ///    「判不准」推给调用方：C 拿 `survivor` 前必须过 `registry.get(id)` 复核，查无此件即转建件
+    ///    （未知即全量），本函数因此保持与建件规则零耦合。
+    /// 3. **`survivor` 只代表 id 层面可复用，不代表件表真有实例**：[`WidgetFactory::collect_ids_into`]
+    ///    是**无条件递归**的（既不看 `hidden`、也不跳委托模板），所以静态隐藏子树、模板 tag 下的节点、
+    ///    内层 Repeater 的委托母版都会进账却一个件都不建（端到端用例
+    ///    `nested_template_blinds_outer_delta_to_inner_churn` 钉住「每槽 4 个 id 里恰有 1 个不建件」）。
+    /// 4. **内层 Repeater 的翻动对外层 delta 完全失明**：外层三列全空、`index_aligned` 照旧为真，
+    ///    而内层注入项每轮整批改号（`is_top == false` ⇒ 不复用骨架）。故 D 的闸门条件「`!st.nested`」
+    ///    是**正确性**所需而非保守，同一用例钉住。
+    ///
+    /// 另注（不属于上面四条，但同样决定 C 的写法）：`survivor` 也**不代表内容没变**——行值翻动时
+    /// id 与槽位都不动，三列可以全空而每行烘出来的文本已经换了 ⇒ 增量路径仍须跑 A 的
+    /// `apply_baked_attrs_if_changed` 逐行重烘，不能拿「diff 为空」当「本轮无事」。
+    fn diff_repeater_slots(left: &[Vec<u64>], right: &[Vec<u64>]) -> RepeaterDelta {
+        let mut seen_left: HashSet<u64> = HashSet::new();
+        let mut slot_left: HashMap<u64, usize> = HashMap::new();
+        for (slot, group) in left.iter().enumerate() {
+            for &id in group {
+                seen_left.insert(id);
+                slot_left.insert(id, slot);
+            }
+        }
+
+        let mut out = RepeaterDelta { index_aligned: true, ..Default::default() };
+        let mut seen_right: HashSet<u64> = HashSet::new();
+        for (slot, group) in right.iter().enumerate() {
+            for &id in group {
+                // 同一个 id 出现在两处（同槽重复或跨槽）= 右集自身不自洽，无从判定它到底在第几行。
+                if !seen_right.insert(id) {
+                    out.index_aligned = false;
+                    continue;
+                }
+                out.slot_of.insert(id, slot);
+                if seen_left.contains(&id) {
+                    out.survivor.push(id);
+                    // 保号但换槽 ⇒ 复用的不再是原来那一行的骨架，直接判失配。
+                    if slot_left.get(&id) != Some(&slot) {
+                        out.index_aligned = false;
+                    }
+                } else {
+                    out.created.push(id);
+                }
+            }
+        }
+        for group in left {
+            for &id in group {
+                if !seen_right.contains(&id) {
+                    out.removed.push(id);
+                }
+            }
+        }
+        out
+    }
+
     /// 快路径判据：本轮是否**确实**有 Repeater 需要重建（项数变化、模板引用字段值变化，或含内层 Repeater）。
     ///
     /// 只读遍历、不改树。判出「无需重建」时，[`Self::expand_repeater_content`] 可整段跳过——
@@ -8655,6 +8899,9 @@ impl WidgetFactory {
         // 视图移除前先关掉其内全部 Html/Video 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
         Self::close_html_for_view(view_id);
         Self::close_video_for_view(view_id);
+        // advice 10.6：窗口归属必须在摘除 ViewInfo **之前**捕获——注销后「视图 → 窗口」的反查即刻失效，
+        //  而本视图的 `Surface` 宿主名也要等 ViewInfo 真被抹掉后才从名单上消失，故归还放到下面注销之后。
+        let stream_window = crate::app::app::Application::try_window_id_of_view(view_id);
         let view_info = {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.unregister(view_id)
@@ -8673,6 +8920,9 @@ impl WidgetFactory {
                 v.on_destroy().await;
             }
         }
+        // advice 10.6：关窗/导航注销是孤儿层最典型的来源（页面整体走了，没人再调 `Surface::detach_stream`）。
+        //  放在 `on_destroy` 之后：业务在销毁钩子里可能还要交最后一帧 / 主动解挂，抢在前面归还层会把那帧抹掉。
+        Self::release_orphan_stream_layers(stream_window);
     }
 
     /// 仅从全局注册表移除某视图的 Widget 树，**不触发其模型的 `on_destroy`**。
@@ -8691,11 +8941,17 @@ impl WidgetFactory {
         // 孤儿视图通常未绑窗（close 内部取不到 window_id 自然 no-op），此处仅为防漏兜底。
         Self::close_html_for_view(view_id);
         Self::close_video_for_view(view_id);
-        let mut registry = VIEW_REGISTRY.write().unwrap();
-        registry.unregister(view_id);
+        // advice 10.6：同 `unregister_view`，窗口归属须在摘除前捕获（孤儿通常无窗，拿到 `None` 后本函数自行回落）。
+        let stream_window = crate::app::app::Application::try_window_id_of_view(view_id);
+        {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            registry.unregister(view_id);
+        }
         // 同 `unregister_view`：孤儿视图也不得在回调 FIFO 里留队列（其 view_ref 与窗口视图
         // 共享同一模型 Arc，残留事件会在任务里改到活视图的模型）。
         crate::app::callback_pump::CallbackScheduler::forget(view_id);
+        // advice 10.6：孤儿视图的组件树随 `unregister` 一起被扔，它声明的 `Surface` 宿主名从此消失 ⇒ 在此归还。
+        Self::release_orphan_stream_layers(stream_window);
     }
 
     pub(crate) fn check_ui_is_window_root(ui_name: &str) -> bool {
@@ -9081,6 +9337,8 @@ impl WidgetFactory {
             &overlays_before.1,
             &overlays_after.1,
         );
+        // advice 10.6：插槽片段整体换掉后，旧片段里的 `Surface` 若已不在树上，其层在此归还（与整树重建同口径）。
+        Self::release_orphan_stream_layers(crate::app::app::Application::try_window_id_of_view(view_id));
         true
     }
 
@@ -13103,6 +13361,16 @@ mod repeater_expand_tests {
     use crate::component::widget::list::{FieldGettable, ListItemData};
     use std::sync::Arc;
 
+    /// 夹具 id 基址（M106·B 顺带根治的一处存量测试缺陷）。
+    ///
+    /// `COMPONENT_ID_COUNTER` 是进程级 `AtomicU64` 从 1 递增（`tokenizer.rs`），与下面手写的
+    /// 50/51/60/70 这类小值**同域** ⇒ 并行跑窄子集时，计数器可能在同一棵树换号途中正好发出 50，
+    /// 骨架与 Repeater 锚点同号 ⇒ `expand_repeaters_in` 的
+    /// `children.retain(|c| !old_top_ids.contains(&c.id))` 把锚点自己摘掉（表现为注入项少一行）。
+    /// 全量跑时计数器早已越过该区间故不复现。抬到 4e9 即与换号域彻底分离，本模块因此
+    /// **任意子集**可复现。⚠ 只动夹具与注释，不动任何断言逻辑。
+    const FID: u64 = 4_000_000_000;
+
     #[derive(Clone)]
     struct TItem {
         name: String,
@@ -13123,21 +13391,21 @@ mod repeater_expand_tests {
     /// 委托模板：`VLayout { Label(text: {{name}})  Label(text: "序号 {{index}}") }`。
     fn make_delegate() -> Component {
         let mut l1 = Component::new("Label".to_string());
-        l1.id = 52;
+        l1.id = FID + 52;
         l1.attributes.insert("text".to_string(), AttrValue::Interpolation("name".to_string()));
         let mut l2 = Component::new("Label".to_string());
-        l2.id = 53;
+        l2.id = FID + 53;
         l2.attributes.insert("text".to_string(), AttrValue::String("序号 {{index}}".to_string()));
         let mut row = Component::new("VLayout".to_string());
-        row.id = 51;
+        row.id = FID + 51;
         row.children.push(l1);
         row.children.push(l2);
         row
     }
-    /// 父容器 children = `[Repeater(id=50){ 委托 }]`（用 model 绑定 items 字段）。
+    /// 父容器 children = `[Repeater(id=FID+50){ 委托 }]`（用 model 绑定 items 字段）。
     fn repeater_children() -> Vec<Component> {
         let mut rep = Component::new("Repeater".to_string());
-        rep.id = 50;
+        rep.id = FID + 50;
         rep.attributes.insert("model".to_string(), AttrValue::Interpolation("items".to_string()));
         rep.children.push(make_delegate());
         vec![rep]
@@ -13150,7 +13418,7 @@ mod repeater_expand_tests {
         index_map: &mut HashMap<u64, (u64, usize)>,
     ) -> bool {
         let map: HashMap<u64, &[Arc<dyn ListItemData>]> =
-            [(50u64, it)].into_iter().collect();
+            [(FID + 50u64, it)].into_iter().collect();
         let source = ItemSource::View(&map);
         let mut changed = false;
         let mut enclosing_map = HashMap::new();
@@ -13201,7 +13469,7 @@ mod repeater_expand_tests {
             assert_eq!(idx, format!("序号 {i}"));
         }
         // 展开记账槽位数 = 模型长度。
-        assert_eq!(state.get(&50).unwrap().slots.len(), 3);
+        assert_eq!(state.get(&(FID + 50)).unwrap().slots.len(), 3);
     }
 
     #[test]
@@ -13231,7 +13499,7 @@ mod repeater_expand_tests {
         assert_eq!(children.len(), 6, "Repeater + 5 注入项");
         let new_head_ids: Vec<u64> = children[1..4].iter().map(|c| c.id).collect();
         assert_eq!(head_ids, new_head_ids, "前 3 项应复用同一批 id");
-        assert_eq!(state.get(&50).unwrap().slots.len(), 5);
+        assert_eq!(state.get(&(FID + 50)).unwrap().slots.len(), 5);
 
         // 5 → 2：截断到 2，且仍是最初那两项的 id。
         run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
@@ -13246,35 +13514,35 @@ mod repeater_expand_tests {
         let mut state = HashMap::new();
         let mut index_map = HashMap::new();
         run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
-        // 注入项自身 + 其后代都应能反查到 (50, index)。
+        // 注入项自身 + 其后代都应能反查到 (FID+50, index)。
         let row1 = &children[1];
         let row2 = &children[2];
-        assert_eq!(index_map.get(&row1.id), Some(&(50u64, 0usize)));
-        assert_eq!(index_map.get(&row1.children[0].id), Some(&(50u64, 0usize)));
-        assert_eq!(index_map.get(&row2.id), Some(&(50u64, 1usize)));
-        assert_eq!(index_map.get(&row2.children[1].id), Some(&(50u64, 1usize)));
+        assert_eq!(index_map.get(&row1.id), Some(&(FID + 50u64, 0usize)));
+        assert_eq!(index_map.get(&row1.children[0].id), Some(&(FID + 50u64, 0usize)));
+        assert_eq!(index_map.get(&row2.id), Some(&(FID + 50u64, 1usize)));
+        assert_eq!(index_map.get(&row2.children[1].id), Some(&(FID + 50u64, 1usize)));
     }
 
     #[test]
     fn model_and_data_both_register_options_binding_and_skip_delegate_children() {
         // model / data 两种写法都应进 options_bindings；委托子节点不应建 widget。
         let mut rep_model = Component::new("Repeater".to_string());
-        rep_model.id = 60;
+        rep_model.id = FID + 60;
         rep_model.attributes.insert("model".to_string(), AttrValue::Interpolation("items".to_string()));
         let mut rep_data = Component::new("Repeater".to_string());
-        rep_data.id = 61;
+        rep_data.id = FID + 61;
         rep_data.attributes.insert("data".to_string(), AttrValue::Interpolation("rows".to_string()));
-        // 两个 Repeater 都带一个委托 Label（id=70/71），主递归不应为它们建 widget。
+        // 两个 Repeater 都带一个委托 Label（id=FID+70/71），主递归不应为它们建 widget。
         let mut d1 = make_delegate();
-        d1.id = 70;
+        d1.id = FID + 70;
         let mut d2 = make_delegate();
-        d2.id = 71;
+        d2.id = FID + 71;
         rep_model.children.push(d1);
         rep_data.children.push(d2);
 
         let comps = vec![rep_model, rep_data];
         let lr = |id: u64| LayoutResult { id, name: "Repeater".to_string(), x: 0.0, y: 0.0, width: 10.0, height: 10.0, children: Vec::new() };
-        let layouts = vec![lr(60), lr(61)];
+        let layouts = vec![lr(FID + 60), lr(FID + 61)];
 
         let mut registry = WidgetRegistry::new();
         let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
@@ -13289,10 +13557,10 @@ mod repeater_expand_tests {
             1.0, &HashMap::new(), None,
         );
 
-        assert!(options_bindings.contains(&("items".to_string(), 60u64)), "model 应登记 options 绑定");
-        assert!(options_bindings.contains(&("rows".to_string(), 61u64)), "data 应登记 options 绑定");
-        // 委托子节点（Label id=70/71 及其内 52/53）不得进主注册表建 widget。
-        assert!(registry.get(70).is_none() && registry.get(71).is_none(), "委托子节点不应建 widget");
+        assert!(options_bindings.contains(&("items".to_string(), FID + 60u64)), "model 应登记 options 绑定");
+        assert!(options_bindings.contains(&("rows".to_string(), FID + 61u64)), "data 应登记 options 绑定");
+        // 委托子节点（Label id=FID+70/71 及其内 FID+52/53）不得进主注册表建 widget。
+        assert!(registry.get(FID + 70).is_none() && registry.get(FID + 71).is_none(), "委托子节点不应建 widget");
     }
 
     /// 外层数据项：含 `rows: Vec<TItem>` 子列表字段，`get_field_items` 转发子列表供内层展开。
@@ -13323,23 +13591,23 @@ mod repeater_expand_tests {
     #[test]
     fn nested_repeater_expands_per_outer_item() {
         let mut inner_label = Component::new("Label".to_string());
-        inner_label.id = 90;
+        inner_label.id = FID + 90;
         inner_label.attributes.insert("text".to_string(), AttrValue::String("{{name}}#{{index}}".to_string()));
         let mut inner_rep = Component::new("Repeater".to_string());
-        inner_rep.id = 80;
+        inner_rep.id = FID + 80;
         inner_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("rows".to_string()));
         inner_rep.children.push(inner_label);
 
         let mut title_label = Component::new("Label".to_string());
-        title_label.id = 61;
+        title_label.id = FID + 61;
         title_label.attributes.insert("text".to_string(), AttrValue::Interpolation("title".to_string()));
         let mut row_tmpl = Component::new("VLayout".to_string());
-        row_tmpl.id = 60;
+        row_tmpl.id = FID + 60;
         row_tmpl.children.push(title_label);
         row_tmpl.children.push(inner_rep);
 
         let mut outer_rep = Component::new("Repeater".to_string());
-        outer_rep.id = 50;
+        outer_rep.id = FID + 50;
         outer_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("groups".to_string()));
         outer_rep.children.push(row_tmpl);
         let mut children = vec![outer_rep];
@@ -13349,7 +13617,7 @@ mod repeater_expand_tests {
             Arc::new(TGroup { title: "G2".into(), rows: vec![TItem { name: "x".into() }] }) as Arc<dyn ListItemData>,
         ];
 
-        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, groups.as_slice())].into_iter().collect();
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, groups.as_slice())].into_iter().collect();
         let source = ItemSource::View(&map);
         let mut state = HashMap::new();
         let mut index_map = HashMap::new();
@@ -13377,7 +13645,7 @@ mod repeater_expand_tests {
                 Some(AttrValue::Interpolation(f)) => assert_eq!(f, "rows"),
                 other => panic!("内层 model 应保留 Interpolation(rows)，实为 {other:?}"),
             }
-            assert_eq!(enclosing_map.get(&inner_rid), Some(&(50u64, i)), "内层外层归属登记");
+            assert_eq!(enclosing_map.get(&inner_rid), Some(&(FID + 50u64, i)), "内层外层归属登记");
             assert!(items_log.contains_key(&inner_rid), "内层数据快照应登记");
             let inner_injected = &row.children[inner_pos + 1..];
             assert_eq!(inner_injected.len(), expect.1.len(), "第 {i} 组内层展开数应等于行数");
@@ -13388,7 +13656,7 @@ mod repeater_expand_tests {
                 }
                 assert_eq!(index_map.get(&lbl.id), Some(&(inner_rid, j)), "内层就近反查");
             }
-            assert_eq!(index_map.get(&row.children[0].id), Some(&(50u64, i)), "外层标题反查 (50,i)");
+            assert_eq!(index_map.get(&row.children[0].id), Some(&(FID + 50u64, i)), "外层标题反查 (FID+50,i)");
         }
     }
 
@@ -13402,7 +13670,7 @@ mod repeater_expand_tests {
         let len_before = children.len();
 
         let same = items(&["A", "B"]);
-        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, same.as_slice())].into_iter().collect();
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, same.as_slice())].into_iter().collect();
         let mut seen = std::collections::HashSet::new();
         assert!(
             !WidgetFactory::scan_repeaters_need_rebuild(&children, &map, &state, &mut seen),
@@ -13412,7 +13680,7 @@ mod repeater_expand_tests {
         assert_eq!(children.len(), len_before, "判据只读，不得改树");
 
         let changed = items(&["A", "Z"]);
-        let map2: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, changed.as_slice())].into_iter().collect();
+        let map2: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, changed.as_slice())].into_iter().collect();
         let mut seen2 = std::collections::HashSet::new();
         assert!(
             WidgetFactory::scan_repeaters_need_rebuild(&children, &map2, &state, &mut seen2),
@@ -13425,7 +13693,7 @@ mod repeater_expand_tests {
     fn scan_requires_rebuild_without_state_or_count_change() {
         let children = repeater_children();
         let one = items(&["A"]);
-        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, one.as_slice())].into_iter().collect();
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, one.as_slice())].into_iter().collect();
         let mut seen = std::collections::HashSet::new();
         assert!(
             WidgetFactory::scan_repeaters_need_rebuild(&children, &map, &HashMap::new(), &mut seen),
@@ -13438,7 +13706,7 @@ mod repeater_expand_tests {
         let mut index_map = HashMap::new();
         run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
         let three = items(&["A", "B", "C"]);
-        let map3: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, three.as_slice())].into_iter().collect();
+        let map3: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, three.as_slice())].into_iter().collect();
         let mut seen3 = std::collections::HashSet::new();
         assert!(
             WidgetFactory::scan_repeaters_need_rebuild(&children, &map3, &state, &mut seen3),
@@ -13452,7 +13720,7 @@ mod repeater_expand_tests {
         let mut inner_label = Component::new("Label".to_string());
         inner_label.attributes.insert("text".to_string(), AttrValue::String("{{name}}".to_string()));
         let mut inner_rep = Component::new("Repeater".to_string());
-        inner_rep.id = 80;
+        inner_rep.id = FID + 80;
         inner_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("rows".to_string()));
         inner_rep.children.push(inner_label);
         let mut title = Component::new("Label".to_string());
@@ -13461,7 +13729,7 @@ mod repeater_expand_tests {
         row_tmpl.children.push(title);
         row_tmpl.children.push(inner_rep);
         let mut outer = Component::new("Repeater".to_string());
-        outer.id = 50;
+        outer.id = FID + 50;
         outer.attributes.insert("model".to_string(), AttrValue::Interpolation("groups".to_string()));
         outer.children.push(row_tmpl);
         let mut children = vec![outer];
@@ -13470,7 +13738,7 @@ mod repeater_expand_tests {
             title: "G1".into(),
             rows: vec![TItem { name: "a".into() }],
         }) as Arc<dyn ListItemData>];
-        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, groups.as_slice())].into_iter().collect();
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, groups.as_slice())].into_iter().collect();
         let source = ItemSource::View(&map);
         let mut state = HashMap::new();
         let mut changed = false;
@@ -13481,7 +13749,7 @@ mod repeater_expand_tests {
             &mut children, &source, &mut state, None, 0, None, &mut changed,
             &mut index_map, &mut enclosing_map, &mut items_log,
         );
-        assert!(state.get(&50).unwrap().nested, "记账应记下 nested=true");
+        assert!(state.get(&(FID + 50)).unwrap().nested, "记账应记下 nested=true");
 
         let mut seen = std::collections::HashSet::new();
         assert!(
@@ -13508,6 +13776,249 @@ mod repeater_expand_tests {
             Some(AttrValue::String(s)) => assert_eq!(s, "X", "第二项应烘成新值"),
             other => panic!("期望字面 String，实为 {other:?}"),
         }
+    }
+
+    // ==================== M106·B：槽位差分（RepeaterDelta）====================
+
+    /// 手写槽位分组的简写（差分本体不依赖 `HashMap`，无需绕 `repeater_slot_groups` 造表）。
+    fn g(slots: &[&[u64]]) -> Vec<Vec<u64>> {
+        slots.iter().map(|s| s.to_vec()).collect()
+    }
+
+    /// 用嵌套夹具跑一轮展开（上面的 `run` 只供非嵌套的 `items`，且内层夹具无需 model id 绑定）。
+    fn run_nested(
+        children: &mut Vec<Component>,
+        groups: &[Arc<dyn ListItemData>],
+        state: &mut HashMap<u64, RepeaterRenderState>,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+    ) {
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(FID + 50u64, groups)].into_iter().collect();
+        let source = ItemSource::View(&map);
+        let mut changed = false;
+        let mut enclosing_map = HashMap::new();
+        let mut items_log = HashMap::new();
+        WidgetFactory::expand_repeaters_in(
+            children, &source, state, None, 0, None, &mut changed, index_map,
+            &mut enclosing_map, &mut items_log,
+        );
+    }
+
+    /// 三列划分与行位登记：survivor = 两集之交、created = 右减左、removed = 左减右。
+    #[test]
+    fn slot_diff_splits_created_survivor_and_removed() {
+        let d = WidgetFactory::diff_repeater_slots(&g(&[&[1, 2], &[3, 4]]), &g(&[&[1, 2], &[9, 10]]));
+        assert_eq!(d.survivor, vec![1, 2], "两槽都在的 id 进 survivor");
+        assert_eq!(d.created, vec![9, 10]);
+        assert_eq!(d.removed, vec![3, 4]);
+        assert!(d.index_aligned, "保号且未换槽");
+        assert_eq!(d.slot_of.get(&1), Some(&0usize));
+        assert_eq!(d.slot_of.get(&9), Some(&1usize), "created 也要登记行位，供 C 回写骨架");
+        assert_eq!(d.slot_of.get(&3), None, "removed 已不在右集，不该有行位");
+    }
+
+    /// 集合相同、只是整体下移一格：`created/removed` 全空，但 `index_aligned` 必须为假。
+    /// 这正是「按槽数算前缀长度」那种写法会静默放过的形态（改成按业务 key 复用时必现）。
+    #[test]
+    fn slot_diff_flags_survivors_that_changed_slot() {
+        let d = WidgetFactory::diff_repeater_slots(&g(&[&[7]]), &g(&[&[], &[7]]));
+        assert_eq!(d.survivor, vec![7]);
+        assert!(d.created.is_empty() && d.removed.is_empty());
+        assert!(!d.index_aligned, "保号却换槽 ⇒ 复用的已不是原来那一行");
+        assert_eq!(d.slot_of.get(&7), Some(&1usize));
+    }
+
+    /// 右集不自洽（同一 id 出现在两处）：只计一次，但自检必须报错。
+    #[test]
+    fn slot_diff_rejects_self_inconsistent_right_side() {
+        let cross = WidgetFactory::diff_repeater_slots(&g(&[&[6]]), &g(&[&[6], &[6]]));
+        assert_eq!(cross.survivor, vec![6], "重复出现只登记一次");
+        assert_eq!(cross.slot_of.len(), 1);
+        assert!(!cross.index_aligned, "同一 id 落在两槽 ⇒ 表不自洽，无从判定行位");
+
+        // 同槽内重复同样按不自洽处理（`repeater_slot_groups` 不会产出这种表，手写表时兜住）。
+        let dup = WidgetFactory::diff_repeater_slots(&g(&[]), &g(&[&[8, 8]]));
+        assert_eq!(dup.created, vec![8]);
+        assert!(!dup.index_aligned);
+    }
+
+    /// 首轮（左集空）全算 created；反向（右集空）全算 removed。
+    #[test]
+    fn slot_diff_of_empty_side_is_all_created_or_all_removed() {
+        let first = WidgetFactory::diff_repeater_slots(&[], &g(&[&[1, 2], &[3]]));
+        assert_eq!(first.created, vec![1, 2, 3]);
+        assert!(first.survivor.is_empty() && first.removed.is_empty());
+        assert!(first.index_aligned, "首轮无从失配");
+
+        let last = WidgetFactory::diff_repeater_slots(&g(&[&[1, 2], &[3]]), &[]);
+        assert_eq!(last.removed, vec![1, 2, 3]);
+        assert!(last.created.is_empty() && last.survivor.is_empty());
+        assert!(last.slot_of.is_empty());
+    }
+
+    /// 行值翻动在 id 层面完全看不见（三列全空、自检通过），但每行烘出来的文本已经换了。
+    /// 这条钉住「diff 为空 ≠ 本轮无事」——即 C 必须继续跑 A 的重烘而不只看三列。
+    #[test]
+    fn same_rows_with_new_values_are_invisible_to_the_id_diff() {
+        let rows = g(&[&[11, 12], &[13, 14]]);
+        let d = WidgetFactory::diff_repeater_slots(&rows, &rows);
+        assert_eq!(d.survivor, vec![11, 12, 13, 14]);
+        assert!(d.created.is_empty() && d.removed.is_empty() && d.index_aligned);
+    }
+
+    /// `repeater_slot_groups` 只聚本 Repeater 的槽，槽数按最大槽位 + 1，且**槽内按 id 定序**
+    /// （`HashMap` 迭代序随机 ⇒ 不排序就无法逐位断言，C 侧建件顺序也会跟着抖）。
+    #[test]
+    fn slot_groups_partition_only_the_target_repeater() {
+        let rid = FID + 50;
+        let other = FID + 80;
+        let map: HashMap<u64, (u64, usize)> = [
+            (301u64, (rid, 0)),
+            (302u64, (rid, 0)),
+            (300u64, (rid, 2)),
+            (401u64, (other, 0)),
+        ]
+        .into_iter()
+        .collect();
+        let groups = WidgetFactory::repeater_slot_groups(Some(&map), rid);
+        assert_eq!(groups.len(), 3, "槽数取最大槽位 + 1");
+        assert_eq!(groups[0], vec![301, 302], "槽内按 id 定序，与哈希迭代序无关");
+        assert_eq!(groups[1], Vec::<u64>::new(), "第 1 槽无人登记 ⇒ 留空而非压缩掉");
+        assert_eq!(groups[2], vec![300]);
+        assert!(groups.iter().all(|gr| !gr.contains(&401)), "别的 Repeater 的 id 不得混进来");
+    }
+
+    /// 首轮（`index_map` 尚未建）与「表里没有这个 Repeater」都给空表，不得 panic。
+    #[test]
+    fn slot_groups_of_missing_table_or_unknown_repeater_is_empty() {
+        assert!(WidgetFactory::repeater_slot_groups(None, FID + 50).is_empty());
+        let map: HashMap<u64, (u64, usize)> = [(501u64, (FID + 50u64, 0))].into_iter().collect();
+        assert!(WidgetFactory::repeater_slot_groups(Some(&map), FID + 99).is_empty());
+    }
+
+    /// 端到端 ①：真走 `expand_repeaters_in`，把两轮展开的反查表喂给差分，验证框架的
+    /// 「前缀保号 + 尾部增删」在集合层面确实长成 C 期望的样子（3→5 只 created、5→2 只 removed）。
+    #[test]
+    fn real_expansion_diff_is_prefix_reuse_with_tail_append() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+
+        // 首轮：左集取「尚未展开」的空表 ⇒ 全 created。
+        let mut round1 = HashMap::new();
+        run(&mut children, &items(&["A", "B", "C"]), &mut state, &mut round1);
+        let left = WidgetFactory::repeater_slot_groups(Some(&round1), FID + 50);
+        let d0 = WidgetFactory::diff_repeater_slots(
+            &WidgetFactory::repeater_slot_groups(None, FID + 50),
+            &left,
+        );
+        assert_eq!(left.len(), 3);
+        assert_eq!(d0.created.len(), 9, "3 槽 × (行容器 + 2 Label) = 9 个 id");
+        assert!(d0.survivor.is_empty() && d0.removed.is_empty(), "首轮既无复用也无下架");
+        assert!(d0.index_aligned);
+
+        // 3 → 5：前 3 槽整批保号，只追加尾部 2 槽。
+        let it5 = items(&["A", "B", "C", "D", "E"]);
+        let mut round2 = HashMap::new();
+        run(&mut children, &it5, &mut state, &mut round2);
+        let right = WidgetFactory::repeater_slot_groups(Some(&round2), FID + 50);
+        let d = WidgetFactory::diff_repeater_slots(&left, &right);
+        assert_eq!(right.len(), 5);
+        assert_eq!(d.survivor.len(), 9, "前 3 行的 9 个 id 全部保号");
+        assert_eq!(d.created.len(), 6, "尾部 +2 行 × 3 id");
+        assert!(d.removed.is_empty());
+        assert!(d.index_aligned, "前缀复用不产生位移");
+        // survivor 的行位必须与上一轮一致（差分给的槽号可直接用于 C 的行级回写）。
+        for (slot, group) in left.iter().enumerate() {
+            for &id in group {
+                assert_eq!(d.slot_of.get(&id), Some(&slot), "id={id} 的槽位应与上一轮相同");
+            }
+        }
+
+        // 5 → 2：截断，保留的仍是最初那两行的 id。
+        let mut round3 = HashMap::new();
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut round3);
+        let d2 = WidgetFactory::diff_repeater_slots(
+            &right,
+            &WidgetFactory::repeater_slot_groups(Some(&round3), FID + 50),
+        );
+        assert_eq!(d2.survivor.len(), 6);
+        assert_eq!(d2.removed.len(), 9, "第 3~5 行的 9 个 id 全部下架");
+        assert!(d2.created.is_empty());
+        assert!(d2.index_aligned);
+    }
+
+    /// 端到端 ②：内层 Repeater 每轮整批改号，而外层 delta 三列全空、自检照旧通过
+    /// ——这就是 D 闸门条件「`!st.nested` 是正确性所需而非保守」的证据。
+    ///
+    /// 同例顺手钉住「外层每槽 4 个 id 里恰有 1 个不会建件」：[`WidgetFactory::collect_ids_into`]
+    /// 无条件递归，把内层 Repeater 的**委托母版**也收了进来，而 `locate` 给 Repeater 锚点
+    /// 返回空 `children`（见其 `parent.tag == "Repeater"` 臂），工厂的子递归据此自然跳过模板。
+    #[test]
+    fn nested_template_blinds_outer_delta_to_inner_churn() {
+        let mut inner_label = Component::new("Label".to_string());
+        inner_label.attributes.insert("text".to_string(), AttrValue::String("{{name}}#{{index}}".to_string()));
+        let mut inner_rep = Component::new("Repeater".to_string());
+        inner_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("rows".to_string()));
+        inner_rep.children.push(inner_label);
+        let mut title = Component::new("Label".to_string());
+        title.attributes.insert("text".to_string(), AttrValue::Interpolation("title".to_string()));
+        let mut row_tmpl = Component::new("VLayout".to_string());
+        row_tmpl.children.push(title);
+        row_tmpl.children.push(inner_rep);
+        let mut outer = Component::new("Repeater".to_string());
+        outer.id = FID + 50;
+        outer.attributes.insert("model".to_string(), AttrValue::Interpolation("groups".to_string()));
+        outer.children.push(row_tmpl);
+        let mut children = vec![outer];
+
+        let groups: Vec<Arc<dyn ListItemData>> = vec![Arc::new(TGroup {
+            title: "G1".into(),
+            rows: vec![TItem { name: "a".into() }, TItem { name: "b".into() }],
+        }) as Arc<dyn ListItemData>];
+
+        let mut state = HashMap::new();
+        assert!(state.get(&(FID + 50)).is_none(), "首轮前无记账");
+        let mut round1 = HashMap::new();
+        run_nested(&mut children, &groups, &mut state, &mut round1);
+        assert!(state.get(&(FID + 50)).unwrap().nested, "夹具必须是含内层的形态");
+        let inner_rid = round1
+            .values()
+            .map(|(r, _)| *r)
+            .find(|r| *r != FID + 50)
+            .expect("内层 Repeater 的注入项应已登记");
+
+        let left_outer = WidgetFactory::repeater_slot_groups(Some(&round1), FID + 50);
+        let left_inner = WidgetFactory::repeater_slot_groups(Some(&round1), inner_rid);
+        assert_eq!(left_outer.len(), 1, "本轮只有一组");
+        assert_eq!(left_outer[0].len(), 4, "外层每槽 = 行容器 + 标题 + 内层锚点 + 内层委托母版");
+        assert_eq!(left_inner.iter().map(|s| s.len()).sum::<usize>(), 2, "内层展开两行");
+
+        // 那个「进账却不建件」的 id 就是内层委托母版：它是内层锚点的子节点，而锚点拿不到子布局。
+        let row = &children[1];
+        let ip = row.children.iter().position(|c| c.tag == "Repeater").expect("行内应有内层锚点");
+        let master = row.children[ip].children[0].id;
+        assert!(left_outer[0].contains(&master), "母版 id 也被无条件递归收了进来");
+        let layouts = huiyu_gui_ui::tree::locate::locate(&children);
+        let anchor = WidgetFactory::find_layout_ref(&layouts, row.children[ip].id)
+            .expect("内层锚点应有自己的布局项");
+        assert!(anchor.children.is_empty(), "锚点子布局为空 ⇒ 母版不会进主注册表");
+
+        // 第二轮：数据一模一样。外层 delta 全空且自检通过，内层 id 却被整批改掉。
+        let mut round2 = HashMap::new();
+        run_nested(&mut children, &groups, &mut state, &mut round2);
+        let d = WidgetFactory::diff_repeater_slots(
+            &left_outer,
+            &WidgetFactory::repeater_slot_groups(Some(&round2), FID + 50),
+        );
+        assert_eq!(d.survivor.len(), 4);
+        assert!(d.created.is_empty() && d.removed.is_empty(), "外层看不到任何变化");
+        assert!(d.index_aligned, "外层自检照旧通过 ⇒ 单看 delta 会误判成「本轮无事」");
+
+        let right_inner = WidgetFactory::repeater_slot_groups(Some(&round2), inner_rid);
+        let li: HashSet<u64> = left_inner.iter().flatten().copied().collect();
+        let ri: HashSet<u64> = right_inner.iter().flatten().copied().collect();
+        assert_eq!(li.len(), 2);
+        assert_eq!(ri.len(), 2);
+        assert!(li.is_disjoint(&ri), "内层注入项整批改号：{li:?} 与 {ri:?} 不得有交集");
     }
 }
 
@@ -17171,5 +17682,157 @@ mod let_go_on_view_lock_tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert!(recovered, "释放写锁后快照必须最终恢复");
+    }
+}
+
+/// advice 10.6 的回归闸：孤儿 GPU 流层的回收口径。
+///
+/// 只测三段纯逻辑（宿主名单收集 / 归还计划 / 归还落点）加一条让路兜底，不依赖真窗口与真呈现面——
+/// 「层能不能挂上、摘了会不会漏合成」是 `render-wgpu` 侧 `stream_tests` 的职责，本模块只管「该不该摘」。
+#[cfg(test)]
+mod advice10_6_stream_gc_tests {
+    use super::*;
+    use huiyu_gui_graphics::render::{StreamHandle, StreamSurface};
+    use std::sync::Mutex;
+
+    fn surface(id: Option<&str>, children: Vec<Component>) -> Component {
+        let mut c = Component::new("Surface".to_string());
+        if let Some(i) = id {
+            c.attributes.insert("id".to_string(), AttrValue::String(i.to_string()));
+        }
+        c.children = children;
+        c
+    }
+    fn wrap(tag: &str, kids: Vec<Component>) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.children = kids;
+        c
+    }
+    fn names(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 名单收集：只认 `Surface` 上字面声明的 `id:`；其它 tag、其它形态、空串一概不收。
+    #[test]
+    fn host_names_come_only_from_literal_surface_ids() {
+        let mut bound_surface = Component::new("Surface".to_string());
+        bound_surface.attributes.insert("id".to_string(), AttrValue::Interpolation("name".to_string()));
+        let named_label = {
+            let mut l = Component::new("Label".to_string());
+            l.attributes.insert("id".to_string(), AttrValue::String("not_a_surface".to_string()));
+            l
+        };
+        let tree = vec![
+            surface(Some("player"), vec![surface(Some("pip"), vec![])]),
+            surface(None, vec![]),
+            surface(Some(""), vec![]),
+            bound_surface,
+            named_label,
+        ];
+        let mut out = HashSet::new();
+        WidgetFactory::collect_hosted_surface_ids(&tree, &mut out);
+        assert_eq!(out, names(&["player", "pip"]), "只收字面声明的曲面宿主名（含后代层）");
+    }
+
+    /// 名单必须穿过所有「宿主自持子件不进主注册表」的形态：浮层 / Splitter / Tab / Repeater 模板母版 /
+    /// `hidden` 子树。这正是取组件树而不是取件表的意义——只扫注册表会把这几类**活层**误判成孤儿。
+    #[test]
+    fn host_names_cover_overlay_splitter_tab_and_template_subtrees() {
+        let mut hidden = surface(Some("hidden_cam"), vec![]);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+        let tree = vec![
+            wrap("Dialog", vec![surface(Some("dlg_cam"), vec![])]),
+            wrap("Splitter", vec![wrap("Box", vec![surface(Some("split_cell"), vec![])])]),
+            wrap("Tab", vec![wrap("TabPage", vec![surface(Some("tab_movie"), vec![])])]),
+            wrap("Repeater", vec![surface(Some("tmpl_surface"), vec![])]),
+            wrap("VLayout", vec![hidden]),
+        ];
+        let mut out = HashSet::new();
+        WidgetFactory::collect_hosted_surface_ids(&tree, &mut out);
+        assert_eq!(
+            out,
+            names(&["dlg_cam", "split_cell", "tab_movie", "tmpl_surface", "hidden_cam"]),
+            "隐藏子树里的宿主名也保留：宁保守不漏摘，也不误杀活层"
+        );
+    }
+
+    /// 归还计划：在册的一律不动，不在册的才摘。
+    #[test]
+    fn plan_releases_only_layers_without_a_host() {
+        let plan = WidgetFactory::plan_stream_layer_release(&strs(&["a", "b", "c"]), Some(&names(&["a", "c"])));
+        assert_eq!(plan, strs(&["b"]));
+    }
+
+    /// 名单拿不全（`VIEW_REGISTRY` 被写锁占用）⇒ 一个也不归还：误杀活层的代价远高于晚一轮回收。
+    #[test]
+    fn plan_releases_nothing_when_the_host_list_is_incomplete() {
+        assert!(WidgetFactory::plan_stream_layer_release(&strs(&["a", "b"]), None).is_empty());
+    }
+
+    /// 空串层名不参与回收：`Surface` 挂接前就卡 `!id.is_empty()`，正常路径登记不出空名；
+    /// 真出现即应用自管的层，不该由框架顺手摘掉。
+    #[test]
+    fn plan_never_touches_the_empty_layer_name() {
+        let plan = WidgetFactory::plan_stream_layer_release(&strs(&["", "orphan"]), Some(&names(&[])));
+        assert_eq!(plan, strs(&["orphan"]));
+    }
+
+    /// 假呈现面：只为断言「哪些名字真的被送到了 `drop_layer`」。
+    #[derive(Default)]
+    struct FakeHub {
+        layers: Mutex<Vec<String>>,
+        dropped: Mutex<Vec<String>>,
+    }
+    struct FakeHandle;
+    impl StreamHandle for FakeHandle {
+        fn push_frame(&self, rgba: &[u8], width: u32, height: u32) -> bool {
+            let _ = (rgba, width, height);
+            true
+        }
+        fn set_rect(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+    impl StreamSurface for FakeHub {
+        fn acquire_layer(&self, id: &str, _below_ui: bool) -> Option<Arc<dyn StreamHandle>> {
+            self.layers.lock().unwrap().push(id.to_string());
+            Some(Arc::new(FakeHandle))
+        }
+        fn drop_layer(&self, id: &str) {
+            let mut ls = self.layers.lock().unwrap();
+            if let Some(p) = ls.iter().position(|l| l == id) {
+                ls.remove(p);
+            }
+            self.dropped.lock().unwrap().push(id.to_string());
+        }
+        fn layer_ids(&self) -> Vec<String> {
+            self.layers.lock().unwrap().clone()
+        }
+    }
+
+    /// 归还循环逐项送 `drop_layer`，且只动计划里的名字（在册层必须原样留着）。
+    #[test]
+    fn release_loop_returns_exactly_the_planned_ids() {
+        let hub = FakeHub::default();
+        hub.acquire_layer("live", false);
+        hub.acquire_layer("orphan", false);
+        let plan = WidgetFactory::plan_stream_layer_release(&hub.layer_ids(), Some(&names(&["live"])));
+        assert_eq!(WidgetFactory::release_stream_layers(&hub, &plan), 1);
+        assert_eq!(hub.dropped.lock().unwrap().as_slice(), ["orphan".to_string()]);
+        assert_eq!(hub.layer_ids(), strs(&["live"]), "在册层不得被顺带摘掉");
+    }
+
+    /// 让路兜底：headless（应用未起）与「窗口 id 查无此窗」都必须静默返 0，既不 panic 也不 park；
+    /// 即便持着 `VIEW_REGISTRY` 写锁也一样——本函数只在改树收尾处跑，绝不允许把泵挂在锁上。
+    #[test]
+    fn release_is_silent_and_never_blocks_without_a_window() {
+        let write = VIEW_REGISTRY.write().unwrap();
+        assert_eq!(WidgetFactory::release_orphan_stream_layers(None), 0);
+        assert_eq!(WidgetFactory::release_orphan_stream_layers(Some(u64::MAX)), 0);
+        drop(write);
     }
 }
