@@ -1479,7 +1479,25 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     // display-mode=centered 的居中改为建窗后校正（见下方 `correct_centered_placement`），与首窗
                     // 共用同一函数（此前两份逐字相同算式改一处漏一处）；此处不再建窗前推算。
                     // 未写 centered 时维持动态窗此前的系统默认落位，零回归。
-                    
+
+                    // 尺寸约束与可拉伸性（`advice 10.5`）：首窗臂一直有这三段，动态建窗臂整段缺失，
+                    // 于是「首窗写 resizable:false / min-width」的动态窗（候播厅重开、模态子窗）建出来
+                    // 可自由拖拽。此处与首窗臂（见上方 `window_def.config` 同名三段）逐条对齐，
+                    // 客户端可删 `SIZE_LOCK_DONE` 那份一次性重试绕过。
+                    if window_config.min_width > 0 || window_config.min_height > 0 {
+                        let min_w = if window_config.min_width > 0 { window_config.min_width } else { 1 };
+                        let min_h = if window_config.min_height > 0 { window_config.min_height } else { 1 };
+                        window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
+                    }
+
+                    if window_config.max_width > 0 && window_config.max_height > 0 {
+                        window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_config.max_width as f64, window_config.max_height as f64));
+                    }
+
+                    if !window_config.resizable {
+                        window_attrs = window_attrs.with_resizable(false);
+                    }
+
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
                         buttons |= WindowButtons::MINIMIZE;
