@@ -102,6 +102,9 @@ pub struct Slider {
     pub show_marks: bool,
     /// 区间选中段（两柄之间）的独立颜色（未设置则回退 fill_color/color/默认蓝）
     pub range_color: Option<Color>,
+    /// 背景色：增量重绘时用于擦除滑块区域与数值文字的旧像素。
+    /// 未设置则回退主题 surface_color（浅色主题白、深色主题深），避免露出渲染器内建的近黑底色。
+    pub background_color: Option<Color>,
     /// 默认图标路径（绘制在手柄上）
     #[bind(skip)]
     pub icon: Option<String>,
@@ -142,6 +145,7 @@ impl Slider {
             handle_shape: "rect".to_string(),
             show_marks: false,
             range_color: None,
+            background_color: None,
             icon: None,
             hover_icon: None,
             active_icon: None,
@@ -388,7 +392,13 @@ impl Slider {
         let bg_y = (self.y - overflow_y).max(0.0) as i32;
         let bg_w = (self.width + overflow_x * 2.0) as i32;
         let bg_h = (self.height + overflow_y * 2.0) as i32;
-        let bg_color = Color::rgba(30, 30, 35, 255);
+        // 擦除色优先取组件自身 background-color，未设置时回退主题 surface_color；不再硬编码
+        // 渲染器内建近黑色 rgb(30,30,35)——那会在浅色主题下把滑块擦成一块突兀的深色方块。
+        let (surface_color, on_surface_color) = {
+            let theme = crate::theme::get_theme();
+            (theme.surface_color, theme.on_surface_color)
+        };
+        let bg_color = self.background_color.unwrap_or(surface_color);
         let bg_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(bg_x, bg_y, bg_w, bg_h), bg_draw_attr)));
@@ -525,15 +535,23 @@ impl Slider {
             let font_size = 14.0; // 与 Text::new 默认字体 (Font::default size=14) 一致
             let text_y = self.y + (self.height - font_size) / 2.0;
 
-            // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）；
-            // 宽度按字符数自适应（区间两数更宽），背景盒纵向范围与主背景盒一致避免错位
+            // 数值在控件宽度之外，需单独清除旧字；但只清文字实际所在的一条窄带（上下各留 2px），
+            // 不再画与滑块等高的整块背景盒——那会在浅色主题下形成深色方块，且 3 位数值变宽时会
+            // 贴/叠到相邻滑块，表现为「值超过 100 后布局错乱」。擦除色与主背景盒同源。
             let text_w = (value_text.chars().count() as f32 * font_size * 0.65 + 8.0).max(30.0) as i32;
-            let text_bg = Rectangle::new(text_x as i32, bg_y, text_w, bg_h);
+            let band_pad = 2.0;
+            let text_bg = Rectangle::new(
+                text_x as i32,
+                (text_y - band_pad).max(0.0) as i32,
+                text_w,
+                (font_size + band_pad * 2.0) as i32,
+            );
             let text_bg_draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(30, 30, 35, 255))));
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(text_bg, text_bg_draw_attr)));
 
-            let text_color = Color::rgb(220, 220, 220);
+            // 数值文字色随主题前景色（浅色主题深字、深色主题浅字），不再固定近白而在新底色上不可读。
+            let text_color = on_surface_color;
             let text = Text::new(text_x as i32, text_y as i32, value_text);
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));

@@ -2967,7 +2967,34 @@ impl ScrollView {
                     use crate::component::widget::tab::TabStripAction;
                     let old_index = tab.selected_index;
                     let tid = self.template_id_of(&widget_ptr);
-                    match tab.handle_mouse_pressed(mx, adjusted_y) {
+                    // 坐标空间对齐（修 Tab 页内开关/复选「点不动」）：嵌套在本滚动容器里的 Tab，
+                    // 其页内子件的**实时位置**是 render 期间被摆到的「屏幕」坐标——render 会临时把
+                    // 本容器移到 (x-ox, y-oy) 渲染页内容、随后仅把容器自身还原为「内容」坐标（见
+                    // render_template_content 里的 set_position/还原），页内子件却留在屏幕坐标上。
+                    // 而本处传入的 mx/adjusted_y 是「内容」坐标（屏幕 + 滚动偏移），handle_content_click
+                    // 拿子件实时位（屏幕）比对内容坐标会整体差一个滚动量 → 命中不到可见胶囊，
+                    // switch.toggle() 永不触发，表现为「Tab 下的开关/复选框点了没反应」；切标签走
+                    // handle_mouse_pressed 的 strip_rect(=self.y) 与内容坐标同源，故仍正常。
+                    // 修法：转发期把本 Tab 复位到屏幕位置、以屏幕坐标派发，结束后还原内容位置——
+                    // 与顶层 Tab（registry 直接以屏幕坐标派发、无外层滚动）完全同构，滚动偏移为 0 时
+                    // 本分支等价于原逻辑（零回归）。
+                    let (tab_lx, tab_ly) = (tab.x, tab.y);
+                    let screen_mx = mx - self.scroll_offset_x;
+                    let screen_my = adjusted_y - self.scroll_offset;
+                    tab.x = tab_lx - self.scroll_offset_x;
+                    tab.y = tab_ly - self.scroll_offset;
+                    let action = tab.handle_mouse_pressed(screen_mx, screen_my);
+                    let content_handler = match &action {
+                        TabStripAction::Ignored => tab.handle_content_click(screen_mx, screen_my),
+                        _ => None,
+                    };
+                    tab.x = tab_lx;
+                    tab.y = tab_ly;
+                    // 回收页内子件按下冒泡的语义事件（Switch/CheckBox 的 @change、Splitter 条上
+                    // 折叠 @change 等）注入本容器 pending_events——registry 随后统一 take（顶层 Tab 直连
+                    // 路径在 registry 侧有同款 take_pending_events，本嵌套路径此前缺失 → 事件沉底丢失）。
+                    self.pending_events.borrow_mut().extend(tab.take_pending_events());
+                    match action {
                         TabStripAction::Selected(_) => {
                             if tab.selected_index != old_index {
                                 self.pending_events.borrow_mut().push(
@@ -3028,7 +3055,7 @@ impl ScrollView {
                             return Some(String::new());
                         }
                         TabStripAction::Ignored => {
-                            if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
+                            if let Some(handler_name) = content_handler {
                                 self.mark_child_dirty(&widget_ptr);
                                 return Some(handler_name);
                             }

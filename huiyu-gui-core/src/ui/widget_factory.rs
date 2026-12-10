@@ -8915,6 +8915,12 @@ impl WidgetFactory {
             // 不取任何锁、不 panic（原子计数器分配 id），故安全地纳入同一 catch_unwind。
             crate::ui::component_registry::extract_dsl_component_defs(&mut children);
             crate::ui::component_registry::expand_custom_components(&mut children);
+            // 动态装载的片段是一棵全新的原始树，主视图注册期 `run_build_time_passes` 覆盖不到它：
+            // 不折叠则 `StackLayout current` 落不成 `hidden` ⇒ 各页全建全叠、末页盖顶且切页无反应；
+            // `if/else` 条件链同理不折叠。与注册入口同口径——二者皆为纯属性变换、不摘节点，
+            // 故不涉及 layout_results 锁步，可安全放进本 catch_unwind 闭包。
+            WidgetFactory::transform_conditional_branches(&mut children);
+            WidgetFactory::fold_stack_layouts(&mut children);
             children
         })) {
             Ok(children) => children,

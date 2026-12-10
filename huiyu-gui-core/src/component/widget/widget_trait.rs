@@ -5103,6 +5103,8 @@ impl WidgetRegistry {
             }
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    // 记录进入时的焦点/悬停态：只有发生跃变的件才需要重画（下方据此决定是否标脏）。
+                    let state_changed = input.is_focused || input.is_hovered;
                     if input.is_focused {
                         // InputNumber：失焦先把输入解析/钳制/按精度归一化，再据规范化后的文本判断是否变化
                         // 归一化前先上屏 IME 合成串，令 changed/cur 与 set_focused 内部收尾同口径，
@@ -5125,11 +5127,17 @@ impl WidgetRegistry {
                     if input.is_hovered {
                         input.is_hovered = false;
                     }
-                    // 始终将 Input 加入 dirty_widgets，确保重新渲染
-                    // 即使 is_focused/is_hovered 已经是 false，屏幕上可能仍显示旧的蓝色边框
-                    self.dirty_widgets.insert(*id);
+                    // 仅在焦点/悬停跃变时标脏：既未聚焦也未悬停的 Input 外观与上一帧一致，无需重画。
+                    // 此前无条件标脏会把全窗所有输入件在一次点击里全部刷一遍，撑大 damage 矩形、
+                    // 触发多余 present（真机上表现为点输入框把整条顶栏/底部条连同其下方区域一起重绘）。
+                    // 新点击聚焦的件由 handle_mouse_click_inner 单独标脏；本函数只负责擦除「刚失焦/刚离开悬停」件的旧边框。
+                    if state_changed {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    // 记录进入时的焦点/悬停态，仅在跃变时标脏（理由同 Input，避免无谓扩大 damage 矩形）。
+                    let state_changed = textarea.is_focused || textarea.is_hovered;
                     if textarea.is_focused {
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
                         // 先上屏合成串，令 cur 反映上屏后的全文。
@@ -5147,10 +5155,13 @@ impl WidgetRegistry {
                     if textarea.is_hovered {
                         textarea.is_hovered = false;
                     }
-                    // 始终将 TextArea 加入 dirty_widgets
-                    self.dirty_widgets.insert(*id);
+                    if state_changed {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    // 记录进入时的交互态（焦点/悬停/工具栏热态），仅在跃变时标脏（理由同 Input）。
+                    let state_changed = rich.is_focused || rich.is_hovered || rich.toolbar_hot.is_some();
                     if rich.is_focused {
                         // 先上屏合成串，令 cur 反映上屏后的全文。
                         if rich.finalize_ime_preedit(true) {
@@ -5170,7 +5181,9 @@ impl WidgetRegistry {
                         rich.is_hovered = false;
                     }
                     rich.toolbar_hot = None;
-                    self.dirty_widgets.insert(*id);
+                    if state_changed {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 // Code：可编辑时失焦清除光标/焦点态（编辑回写走 @input，失焦不再补发 @change）
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
@@ -5181,14 +5194,17 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    // 记录进入时的焦点/悬停态，仅在跃变时标脏（理由同 Input）。
+                    let state_changed = select.is_focused || select.is_hovered;
                     if select.is_focused {
                         select.is_focused = false;
                     }
                     if select.is_hovered {
                         select.is_hovered = false;
                     }
-                    // 始终将 Select 加入 dirty_widgets
-                    self.dirty_widgets.insert(*id);
+                    if state_changed {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if button.is_hovered {

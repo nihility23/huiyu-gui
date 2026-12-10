@@ -88,8 +88,8 @@ Window {
                 Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
                 Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
             }
-            # 验收页快捷入口按钮（回调夹具 / 表达式绑定 / rail+弹层 / 分布与对齐 / 布局口径对比）
-            # 已整体移入下方卡片网格首行的等宽 5 列（见「快捷入口行」）。品牌栏不再放固定坐标按钮，
+            # 验收页快捷入口（回调夹具 / 表达式绑定 / rail+弹层 / 布局口径对比）已整体做成卡片，
+            # 与「组件示例库」一起排在下方卡片网格首行（见「网格首行」）。品牌栏不再放固定坐标按钮，
             # 依赖这些 (x,44) 逻辑坐标的截图脚本需改为从运行时按钮矩形现取坐标。
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -126,58 +126,14 @@ Window {
                 space: 12px
                 padding: 20px
 
-                # 网格口径：统一每行 5 列（weight 等分整行），不足 5 张的末行用透明占位格补齐等宽。
-                # 首行刻意保留验收夹具入口（窗级模态 / 浮层落位），无需滚动即可见。
+                # 网格口径：统一每行 6 列（weight 等分整行），不足 6 张的末行用透明占位格补齐等宽。
+                # 首行以「组件示例库」领头，紧随原快捷入口行的 4 张验收夹具卡片（回调夹具 / 表达式绑定 / rail+弹层 / 布局口径对比）。
 
-                # 快捷入口行（每行 5 列）：原品牌栏右侧的 5 个验收入口按钮整体移入此处，等宽分布。
-                # ⚠ 品牌栏固定坐标入口已随之删除：scripts/verify_callback_stress / verify_binding_expression /
-                #   verify_rail_overlay / m29_g1c_log / verify_layout_parity 里写死的 (x,44) 逻辑坐标不再命中，
-                #   如需脚本定点点击须改为从运行时按钮矩形现取坐标。
-                HLayout {
-                    width: match_parent
-                    height: 56px
-                    space: 12px
-                    v-align: center
-
-                    Button { text: "回调夹具 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #5b6bd8 border-width: 0 border-radius: 8px :hover { background-color: #7785e3 } @click: "goto_callback_stress" }
-                    Button { text: "表达式绑定 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 8px :hover { background-color: #6ba5e6 } @click: "goto_binding_expression" }
-                    Button { text: "rail+弹层 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #6f9bd8 border-width: 0 border-radius: 8px :hover { background-color: #8fb4e6 } @click: "goto_rail_overlay" }
-                    Button { text: "布局口径对比 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 8px :hover { background-color: #66b1ff } @click: "goto_layout_parity" }
-                }
-
-                # 行 0（每行 5 列）：窗级模态 / 浮层落位 / 组件示例库 / 奇偶填充蒙版 / 富文本编辑器
+                # 网格首行（每行 6 列）：组件示例库 / 回调压力夹具 / 表达式绑定 / rail+弹层合成 / 布局口径对比 / 窗级模态
                 HLayout {
                     width: match_parent
                     height: 120px
                     space: 12px
-
-                    # 卡片：窗级模态
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
-                                Label { text: "模" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "窗级模态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #7c4dff background-color: #f2ecff border-width: 1px border-color: #e3d9ff border-radius: 6px @click: "goto_modal_window" }
-                    }
-
-                    # 卡片：浮层落位
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f6ee border-radius: 10px h-align: center v-align: center
-                                Label { text: "位" font-size: 14px font-weight: bold color: #2f9e5f width: wrap_content height: wrap_content } }
-                            Label { text: "浮层落位" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "单轴词 / custom / offset / 非法词告警" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #2f9e5f background-color: #e8f6ee border-width: 1px border-color: #cdeeda border-radius: 6px @click: "goto_floating_position" }
-                    }
 
                     # 卡片：组件示例库（ac）
                     VLayout {
@@ -194,6 +150,97 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_ac_home" }
                     }
 
+                    # 卡片：回调压力夹具（「回调不阻塞 UI 渲染」四端统一验收页，非组件展示）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #eafff3 border-radius: 10px h-align: center v-align: center
+                                Label { text: "压" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
+                            Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_callback_stress" }
+                    }
+
+                    # 卡片：表达式绑定（组，`{{}}` 里写算术/比较/三元/函数与模板混排）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
+                            Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "{{w * 0.6}} / {{count > 0}} / {{ok ? 绿 : 红}} 与模板混排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
+                    }
+
+                    # 卡片：rail+弹层合成（retain_persistent_on 门控保留的常驻 rail + 全窗遮罩模态 Dialog）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "轨" font-size: 14px font-weight: bold color: #6f9bd8 width: wrap_content height: wrap_content } }
+                            Label { text: "rail+弹层合成" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #6f9bd8 background-color: #e8f4ff border-width: 1px border-color: #d3e5f7 border-radius: 6px @click: "goto_rail_overlay" }
+                    }
+
+                    # 卡片：布局口径对比（同一份 ParityPane 模板落 Tab/Dialog/Drawer/Splitter 四类宿主，统一口径肉眼对照）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "径" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
+                            Label { text: "布局口径对比" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "一份模板落四类容器 · 口径对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
+                    }
+
+                    # 卡片：窗级模态
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
+                                Label { text: "模" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
+                            Label { text: "窗级模态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #7c4dff background-color: #f2ecff border-width: 1px border-color: #e3d9ff border-radius: 6px @click: "goto_modal_window" }
+                    }
+                }
+
+                # 行 1（每行 6 列）：浮层落位 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览 / MouseArea 鼠标交互
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
+
+                    # 卡片：浮层落位
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e8f6ee border-radius: 10px h-align: center v-align: center
+                                Label { text: "位" font-size: 14px font-weight: bold color: #2f9e5f width: wrap_content height: wrap_content } }
+                            Label { text: "浮层落位" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "单轴词 / custom / offset / 非法词告警" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #2f9e5f background-color: #e8f6ee border-width: 1px border-color: #cdeeda border-radius: 6px @click: "goto_floating_position" }
+                    }
+
                     # 卡片：奇偶填充蒙版（Canvas 绘图示例）
                     VLayout {
                         width: 0 height: match_parent weight: 1 space: 4px
@@ -204,7 +251,6 @@ Window {
                             Label { text: "奇偶填充蒙版" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_evenodd_mask" }
                     }
@@ -219,17 +265,9 @@ Window {
                             Label { text: "富文本编辑器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_richtext" }
                     }
-                }
-
-                # 行 1（每行 5 列）：布局属性绑定 / 摄像头实时预览 / MouseArea 鼠标交互 / 健康体检系统 / Html 网页嵌入
-                HLayout {
-                    width: match_parent
-                    height: 120px
-                    space: 12px
 
                     # 卡片：布局属性绑定（Phase 2 示例）
                     VLayout {
@@ -241,7 +279,6 @@ Window {
                             Label { text: "布局属性绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_bind" }
                     }
@@ -256,7 +293,6 @@ Window {
                             Label { text: "摄像头实时预览" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_camera" }
                     }
@@ -271,10 +307,16 @@ Window {
                             Label { text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_mouse_area" }
                     }
+                }
+
+                # 行 2（每行 6 列）：健康体检系统 / Html 网页嵌入 / 无边框窗口 / 麦克风采集 / 网卡与网络状态 / USB 设备
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
 
                     # 卡片：健康体检系统（exam）
                     VLayout {
@@ -286,7 +328,6 @@ Window {
                             Label { text: "健康体检系统" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_exam_home" }
                     }
@@ -301,17 +342,9 @@ Window {
                             Label { text: "Html 网页嵌入" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_html" }
                     }
-                }
-
-                # 行 2（每行 5 列）：无边框窗口 / 麦克风采集 / 网卡与网络状态 / USB 设备 / 运行期权限
-                HLayout {
-                    width: match_parent
-                    height: 120px
-                    space: 12px
 
                     # 卡片：无边框窗口（Window borderless + 程序化关窗/拖动示例）
                     VLayout {
@@ -323,7 +356,6 @@ Window {
                             Label { text: "无边框窗口" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_borderless_window" }
                     }
@@ -338,7 +370,6 @@ Window {
                             Label { text: "麦克风采集" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_microphone" }
                     }
@@ -353,7 +384,6 @@ Window {
                             Label { text: "网卡与网络状态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_network" }
                     }
@@ -368,10 +398,16 @@ Window {
                             Label { text: "USB 设备" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_usb" }
                     }
+                }
+
+                # 行 3（每行 6 列）：运行期权限 / 自定义组件 / 事件冒泡与阻断 / Repeater 重复器 / 条件分支指令 / 国际化 i18n
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
 
                     # 卡片：运行期权限授权页（网络 / 摄像头 / 麦克风，Android 运行期弹框）
                     VLayout {
@@ -383,17 +419,9 @@ Window {
                             Label { text: "运行期权限" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_permissions" }
                     }
-                }
-
-                # 行 3（每行 5 列）：自定义组件 / 回调压力夹具 / 事件冒泡与阻断 / Repeater 重复器 / 表达式绑定
-                HLayout {
-                    width: match_parent
-                    height: 120px
-                    space: 12px
 
                     # 卡片：自定义组件（M22 A/B 双通道同屏对比）
                     VLayout {
@@ -405,24 +433,8 @@ Window {
                             Label { text: "自定义组件" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_custom_component" }
-                    }
-
-                    # 卡片：回调压力夹具（「回调不阻塞 UI 渲染」四端统一验收页，非组件展示）
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #eafff3 border-radius: 10px h-align: center v-align: center
-                                Label { text: "压" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
-                            Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_callback_stress" }
                     }
 
                     # 卡片：事件冒泡与阻断（外层卡片 @click + 内层按钮三通道阻断演示）
@@ -435,7 +447,6 @@ Window {
                             Label { text: "事件冒泡与阻断" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "点内层按钮是否连带触发外层卡片 @click · stopPropagation" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_bubble_stop" }
                     }
@@ -450,32 +461,9 @@ Window {
                             Label { text: "Repeater 重复器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_repeater" }
                     }
-
-                    # 卡片：表达式绑定（组，`{{}}` 里写算术/比较/三元/函数与模板混排）
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
-                            Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "{{w * 0.6}} / {{count > 0}} / {{ok ? 绿 : 红}} 与模板混排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
-                    }
-                }
-
-                # 行 4（每行 5 列）：条件分支指令 / 国际化 i18n / 设置持久化 Settings / 键盘导航·动作·无障碍（末格为透明占位，补齐 5 列等宽）
-                HLayout {
-                    width: match_parent
-                    height: 120px
-                    space: 12px
 
                     # 卡片：条件分支指令（if / else-if / else 兄弟互斥显隐，复用 hidden 通道）
                     VLayout {
@@ -487,7 +475,6 @@ Window {
                             Label { text: "条件分支指令" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
                         Label { text: "if / else-if / else 互斥显隐 · Repeater 行作用域" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_conditional_branch" }
                     }
@@ -505,6 +492,13 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_i18n" }
                     }
+                }
+
+                # 行 4（每行 6 列）：设置持久化 Settings / 键盘导航·动作·无障碍 / 文档预览 Preview / 动态装载 Loader / 通用透明度 opacity / 下拉菜单 Dropdown
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
 
                     # 卡片：设置持久化 Settings（计数/文本落盘、重启读回；桌面跨会话持久、其它端内存降级）
                     VLayout {
@@ -547,13 +541,6 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_preview" }
                     }
-                }
-
-                # 行 5（每行 5 列）：动态装载 Loader / 通用透明度 opacity / rail+弹层合成 / 布局口径对比 / Tree·Table 验收
-                HLayout {
-                    width: match_parent
-                    height: 120px
-                    space: 12px
 
                     # 卡片：动态装载 Loader（-L5，运行期按 active 装载/卸载一段 .ui 片段）
                     VLayout {
@@ -583,36 +570,7 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_opacity" }
                     }
 
-                    # 卡片：rail+弹层合成（retain_persistent_on 门控保留的常驻 rail + 全窗遮罩模态 Dialog）
-                    # 读数脚本入口仍是品牌栏右侧固定槽位（中心 592,44，scripts/verify_rail_overlay.ps1），本卡只供人手导航。
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "轨" font-size: 14px font-weight: bold color: #6f9bd8 width: wrap_content height: wrap_content } }
-                            Label { text: "rail+弹层合成" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #6f9bd8 background-color: #e8f4ff border-width: 1px border-color: #d3e5f7 border-radius: 6px @click: "goto_rail_overlay" }
-                    }
-
-                    # 卡片：布局口径对比（同一份 ParityPane 模板落 Tab/Dialog/Drawer/Splitter 四类宿主，统一口径肉眼对照）
-                    # 读数脚本入口仍是品牌栏最右固定槽位（中心 956,44，scripts/verify_layout_parity.ps1），本卡只供人手导航。
-                    VLayout {
-                        width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
-                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "径" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "布局口径对比" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
-                        }
-                        Label { text: "一份模板落四类容器 · 口径对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
-                        VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
-                    }
-
+                    # 卡片：下拉菜单 Dropdown
                     VLayout {
                         width: 0 height: match_parent weight: 1 space: 4px
                         padding: 8px background-color: #ffffff border-radius: 12px
@@ -621,8 +579,15 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px @click: "goto_dropdown" }
                     }
+                }
 
-                    # 卡片：/ 框架侧验收（Tree 搜索五面 + Table 多行单元格/悬停浮层，两段判据同页）
+                # 行 5（末行，每行 6 列）：Tree 搜索 / Table 多行单元格验收（后 5 格为透明占位，补齐 6 列等宽）
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
+
+                    # 卡片：Tree 搜索 / Table 多行单元格验收（框架侧验收，两段判据同页）
                     VLayout {
                         width: 0 height: match_parent weight: 1 space: 4px
                         background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
@@ -635,6 +600,13 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #c45656 background-color: #fdf0f0 border-width: 1px border-color: #f7dede border-radius: 6px @click: "goto_verify_59_62" }
                     }
+
+                    # 透明占位格（保持末行 6 列等宽，不可见、无交互）
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
                 }
             }
         }

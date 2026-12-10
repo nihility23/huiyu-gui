@@ -1215,6 +1215,10 @@ impl Application {
                             // List / Tree / Table）与 {{}} 属性绑定，否则新组件为空壳。
                             WidgetFactory::sync_view_data(view_id).await;
                             WidgetFactory::apply_attr_bindings(view_id).await;
+                            // 片段里折叠出的 `hidden`（StackLayout 绑定档 / if-else）走布局绑定通道，
+                            // 须重放一次把未解析 Expression 落成显隐并重排重建；否则首帧各页同显、末页盖顶
+                            // （与 SyncViewData 臂的 sync/attr/layout 三步收尾对齐）。
+                            WidgetFactory::apply_layout_bindings(view_id).await;
                             // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
                             Self::render_dirty_window(windows, actual_window_id).await;
                         }

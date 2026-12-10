@@ -658,7 +658,8 @@ impl Widget for Surface {
         // 否则不透明的 UI 底色会把下面的视频整块盖住（表现为「挂接成功却看不见」）。
         // 与 Scene3D 的 z-order=below 同一套机制；不支持打洞的后端 punch_transparent 为 no-op，
         // 下方流层自然退回「被 UI 遮盖」的旧表现，不会崩。
-        if self.below_ui && self.stream_layer.is_some() {
+        let punch = self.below_ui && self.stream_layer.is_some();
+        if punch {
             render.punch_transparent(
                 self.x as i32,
                 self.y as i32,
@@ -669,12 +670,15 @@ impl Widget for Surface {
 
         // 绘制背景
         if let Some(bg_style) = self.background_color.clone() {
-            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(bg_style));
-            render.draw_shape(Shape::Rectangle(
-                huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
-            ));
+            // 打洞态跳过：铺回去就等于没打洞（视频整格黑，浮层也照常压在画面上）。
+            if !punch {
+                let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(bg_style));
+                render.draw_shape(Shape::Rectangle(
+                    huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
+                ));
+            }
         }
 
         // 绘制边框（单个 stroke 矩形）
@@ -695,11 +699,14 @@ impl Widget for Surface {
         // 2) 裁剪到曲面自身矩形，兜底防止内容溢出到相邻区域。
         let dx = self.x - self.painted_x;
         let dy = self.y - self.painted_y;
-        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
-        for shape in &self.front_buffer {
-            render.draw_shape(shape.clone().translate(dx, dy));
+        // 打洞态同样不画前台缓冲：CPU 位图一落进洞里，视频就又被盖住了。
+        if !punch {
+            render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+            for shape in &self.front_buffer {
+                render.draw_shape(shape.clone().translate(dx, dy));
+            }
+            render.pop_clip();
         }
-        render.pop_clip();
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -923,5 +930,87 @@ mod tests {
         s.set_attr("fit", "scale-down");
         assert_eq!(s.fit, SurfaceFit::Cover, "非法值不得改动档位（保持上一有效值）");
         assert!(!s.is_stream_attached(), "改 fit 不该顺手挂接流层");
+    }
+
+    // ---- `below-ui`：视频画在 UI 之下 + UI 帧打洞（advice 10.3）----
+
+    /// 只记 punch 与 shape 数的探针渲染器。
+    struct PunchProbe {
+        punches: Vec<(i32, i32, u32, u32)>,
+        shapes: usize,
+    }
+    impl PunchProbe {
+        fn new() -> Self { Self { punches: Vec::new(), shapes: 0 } }
+    }
+    impl Render for PunchProbe {
+        fn draw_shape(&mut self, _shape: Shape) { self.shapes += 1; }
+        fn draw_image(&mut self, _d: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _w: u32, _h: u32) {}
+        fn set_scale_factor(&mut self, _sf: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _w: u32, _h: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+        fn render_to_buffer(&mut self, _b: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _w: u32, _h: u32) {}
+        fn pop_clip(&mut self) {}
+        fn punch_transparent(&mut self, x: i32, y: i32, w: u32, h: u32) { self.punches.push((x, y, w, h)); }
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 最小流层句柄：只为让 `is_stream_attached()` 为真，不碰 GPU。
+    struct FakeLayer;
+    impl StreamHandle for FakeLayer {
+        fn push_frame(&self, _rgba: &[u8], _w: u32, _h: u32) -> bool { false }
+        fn set_rect(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
+        fn seq(&self) -> u64 { 0 }
+    }
+
+    fn attached_surface(below_ui: bool) -> Surface {
+        let mut s = Surface::new(10.0, 20.0, 320.0, 180.0);
+        s.set_dsl_id("probe_video");
+        s.background_color = Some(ColorStyle::Color(Color::rgba(0, 0, 0, 255)));
+        s.below_ui = below_ui;
+        s.stream_layer = Some(Arc::new(FakeLayer) as Arc<dyn StreamHandle>);
+        s
+    }
+
+    /// `below-ui: true` 且已挂流层 ⇒ 本件矩形必须打透明洞，且**不得**再铺背景/画前台缓冲
+    /// （那会把洞填回去，视频又被盖住）。这条正是「挂接成功却整格黑」的回归点。
+    #[test]
+    fn below_ui_punches_hole_and_skips_background() {
+        let s = attached_surface(true);
+        let mut probe = PunchProbe::new();
+        Widget::render(&s, &mut probe);
+        assert_eq!(probe.punches, vec![(10, 20, 320, 180)], "必须按本件矩形打一个洞");
+        assert_eq!(probe.shapes, 0, "打洞态不得再铺背景/前台缓冲（会把洞填掉）");
+    }
+
+    /// 默认（above-ui）逐位保持原行为：不打洞、背景照画。新增分支不能改变老路径。
+    #[test]
+    fn above_ui_keeps_opaque_background_and_no_punch() {
+        let s = attached_surface(false);
+        let mut probe = PunchProbe::new();
+        Widget::render(&s, &mut probe);
+        assert!(probe.punches.is_empty(), "above-ui 不得打洞");
+        assert_eq!(probe.shapes, 1, "above-ui 应照旧铺一块背景");
+    }
+
+    /// 未挂流层时 `below-ui: true` 也不能打洞：洞背后没有视频，只会把父背景擦成透明（黑块）。
+    /// DSL 先写属性、挂接后到的顺序必须安全。
+    #[test]
+    fn below_ui_without_stream_does_not_punch() {
+        let mut s = attached_surface(true);
+        s.stream_layer = None;
+        let mut probe = PunchProbe::new();
+        Widget::render(&s, &mut probe);
+        assert!(probe.punches.is_empty(), "未挂流层不得打洞");
+        assert_eq!(probe.shapes, 1, "未挂流层应照常画背景");
     }
 }

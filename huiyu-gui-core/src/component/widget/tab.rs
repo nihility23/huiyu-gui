@@ -3507,7 +3507,17 @@ impl TabControl {
                         }
                     }
                     if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
-                        checkbox.toggle();
+                        // 与顶层 CheckBox 臂同语义：禁用项不切换；切换成功则按子件 id 冒泡 @change
+                        //（值=新勾选态）。此前只 toggle 不发事件，嵌在滚动容器里、走本转发的页内
+                        // 复选框 @change 断链（顶层未滚动时走宿主作用域由通用链代发，故看似只在嵌套时丢）。
+                        if !checkbox.is_disabled {
+                            let old = checkbox.checked;
+                            checkbox.toggle();
+                            if *cid != 0 && old != checkbox.checked {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Change, *cid).with_value(checkbox.checked));
+                            }
+                        }
                         return Some(String::new());
                     }
                     if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -3522,7 +3532,13 @@ impl TabControl {
                         }
                     }
                     if let Some(switch) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                        // 与顶层 Switch 臂同语义：切换后按子件 id 冒泡 @change（值=新开关态）。
+                        let old = switch.checked;
                         switch.toggle();
+                        if *cid != 0 && old != switch.checked {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Change, *cid).with_value(switch.checked));
+                        }
                         return Some(String::new());
                     }
                     if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
