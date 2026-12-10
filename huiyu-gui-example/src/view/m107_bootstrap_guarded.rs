@@ -1,44 +1,21 @@
-//! §5.1 起窗引导模态（bootstrap-modal）实机演示页 —— **主视图**侧。
+//! 模态引导实机演示页 —— **主视图**侧。
 //!
-//! 落地自 advice.md §5.1 · 门面 API [`Application::start_guarded`]：起窗时把主视图设为本页，
-//! 同时登记一个 pending 引导模态；框架在首个窗口 attach 完成后自动 `take()` 出 pending、
-//! 以主窗口为父发起一次 [`open_modal_view_from`]——业务侧**不需要**任何 `on_create` 手动
-//! `open_modal_view`，也不需要专门立一个 lobby 视图做中转。
+//! 起窗引导门面已移除；本页只演示标准模态链路：页内按钮调用
+//! [`global_api::open_modal_view`] 打开 [`m107_bootstrap_guard`]，子窗关闭后由
+//! `on_modal_result` 接收结果串。可直接用 `--hy-start-view=ui/ac/m107_bootstrap_main`
+//! 进入本页，再点击按钮。
 //!
-//! ## 端到端触发方式
-//! ```bash
-//! cargo run -p huiyu-gui-example -- --hy-start-view=ui/ac/m107_bootstrap_main
-//! ```
-//! 命中该 CLI 覆盖时，[`configure`](crate::configure) 会改走 `start_guarded(main, guard)`
-//! 而非普通 `set_start_view`——首窗落地即自动浮一层 [`m107_bootstrap_guard`] 引导子窗；
-//! 从启动中心（`ui/ac/launcher`）点入本页时**不会**自动浮（`start_guarded` 语义就是「只兑现一次、
-//! 且只在起窗首个泵兑现」），此时用页内「重新弹一次引导」按钮走 [`global_api::open_modal_view`]
-//! 演示同款回抛链路。
-//!
-//! ## 判据（肉眼 + 单测）
-//! | 观察点 | 期望 | 反证 |
-//! |--------|------|------|
-//! | 首窗弹出 | 主视图刚落位，引导子窗**自动浮起**，父窗输入被拦截 | 未弹 ⇒ `configure` 的 `start_guarded` 腿被挪走 / `fire_bootstrap_modal_if_pending` 未挂 handler |
-//! | 子窗「同意」 | 主视图 `on_modal_result` 收到 `"accepted"`，`accept_count` +1 | 未计数 ⇒ 固定 handler 名 `on_modal_result` 未被按名直投 |
-//! | 子窗「拒绝」 | 收到 `"rejected"`，`reject_count` +1 | 结果串丢 ⇒ `close_modal_view_with_result` 的 value 通道被截 |
-//! | 子窗 ✕ / 「取消」 | 收到 `""`（空串），`cancel_count` +1 | 空串被误当无结果忽略 ⇒ 未区分「✕」与「未触发」 |
-//! | 「重新弹一次」按钮 | 手动 `open_modal_view` 再弹一次；`start_guarded` 已 `take()`，不会重复弹 | 若一次起窗弹两次 ⇒ `take()` 语义被破坏 |
-//!
-//! 顺带把 §5.2 的两项 `#[view]` 新能力钉在同一页：
-//! - `#[default = "0"] accept_count/reject_count/cancel_count: i32`：三计数器初值走
-//!   `i32::from_str("0").unwrap_or_default()`；
-//! - `fn on_init(&mut self)`：`new()` 里 `Self::default()` 之后自动调一次，播种引导语
-//!   到 `status_text`——省掉 `on_create` 首行重复写初始化的样板。
+//! 结果仍分三档：`accepted` / `rejected` / 其它（含 ✕ 关闭的空串）。
 
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
 use tracing::debug;
 
-/// 引导子窗的 ui_name：configure 检测 start_view 命中本页时同步登记为 `pending_bootstrap_modal`。
+/// 引导子窗的 ui_name：由页内按钮通过 `open_modal_view` 打开。
 pub const M107_GUARD_UI: &str = "ui/ac/m107_bootstrap_guard";
 
-/// 主页的 ui_name：configure 用它作为 argv 匹配的键。
+/// 主页的 ui_name。
 pub const M107_MAIN_UI: &str = "ui/ac/m107_bootstrap_main";
 
 /// 把结果串归到三档（纯函数）：`accepted` / `rejected` / 其它（含空串）视为取消。
@@ -61,10 +38,10 @@ enum Bucket {
     Cancel,
 }
 
-/// 状态读数（纯函数）：如实标出「起窗首弹」与「手动重弹」的区别，累计计数与最新结果一并列出。
+/// 状态读数（纯函数）：累计计数与最新结果一并列出。
 fn status_line(results: usize, last: &str, child: Option<&str>, accept: i32, reject: i32, cancel: i32) -> String {
     if results == 0 {
-        return "（尚无引导结果）\n首次起窗：configure 检测 --hy-start-view=ui/ac/m107_bootstrap_main → 应用 start_guarded，主窗落地后自动浮起引导子窗。\n用「重新弹一次」按钮可手动再走一遍 open_modal_view 路径（start_guarded 已 take，不会双弹）。"
+        return "（尚无引导结果）\n点击「打开引导」按钮，通过 open_modal_view 打开模态子窗。"
             .to_string();
     }
     let shown = if last.is_empty() { "「」（✕ / 只关窗）" } else { &format!("「{last}」") };
@@ -77,7 +54,7 @@ fn status_line(results: usize, last: &str, child: Option<&str>, accept: i32, rej
     )
 }
 
-/// §5.1 主视图模型：起窗带引导模态的落位页。
+/// 主视图模型：手动打开模态引导的落位页。
 #[view("ui/ac/m107_bootstrap_main.ui")]
 pub struct M107BootstrapMain {
     /// 引导结果读数（`{{status_text}}`）。由 `on_init` 播种、`on_modal_result` 改写。
@@ -137,11 +114,10 @@ impl M107BootstrapMain {
         );
     }
 
-    /// 「重新弹一次引导」：手动走 [`global_api::open_modal_view`]——演示 start_guarded 只兑现
-    /// 一次后，后续仍可复用同款模态链路（`pending` 已 take，不会与本页首屏自动弹重复）。
+    /// 「打开引导」：走标准 [`global_api::open_modal_view`] 模态链路。
     #[callback]
     async fn retrigger_guard(&mut self) {
-        debug!("[M107Main] retrigger guard via open_modal_view");
+        debug!("[M107Main] open guard via open_modal_view");
         global_api::open_modal_view(M107_GUARD_UI);
     }
 

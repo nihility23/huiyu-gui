@@ -26,7 +26,7 @@ Window {
         padding: 20px
 
         Label { text: "起窗引导（advice §5.1 · bootstrap-modal）" font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
-        Label { text: "我是引导子窗：根为 Window { modal: true }，configure 里由 Application::start_guarded 登记 pending_bootstrap_modal，主窗落地后 fire_bootstrap_modal_if_pending 自动弹起本窗。此刻父窗输入应已被拦截、但画面照旧渲染。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: "我是引导子窗：根为 Window { modal: true }，由主页按钮通过 open_modal_view 打开。此刻父窗输入应已被拦截、但画面照旧渲染。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
         Label { text: {{self_clicks_text}} font-size: 13px color: #409EFF width: match_parent height: wrap_content }
 
         HLayout {

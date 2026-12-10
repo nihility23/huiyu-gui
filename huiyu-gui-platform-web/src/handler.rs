@@ -462,10 +462,6 @@ impl ApplicationHandler<UserEvent> for WebApp {
             for (view_id, window_def) in ready {
                 self.create_window_wasm(event_loop, view_id, window_def);
             }
-            // 起窗引导模态兑现（advice.md §5.1 · `Application::start_guarded`）：Web 端「顶层窗口」
-            // 是浏览器标签页，无父窗可拦截 ⇒ 框架退化为普通导航并去重告警一次；pending 只兑现一次。
-            // 无 pending 时无害 no-op。
-            huiyu_gui_core::common::global_api::get_instance().fire_bootstrap_modal_if_pending();
             return;
         }
 

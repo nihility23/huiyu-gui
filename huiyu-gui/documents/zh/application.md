@@ -34,7 +34,6 @@ app.run();   // 阻塞直到所有窗口关闭
 | 方法 | 签名 | 说明 |
 |------|------|------|
 | `set_start_view` | `pub fn set_start_view(&mut self, ui_name: &str)` | 设置启动视图（`.ui` 名，不含扩展亦可）。 |
-| `start_guarded` | `pub fn start_guarded(&mut self, main_ui: &str, guard_ui: &str)` | 起窗即挂一层模态引导：主视图先建、`guard_ui` 自动浮起。见 §2.3。 |
 | `set_theme` | `pub fn set_theme(&mut self, theme: Theme)` | 设置全局主题实例。 |
 | `set_theme_type` | `pub fn set_theme_type(&mut self, theme_type: ThemeType)` | 按预设类型设置主题。 |
 
@@ -143,45 +142,20 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
 > 回归用例：`huiyu-gui-ui` 的 `tree::locate::tests::window_config_parses_persistent_layer_switch`（解析侧），
 > `huiyu-gui-core` 的 `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list`（优先级与回报链）。
 
-### 2.3 起窗带引导模态：`start_guarded`
+### 2.3 手动打开模态引导
 
-免登录会议大厅、首次使用条款、License 弹窗等「进入主界面之前必须先确认一次」的场景，过去要么把主视图 `set_start_view` 换成引导页再 `navigate_to_view` 到主视图（主视图的窗口生命周期从属于引导页，✕ 关引导会连带没主界面可回），要么业务在 `on_render` 里手动 `open_modal_view` 一次（首帧闪、依赖当前窗已注册）。advice.md §5.1 把这条常见组合抽成一层**门面 API**：
+框架不再提供起窗自动引导门面。需要「进入主界面后弹出一次条款 / License / 引导」时，
+在主视图按钮回调或其它明确的用户动作中调用标准模态 API：
 
 ```rust
-// 起窗即「主视图 + 引导层」：主视图先建、guard_ui 自动作为模态浮起。
-app.start_guarded("ui/meeting/room", "ui/meeting/lobby");
-app.run();
+global_api::open_modal_view("ui/meeting/lobby");
 ```
 
-**语义**：
-- `main_ui` 是起始视图（等价 [`set_start_view`](#2-配置须在-run-之前调用)），框架照常规流程建窗、注册、渲染；
-- `guard_ui` 是引导视图，**其 DSL 根须写 `Window { modal: true }`**——走 `decide_modal` 的 API 意图最高分支（见 §3.1 表格），否则退化为普通导航；
-- 主视图**必须实现 `on_modal_result`**（见 §3.1 的父视图回调范例）：`event.text()` 是 `guard_ui` 带回的结果串，业务据此决定 `navigate_to_view` 换页 / 什么都不做继续用主视图 / 取消则 `Application::close_current_window()`；
-- 若 `guard_ui` ✕ 关闭返回空串 `""`，视为取消；框架不猜意图，交给业务在 `on_modal_result` 里判定。
+子视图根声明 `Window { modal: true }`，主视图实现 `on_modal_result` 接收结果串；
+`accepted` / `rejected` / 空串的含义由业务自行分档。
 
-**兑现时机**（各平台 backend `resumed()` 尾部一次调用 `Application::fire_bootstrap_modal_if_pending`）：
-主窗口已 `windows.insert(window_id, win)` 完毕、`get_current_window_id` / `get_current_view_id` 都能解析到主视图，
-此刻以主窗为父发起一次 `open_modal_view_from(guard, main_window_id, main_view_id)`。用 `Option::take()` 保证**进程生命周期内只兑现一次**——后续 navigate 回主视图不会重复弹引导。
-
-**边界**：
-- Android 单窗口 / Web 新标签页无「父窗」可拦截，模态退化为普通导航并去重 `warn` 一次（与 `open_modal_view` 完全一致，见 §3.1 平台说明）；
-- 若 `main_ui` 因异常未能建起，`pending_bootstrap_modal` 保留至下次泵（下次 `NavigateToView` 到任意视图都会尝试弹）——不阻塞启动、无副作用；
-- `start_guarded` 与 `set_start_view` 互斥——本方法内部已设起始视图，重复调用 `set_start_view` 会覆盖起始视图但保留 pending。
-
-回归用例：`huiyu-gui-core` 的 `app::app::start_guarded_tests`（4 条，覆盖字段登记 / 一次性兑现 / 无 pending 时 no-op）。
-
-**实机演示页**（advice §5.1 · bootstrap-modal 端到端肉眼化）：
-- 主视图 `huiyu-gui-example/src/view/m107_bootstrap_guarded.rs` + `assets/ui/ac/m107_bootstrap_main.ui`（Window 根）：
-  `on_modal_result` 按 `event.text()` 分三档（`accepted` / `rejected` / 空串归 ✕/取消），
-  三计数器 `accept_count` / `reject_count` / `cancel_count` 各绑 `#[default = "0"] i32`（顺带示范 §5.2）；
-  「重新弹一次」按钮走 `global_api::open_modal_view` 演示 `pending_take` 之后仍可复用模态链路。
-- 引导子窗 `huiyu-gui-example/src/view/m107_bootstrap_guard.rs` + `assets/ui/ac/m107_bootstrap_guard.ui`
-  （Window `modal: true` + `persistent-layer: none` 根）：三档出口 + 自计按钮（证明拦截只挡父窗不误伤子窗）。
-- 触发方式：`cargo run -p huiyu-gui-example -- --hy-start-view=ui/ac/m107_bootstrap_main`——
-  configure 检测到该 argv 覆盖时改走 `Application::start_guarded(main, guard)`，
-  主窗落地 → `fire_bootstrap_modal_if_pending` 自动浮起引导子窗（全程无须 `on_create` 手动 open_modal_view）。
-- 单测：`view::m107_bootstrap_guarded::tests::*` 4 条 + `view::m107_bootstrap_guard::tests::*` 2 条（覆盖三档分桶、
-  状态读数、`#[default]` + `on_init` 端到端展开、引导窗 DSL 三出口）。
+实机演示页为 `m107_bootstrap_main` 与 `m107_bootstrap_guard`：进入主页后点击
+「打开引导」按钮，不再自动弹窗。
 
 ## 3. 导航
 

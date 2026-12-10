@@ -1,21 +1,9 @@
-# §5.1 起窗引导模态（bootstrap-modal）演示页 —— 主视图（Window 根）
-#
-# 判据（肉眼可看）：
-#   ① 首窗弹出：`--hy-start-view=ui/ac/m107_bootstrap_main` 触发 configure 改走
-#      `Application::start_guarded("ui/ac/m107_bootstrap_main", "ui/ac/m107_bootstrap_guard")`；
-#      主视图刚落位，框架 fire_bootstrap_modal_if_pending 自动浮起 ui/ac/m107_bootstrap_guard
-#      —— 全程**没有**任何 `on_create` 手动 open_modal_view，也**没有**专门的 lobby 中转视图；
-#   ② 引导子窗三档出口 → 本页 on_modal_result 按 event.text() 分桶：
-#      "accepted" → accept_count +1；"rejected" → reject_count +1；"" (✕/只关窗) → cancel_count +1；
-#   ③ `pending_take` 语义：起窗后只弹一次；「重新弹一次」按钮走**普通** open_modal_view，
-#      演示后续仍可复用模态链路，但不会被 start_guarded 重复触发；
-#   ④ `#[view]` §5.2 顺带示范：`#[default = "0"] accept_count/reject_count/cancel_count: i32`
-#      + `fn on_init(&mut self)` 播种 status_text（引导语），业务无须在 on_create 首行重复初始化。
-#
-# 进入方式：`cargo run -p huiyu-gui-example -- --hy-start-view=ui/ac/m107_bootstrap_main`
-# （首帧直落 + 自动弹引导；无需 --features wgpu）。
+# 模态引导演示页 —— 主视图（Window 根）
+# 进入后点击「打开引导」按钮，通过 global_api::open_modal_view 打开引导子窗。
+# 子窗三档出口由本页 on_modal_result 分桶：accepted / rejected / 空串。
+# 同时示范 #[default = "0"] 与 fn on_init 初始化。
 Window {
-    title: "M107 · 起窗带引导（start_guarded）"
+    title: "M107 · 模态引导（手动打开）"
     width: 1000px
     height: 640px
     display-mode: centered
@@ -27,10 +15,10 @@ Window {
         space: 10px
         padding: 16px
 
-        Label { text: "M107 · §5.1 Application::start_guarded 端到端演示" font-size: 16px font-weight: bold color: #1f2329 width: 968px height: 24px }
-        Label { text: "① 起窗即弹引导：configure 检测 --hy-start-view=ui/ac/m107_bootstrap_main → 应用 start_guarded(main, guard)；主窗落地后 fire_bootstrap_modal_if_pending 自动 open_modal_view_from(ui/ac/m107_bootstrap_guard, main_window, main_view)" font-size: 12px color: #909399 width: 968px height: 60px multiline: true }
+        Label { text: "M107 · 标准模态链路演示" font-size: 16px font-weight: bold color: #1f2329 width: 968px height: 24px }
+        Label { text: "① 点击下方「打开引导」按钮：global_api::open_modal_view(ui/ac/m107_bootstrap_guard)；框架不再提供起窗自动弹窗门面" font-size: 12px color: #909399 width: 968px height: 60px multiline: true }
         Label { text: "② 三档结果分桶：引导子窗「同意」→ accepted ·「拒绝」→ rejected · ✕/取消 → 空串（三档各归一个 i32 字段，绑至下方 {{accept_count}} / {{reject_count}} / {{cancel_count}}）" font-size: 12px color: #909399 width: 968px height: 40px multiline: true }
-        Label { text: "③ start_guarded 一次性：pending_take 保证只兑现一次，后续 navigate 到同视图不会再自动弹；重放请用下方「重新弹一次引导」按钮（走 global_api::open_modal_view）" font-size: 12px color: #909399 width: 968px height: 40px multiline: true }
+        Label { text: "③ 每次点击按钮都会按标准 open_modal_view 链路打开引导；是否允许重复打开由业务自行控制" font-size: 12px color: #909399 width: 968px height: 40px multiline: true }
 
         # ---- 顶部读数：由 on_init 播种、on_modal_result 改写 ----
         Label { id: m107_status text: {{status_text}} width: 968px height: 130px font-size: 13px color: #1f2329 multiline: true background-color: #f5f7fa border-width: 1px border-color: #dcdfe6 border-radius: 4px padding: 10px }
@@ -57,7 +45,7 @@ Window {
             space: 12px
             v-align: center
 
-            Button { id: m107_retrigger text: "重新弹一次引导" width: 180px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "retrigger_guard" }
+            Button { id: m107_retrigger text: "打开引导" width: 180px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "retrigger_guard" }
             Button { id: m107_home text: "← 返回首页" width: 140px height: 34px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409eff } @click: "goto_examples_home" }
             Label { text: "（引导子视图 ui_name = ui/ac/m107_bootstrap_guard）" width: 480px height: 30px font-size: 12px color: #909399 multiline: true }
         }

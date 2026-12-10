@@ -76,9 +76,8 @@ pub mod m101_gpu_probe;
 // 未绑定 Input 演示「切走即重建」），顺带示范 §5.2 `#[default = "..."]` + `fn on_init` 用法
 // （经 --hy-start-view 直落，不进启动中心；无需 --features wgpu）
 pub mod m106_stack_layout_pages;
-// advice §5.1 起窗引导模态（bootstrap-modal）演示页：主视图 on_modal_result 三档分桶 +
-// 引导子窗（Window modal: true 根）三出口；configure 检测 --hy-start-view 命中主页时改走
-// Application::start_guarded(main, guard)，首窗落地即自动浮起引导（不进启动中心）
+// 模态引导演示页：主视图 on_modal_result 三档分桶 + 引导子窗（Window modal: true 根）
+// 三出口；通过页内按钮手动 open_modal_view，不再提供起窗自动引导门面。
 pub mod m107_bootstrap_guarded;
 pub mod m107_bootstrap_guard;
 

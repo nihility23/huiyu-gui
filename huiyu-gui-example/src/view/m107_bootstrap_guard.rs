@@ -1,30 +1,17 @@
-//! §5.1 起窗引导模态（bootstrap-modal）实机演示页 —— **引导子窗**侧。
+//! 模态引导实机演示页 —— **引导子窗**侧。
 //!
-//! 根为 `Window { modal: true }`：DSL 声明形态即建立模态归属（`decide_modal` 的 API 意图优先级
-//! 之上还有 DSL 意图分支，见 `window/modal.rs` L98 附近）；`configure` 把它登记为 `pending_bootstrap_modal`
-//! 后，[`Application::fire_bootstrap_modal_if_pending`] 会在主窗落地时自动以主窗为父 `open_modal_view_from`
-//! 起本窗——业务无须手动串接。
+//! 根为 `Window { modal: true }`，由主页按钮通过 [`global_api::open_modal_view`] 打开。
+//! 三条出口对应主页三档计数：同意 / 拒绝 / ✕ 或取消。
 //!
-//! ## 三条出口（对应主页三档计数）
-//! | 按钮 | 后端 API | 结果串 | 主页分档 |
-//! |------|----------|--------|----------|
-//! | 同意 · 引导结束 | [`global_api::close_modal_view_with_result`] | `"accepted"` | `accept_count` +1 |
-//! | 拒绝 · 引导结束 | [`global_api::close_modal_view_with_result`] | `"rejected"` | `reject_count` +1 |
-//! | ✕ / 取消 · 只关窗 | [`Application::close_current_window`] | `""` | `cancel_count` +1 |
-//!
-//! 本页同样示范 advice §5.2 的 `fn on_init(&mut self)`：在 `#[view]` 生成的 `new()` 里
-//! `Self::default()` 之后同步播种首屏读数 `{{self_clicks_text}}`，与主页
-//! [`super::m107_bootstrap_guarded`]、m106 的「on_init 播种 / on_create 只记日志」口径对齐——
-//! 业务不再把初始化散落到异步 `on_create` 首行。
-//!
-//! 主页侧见 [`super::m107_bootstrap_guarded`]；完整口径与边界见 `documents/zh/application.md` §2.3。
+//! 本页同时示范 advice §5.2 的 `fn on_init(&mut self)`：在 `#[view]` 生成的 `new()` 里
+//! `Self::default()` 之后同步播种首屏读数。
 
 use huiyu_gui::core::app::app::Application;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 use tracing::debug;
 
-/// §5.1 引导子窗（模态）。三档出口都在此页；父视图通过 `on_modal_result` 收结果串。
+/// 引导子窗（模态）。三档出口都在此页；父视图通过 `on_modal_result` 收结果串。
 #[view("ui/ac/m107_bootstrap_guard.ui")]
 pub struct M107BootstrapGuard {
     /// 简单计数：证明「子窗自己不被挡」（模态拦截只命中父窗，本页按钮照常响应）。
