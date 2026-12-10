@@ -10,6 +10,120 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 
+/// **渲染侧实测墨迹宽的记忆**（`advice 10.11`）。
+///
+/// 判据 [`Label::text_change_needs_full_render`] 的 ④ 段要回答「新文本画出来会不会越出盒宽」。
+/// 布局侧只有**启发式上界**（`字数 × font_size`）：`10:20:31` 会算成 8×14=112px，而真实
+/// shaping 约 62px，导致时钟每秒请一次整帧。
+///
+/// 真实字形宽只有渲染侧知道，而写文本一侧没有渲染上下文（各后端 `font_system` 是实例字段，
+/// 全仓无全局渲染句柄）。故由 [`Label::render`] 回填两级缓存：
+/// - **整段宽**：完全相同的文本直接取真值；
+/// - **单字符宽**：数字时钟每秒产生新字符串，整段缓存永远命不中，但字符集会收敛。
+///   对全部字符均已预热过的 ASCII 短串，按单字符实测宽求和（kerning 只会让整段更窄，
+///   不会把总和撑大；调用方另留 2px 字形边距），从而让 `10:20:31 → 10:20:32` 也能放行增量。
+///
+/// 含中文/未知字符的新文案仍退回保守上界，宁可多画一帧也不低估。键含字体族、字号、字距、
+/// 字重；容量超限整表清空，避免无界增长。
+pub(crate) mod text_ink_memo {
+    use once_cell::sync::Lazy;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    const CAP: usize = 4096;
+
+    #[derive(PartialEq, Eq, Hash)]
+    struct Key {
+        family: String,
+        font_size_bits: u32,
+        letter_spacing_bits: u32,
+        bold: bool,
+    }
+
+    #[derive(Default)]
+    struct Entry {
+        whole: Option<(String, f32)>,
+        chars: HashMap<char, f32>,
+    }
+
+    static MEMO: Lazy<Mutex<HashMap<Key, Entry>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+    fn key(family: &str, font_size: f32, letter_spacing: f32, bold: bool) -> Key {
+        Key {
+            family: family.to_string(),
+            font_size_bits: font_size.to_bits(),
+            letter_spacing_bits: letter_spacing.to_bits(),
+            bold,
+        }
+    }
+
+    fn valid_width(width: f32) -> bool {
+        width.is_finite() && width > 0.0
+    }
+
+    /// 回填整段文本及其单字符实测宽。
+    pub fn put(
+        family: &str,
+        font_size: f32,
+        letter_spacing: f32,
+        bold: bool,
+        text: &str,
+        width: f32,
+        char_widths: &[(char, f32)],
+    ) {
+        let mut m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        if m.len() >= CAP && !m.contains_key(&key(family, font_size, letter_spacing, bold)) {
+            m.clear();
+        }
+        let entry = m.entry(key(family, font_size, letter_spacing, bold)).or_default();
+        if valid_width(width) {
+            entry.whole = Some((text.to_string(), width));
+        }
+        for &(ch, w) in char_widths {
+            if valid_width(w) {
+                entry.chars.insert(ch, w);
+            }
+        }
+    }
+
+    /// 只给单测隔离缓存。
+    #[cfg(test)]
+    pub fn clear() {
+        MEMO.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// 取实测宽估计：优先整段真值；否则仅当全部字符均已预热时求和。
+    /// 任何未知字符/非 ASCII 都返回 `None`，由调用方退回保守上界。
+    pub fn get(
+        family: &str,
+        font_size: f32,
+        letter_spacing: f32,
+        bold: bool,
+        text: &str,
+    ) -> Option<f32> {
+        if text.is_empty() {
+            return None;
+        }
+        let m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = m.get(&key(family, font_size, letter_spacing, bold))?;
+        if let Some((seen, w)) = &entry.whole {
+            if seen == text {
+                return Some(*w);
+            }
+        }
+        let mut sum = 0.0f32;
+        for ch in text.chars() {
+            if !ch.is_ascii() || ch.is_control() {
+                return None;
+            }
+            sum += entry.chars.get(&ch)?;
+        }
+        sum += letter_spacing.max(0.0) * text.chars().count().saturating_sub(1) as f32;
+        // 给非负 kerning/字形右侧余量留 5% 安全边；仍远小于 1.0em 的悲观上界。
+        Some(sum * 1.05)
+    }
+}
+
 /// 水平对齐方式枚举
 /// 定义文本的水平对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -513,12 +627,24 @@ impl Label {
         &KNOB
     }
 
+    /// 取 `text` 在本件字体条件下的**渲染侧实测宽**（整段优先，已预热的 ASCII 走单字符求和）。
+    /// 字体族必须与绘制同源；`None` 表示缓存不足以安全估计。
+    fn measured_line_width(&self, text: &str) -> Option<f32> {
+        if text.is_empty() {
+            return None;
+        }
+        let family = crate::theme::get_theme().font_family.clone();
+        let bold = matches!(self.font_weight, FontWeight::Bold);
+        text_ink_memo::get(&family, self.font_size, self.letter_spacing, bold, text)
+    }
+
     /// 单行文本宽度的**保守上界**（逻辑像素）：每字符一律按 1.0em 计，再加正字距。
     ///
     /// ⚠ 这**不是**第二份布局估算（估算是 `locate::estimate_text_width`：CJK 1.0em、其余 0.75em，
     /// 目标是贴近真实）。本函数要的是**界**：判「文字会不会溢出自身盒」时宁可高估——高估只是
     /// 多走一次全量帧（慢一点），低估就是残影（错画面）。故 ASCII 也按 1.0em，且**绝不得**拿去
     /// 参与布局尺寸计算。
+    ///
     fn pessimistic_line_width_upper(text: &str, font_size: f32, letter_spacing: f32) -> f32 {
         let n = text.chars().count() as f32;
         n * font_size + letter_spacing.max(0.0) * (n - 1.0).max(0.0)
@@ -571,9 +697,16 @@ impl Label {
             if new_text.contains('\n') {
                 return true;
             }
-            if Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing) + 2.0
-                > self.width + 0.5
-            {
+            // 上界来源分两档：**渲染侧实测**（本段文本此前画过，`text_ink_memo` 已存真值）
+            // 优先；未渲染过才退回「字数 × font_size」的布局侧悲观上界。
+            // `advice 10.11`：时钟类 8 字符拉丁短串的悲观上界 112px 恒大于盒宽 70~90px，
+            // 只改这一档就从「每秒全量」变成「首帧全量、之后增量」。
+            let upper = self
+                .measured_line_width(new_text)
+                .unwrap_or_else(|| {
+                    Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing)
+                });
+            if upper + 2.0 > self.width + 0.5 {
                 return true;
             }
         }
@@ -675,7 +808,16 @@ impl Label {
         let measured_w = if self.multiline || self.text.is_empty() {
             0.0
         } else {
-            self.line_width_in(&*render, &self.text, &fam, bold)
+            let ink = self.line_width_in(&*render, &self.text, &fam, bold);
+            // 实测宽落盘：同时记整段与单字符，后者让时钟的「下一秒新字符串」也能安全估计。
+            let chars: Vec<(char, f32)> = self.text.chars().map(|ch| {
+                let one: String = ch.to_string();
+                (ch, render.get_text_width_font(&one, self.font_size, &fam, bold, false))
+            }).collect();
+            text_ink_memo::put(
+                &fam, self.font_size, self.letter_spacing, bold, &self.text, ink, &chars,
+            );
+            ink
         };
         // 自身盒裁剪（口径见 [`Self::clip_box`]）：后续底色/边框/字形的每一笔都在它里面。
         let clip = self.clip_box(measured_w);
@@ -1486,6 +1628,29 @@ mod tests {
         squat.prev_paint_h.set(9.0);
         assert!(squat.text_change_needs_full_render("字"), "⑥ 盒高容不下一行字面 ⇒ 全量");
 
+        // ⑦ `advice 10.11`：④ 的「新文本宽上界」优先吃**渲染侧实测值**（`text_ink_memo`）。
+        //    时钟 `10:20:31` 放进 70px 盒：布局侧悲观上界 8×14=112 > 70 ⇒ 恒请整帧（这是
+        //    「数字时钟每秒一整帧」的根因）；实测约 61.6 ⇒ 61.6+2 ≤ 70 放行增量。
+        text_ink_memo::clear();
+        let fam = crate::theme::get_theme().font_family.clone();
+        let clock = painted_label(70.0, 24.0, 14.0, false);
+        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 未实测过 ⇒ 保守整帧");
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6, &[]);
+        assert!(!clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 61.6+2 ≤ 70 ⇒ 放行增量");
+        // 真正时钟路径：下一秒是**新字符串**，必须靠已预热的单字符实测宽组合，而不是整段缓存。
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6,
+            &[('1', 7.7), ('0', 7.7), ('2', 7.7), ('3', 7.7), (':', 3.8)]);
+        assert!(!clock.text_change_needs_full_render("10:20:32"), "⑦ 新字符串但字符已预热 ⇒ 放行增量");
+        assert!(clock.text_change_needs_full_render("10:20:3中"), "⑦ 未知字符 ⇒ 保守整帧");
+        // 真值越盒 ⇒ 仍整帧。否则「确实画到盒外」的文案会被放进增量帧、残影留在兄弟件上。
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 80.0, &[]);
+        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 80+2 > 70 ⇒ 整帧");
+        // 键含字号：换成 20px 不得复用 14px 的实测值（复用＝「小盒放大字也敢走增量」）。
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6, &[]);
+        let bigger = painted_label(70.0, 24.0, 20.0, false);
+        assert!(bigger.text_change_needs_full_render("10:20:31"), "⑦ 字号不符 ⇒ 退回悲观上界");
+        text_ink_memo::clear();
+
         // 旋钮回退档：`=0` 时上面所有「放行」都退回全量，与改造前逐位同语义。
         knob.set(false);
         assert!(ok.text_change_needs_full_render("10:20:31 心率 72"), "HYGUI_LABEL_TEXT_INCR=0 必须退回旧语义");
@@ -1527,6 +1692,26 @@ mod c8_erase_equivalence_tests {
         label.set_font_size(14.0);
         label.set_background(Color::rgb(250, 250, 252));
         label
+    }
+
+    /// `advice 10.11`：实测宽必须**由渲染帧自己落盘**（那是判据自热缓存的唯一源头）。
+    /// 这条钉住「缓存不是外部喂的」——哪天 `render` 里那行 `text_ink_memo::put` 被删，
+    /// 判据就会在真机上悄悄退回「每秒一整帧」，而单测全绿（判据本身没坏）。
+    #[test]
+    fn render_feeds_text_ink_memo() {
+        Label::label_text_incr_knob().set(true);
+        super::text_ink_memo::clear();
+
+        let label = dyn_label("10:20:31", false);
+        let mut render = canvas();
+        render.clear();
+        label.render(&mut render);
+
+        let fam = crate::theme::get_theme().font_family.clone();
+        let w = super::text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:31")
+            .expect("渲染一帧后该文本的实测宽必须进记忆表");
+        assert!(w > 0.0 && w < 200.0, "实测宽应是一段 8 字符文本的合理值，实际 {w}");
+        super::text_ink_memo::clear();
     }
 
     /// 记账本身要真实：`render` 后三项记账必须是本帧的实际值（不是估算值）。

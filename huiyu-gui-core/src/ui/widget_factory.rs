@@ -1665,6 +1665,22 @@ impl WidgetFactory {
         registry.views.values().map(|v| v.widget_registry.clone()).collect()
     }
 
+    /// [`snapshot_widget_registries`] 的**让路版**：拿不到 `VIEW_REGISTRY` 读锁就返回 `None`，
+    /// 绝不 park。
+    ///
+    /// 为什么不阻塞：整树重建（resize / 换主题 / `apply_layout_attr`）持 VIEW **写锁**，
+    /// 期间可能是数百毫秒到数秒。而高频推帧通道（视频 Surface 的 `update_surface*`、
+    /// `surface_stream_handle`）正跑在 UI 泵的 `on_render_tick` 回调里——在那里阻塞等写锁，
+    /// 就是 advice 10.10 的现场（主线程 `resize-rebuild` 与泵互等，UI 冻十几秒）。
+    /// 视频推帧丢一拍无害（下一帧 33ms 后就来），故「让路丢这一拍」是正确语义。
+    ///
+    /// ⚠ 一次性 API（挂接流层、写文本）**不能**沿用「忙就跳过」，见
+    /// [`Self::attach_surface_stream`] 的有界重试。
+    pub(crate) fn snapshot_widget_registries_try() -> Option<Vec<Arc<Mutex<WidgetRegistry>>>> {
+        let registry = VIEW_REGISTRY.try_read().ok()?;
+        Some(registry.views.values().map(|v| v.widget_registry.clone()).collect())
+    }
+
     pub fn clear_registry_sync() {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.clear();
@@ -2266,6 +2282,44 @@ impl WidgetFactory {
         Self::richtext_hit_by_name(name, |rich| rich.insert_image(path))
     }
 
+    /// 按 DSL `id` **写文本**的唯一入口（`advice 10.9③` + `10.11` 路线 A）。
+    ///
+    /// 与 `with_widget_by_id(|l: &mut Label| l.set_text(..))` 的差别不只是省一行——那条路
+    /// **直接改字段**，绕过了 [`WidgetRegistry::set_widget_attr`] 里那套 C8 判据
+    /// （`Label::text_change_needs_full_render`：本件能否自擦净上一帧的像素）：既可能不登记脏
+    /// （画面停在旧值），也可能该请整帧却只走增量（无底色 Label 的旧字形与新字形叠印）。
+    /// 本函数把写文本折回**同一条腿**——判据、去重、标脏、`needs_full_render` 全按
+    /// `set_widget_attr(id, "text", ..)` 的口径走，与 `{{}}` 绑定重放完全同源。
+    ///
+    /// 判据 ④ 段的「新文本宽上界」也因此能吃到渲染侧实测值（`label::text_ink_memo`）：
+    /// 时钟/计数器这类循环文案一次画过之后不再请整帧（`render.full` 从每秒 1 条降到 0）。
+    ///
+    /// 命中范围：**主注册表内、DSL `id:` 已登记**的 Label。宿主内部件（Tab 页内容 / Splitter
+    /// 面板内）本就没有 DSL 索引，且它们走 `set_inner_attr_penetrating` 一律请整帧（保守但
+    /// 正确），无需也不该经本函数。
+    /// 类型必须核对：同一个 `id:` 撞到别的控件上时静默写文本比不写更糟（`set_attr` 对不认识
+    /// 的属性是无害 no-op，但这里会让调用方误以为「文案已换」）。
+    pub fn set_label_text(id: &str, text: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            let Some((wid, ptr)) = reg.resolve_dsl_id(id) else { continue };
+            let is_label = ptr
+                .lock()
+                .map(|w| w.as_any().is::<crate::component::widget::label::Label>())
+                .unwrap_or(false);
+            if !is_label {
+                continue;
+            }
+            reg.set_widget_attr(wid, "text", text);
+            return true;
+        }
+        Self::warn_id_miss::<crate::component::widget::label::Label>("任一视图", id);
+        false
+    }
+
     /// 通配版：按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调（命中后自动标脏宿主 widget
     /// 触发重绘）。泛型参数 `T` 为带字符串 `id` 的组件类型（其 `Widget::dsl_id()` 由
     /// `create_widget` 从 `id:` 属性回填）。遍历所有视图注册表，命中一个即短路；需要精确
@@ -2289,6 +2343,7 @@ impl WidgetFactory {
         Self::warn_id_miss::<T>("任一视图", id);
         false
     }
+
 
     /// 按 `(view_id, DSL id)` 通配命中视图内任意组件类型 `T`：只在指定视图注册表内查找，
     /// 规避多视图 Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误视图的歧义。
@@ -2322,6 +2377,44 @@ impl WidgetFactory {
             }
         }
         Self::warn_id_miss::<T>("任一视图", id);
+        None
+    }
+
+    /// [`Self::with_widget_by_id`] 的**让路版**：`VIEW_REGISTRY` 或任一 `widget_registry`
+    /// 正被占着就立刻返回 `false`，绝不 park。
+    ///
+    /// 语义是「这一拍跳过」，因此**只能用于可丢的通道**（视频推帧、只读探测）。返回 `false`
+    /// 既可能是「撞锁」也可能是「id 未命中」，调用方若需要区分（一次性 API），用
+    /// [`Self::snapshot_widget_registries_try`] + 有界重试自建语义，别指望这里报错。
+    pub(crate) fn with_widget_by_id_try<T, F>(id: &str, mut f: F) -> bool
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: FnMut(&mut T),
+    {
+        let Some(registries) = Self::snapshot_widget_registries_try() else { return false };
+        for widget_registry in registries {
+            let Ok(mut reg) = widget_registry.try_lock() else { continue };
+            if reg.with_widget_by_id::<T, _>(id, &mut f) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// [`Self::peek_widget_by_id`] 的**让路版**：撞锁返回 `None`（不告警——高频路径每帧都会
+    /// 撞，告警会刷屏；真·id 写错的诊断仍由阻塞版承担）。
+    pub(crate) fn peek_widget_by_id_try<T, R, F>(id: &str, f: F) -> Option<R>
+    where
+        T: crate::component::widget::widget_trait::Widget + 'static,
+        F: Fn(&T) -> R,
+    {
+        let registries = Self::snapshot_widget_registries_try()?;
+        for widget_registry in registries {
+            let Ok(reg) = widget_registry.try_lock() else { continue };
+            if let Some(out) = reg.peek_widget_by_id::<T, R, _>(id, &f) {
+                return Some(out);
+            }
+        }
         None
     }
 
@@ -2718,7 +2811,9 @@ impl WidgetFactory {
     where
         F: FnMut(&mut crate::component::widget::surface::Surface),
     {
-        Self::with_widget_by_id::<crate::component::widget::surface::Surface, _>(id, f)
+        // 让路版：视频推帧跑在 UI 泵回调里，park 在 widget 锁上就是 10.10 的冻屏现场。
+        // 丢一拍由下一帧（33ms 后）自然补上，不会留可见残影。
+        Self::with_widget_by_id_try::<crate::component::widget::surface::Surface, _>(id, f)
     }
 
     /// [`update_surface`] 的**多 id 版**：按给定 id 列表逐个命中并回调，命中即各自标脏走
@@ -2776,11 +2871,90 @@ impl WidgetFactory {
     /// CPU 双缓冲，`set_surface_frame_premultiplied` 依然有效）。同 id 幂等。
     /// 常见调用时机：`on_create` 后手动挂接；也可由 DSL `stream: "true"` 自动触发。
     pub(crate) fn attach_surface_stream(id: &str) -> bool {
+        // 挂接是**一次性 API**：`attach_stream` 成功一次之后该曲面才走 GPU 直传，丢一次就永久
+        // 回落 CPU 双缓冲——而现场没有任何报错（只表现为 CPU 高、帧率上不去），极难归因。
+        // 所以这里不能沿用推帧通道的「忙就跳过」（`with_widget_by_id_try`）：撞锁时**记一次
+        // 8ms 后的重试**（上限 [`ATTACH_RETRIES`] 轮 ≈160ms，覆盖一次 resize 全量重建）。
+        //
+        // 「撞锁」与「id 写错 / 后端不支持」由此区分开：后者每轮立刻得到确定结论
+        // （`hit && !ok` 或 `!hit && !pending`），自行停账，不会空转。
         let mut ok = false;
-        let hit = Self::update_surface(id, |s| {
-            ok = s.attach_stream();
-        });
-        hit && ok
+        let mut hit = false;
+        let mut pending = false;
+        match Self::snapshot_widget_registries_try() {
+            Some(registries) => {
+                for widget_registry in registries {
+                    let Ok(mut reg) = widget_registry.try_lock() else {
+                        pending = true;
+                        continue;
+                    };
+                    if reg.with_widget_by_id::<crate::component::widget::surface::Surface, _>(
+                        id,
+                        &mut |s: &mut crate::component::widget::surface::Surface| ok = s.attach_stream(),
+                    ) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            None => pending = true,
+        }
+        if hit {
+            Self::clear_attach_retry(id);
+            return ok;
+        }
+        if pending {
+            Self::retry_attach_stream_later(id);
+        } else {
+            Self::clear_attach_retry(id);
+        }
+        false
+    }
+
+    /// 挂接撞锁后的重试上限（轮）：8ms × 20 ≈ 160ms，覆盖一次 resize 全量重建的量级。
+    const ATTACH_RETRIES: u32 = 20;
+
+    /// 挂接重试账（按 id 计数）。
+    ///
+    /// **必须只有一份**：若在「排重试」与「清账」两个函数里各写一个 `static`，那是两张不同的
+    /// 表——计数永远清不掉，该 id 累计撞够上限后就被永久判「已到上限」，从此再也不挂层，
+    /// 且仍然零报错（与我们要修的隐患同型）。
+    fn attach_retry_ledger() -> &'static Mutex<std::collections::HashMap<String, u32>> {
+        static LEDGER: Lazy<Mutex<std::collections::HashMap<String, u32>>> =
+            Lazy::new(|| Mutex::new(std::collections::HashMap::new()));
+        &LEDGER
+    }
+
+    /// 8ms 后重试一次 [`Self::attach_surface_stream`]，按 id 记账防打转。
+    fn retry_attach_stream_later(id: &str) {
+        // 无任务通道（headless / web 无 spawn_ui）：等不到下一拍，直接清账退出，
+        // 不留悬挂计数（否则该 id 永久占着账，后续重试被误判为「已到上限」）。
+        if !crate::platform::has_task_ops() {
+            Self::clear_attach_retry(id);
+            return;
+        }
+        {
+            let ledger = Self::attach_retry_ledger();
+            let mut m = ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let n = m.entry(id.to_string()).or_insert(0);
+            if *n >= Self::ATTACH_RETRIES {
+                m.remove(id);
+                return;
+            }
+            *n += 1;
+        }
+        let id_owned = id.to_string();
+        crate::platform::spawn_ui(Box::pin(async move {
+            crate::common::task::sleep_ms(8).await;
+            // 返回值即结论：成功 / 命中但后端不支持 / 未命中都会在内部清账，撞锁则再排一轮。
+            Self::attach_surface_stream(&id_owned);
+        }));
+    }
+
+    /// 清掉某 id 的挂接重试账（成功、确定失败、无任务通道时都要清，避免计数悬挂）。
+    fn clear_attach_retry(id: &str) {
+        let ledger = Self::attach_retry_ledger();
+        ledger.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     /// 按 DSL `id` 解挂一个 Surface 的 GPU 流层；后续 `set_surface_frame*` 回到
@@ -2798,14 +2972,14 @@ impl WidgetFactory {
     pub(crate) fn surface_stream_handle(
         id: &str,
     ) -> Option<std::sync::Arc<dyn huiyu_gui_graphics::render::StreamHandle>> {
-        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.stream_handle())
+        Self::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(id, |s| s.stream_handle())
             .flatten()
     }
 
     /// 按 DSL `id` 只读探测：该 Surface 是否已挂接 GPU 流层。可用于业务在 tick 里判断
     /// 「走 GPU 直传成功」还是「回落 CPU」。未命中 id / 未挂接均返回 `false`。
     pub(crate) fn is_surface_stream_attached(id: &str) -> bool {
-        Self::peek_widget_by_id::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
+        Self::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(id, |s| s.is_stream_attached())
             .unwrap_or(false)
     }
 
@@ -16939,5 +17113,57 @@ mod m31_lazy_rows_tests {
             assert_eq!(list.get_item_display_value(500), Some("1:500".into()), "offscreen snapshot must be replaced with the new generation");
         }
         WidgetFactory::unregister_view(id).await;
+    }
+}
+
+#[cfg(test)]
+mod let_go_on_view_lock_tests {
+    //! `advice 10.10` ② 的回归闸：高频 Surface 推送通道在「整树重建持 VIEW 写锁」期间
+    //! 必须**让路**（立刻返回），绝不允许 park —— 那是泵握 `view_ref` 一起停摆、
+    //! 页面假死数十秒的根因面。
+
+    use super::*;
+
+    /// 持有 `VIEW_REGISTRY` 写锁（= 模拟主线程 resize 整树重建进行中）时：
+    /// 让路版快照/寻址必须**立即**返回 `None`/`false`，而不是排队等写锁。
+    ///
+    /// `std::sync::RwLock` 的 `try_read` 在「本线程正持写锁」时返回 `Err`（不自锁、不 panic），
+    /// 故本用例单线程即可精确复现该时序，且只要实现退化成 `read()` 就会当场自锁失败。
+    #[test]
+    fn surface_push_path_lets_go_while_rebuild_holds_view_write_lock() {
+        let write = VIEW_REGISTRY.write().unwrap();
+
+        assert!(
+            WidgetFactory::snapshot_widget_registries_try().is_none(),
+            "写锁在持时让路版快照必须返回 None（返回空表则会静默丢寻址）"
+        );
+        assert!(
+            !WidgetFactory::with_widget_by_id_try::<crate::component::widget::surface::Surface, _>(
+                "rtc_c0_0",
+                |_| {}
+            ),
+            "写锁在持时 Surface 推送必须让路（返回 false），不得阻塞泵"
+        );
+        assert!(
+            WidgetFactory::peek_widget_by_id_try::<crate::component::widget::surface::Surface, _, _>(
+                "rtc_c0_0",
+                |s| s.is_stream_attached()
+            )
+            .is_none(),
+            "写锁在持时只读探测同样让路（None = 本轮未知）"
+        );
+
+        drop(write);
+        // 放开写锁后恢复「查不到就 None/false」的常规语义（空注册表下同样不命中，但不再让路）。
+        // 全量用例并行运行，其它用例可能短暂持 VIEW 写锁；有界等待，避免把调度时序当缺陷。
+        let mut recovered = false;
+        for _ in 0..500 {
+            if WidgetFactory::snapshot_widget_registries_try().is_some() {
+                recovered = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(recovered, "释放写锁后快照必须最终恢复");
     }
 }

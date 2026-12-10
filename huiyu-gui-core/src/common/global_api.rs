@@ -832,8 +832,9 @@ pub fn detach_surface_stream(id: &str) -> bool {
 /// 而不是被视频帧盖住（`advice 10.3`：顶栏下拉往下展开必然进视频区）。
 ///
 /// - 缺省 `false`（above-ui）：视频盖住一切 UI，与改造前逐位相同；
-/// - 已挂接时本调用会「解挂 → 改层序 → 重挂」（层的 `below_ui` 建层即定死，
-///   `try_acquire_layer` 拒绝反向复用），故只在**切换时**调一次，别每 tick 调；
+/// - **层序建层即定死**：`try_acquire_layer` 拒绝反向复用，故必须在 `attach_surface_stream`
+///   之前设（`sync_layers` 就是先设后挂）。已挂接后再改只会告警并保持原层序——这是刻意的
+///   保守：热切层序会让贴在层上的既有帧短暂落到错误一侧；
 /// - 返回 `false` = id 未命中（未建件 / 已销毁）。后端不支持打洞时（无 `punch_transparent`
 ///   实现）不要开这个开关——洞背后没有视频，只会露出清屏色。
 pub fn set_surface_stream_below_ui(id: &str, below_ui: bool) -> bool {
@@ -842,7 +843,7 @@ pub fn set_surface_stream_below_ui(id: &str, below_ui: bool) -> bool {
         |s: &mut crate::component::widget::surface::Surface| {
             // `set_attr` 在 `Widget` trait 上（与运行期绑定重放同一条入口）。
             use crate::component::widget::widget_trait::Widget as _;
-            s.set_attr("stream-below-ui", if below_ui { "true" } else { "false" });
+            s.set_attr("below-ui", if below_ui { "true" } else { "false" });
         },
     )
 }
@@ -2269,6 +2270,18 @@ impl Default for MeasureStyle {
     }
 }
 
+/// 按 DSL `id` 写 Label 文本（转发 [`WidgetFactory::set_label_text`]）。
+///
+/// **写文本一律走这里**，不要再用 `with_widget_by_id(|l: &mut Label| l.set_text(..))`
+/// 直接改字段：那条路绕过 C8 判据，会出现「旧字形残影叠加」或「画面停在旧值」
+/// （`advice 10.9③`）。本入口与 `{{text}}` 绑定重放同一条腿——判据、去重、标脏、
+/// 是否请整帧都由 [`Label::text_change_needs_full_render`] 一处决定。
+///
+/// 返回 `false` = 该 `id` 未命中 Label（写错 id / 尚未建件 / 宿主内部件）。
+pub fn set_label_text(id: &str, text: &str) -> bool {
+    WidgetFactory::set_label_text(id, text)
+}
+
 /// 对外文本测量门面：在 Label 排版口径下估算一段文本的 `(宽, 高)`（逻辑像素）。
 ///
 /// **复用布局侧唯一出口** [`huiyu_gui_ui::tree::locate::content_size_with_context`]——即主布局引擎
@@ -2283,17 +2296,6 @@ impl Default for MeasureStyle {
 /// 与 1em/0.75em 启发式存在差异，折行数可能相差 ±1 行，故本 API 面向「`wrap_content` 尺寸调试 /
 /// 自绘预排」，**不承诺与光栅像素逐位相等**。需要与渲染完全同源的度量请走渲染上下文
 /// （`Render::get_text_width`）。
-/// 按 DSL `id` 写 Label 文本（转发 [`WidgetFactory::set_label_text`]）。
-///
-/// **写文本一律走这里**，不要再用 `with_widget_by_id(|l: &mut Label| l.set_text(..))`
-/// 直接改字段：那条路绕过 C8 判据，会出现「旧字形残影叠加」或「画面停在旧值」
-/// （`advice 10.9③`）。本入口与 `{{text}}` 绑定重放同一条腿——判据、去重、标脏、
-/// 是否请整帧都由 [`Label::text_change_needs_full_render`] 一处决定。
-///
-/// 返回 `false` = 该 `id` 未命中 Label（写错 id / 尚未建件 / 宿主内部件）。
-pub fn set_label_text(id: &str, text: &str) -> bool {
-    WidgetFactory::set_label_text(id, text)
-}
 
 pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f32) {
     use huiyu_gui_ui::tree::locate::content_size_with_context;

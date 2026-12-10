@@ -11654,18 +11654,6 @@ impl WidgetRegistry {
                             .with_value(format!("{:.1},{:.1}", lx, ly)));
                     }
                 }
-                // Surface 双击：catalog 早已把 Surface 与 MouseArea/Canvas 同列声明支持 @doubleclick，
-                // 但双击合成过去只覆盖 MouseArea/Table/Tab/Scroll ⇒ Surface 上直接写的 @doubleclick
-                // 永不触发。此处按矩形命中补发（局部坐标），与 MouseArea 同口径。
-                if let Some(surface) = w.as_any().downcast_ref::<crate::component::widget::surface::Surface>() {
-                    if x >= surface.x && x <= surface.x + surface.width
-                        && y >= surface.y && y <= surface.y + surface.height {
-                        let lx = x - surface.x;
-                        let ly = y - surface.y;
-                        events.push(Event::new(EventType::DoubleClick, *id)
-                            .with_value(format!("{:.1},{:.1}", lx, ly)));
-                    }
-                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if x >= table.x && x <= table.x + table.width && y >= table.y && y <= table.y + table.height {
                         table.handle_mouse_dbclick(x, y);
@@ -11698,6 +11686,16 @@ impl WidgetRegistry {
                 }
             }
         }
+        // `advice 10.4`：`@doubleclick` 必须派发到**任意命中件**，而不只是 MouseArea / Table。
+        // `catalog.rs` 早已把 `doubleclick` 声明给 Canvas / Surface / Button / Link / SpeedDial /
+        // ToolBar，但派发端只有 MouseArea 与 Table 会合成该事件 —— 其余控件写 `@doubleclick`
+        // 一直静默不触发（本项目不得不在宫格外层套一层透明 MouseArea 绕开）。
+        // 只发**父链最深**那一件：祖先靠 `bubble_events` 上抛，与点击冒泡同语义；命中件没注册
+        // 该事件时引擎判 `Miss`、零副作用。
+        if let Some((tid, (lx, ly))) = self.deepest_dbclick_target(x, y) {
+            events.push(Event::new(EventType::DoubleClick, tid)
+                .with_value(format!("{:.1},{:.1}", lx, ly)));
+        }
         // 单独收集 Tab/Stacked 内 Table 因双击切换导致的上一编辑提交
         for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
@@ -11711,6 +11709,51 @@ impl WidgetRegistry {
             }
         }
         events
+    }
+
+    /// 命中的**最深层**可双击件 → `(id, 本件局部坐标)`（`advice 10.4` 的通用派发用）。
+    ///
+    /// 判据是矩形含点（`get_position` / `get_size`，与布局同一份几何），深度走 `parent_of`
+    /// 父链（限深 256，同 `set_parent` 的防御口径）。
+    ///
+    /// 跳过四类**已在上游自行合成/转发**双击的件（MouseArea / Table / TabControl /
+    /// ScrollView）：它们各有自己的语义（命中区、编辑列、页内转发），再发一条会让同一回调
+    /// 跑两遍。其余控件（Canvas / Surface / Button / Link / SpeedDial / ToolBar …）由此获得
+    /// 与点击一致的 `@doubleclick`。
+    fn deepest_dbclick_target(&self, x: f32, y: f32) -> Option<(u64, (f32, f32))> {
+        let mut best: Option<(u64, usize, (f32, f32))> = None;
+        for (id, widget) in self.widgets.iter() {
+            let Ok(w) = widget.lock() else { continue };
+            let any = w.as_any();
+            if any.is::<crate::component::widget::mouse_area::MouseArea>()
+                || any.is::<crate::component::widget::table::Table>()
+                || any.is::<crate::component::widget::tab::TabControl>()
+                || any.is::<crate::component::widget::scrollview::ScrollView>()
+            {
+                continue;
+            }
+            let (wx, wy) = w.get_position();
+            let (ww, wh) = w.get_size();
+            if !(ww > 0.0 && wh > 0.0) || !wx.is_finite() || !wy.is_finite() {
+                continue;
+            }
+            if x < wx || x > wx + ww || y < wy || y > wy + wh {
+                continue;
+            }
+            let mut depth = 0usize;
+            let mut cur = Some(*id);
+            while let Some(c) = cur {
+                if depth >= 256 {
+                    break;
+                }
+                cur = self.parent_of(c);
+                depth += 1;
+            }
+            if best.map(|(_, d, _)| depth > d).unwrap_or(true) {
+                best = Some((*id, depth, (x - wx, y - wy)));
+            }
+        }
+        best.map(|(id, _, local)| (id, local))
     }
 
     ///  IME 预编辑门面：焦点在浮层内容子件上时在其作用域内跑。
@@ -26716,5 +26759,75 @@ mod m43_tab_popup_tests {
             reg.handle_mouse_click(750.0, 550.0, &mut render);
             assert!(!reg.overlay_entries.iter().any(|e| e.source_id == cid), "外点后应注销: {dsl}");
         }
+    }
+}
+
+/// `advice 10.4`：`@doubleclick` 必须派发到**任意命中件**，而不只是 MouseArea / Table。
+///
+/// `catalog.rs` 早就把 `doubleclick` 声明给了 Canvas / Surface / Button / Link / SpeedDial /
+/// ToolBar，但派发端只有 MouseArea 与 Table 会合成该事件 —— 其余控件写 `@doubleclick`
+/// 一直静默不触发（本项目不得不在宫格外层套一层透明 MouseArea 绕开）。
+#[cfg(test)]
+mod dbclick_dispatch_tests {
+    use super::*;
+    use crate::component::widget::surface::Surface;
+    use crate::event::event::EventType;
+    use std::sync::{Arc, Mutex};
+
+    fn surface(id: u64, x: f32, y: f32, w: f32, h: f32) -> (u64, WidgetPtr) {
+        let mut s = Surface::new(x, y, w, h);
+        s.id = format!("surf{id}");
+        let boxed: Box<dyn Widget> = Box::new(s);
+        (id, Arc::new(Mutex::new(boxed)))
+    }
+
+    #[test]
+    fn dbclick_reaches_hit_surface_and_carries_local_coords() {
+        let mut reg = WidgetRegistry::new();
+        let (id, w) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(id, w);
+
+        let evs = reg.handle_mouse_dbclick(50.0, 70.0);
+        let hit = evs
+            .iter()
+            .find(|e| e.event_type == EventType::DoubleClick && e.widget_id == id)
+            .expect("命中 Surface 必须派发 @doubleclick（catalog 早已声明支持）");
+        assert!(hit.value.is_some(), "应携带画布局部坐标");
+    }
+
+    #[test]
+    fn dbclick_skips_points_with_no_hit() {
+        let mut reg = WidgetRegistry::new();
+        let (id, w) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(id, w);
+        let evs = reg.handle_mouse_dbclick(900.0, 900.0);
+        assert!(
+            evs.iter().all(|e| e.event_type != EventType::DoubleClick),
+            "落点不在任何件内不得凭空派发"
+        );
+    }
+
+    /// 容器与子件同时命中时只发**最深**那一件：语义等同点击冒泡（子件先收、再由
+    /// `bubble_events` 上抛祖先），不会让整层容器各跑一遍回调。
+    #[test]
+    fn dbclick_targets_deepest_hit_only() {
+        let mut reg = WidgetRegistry::new();
+        // 全窗容器（父链根，深度 0）
+        let (outer, ow) = surface(1, 0.0, 0.0, 800.0, 600.0);
+        reg.insert(outer, ow);
+        // 容器内的子件（深度 2）
+        let (inner, iw) = surface(7, 40.0, 60.0, 512.0, 288.0);
+        reg.insert(inner, iw);
+        reg.set_parent(inner, 5);
+        reg.set_parent(5, outer);
+
+        let evs = reg.handle_mouse_dbclick(50.0, 70.0);
+        let targets: Vec<u64> = evs
+            .iter()
+            .filter(|e| e.event_type == EventType::DoubleClick)
+            .map(|e| e.widget_id)
+            .collect();
+        assert!(targets.contains(&inner), "最深层子件必须收到 @doubleclick");
+        assert!(!targets.contains(&outer), "同一拍不得给外层容器再补一条（祖先靠冒泡）");
     }
 }
