@@ -2283,6 +2283,18 @@ impl Default for MeasureStyle {
 /// 与 1em/0.75em 启发式存在差异，折行数可能相差 ±1 行，故本 API 面向「`wrap_content` 尺寸调试 /
 /// 自绘预排」，**不承诺与光栅像素逐位相等**。需要与渲染完全同源的度量请走渲染上下文
 /// （`Render::get_text_width`）。
+/// 按 DSL `id` 写 Label 文本（转发 [`WidgetFactory::set_label_text`]）。
+///
+/// **写文本一律走这里**，不要再用 `with_widget_by_id(|l: &mut Label| l.set_text(..))`
+/// 直接改字段：那条路绕过 C8 判据，会出现「旧字形残影叠加」或「画面停在旧值」
+/// （`advice 10.9③`）。本入口与 `{{text}}` 绑定重放同一条腿——判据、去重、标脏、
+/// 是否请整帧都由 [`Label::text_change_needs_full_render`] 一处决定。
+///
+/// 返回 `false` = 该 `id` 未命中 Label（写错 id / 尚未建件 / 宿主内部件）。
+pub fn set_label_text(id: &str, text: &str) -> bool {
+    WidgetFactory::set_label_text(id, text)
+}
+
 pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f32) {
     use huiyu_gui_ui::tree::locate::content_size_with_context;
     use huiyu_gui_ui::tree::tokenizer::AttrValue;

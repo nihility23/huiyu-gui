@@ -2301,6 +2301,45 @@ impl WidgetFactory {
         false
     }
 
+    /// 按 DSL `id` **写文本**的唯一入口（`advice 10.9③` + `10.11` 路线 A）。
+    ///
+    /// 与 `with_widget_by_id(|l: &mut Label| l.set_text(..))` 的差别不只是省一行——
+    /// 那条路**直接改字段**，绕过了 [`WidgetRegistry::set_widget_attr`] 里那套 C8 判据
+    /// （[`Label::text_change_needs_full_render`]：本件能否自擦净上一帧的像素）：
+    /// 既可能不登记脏（画面停在旧值），也可能该请整帧却只走增量（无底色 Label 的旧字形
+    /// 与新字形叠印）。本函数把写文本折回**同一条腿**——判据、`attr_value_memo` 去重、
+    /// 标脏、`needs_full_render` 全按 `set_widget_attr(id, "text", ..)` 的口径走，与 `{{}}`
+    /// 绑定重放完全同源，不存在第二套语义。
+    ///
+    /// 判据 ④ 段的「新文本宽上界」也因此能吃到渲染侧实测值（`label::text_ink_memo`）：
+    /// 时钟/计数器这类循环文案一次画过之后不再请整帧（`render.full` 从每秒 1 条降到 0）。
+    ///
+    /// 命中范围：**主注册表内、DSL `id:` 已登记**的 Label。宿主内部件（Tab 页内容 / Splitter
+    /// 面板内）本就没有 DSL 索引，且它们走 `set_inner_attr_penetrating` 一律请整帧（保守但
+    /// 正确），无需也不该经本函数。
+    pub fn set_label_text(id: &str, text: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            let Some((wid, ptr)) = reg.resolve_dsl_id(id) else { continue };
+            // 类型必须核对：同一个 `id:` 撞到别的控件上时静默写文本比不写更糟（`set_attr`
+            // 对不认识的属性是无害 no-op，但这里会让调用方误以为「文案已换」）。
+            let is_label = ptr
+                .lock()
+                .map(|w| w.as_any().is::<crate::component::widget::label::Label>())
+                .unwrap_or(false);
+            if !is_label {
+                continue;
+            }
+            reg.set_widget_attr(wid, "text", text);
+            return true;
+        }
+        Self::warn_id_miss::<crate::component::widget::label::Label>("任一视图", id);
+        false
+    }
+
     /// 按 `(view_id, DSL id)` 通配命中视图内任意组件类型 `T`：只在指定视图注册表内查找，
     /// 规避多视图 Include 同一 `.ui`（或导航残留旧视图）时同名 `id` 命中错误视图的歧义。
     pub(crate) fn with_widget_by_id_in_view<T, F>(view_id: ViewId, id: &str, mut f: F) -> bool
@@ -16858,6 +16897,19 @@ mod let_go_on_view_lock_tests {
 
         drop(write);
         // 放开写锁后恢复「查不到就 None/false」的常规语义（空注册表下同样不命中，但不再让路）。
-        assert!(WidgetFactory::snapshot_widget_registries_try().is_some());
+        //
+        // 这里**不能**立刻断言：本用例与其余一千多条用例跑在同一进程里并行，别的用例可能
+        // 正持着 `VIEW_REGISTRY` 写锁（整树重建）。写锁在别人手上时 `try_read` 合法地返回
+        // `Err`——那不是本用例要断言的语义，「立刻 Some」会把并行调度的时序当成缺陷报红
+        // （12-10 实测偶发）。改为有界等待：只要最终能拿到，就说明让路版不会永久失明。
+        let mut ok = false;
+        for _ in 0..500 {
+            if WidgetFactory::snapshot_widget_registries_try().is_some() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(ok, "放开写锁后（且其它线程释放后）快照必须能拿到，不得永久让路");
     }
 }
