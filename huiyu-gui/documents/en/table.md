@@ -984,3 +984,7 @@ Still unverified on device: the **look** of dragging past column right edges and
 - [Unified layout contract: padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [List](list.md)
 - [Tree](tree.md)
+
+## Sorting proxy and source indices
+
+Sorting changes RowProxy/display slots while keeping source data order. Selection, checks, edits and callbacks use source indices; template index is the display slot. cell_rect accepts a source index. Merged cells and value_of use display order, while editing maps the anchor back to its source row. SpanArgs.rows remains source order; use value_of for adjacent displayed values.

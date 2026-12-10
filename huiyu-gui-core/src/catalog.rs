@@ -107,7 +107,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     // 网格视图（模型驱动 + 虚拟化）：与静态容器 `GridLayout` 是两个件，别混用。
-    pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width"]),
+    pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width", "scroll-easing", "scroll-inertia"]),
     pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
     // advice §3：Icon 与 Image 同源渲染，缺省 fit: contain；属性集与 Image 对齐。
@@ -151,7 +151,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Steps", &["current"]),
     // `fit` / `stream` 是 `advice §4.3` / `§6.3` 的声明源：静态写法由工厂臂
     // `surface_static_stream_attrs` 在建件期消费（运行期绑定重放走 `Surface::set_attr` 同名臂）。
-    pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "fit", "id", "stream", "stream-below-ui", "z-order-on-top"]),
+    pair("Surface", &["background-color", "below-ui", "border-color", "border-radius", "border-width", "fit", "id", "stream", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
     pair("Switch", &["active-image", "active-text", "checked", "color", "font-size", "inactive-color", "inactive-image", "inactive-text", "inline-prompt", "inline-text", "text-color"]),
     pair("Tab", &[ "addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-bg-color", "tab-height", "tab-item-width", "tab-overflow", "tab-padding", "tab-position", "tab-style", "tab-text-active-color", "tab-text-color", "tab-width"]),
@@ -270,7 +270,13 @@ pub const RESERVED_TAGS: &[&str] = &[
 
 /// 按 tag 查属性登记项。
 pub fn find_attrs(tag: &str) -> Option<&'static &'static [&'static str]> {
-    ATTRS.iter().find(|(t, _)| *t == tag).map(|(_, a)| a)
+    // 结构子节点不直接建 widget，但设计器仍需展示其属性。
+    const STRUCTURAL_ATTRS: &[(&str, &[&str])] = &[
+        ("DropdownItem", &["command", "disabled", "divided", "icon", "label", "separator", "text"]),
+        ("MenuItem", &["checked", "enabled", "label", "separator", "shortcut"]),
+        ("ContextMenuItem", &["disabled", "enabled", "icon", "label", "separator", "shortcut"]),
+    ];
+    ATTRS.iter().chain(STRUCTURAL_ATTRS.iter()).find(|(t, _)| *t == tag).map(|(_, a)| a)
 }
 
 /// 归一别名到主 tag（主名/别名均在静态表中，返回借用不超入参生命周期）。
@@ -344,6 +350,21 @@ pub fn events(tag: &str) -> &'static [&'static str] {
 }
 
 /// 依据属性名启发式推断值类型（供 B3 初分类渲染；精修枚举/默认值归 B3）。
+/// 按组件与属性联合判类；同名异义项集中登记，避免污染其它组件。
+pub fn attr_kind(tag: &str, name: &str) -> AttrKind {
+    const OVERRIDES: &[(&str, &str, AttrKind)] = &[
+        ("DropdownItem", "separator", AttrKind::Bool),
+        ("DropdownItem", "divided", AttrKind::Bool),
+        ("DropdownItem", "command", AttrKind::Text),
+        ("MenuItem", "separator", AttrKind::Bool),
+        ("ContextMenuItem", "separator", AttrKind::Bool),
+        ("Breadcrumb", "separator", AttrKind::Url),
+    ];
+    let tag = canonical(tag);
+    OVERRIDES.iter().find(|(t, n, _)| *t == tag && *n == name)
+        .map(|(_, _, kind)| *kind).unwrap_or_else(|| guess_kind(name))
+}
+
 pub fn guess_kind(name: &str) -> AttrKind {
     if name.contains("color") || name == "background" {
         return AttrKind::Color;
@@ -363,7 +384,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "hide-on-click" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden" | "split" | "reapply-defaults") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "hide-on-click" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "below-ui" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden" | "split" | "reapply-defaults") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language" | "trigger" | "size"
@@ -1207,28 +1228,104 @@ mod tests {
     /// 逐轴对齐属性的字面量消费点自  起**只在主引擎出现**（见下面
     /// [`LAYOUT_ENGINE_CONSUMED`]）：属性名 → 该项在 `LOCATE_SRC` 里必须存在的字面量。
     ///
-    /// 四向内边距（padding-left / top / right / bottom）**不在**此列：Button 工厂臂同样转调
-    /// `locate::get_padding` 取数（词表只有一份），但门禁③ 无须核销即可通过——`widget_common_attr`
-    /// 的「无运行期写通道」告警名单里本就带着这些字面量。若日后那处名单改成真写通道或被删，
-    /// 门禁③ 会立刻报 `Button.padding-*` 幽灵登记，届时再按需列进来。
+    /// 四向内边距另在门禁③ 的逐 tag 委托表中核对 get_padding 函数体。
     const LAYOUT_ENGINE_CONSUMED: &[(&str, &str)] = &[("h-align", "h-align"), ("v-align", "v-align")];
 
-    /// 门禁③：catalog 每个属性名确为工厂实际消费（源码含 `"attr"` 字面量）。
-    ///
-    /// 唯一例外是 [`LAYOUT_ENGINE_CONSUMED`] 那两条逐轴对齐： 把 `gravity`/`align` 定为
-    /// `h-align`+`v-align` 的简写后，工厂臂改调 `locate::effective_h_align`/`effective_v_align`
-    /// 这一**同一出口**（禁的是「各处再写一份词表」），字面量因此从 `widget_trait.rs` 挪进了
-    /// 布局引擎。本门禁口径是「工厂源码里找字面量」，不认这条通路就会把「换了读法、语义未变」
-    /// 误判成幽灵登记。核销时**必须回 `LOCATE_SRC` 的非测试段实查该字面量确实存在**——
-    /// 只列名放行等于把门禁③ 的洞换个方向再挖一次。
+    /// 只收当前 tag 的工厂臂与它实际调用的本文件辅助函数；注释和其它臂不算消费点。
+    fn factory_attr_literals(src: &str) -> std::collections::HashMap<String, HashSet<String>> {
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Refs { literals: HashSet<String>, calls: HashSet<String> }
+        impl<'ast> Visit<'ast> for Refs {
+            fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+                self.literals.insert(lit.value());
+            }
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(path) = &*call.func {
+                    if path.path.segments.len() == 1 {
+                        self.calls.insert(path.path.segments[0].ident.to_string());
+                    }
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+        let file = syn::parse_file(src).expect("工厂必须是有效 Rust");
+        let funcs: std::collections::HashMap<_, _> = file.items.iter().filter_map(|item| {
+            if let syn::Item::Fn(f) = item { Some((f.sig.ident.to_string(), f)) } else { None }
+        }).collect();
+        let factory = funcs["create_widget_inner"];
+        let arms = factory.block.stmts.iter().find_map(|stmt| {
+            if let syn::Stmt::Expr(syn::Expr::Match(m), _) = stmt { Some(&m.arms) } else { None }
+        }).expect("create_widget_inner 应有 tag match");
+        let mut out = std::collections::HashMap::new();
+        for arm in arms {
+            let mut tags = Refs::default();
+            tags.visit_pat(&arm.pat);
+            let mut refs = Refs::default();
+            refs.visit_expr(&arm.body);
+            let mut visited = HashSet::new();
+            while let Some(call) = refs.calls.iter().next().cloned() {
+                refs.calls.remove(&call);
+                // 子件走自己的 tag；不可沿 create_widget 递归把全厂属性合进当前 tag。
+                if call.starts_with("create_widget") || !visited.insert(call.clone()) { continue; }
+                if let Some(helper) = funcs.get(&call) { refs.visit_block(&helper.block); }
+            }
+            for tag in tags.literals { out.insert(tag, refs.literals.clone()); }
+        }
+        out
+    }
+
+    /// 主引擎代消费项也检查具体函数体，不能只在整文件按名字放行。
+    fn consumer_literals(src: &str) -> std::collections::HashMap<String, HashSet<String>> {
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Literals(HashSet<String>);
+        impl<'ast> Visit<'ast> for Literals {
+            fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) { self.0.insert(lit.value()); }
+        }
+        #[derive(Default)]
+        struct Functions(std::collections::HashMap<String, HashSet<String>>);
+        impl<'ast> Visit<'ast> for Functions {
+            fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+                let mut literals = Literals::default();
+                literals.visit_block(&f.block);
+                self.0.insert(f.sig.ident.to_string(), literals.0);
+            }
+            fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+                let mut literals = Literals::default();
+                literals.visit_block(&f.block);
+                self.0.insert(f.sig.ident.to_string(), literals.0);
+            }
+        }
+        let mut funcs = Functions::default();
+        funcs.visit_file(&syn::parse_file(src).unwrap());
+        funcs.0
+    }
+
+    /// 门禁③：逐 (tag, attr) 检查工厂消费，不能借其它组件的同名属性过关。
     #[test]
     fn every_catalog_attr_is_consumed() {
         let mut bad = Vec::new();
+        let factory = factory_attr_literals(FACTORY_SRC);
+        let locate = consumer_literals(LOCATE_SRC);
+        let build = consumer_literals(BUILD_SRC);
+        let loader = consumer_literals(include_str!("component/widget/loader.rs"));
         let locate_non_test = strip_test_modules(LOCATE_SRC);
         for (tag, attrs) in ATTRS {
             for a in *attrs {
-                let needle = format!("\"{}\"", a);
-                if FACTORY_SRC.contains(&needle) {
+                if factory.get(*tag).is_some_and(|literals| literals.contains(*a)) {
+                    continue;
+                }
+                let delegated = match (*tag, *a) {
+                    ("Button", "padding-left" | "padding-top" | "padding-right" | "padding-bottom") => Some((&locate, "get_padding")),
+                    ("AnimalDialog" | "Dialog" | "FileDialog" | "FloatLayout" | "MessageBox" | "Popup" | "ProgressDialog" | "SpeedDial", "position") => Some((&locate, "get_position_str")),
+                    ("AnimalDialog" | "Dialog" | "FileDialog" | "FloatLayout" | "MessageBox" | "Popup" | "ProgressDialog" | "SpeedDial", "offset-x" | "offset-y") => Some((&locate, "floating_offset")),
+                    ("Loader", "active") => Some((&loader, "decl_of")),
+                    ("StackLayout", "current") => Some((&build, "fold_stack_layouts")),
+                    _ => None,
+                };
+                if let Some((functions, name)) = delegated {
+                    assert!(functions.get(name).is_some_and(|literals| literals.contains(*a)), "{tag}.{a} 的委托函数 {name} 未消费此属性");
                     continue;
                 }
                 match LAYOUT_ENGINE_CONSUMED.iter().find(|(name, _)| name == a) {
@@ -1246,6 +1343,31 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "catalog 含工厂未消费的属性名: {:?}", bad);
+    }
+
+    #[test]
+    fn m43_attribute_check_does_not_borrow_from_other_tags_or_comments() {
+        let factory = factory_attr_literals(r#"
+            fn read_icon() { get_attr("icon"); }
+            fn create_widget_inner() { match tag {
+                "Button" => { read_icon(); },
+                "DatePicker" => { /* get_attr("icon") */ get_attr("year"); },
+                _ => {}
+            } }
+        "#);
+        assert!(factory["Button"].contains("icon"));
+        assert!(!factory["DatePicker"].contains("icon"));
+        assert!(factory["DatePicker"].contains("year"));
+    }
+
+    #[test]
+    fn m43_same_attribute_name_has_tag_specific_kind() {
+        for tag in ["DropdownItem", "MenuItem", "ContextMenuItem"] {
+            assert_eq!(attr_kind(tag, "separator"), AttrKind::Bool);
+        }
+        assert_eq!(attr_kind("Breadcrumb", "separator"), AttrKind::Url);
+        assert_eq!(attr_kind("DropdownItem", "command"), AttrKind::Text);
+        assert!(find_attrs("DropdownItem").unwrap().contains(&"separator"));
     }
 
     /// 门禁③ 核销表的反向追踪：核销项如今若在工厂源码里又出现了字面量（把读法改回去、

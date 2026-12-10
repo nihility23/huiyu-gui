@@ -101,65 +101,66 @@ pub fn crate_asset_roots() -> &'static [PathBuf] {
     ROOTS.get_or_init(discover_crate_asset_roots).as_slice()
 }
 
-/// 从可执行文件目录逐级上溯，收集「最近的、其下有带 `assets/` 的成员目录」的那一层的这些成员目录。
-///
-/// **两级布局（`advice 10.8`）**：只扫「某层目录的直接子目录里有没有 `assets/`」对
-/// `<workspace>/crates/<member>/assets/` 这种**成员 crate 深一层**的常见布局是盲的——
-/// 「原样路径 / exe 祖先拼接 / crate 资源根」三档全 miss，`assets/images/*.png` 运行期一律读不到，
-/// 应用只能靠 `include_bytes!` 内嵌表绕过。故这里补一次**有界的两级发现**：
-///
-/// - 一级：`<base>/<member>/assets/`（一期口径，逐位不变）；
-/// - 二级：`<base>/<container>/<member>/assets/`，且要求 `<member>` 自身是个 crate
-///   （同目录有 `Cargo.toml`）。这一条把 `crates/`、`lib/`、`members/` 之类容器目录一并覆盖，
-///   而不必硬编码容器名。
-///
-/// 二级扫描只在 `<base>` 自己就是 cargo 工作区根（含 `Cargo.toml`）时才做：盘根、用户目录这类
-/// 祖先即使上溯到也绝不逐层下钻，避免「资源没找到 → 扫爆整块盘 → 启动卡死」。`target` /
-/// `node_modules` / 隐藏目录照旧跳过。
-fn discover_crate_asset_roots() -> Vec<PathBuf> {
-    /// 目录是否是「跳过名单」里的噪音目录（隐藏、构建产物、依赖缓存）。
-    fn is_noise(sub: &std::path::Path) -> bool {
-        match sub.file_name().and_then(|s| s.to_str()) {
-            Some(n) => n.starts_with('.') || n == "target" || n == "node_modules",
-            None => true,
-        }
-    }
+/// 常见的「成员 crate 分组目录」名：这些目录本身没有 `assets/`，其下一级的成员 crate 才带。
+/// 只向下探一层且只认白名单目录，避免误入 `target/` 等巨型树（那正是本惰性发现要根治的卡顿）。
+const CRATE_GROUP_DIRS: &[&str] = &["crates", "members", "libs", "lib", "workspace"];
 
-    let mut roots: Vec<PathBuf> = Vec::new();
-    let Some(exe) = exe_dir() else { return roots };
-    for base in exe.ancestors() {
-        let Ok(rd) = std::fs::read_dir(base) else { continue };
-        let mut found_here = false;
-        let is_workspace_root = base.join("Cargo.toml").is_file();
-        for entry in rd.flatten() {
-            let sub = entry.path();
-            if is_noise(&sub) || !sub.is_dir() {
-                continue;
-            }
-            // 一级：`<base>/<member>/assets/`
-            if sub.join("assets").is_dir() {
-                roots.push(sub.clone());
-                found_here = true;
-            }
-            // 二级：`<base>/<container>/<member>/assets/`（仅工作区根，且成员自身是 crate）
-            if is_workspace_root {
-                let Ok(sub_rd) = std::fs::read_dir(&sub) else { continue };
-                for member_entry in sub_rd.flatten() {
-                    let member = member_entry.path();
-                    if is_noise(&member) || !member.is_dir() {
+/// 是否有跳过的噪音目录名（隐藏目录 / 构建产物 / 依赖树）。
+fn is_asset_noise_dir(name: &str) -> bool {
+    name.starts_with('.') || name == "target" || name == "node_modules"
+}
+
+/// 扫描 `base` 一层，收集其下带 `assets/` 的成员 crate 目录；返回本层是否命中过资源根。
+///
+/// 两种受支持的布局（见 [`crate_asset_roots`]）：
+/// 1. workspace 根的直接子目录即成员 crate：`<root>/<member>/assets/`（历史口径）；
+/// 2. 成员 crate 再收进一层分组目录：`<root>/crates/<member>/assets/`（本项目布局）。
+/// 分组目录用 [`CRATE_GROUP_DIRS`] 白名单识别，且只探一层，保持「一次惰性发现、之后不再扫盘」。
+fn collect_asset_roots_at(base: &Path, roots: &mut Vec<PathBuf>) -> bool {
+    let Ok(rd) = std::fs::read_dir(base) else { return false };
+    let mut found = false;
+    for entry in rd.flatten() {
+        let sub = entry.path();
+        let name = match sub.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        if is_asset_noise_dir(&name) || !sub.is_dir() {
+            continue;
+        }
+        // 布局 1：直接子目录自带 assets/
+        if sub.join("assets").is_dir() {
+            roots.push(sub);
+            found = true;
+            continue;
+        }
+        // 布局 2：分组目录下一级的成员 crate 自带 assets/
+        if CRATE_GROUP_DIRS.contains(&name.as_str()) {
+            if let Ok(inner) = std::fs::read_dir(&sub) {
+                for member in inner.flatten() {
+                    let member = member.path();
+                    let Some(mn) = member.file_name().and_then(|s| s.to_str()) else { continue };
+                    if is_asset_noise_dir(mn) || !member.is_dir() {
                         continue;
                     }
-                    if member.join("Cargo.toml").is_file() && member.join("assets").is_dir() {
-                        if !roots.contains(&member) {
-                            roots.push(member);
-                        }
-                        found_here = true;
+                    if member.join("assets").is_dir() {
+                        roots.push(member);
+                        found = true;
                     }
                 }
             }
         }
+    }
+    found
+}
+
+/// 从可执行文件目录逐级上溯，收集「最近的、其下有带 `assets/` 的成员目录」的那一层的这些成员目录。
+fn discover_crate_asset_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(exe) = exe_dir() else { return roots };
+    for base in exe.ancestors() {
         // 最近的含成员 crate 资源根的祖先即 workspace 根；更上层无意义，停止上溯。
-        if found_here {
+        if collect_asset_roots_at(base, &mut roots) {
             break;
         }
     }
@@ -303,4 +304,65 @@ pub fn global_provider() -> Arc<dyn AssetProvider> {
         *w = Some(Arc::new(FsAssetProvider));
     }
     Arc::clone(w.as_ref().expect("provider just initialized"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hygui-asset-roots-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn crate_roots_cover_direct_members() {
+        // 历史布局：<root>/<member>/assets —— 原口径必须保持。
+        let root = temp_dir("direct");
+        std::fs::create_dir_all(root.join("member_a/assets")).unwrap();
+        std::fs::create_dir_all(root.join("member_b/assets")).unwrap();
+        let mut got = Vec::new();
+        assert!(collect_asset_roots_at(&root, &mut got));
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().any(|p| p.ends_with("member_a")));
+        assert!(got.iter().any(|p| p.ends_with("member_b")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn crate_roots_cover_nested_group_members() {
+        // 本项目布局：<root>/crates/<member>/assets —— 10.8 的修复点。
+        let root = temp_dir("nested");
+        std::fs::create_dir_all(root.join("crates/huiyu-meetting-gui/assets")).unwrap();
+        std::fs::create_dir_all(root.join("crates/huiyu-gui-core/assets")).unwrap();
+        let mut got = Vec::new();
+        assert!(collect_asset_roots_at(&root, &mut got));
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().any(|p| p.ends_with("huiyu-meetting-gui")));
+        assert!(got.iter().any(|p| p.ends_with("huiyu-gui-core")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn crate_roots_ignore_noise_dirs() {
+        // 分组目录只探一层，且跳过 target / node_modules / 隐藏目录。
+        let root = temp_dir("noise");
+        std::fs::create_dir_all(root.join("target/crates/fake/assets")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden/assets")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg/assets")).unwrap();
+        let mut got = Vec::new();
+        assert!(!collect_asset_roots_at(&root, &mut got));
+        assert!(got.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

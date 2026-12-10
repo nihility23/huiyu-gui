@@ -1,0 +1,16 @@
+Window {
+    title: "第二窗 · 独立 rail"
+    width: 760px
+    height: 520px
+    persistent-layer: true
+    VLayout {
+        width: match_parent
+        height: match_parent
+        padding: 24px
+        space: 16px
+        Label { text: "独立常驻层窗口" font-size: 22px height: 36px width: match_parent }
+        Label { text: "调整第一窗大小或拖动 rail 后，本窗条带的位置和高亮保持独立。" height: 56px width: match_parent multiline: true }
+        Button { text: "打开本窗模态框" width: 180px height: 36px @click: "open_dialog" }
+    }
+    Dialog { name: "second_rail_modal" title: "第二窗浮层" width: 360px height: 220px modal: true visible: false }
+}

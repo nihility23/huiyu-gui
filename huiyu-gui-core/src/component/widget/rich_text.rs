@@ -2662,7 +2662,54 @@ fn clipboard_put(_text: &str) {}
 
 // =================== Widget 实现 ===================
 
+struct RichEditorRuntimeState {
+    content: Option<EditorSnapshot>,
+    cursor: usize,
+    selection: (Option<usize>, Option<usize>),
+    scroll_y: f32,
+    focused: bool,
+    text_on_focus: String,
+    ime_preedit: Option<String>,
+    typing_style: SpanStyle,
+    undo: Vec<EditorSnapshot>,
+    redo: Vec<EditorSnapshot>,
+}
+
 impl Widget for RichEditor {
+    fn runtime_state_snapshot(&self, bound_attrs: &[String]) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let text_bound = bound_attrs.iter().any(|a| matches!(a.as_str(), "text" | "value"));
+        Some(Box::new(RichEditorRuntimeState {
+            content: (!text_bound).then(|| self.snapshot()),
+            cursor: self.cursor,
+            selection: (self.selection_start, self.selection_end),
+            scroll_y: self.scroll_y,
+            focused: self.is_focused,
+            text_on_focus: self.text_on_focus.clone(),
+            ime_preedit: self.ime_preedit.clone(),
+            typing_style: self.typing_style.clone(),
+            // 历史含全文，绑定内容归模型所有，不回注陈旧版本。
+            undo: if text_bound { Vec::new() } else { self.undo_stack.clone() },
+            redo: if text_bound { Vec::new() } else { self.redo_stack.clone() },
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<RichEditorRuntimeState>() else { return };
+        if let Some(content) = st.content { self.restore(content); }
+        let len = self.text.chars().count();
+        self.cursor = st.cursor.min(len);
+        self.selection_start = st.selection.0.map(|v| v.min(len));
+        self.selection_end = st.selection.1.map(|v| v.min(len));
+        self.scroll_y = st.scroll_y.max(0.0);
+        self.is_focused = st.focused;
+        self.text_on_focus = st.text_on_focus;
+        self.ime_preedit = st.ime_preedit;
+        self.typing_style = st.typing_style;
+        self.undo_stack = st.undo;
+        self.redo_stack = st.redo;
+        self.cursor_visible.set(st.focused);
+        self.cursor_blink_counter.set(0);
+    }
     // =====  文字选区拖拽：RichEditor 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；否则返回 `None`，由原生「按下拖动扩展选区」接管。
@@ -3130,6 +3177,45 @@ impl Widget for RichEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m41_rich_rebuild_keeps_document_style_and_undo() {
+        let mut old = RichEditor::new();
+        old.set_text("中文");
+        old.push_history();
+        old.text.push('字');
+        old.typing_style.bold = true;
+        old.cursor = 2;
+        old.selection_start = Some(0);
+        old.selection_end = Some(2);
+        old.set_focused(true);
+        old.scroll_y = 35.0;
+        let mut fresh = RichEditor::new();
+        fresh.restore_runtime_state(old.runtime_state_snapshot(&[]).unwrap());
+        assert_eq!(fresh.text, "中文字");
+        assert_eq!((fresh.cursor, fresh.selection_start, fresh.selection_end), (2, Some(0), Some(2)));
+        assert!(fresh.typing_style.bold && fresh.is_focused && fresh.cursor_visible.get());
+        assert_eq!(fresh.scroll_y, 35.0);
+        fresh.undo();
+        assert_eq!(fresh.text, "中文");
+    }
+
+    #[test]
+    fn m41_rich_bound_document_and_history_belong_to_model() {
+        for attr in ["text", "value"] {
+            let mut old = RichEditor::new();
+            old.set_text("原来的长内容");
+            old.push_history();
+            old.selection_start = Some(3);
+            old.selection_end = Some(6);
+            let mut fresh = RichEditor::new();
+            fresh.set_attr(attr, "新");
+            fresh.restore_runtime_state(old.runtime_state_snapshot(&[attr.into()]).unwrap());
+            assert_eq!(fresh.text, "新");
+            assert_eq!((fresh.cursor, fresh.selection_start, fresh.selection_end), (1, Some(1), Some(1)));
+            assert!(fresh.undo_stack.is_empty() && fresh.redo_stack.is_empty());
+        }
+    }
 
     /// 构造一个单可视行、可无 render 反算光标的 RichEditor：手动播种 `dnd_positions`（绕过 `render` 测宽）。
     /// 行首屏幕 x = `x + 9`（padding 8 + border 1），第 i 个插入位屏 x = `x + 9 + i*char_w`。

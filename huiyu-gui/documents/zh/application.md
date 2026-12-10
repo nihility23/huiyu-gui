@@ -507,3 +507,9 @@ warning: unexpected `cfg` condition name: `hygui_embedded_assets`
 - [设置持久化 settings](settings.md)
 
 > 视图生命周期、事件分发流程图等框架级说明见仓库根 `ReadMe.md`（§3.7 / §6.6），该文件不在本站点章节内。
+
+## 非 Window 启动页与每窗常驻层（2026-12-09）
+
+框架保留参数写作 --hy-start-view=ui/ac/loader。非空且非 Window 的根布局自动包默认 Window，输出 warn，并保留原模型和 ui_name；空树仍报错。
+
+同一 rail DSL 在每个保留它的窗口各建独立 ViewId、尺寸与高亮，销毁窗口只注销该窗实例。运行期拖动只影响当前窗，新窗继承 spec 默认；不跨窗共享 hover/动画/字段态。None 诊断集合可读全部实例，运行期渲染按所属窗过滤。示例 rail_overlay_demo 可打开第二个带 rail 的窗口。

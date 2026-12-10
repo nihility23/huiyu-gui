@@ -995,3 +995,7 @@ VLayout {
 - [PathLayout 路径布局](path_layout.md)
 - [Divider 分割线](divider.md)
 - [条件分支指令 conditionalBranch](conditional_branch.md)（`if` / `else-if` / `else` 折叠到 `hidden` 的兄弟互斥显隐）
+
+## 数据行中的 StackLayout（2026-12-09）
+
+ListItemLayout、TreeItemLayout、TableRowLayout 及 Table 单元格模板可包含 StackLayout。current 先按当前行绑定解析，再交主布局引擎展开，绘制与子件命中共用几何；全树阶段不提前折掉行模板。宿主内部件的 height 等布局属性变更会在释放件锁后回流父布局并恢复运行期态。

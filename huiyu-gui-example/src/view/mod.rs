@@ -6,6 +6,7 @@
 //! - `all_components`: 全部组件展示视图（含各组件分类片段）
 
 pub mod launcher;
+pub mod dropdown;
 pub mod evenodd_mask;
 pub mod mouse_area_demo;
 pub mod bubble_stop;
@@ -81,3 +82,5 @@ pub mod m106_stack_layout_pages;
 pub mod m107_bootstrap_guarded;
 pub mod m107_bootstrap_guard;
 
+
+pub mod rail_overlay_window;

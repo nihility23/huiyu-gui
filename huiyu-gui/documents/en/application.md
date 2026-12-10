@@ -440,3 +440,9 @@ Business-side contract: **do not treat this boundary as a license to leave panic
 - [Settings Persistence settings](settings.md)
 
 > For view lifecycle, event dispatch flowcharts and other framework-level notes, see the repo-root `ReadMe.md` (§3.7 / §6.6); that file is not part of this site's chapters.
+
+## Non-Window start pages and per-window rails
+
+Use --hy-start-view=ui/ac/loader. A nonempty layout root is wrapped in a default Window with a warning, preserving the original model and ui_name. Empty trees still fail explicitly.
+
+Each retained window owns independent rail ViewIds, geometry and highlight state. Destroying one window unregisters only its instances. Runtime dragging changes the current window; new windows inherit spec defaults. The rail_overlay_demo example opens a second rail window. Diagnostic None collections include all instances, while runtime rendering filters by owner window.

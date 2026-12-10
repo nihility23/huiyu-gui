@@ -3061,6 +3061,7 @@ dependencies = [
  "rusty_jpeg",
  "rusty_vp9",
  "softbuffer",
+ "syn 2.0.103",
  "tiny-skia 0.12.0",
  "tokio",
  "tokio_with_wasm",

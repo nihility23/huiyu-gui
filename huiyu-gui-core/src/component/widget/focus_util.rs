@@ -31,6 +31,7 @@ pub fn is_focusable_tag(tag: &str) -> bool {
             | "Slider"
             | "Link"
             | "List"
+            | "GridView"
             | "Tree"
             | "Table"
             | "Tab"

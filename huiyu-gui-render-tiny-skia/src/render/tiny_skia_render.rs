@@ -4681,6 +4681,11 @@ impl Render for TinySkiaRender {
         // 下一帧增量渲染只需在其上覆盖重绘发生变化的组件，滚动也直接原地平移像素。
         // （此前采用前后缓冲交换：交换后绘制目标里是"上上一帧"，上一帧中变化但本帧未重绘的
         // 组件会隔帧回退，表现为滚动/悬停状态闪烁，且每帧多一次整幅拷贝。）
+        if perf::perf_enabled() {
+            let b = perf::Burden::snapshot();
+            perf::mark("cpu.burden", 0, &format!("shape_hit={},shape_miss={},blit_hoist={},swizzle_px={},damage_rects_in={},damage_full={},damage_rects={},damage_skip={},text_evict={}",
+                b.shape_hit, b.shape_miss, b.blit_hoist, b.swizzle_px, b.damage_rects_in, b.damage_full, b.damage_rects, b.damage_skip, b.text_evict));
+        }
         self.frame_reusable = true;
 
         // 分相计时落日志：一行 `raster cost …`（含 text/image/vector 分桶、最慢图元、>1ms 个数、
@@ -4787,6 +4792,11 @@ impl Render for TinySkiaRender {
             return None;
         }
 
+        if perf::perf_enabled() {
+            let b = perf::Burden::snapshot();
+            perf::mark("cpu.burden", 0, &format!("shape_hit={},shape_miss={},blit_hoist={},swizzle_px={},damage_rects_in={},damage_full={},damage_rects={},damage_skip={},text_evict={}",
+                b.shape_hit, b.shape_miss, b.blit_hoist, b.swizzle_px, b.damage_rects_in, b.damage_full, b.damage_rects, b.damage_skip, b.text_evict));
+        }
         self.frame_reusable = true;
         Some((self.width, self.height))
     }
@@ -4821,6 +4831,11 @@ impl Render for TinySkiaRender {
         }
         // 呈现完成后 pixmap 就是"上一帧画面"，保持原样不清空、不交换：
         // 下一帧增量渲染只需在其上覆盖重绘发生变化的组件，滚动也直接原地平移像素。
+        if perf::perf_enabled() {
+            let b = perf::Burden::snapshot();
+            perf::mark("cpu.burden", 0, &format!("shape_hit={},shape_miss={},blit_hoist={},swizzle_px={},damage_rects_in={},damage_full={},damage_rects={},damage_skip={},text_evict={}",
+                b.shape_hit, b.shape_miss, b.blit_hoist, b.swizzle_px, b.damage_rects_in, b.damage_full, b.damage_rects, b.damage_skip, b.text_evict));
+        }
         self.frame_reusable = true;
     }
 

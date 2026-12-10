@@ -899,6 +899,7 @@ pub struct Table {
     sort_column: Option<usize>,
     /// 排序方向（升序/降序）
     sort_ascending: bool,
+    row_proxy: crate::component::virtual_view::RowProxy,
 
     /// 正在编辑的行索引
     editing_row: Option<usize>,
@@ -1057,6 +1058,7 @@ impl Table {
             click_callback: None,
             sort_column: None,
             sort_ascending: true,
+            row_proxy: crate::component::virtual_view::RowProxy::default(),
             editing_row: None,
             editing_col: None,
             editing_text: String::new(),
@@ -1098,6 +1100,8 @@ impl Table {
 
     /// 重新绑定数据时退出编辑态并清空编辑覆盖缓存（行索引与数据已对应新集合）
     fn reset_edit_state_on_rebind(&mut self) {
+        self.row_proxy = crate::component::virtual_view::RowProxy::identity(self.data.len());
+        self.hovered_row = None;
         self.edit_overrides.clear();
         self.editing_row = None;
         self.editing_col = None;
@@ -1150,6 +1154,7 @@ impl Table {
             self.rebuild_tree_view();
         } else {
             self.data = std::mem::take(&mut self.source_data);
+            self.row_proxy = crate::component::virtual_view::RowProxy::identity(self.data.len());
             self.tree_depth.clear();
             self.tree_has_children.clear();
         }
@@ -1235,7 +1240,8 @@ impl Table {
         let expand_all = self.tree_default_expand_all;
         Self::flatten_tree(&src, 0, &self.tree_expanded, expand_all, &mut self.data, &mut self.tree_depth, &mut self.tree_has_children);
         self.source_data = src;
-        self.rebuild_row_slots();
+        self.row_proxy = crate::component::virtual_view::RowProxy::identity(self.data.len());
+        if self.sort_column.is_some() { self.apply_sort(); } else { self.rebuild_row_slots(); }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1571,18 +1577,19 @@ impl Table {
             return None;
         }
         // span-method 与分组/树形互斥（与渲染链同一门控），门控不过时网格为 None、不合并
+        let slot = self.data_to_slot(row)?;
         let grid = self.span_fn_active().map(|f| self.build_span_grid(f));
         let status = grid
             .as_ref()
-            .and_then(|g| g.get(row))
+            .and_then(|g| g.get(slot))
             .and_then(|r| r.get(col))
             .copied();
         let covered = matches!(status, Some(CellSpan::Covered { .. }));
         let (ar, ac) = match status {
             Some(CellSpan::Covered { owner }) => owner,
-            _ => (row, col),
+            _ => (slot, col),
         };
-        if ar >= self.data.len() || ac >= self.columns.len() {
+        if ar >= self.row_slots.len() || ac >= self.columns.len() {
             return None;
         }
         let (rs, cs) = match grid
@@ -1593,7 +1600,7 @@ impl Table {
             Some(CellSpan::Anchor { rs, cs }) => (*rs, *cs),
             _ => (1, 1),
         };
-        let y = self.data_to_slot(ar).map(|slot| self.slot_y(slot))?;
+        let y = self.slot_y(ar);
         let x = self.col_x(ac);
         let width = if cs > 1 {
             (self.col_x(ac + cs) - x).max(0.0)
@@ -1613,7 +1620,7 @@ impl Table {
             height,
             column_width: self.columns[ac].width,
             row_pitch: self.row_pitch(),
-            anchor_row: ar,
+            anchor_row: self.slot_to_data(ar)?,
             anchor_col: ac,
             row_span: rs,
             col_span: cs,
@@ -2285,11 +2292,11 @@ impl Table {
             self.group_column = None;
         }
         let Some(col) = self.group_column else {
-            self.row_slots.extend((0..self.data.len()).map(RowSlot::Data));
+            self.row_slots.extend((0..self.data.len()).filter_map(|i| self.row_proxy.view_to_source(i)).map(RowSlot::Data));
             return;
         };
         let field = self.columns[col].field.clone();
-        let mut order: Vec<usize> = (0..self.data.len()).collect();
+        let mut order: Vec<usize> = (0..self.data.len()).filter_map(|i| self.row_proxy.view_to_source(i)).collect();
         // 稳定排序：键相等保持原（排序/插入）序，组内成员不被打乱。
         order.sort_by(|&a, &b| self.group_key_at(a, &field).cmp(&self.group_key_at(b, &field)));
         let mut i = 0usize;
@@ -2379,19 +2386,21 @@ impl Table {
             }
             let field = self.columns[col_idx].field.clone();
             let ascending = self.sort_ascending;
-            self.data.sort_by(|a, b| {
-                let va = a.get_value(&field).unwrap_or_default();
-                let vb = b.get_value(&field).unwrap_or_default();
-                if ascending {
-                    va.cmp(&vb)
-                } else {
-                    vb.cmp(&va)
-                }
+            let mut order: Vec<usize> = (0..self.data.len()).collect();
+            order.sort_by(|&a, &b| {
+                let va = self.data[a].get_value(&field).unwrap_or_default();
+                let vb = self.data[b].get_value(&field).unwrap_or_default();
+                if ascending { va.cmp(&vb) } else { vb.cmp(&va) }
             });
+            self.row_proxy = crate::component::virtual_view::RowProxy::from_order(order, self.data.len());
+            self.hovered_row = None;
             // 后半：数据行序变了，分组视图需按新序重分桶（未分组为恒等重建）。
             self.rebuild_row_slots();
         }
     }
+
+    /// 可见排序行号到源行号；选中、编辑、勾选与事件继续使用源行号。
+    pub fn row_proxy(&self) -> &crate::component::virtual_view::RowProxy { &self.row_proxy }
 
     // ========== 模板辅助方法 ==========
 
@@ -2406,8 +2415,9 @@ impl Table {
     /// 解析模板文本中的变量插值（支持数据项字段值）
     fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, row_data: &dyn TableItemData) -> String {
         let mut result = text.to_string();
-        result = result.replace("$index", &index.to_string());
-        result = result.replace("{{index}}", &index.to_string());
+        let view_index = self.data_to_slot(index).unwrap_or(index);
+        result = result.replace("$index", &view_index.to_string());
+        result = result.replace("{{index}}", &view_index.to_string());
         result = result.replace("$key", key);
         result = result.replace("{{key}}", key);
         result = result.replace("$name", display_value);
@@ -2891,6 +2901,12 @@ impl Table {
         is_hovered: bool,
         row_data: &dyn TableItemData,
     ) {
+        if children.iter().any(super::row_template::has_stack) {
+            let mut host = Component::new("HLayout".into());
+            host.children = children.to_vec();
+            super::row_template::render(render, &host, (x, y, width, height), &|raw| self.resolve_template_with_data(raw, index, key, display_value, row_data));
+            return;
+        }
         let positions = self.cell_child_positions(children, x, width);
         for (cx, cw, child) in positions {
             let ch = self
@@ -3133,7 +3149,7 @@ impl Table {
         // span-method：命中被覆盖格时，归并到覆盖它的锚点列（分组态下互斥门控不生效）
         if let Some(f) = self.span_fn_active() {
             let grid = self.build_span_grid(f);
-            if let Some(CellSpan::Covered { owner }) = grid.get(row_index).and_then(|r| r.get(col_index)) {
+            if let Some(CellSpan::Covered { owner }) = grid.get(slot).and_then(|r| r.get(col_index)) {
                 col_index = owner.1;
             }
         }
@@ -3212,9 +3228,9 @@ impl Table {
         let mut edit_col = col_index;
         if let Some(f) = self.span_fn_active() {
             let grid = self.build_span_grid(f);
-            if let Some(cell) = grid.get(row_index).and_then(|r| r.get(col_index)) {
+            if let Some(cell) = grid.get(slot).and_then(|r| r.get(col_index)) {
                 if let CellSpan::Covered { owner } = *cell {
-                    edit_row = owner.0;
+                    edit_row = self.slot_to_data(owner.0).unwrap_or(row_index);
                     edit_col = owner.1;
                 }
             }
@@ -3355,12 +3371,11 @@ impl Table {
     /// 调用 span 函数计算某格 (r, c) 的 (rowspan, colspan)，并对越界做钳制；
     /// 返回 (0, 0) 表示被覆盖。r/c 需保证在数据范围内。
     fn span_of(&self, f: SpanMethodFn, r: usize, c: usize) -> (usize, usize) {
-        let row: &dyn TableItemData = &*self.data[r];
+        let source = self.slot_to_data(r).unwrap_or(r);
+        let row: &dyn TableItemData = &*self.data[source];
         let col = &self.columns[c];
         let value_of = |ri: usize, field: &str| -> String {
-            self.data
-                .get(ri)
-                .map(|d| self.cell_text(ri, field, &**d))
+            self.slot_to_data(ri).and_then(|source| self.data.get(source).map(|d| self.cell_text(source, field, &**d)))
                 .unwrap_or_default()
         };
         let args = SpanArgs {
@@ -3419,6 +3434,7 @@ impl Table {
     /// 合并锚点单元格绘制：占 (rs,cs) 区域，铺底色 + 文本 +（可选）边框。
     /// 在所有普通行绘制完成后统一置顶绘制，规避被后续行背景覆盖。
     fn render_merged_anchor(&self, render: &mut dyn Render, r: usize, c: usize, rs: usize, cs: usize) {
+        let source = self.slot_to_data(r).unwrap_or(r);
         let theme = crate::theme::get_theme();
         let x = self.col_x(c);
         let w = self.col_x(c + cs) - x;
@@ -3428,7 +3444,7 @@ impl Table {
         let h = (rs as f32 * self.row_pitch() - self.row_gap.max(0.0)).max(self.row_height);
 
         // 编辑态：合并锚点同样可编辑，铺满合并区绘制编辑框（白底 + 顶边主色 + 文本/光标）
-        if self.editing_row == Some(r) && self.editing_col == Some(c) {
+        if self.editing_row == Some(source) && self.editing_col == Some(c) {
             // 编辑框宽度自适应：按实测文本宽度撑开（至少占满合并区），长文本 / 中文及其光标
             // 不溢出压盖相邻列；测量与绘制同源（measure_width 走主题字体族）。
             let font_size = 13.0;
@@ -3469,7 +3485,7 @@ impl Table {
 
         // 文本：沿用锚点所在列的对齐方式，垂直居中于合并区
         let col = &self.columns[c];
-        let cell_text = self.cell_text(r, &col.field, &*self.data[r]);
+        let cell_text = self.cell_text(source, &col.field, &*self.data[source]);
         let font_size = 13.0;
         let left_pad = 10.0;
         let right_pad = 10.0;
@@ -4201,6 +4217,12 @@ impl Table {
             let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
             // 行高决定行内子件占位，行的落位步进是 pitch（含行间距）。
             let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_pitch();
+            if super::row_template::has_stack(template) {
+                let data = self.data.get(self.slot_to_data(row)?)?;
+                let key = data.key();
+                let display = data.display_value();
+                return super::row_template::hit(template, (self.x - self.scroll_offset_x, item_y, self.width, item_height), &|raw| self.resolve_template_with_data(raw, self.slot_to_data(row).unwrap_or(row), &key, &display, &**data), mx, my).map(|h| h.0);
+            }
             let child_positions = self.calc_hlayout_child_positions(template, self.x - self.scroll_offset_x, item_y, self.width, item_height);
             for (child_x, child_y, child_width, child) in child_positions {
                 let child_height = if self.is_match_parent(child, "height") {
@@ -4228,6 +4250,15 @@ impl Table {
         }
         let cell_x = self.col_x(col);
         let cell_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_pitch();
+        if col_def.cell_template.iter().any(super::row_template::has_stack) {
+            let source = self.slot_to_data(row)?;
+            let data = self.data.get(source)?;
+            let key = data.key();
+            let display = data.display_value();
+            let mut host = Component::new("HLayout".into());
+            host.children = col_def.cell_template.clone();
+            return super::row_template::hit(&host, (cell_x, cell_y, col_def.width, self.row_height), &|raw| self.resolve_template_with_data(raw, source, &key, &display, &**data), mx, my).map(|h| h.0);
+        }
         let positions = self.cell_child_positions(&col_def.cell_template, cell_x, col_def.width);
         for (cx, cw, child) in positions {
             let ch = self
@@ -5168,7 +5199,7 @@ impl Table {
 
         // span-method：覆盖格与合并锚点均跳过（锚点留待 pass 2 置顶绘制）
         if let Some(g) = grid {
-            if let Some(cell) = g.get(row_idx).and_then(|rowg| rowg.get(col_idx)) {
+            if let Some(cell) = g.get(self.data_to_slot(row_idx).unwrap_or(row_idx)).and_then(|rowg| rowg.get(col_idx)) {
                 if !matches!(cell, CellSpan::Plain) {
                     return;
                 }
@@ -5350,6 +5381,10 @@ impl Table {
             self.x - self.scroll_offset_x, y, self.width, item_height
         );
 
+        if super::row_template::has_stack(template) {
+            super::row_template::render(render, template, (self.x - self.scroll_offset_x, y, self.width, item_height), &|raw| self.resolve_template_with_data(raw, row_idx, &key, &display, &**row_data));
+            return;
+        }
         let tag = template.tag.as_str();
         match tag {
             "HLayout" | "BoxLayout" => {
@@ -7097,10 +7132,11 @@ mod tests {
         t.sort_column = Some(0);
         t.sort_ascending = true;
         t.apply_sort();
-        assert_eq!(t.data[0].key(), "r0", "升序后首行应变为 r0");
+        assert_eq!(t.data[t.row_proxy.view_to_source(0).unwrap()].key(), "r0", "升序后视图首行应为 r0");
+        assert_eq!(t.data[0].key(), "r1", "排序不改变源数据顺序");
         assert!(t.row_style_cache.borrow().is_none(), "换序后必须作废行样式缓存");
-        assert!(t.row_style_at(0).is_none(), "换序后不该复用上一轮的旧背景");
-        assert!(t.row_style_at(1).is_some(), "r1 落到第 1 行，按新序命中");
+        assert!(t.row_style_at(t.row_proxy.view_to_source(0).unwrap()).is_none(), "视图首行按源行取样式");
+        assert!(t.row_style_at(t.row_proxy.view_to_source(1).unwrap()).is_some(), "r1 落到视图第 1 行，按源行取样式");
     }
 
     /// Table 不可 Clone（内含回调与 RefCell），故走一遍完整链路后在锁内就地断言。
@@ -7371,7 +7407,7 @@ mod tests {
     }
 
     fn visible(t: &Table) -> Vec<String> {
-        t.data.iter().map(|d| d.display_value()).collect()
+        t.row_slots.iter().filter_map(|slot| match slot { RowSlot::Data(i) => Some(t.data[*i].display_value()), _ => None }).collect()
     }
 
     /// 排序后的行序与按 key 存活的勾选/选中：下标本身不入库，否则重建后与
@@ -7391,7 +7427,7 @@ mod tests {
         assert!(idle.runtime_state_snapshot(&[]).is_none(), "空表且无交互态时不交载荷");
 
         t.sort_by_column(0); // 升序 → a/b/c
-        t.toggle_row_checked(0); // 排序后的行 0 = a
+        t.toggle_row_checked(t.row_proxy.view_to_source(0).unwrap()); // 视图首行 a 对应源行 1
         t.selected_row = Some(2); // c
         let st = t.runtime_state_snapshot(&[]).expect("排序/勾选/选中任一存在即交载荷");
         let p = st.downcast_ref::<TableRuntimeState>().unwrap();
@@ -7403,7 +7439,7 @@ mod tests {
         assert_eq!(visible(&fresh), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
         fresh.restore_runtime_state(st);
         assert_eq!(visible(&fresh), vec!["a".to_string(), "b".to_string(), "c".to_string()], "排序应随重建落地");
-        assert_eq!(fresh.checked_row_indices(), vec![0], "勾选按 key 找回新下标");
+        assert_eq!(fresh.checked_row_indices(), vec![1], "勾选按 key 找回源下标");
         assert_eq!(fresh.selected_row, Some(2), "选中同理，不会因行序变化错位");
     }
 
@@ -7414,7 +7450,7 @@ mod tests {
     fn bound_sort_and_selection_are_left_to_the_model() {
         let mut t = check_fixture();
         t.sort_by_column(0);
-        t.toggle_row_checked(0);
+        t.toggle_row_checked(t.row_proxy.view_to_source(0).unwrap());
         t.selected_row = Some(1);
         let bound = vec!["sort-column".to_string(), "selected-row".to_string()];
         let st = t.runtime_state_snapshot(&bound).unwrap();
@@ -7527,12 +7563,12 @@ mod tests {
     fn rows_and_sort_restore_together_into_empty_instance() {
         let mut t = check_fixture();
         t.sort_by_column(0);
-        t.toggle_row_checked(0); // 排序后的行 0 = a
+        t.toggle_row_checked(t.row_proxy.view_to_source(0).unwrap()); // 视图首行 a 对应源行 1
         let st = t.runtime_state_snapshot(&[]).unwrap();
         let mut fresh = empty_like_check_fixture();
         fresh.restore_runtime_state(st);
         assert_eq!(visible(&fresh), vec!["a".to_string(), "b".to_string(), "c".to_string()]);
-        assert_eq!(fresh.checked_row_indices(), vec![0], "勾选按 key 找回新下标");
+        assert_eq!(fresh.checked_row_indices(), vec![1], "勾选按 key 找回源下标");
     }
 
     /// 「已有 `{{}}` 通道者不认领」同样适用于行集；另钉住回注侧的第二道守卫：
@@ -8389,6 +8425,29 @@ mod cell_geometry_tests {
         t.set_data(vec!["r0".to_string(), "r1".to_string(), "r2".to_string()]);
         t.set_span_method(Some("cell-geom-merge-2x2".to_string()));
         t
+    }
+
+    #[test]
+    fn sorted_merged_cell_edits_source_anchor() {
+        let mut t = span_table();
+        t.set_data(vec!["z".to_string(), "a".to_string(), "m".to_string()]);
+        t.columns[0].editable = true;
+        t.columns[0].field = "value".into();
+        t.sort_by_column(0);
+        assert_eq!(t.slot_to_data(0), Some(1));
+        let y = t.y + t.header_height + t.row_pitch() + 5.0;
+        t.handle_mouse_dbclick(10.0, y);
+        assert_eq!(t.editing_row, Some(1));
+        assert_eq!(t.editing_col, Some(0));
+        let covered = t.cell_rect(2, 0).unwrap();
+        assert!(covered.covered);
+        assert_eq!(covered.anchor_row, 1);
+        assert_eq!(covered.y, t.y + t.header_height);
+        t.editing_text = "edited".into();
+        t.commit_edit();
+        assert_eq!(t.take_last_committed().unwrap().0, 1);
+        assert_eq!(t.cell_text(1, "value", &*t.data[1]), "edited");
+        assert_eq!(t.data[0].display_value(), "z");
     }
 
     /// 合并格的矩形必须等于 `render_merged_anchor` 的算式；被覆盖格回退到锚点矩形并标 `covered`。

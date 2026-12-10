@@ -613,6 +613,15 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
                     }
 
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        padding: 8px background-color: #ffffff border-radius: 12px
+                        Label { text: "下拉菜单 Dropdown" width: match_parent height: 24px font-size: 14px }
+                        Label { text: "命令菜单 · 悬停触发 · 分割按钮" width: match_parent height: 40px font-size: 11px multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px @click: "goto_dropdown" }
+                    }
+
                     # 卡片：/ 框架侧验收（Tree 搜索五面 + Table 多行单元格/悬停浮层，两段判据同页）
                     VLayout {
                         width: 0 height: match_parent weight: 1 space: 4px

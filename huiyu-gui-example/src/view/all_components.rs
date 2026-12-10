@@ -323,7 +323,7 @@ const PAGES: [&str; 58] = [
     "ui/ac/float_layout",
     "ui/ac/drawer",
     "ui/ac/code_editor",
-    "ui/ac/dropdown",
+    "ui/ac/dropdown_content",
     "ui/ac/ac_layout_justify",
     "ui/ac/ac_flex_wrap",
     "ui/ac/ac_text_overflow",
@@ -2327,7 +2327,7 @@ pub struct AcFloatLayout;
 impl AcFloatLayout {}
 
 /// 片段：下拉菜单 Dropdown
-#[view("ui/ac/dropdown.ui")]
+#[view("ui/ac/dropdown_content.ui")]
 pub struct AcDropdown;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDropdown {}
@@ -2763,7 +2763,7 @@ mod tests {
             "ui/ac/float_layout",
             "ui/ac/drawer",
             "ui/ac/code_editor",
-            "ui/ac/dropdown",
+            "ui/ac/dropdown_content",
             "ui/ac/table_page",
         ];
         for name in names {

@@ -83,12 +83,11 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
                 debug!("load_ui: cache hit for '{}'", ui_name);
             }
             
-            if components.is_empty() || components[0].tag != "Window" {
-                panic!("start_view root must be Window tag, but found: {}", 
-                    if components.is_empty() { "empty" } else { &components[0].tag });
-            }
-            
-            let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+            assert!(!components.is_empty(), "start_view '{}' has no components", ui_name);
+    if components[0].tag != "Window" {
+        tracing::warn!("start_view '{}' has layout root '{}'; using default Window", ui_name, components[0].tag);
+    }
+    let mut multi_result = huiyu_gui_ui::tree::locate::locate_start_windows(&components);
             // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
             // 不盖印则 resumed 建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
             for window_def in multi_result.windows.iter_mut() {
@@ -953,7 +952,20 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                         .with_title(&window_config.title)
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
-                    
+
+                    // 尺寸约束 + 可拉伸性：与首窗路径同一口径，动态建窗此前漏掉这三项。
+                    if window_config.min_width > 0 || window_config.min_height > 0 {
+                        let min_w = if window_config.min_width > 0 { window_config.min_width } else { 1 };
+                        let min_h = if window_config.min_height > 0 { window_config.min_height } else { 1 };
+                        window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
+                    }
+                    if window_config.max_width > 0 && window_config.max_height > 0 {
+                        window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_config.max_width as f64, window_config.max_height as f64));
+                    }
+                    if !window_config.resizable {
+                        window_attrs = window_attrs.with_resizable(false);
+                    }
+
                     // display-mode=centered：动态建窗同样按主显示器尺寸推算居中物理偏移施加
                     // （未写 centered 时不改动，维持动态窗此前的系统默认落位，零回归）。
                     if window_config.display_mode == "centered" {

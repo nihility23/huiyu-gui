@@ -10,81 +10,6 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, parse_color};
 
-/// **渲染侧实测墨迹宽的记忆**（`advice 10.11` 路线 A 的落地形态）。
-///
-/// 判据 [`Label::text_change_needs_full_render`] 的 ④ 段要回答「新文本画出来会不会越出盒宽」。
-/// 布局侧只有**启发式上界**（`字数 × font_size`，见 `pessimistic_line_width_upper`）：对
-/// `10:20:31` 这种 8 字符拉丁短串会算成 8×14 = 112px，而真实 shaping 只有 ~60px ⇒ 判据恒真
-/// ⇒ 数字时钟每秒请一次整帧全量（`render.full` 每秒一条，全量帧又把展开中的下拉重建掉）。
-///
-/// 真实字形宽只有渲染侧知道（`Render::get_text_width_font`，cosmic 真实 shaping），而
-/// 「写文本」那侧（`set_attr` / `WidgetFactory::set_label_text`）手上没有渲染上下文——
-/// 全仓也没有全局渲染句柄（各后端的 `font_system` 是实例字段）。故不做「当场测量」，
-/// 改为**自热缓存**：[`Label::render`] 每画一帧就把该文本的实测宽记进来，下次写同一段文本
-/// 时判据即可用真值。时钟/计数器这类循环文案一轮之后就全部命中（秒表 10 个数字、
-/// 时钟 60 个秒值），之后不再产生全量帧；未命中（新文案首次出现）仍退回保守上界，
-/// 只多花那一帧，语义与改造前一致。
-///
-/// 键含**字体族 + 字号 + 字距 + 字重 + 文本**：渲染侧 `line_width_in` 的测量结果与这四项同源，
-/// 少一项就会出现「换了字重却复用旧宽度」的错配。容量上限 [`CAP`] 条，超限整表清空
-/// （时钟这类场景条目数是个位数，清空成本可忽略，且不会让缓存无界增长）。
-pub(crate) mod text_ink_memo {
-    use once_cell::sync::Lazy;
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    /// 条目上限：超过即整表清空（避免长时间运行的动态文案把内存拖起来）。
-    const CAP: usize = 4096;
-
-    #[derive(PartialEq, Eq, Hash)]
-    struct Key {
-        family: String,
-        font_size_bits: u32,
-        letter_spacing_bits: u32,
-        bold: bool,
-        text: String,
-    }
-
-    static MEMO: Lazy<Mutex<HashMap<Key, f32>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-
-    fn key(family: &str, font_size: f32, letter_spacing: f32, bold: bool, text: &str) -> Key {
-        Key {
-            family: family.to_string(),
-            font_size_bits: font_size.to_bits(),
-            letter_spacing_bits: letter_spacing.to_bits(),
-            bold,
-            text: text.to_string(),
-        }
-    }
-
-    /// 落盘一帧的实测宽（`line_width_in` 的结果，已含字距）。
-    pub fn put(family: &str, font_size: f32, letter_spacing: f32, bold: bool, text: &str, width: f32) {
-        if text.is_empty() || !width.is_finite() || width <= 0.0 {
-            return;
-        }
-        let mut m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
-        if m.len() >= CAP {
-            m.clear();
-        }
-        m.insert(key(family, font_size, letter_spacing, bold, text), width);
-    }
-
-    /// 取某段文本的实测宽；未渲染过 / 参数不符 ⇒ `None`（调用方退回保守上界）。
-    pub fn get(family: &str, font_size: f32, letter_spacing: f32, bold: bool, text: &str) -> Option<f32> {
-        if text.is_empty() {
-            return None;
-        }
-        let m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
-        m.get(&key(family, font_size, letter_spacing, bold, text)).copied()
-    }
-
-    /// 单测用：清空（跨用例互相污染会让「已热」与「未热」两条口径分不清）。
-    #[cfg(test)]
-    pub fn clear() {
-        MEMO.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-}
-
 /// 水平对齐方式枚举
 /// 定义文本的水平对齐方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,8 +133,22 @@ pub struct Label {
     /// DSL `letter-spacing: 2px` 或运行期绑定可写。**渲染侧与布局估算侧同源**
     /// （见 `locate::estimate_text_width_sp`），否则 `wrap_content` 盒宽会与实际绘制宽度分叉。
     pub letter_spacing: f32,
-    /// 是否根据文本自动调整尺寸
+    /// 是否根据文本自动调整尺寸（**两轴**）：[`Label::new`] 的存量语义。
+    /// 单独一轴随内容时用 [`Self::auto_width`] / [`Self::auto_height`]。
     pub auto_size: bool,
+    /// 盒宽是否随文本内容（DSL `width: wrap_content`）：运行期文本变化后按与布局**同源**的
+    /// 估算重算 `width`（见 [`Label::remeasure_content`]）。
+    ///
+    /// 为什么需要这个独立位：DSL 一律经 [`Label::with_size`] 建件（`auto_size = false`），
+    /// 「这一轴的盒子是内容撑的还是我声明的」这个信息在工厂里就丢了——不把它带下来，
+    /// 控件永远不知道自己能不能改写 `width`。
+    #[bind(skip)]
+    pub auto_width: bool,
+    /// 盒高是否随文本内容（DSL `height: wrap_content`）：多行按「盒宽 → 行数 × 行高」重算。
+    /// 单行盒高与文本内容无关（一行墨迹高是常量的 `font_size`），故单行不重算（见
+    /// [`Label::remeasure_content`]）。
+    #[bind(skip)]
+    pub auto_height: bool,
     /// 控件是否可见
     pub visible: bool,
     /// 控件不透明度（0-255）
@@ -301,6 +240,8 @@ impl Label {
             line_height: 0.0,
             letter_spacing: 0.0,
             auto_size: true,
+            auto_width: false,
+            auto_height: false,
             visible: true,
             opacity: 255,
             border_width: None,
@@ -332,6 +273,8 @@ impl Label {
             line_height: 0.0,
             letter_spacing: 0.0,
             auto_size: false,
+            auto_width: false,
+            auto_height: false,
             visible: true,
             opacity: 255,
             border_width: None,
@@ -349,8 +292,61 @@ impl Label {
 
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
-        if self.auto_size {
-            self.width = (self.text.len() as f32) * 8.0;
+        // 盒尺寸跟着文本走（仅限声明了 `wrap_content` 的轴），详见 `remeasure_content`。
+        // 旧实现只在 `auto_size`（仅 `Label::new`）时按 `text.len() × 8` 粗估宽度——那是
+        // **字节数**×8（一个汉字算 3 字节 ⇒ 24px，高估 3 倍），且 DSL 建出来的件一律不更新。
+        self.remeasure_content();
+    }
+
+    /// 盒宽是否由内容决定：`auto_size`（两轴，[`Label::new`] 的既有语义）或 `auto_width`
+    /// （DSL `width: wrap_content`）。定长/百分比/`match_parent` 的轴归布局所有，控件不得改写。
+    #[inline]
+    pub fn width_follows_content(&self) -> bool {
+        self.auto_size || self.auto_width
+    }
+
+    /// 盒高是否由内容决定（见 [`Self::width_follows_content`]）。
+    #[inline]
+    pub fn height_follows_content(&self) -> bool {
+        self.auto_size || self.auto_height
+    }
+
+    /// 按当前文本重算「内容驱动」的盒尺寸（`wrap_content` 轴）。
+    ///
+    /// 口径与布局侧 `locate::calculate_content_size_with_context` 的 Label 臂**同源**
+    /// （宽 `estimate_text_width_sp`、多行高 `estimate_text_height`），因此
+    /// `set_text` 之后的盒尺寸与「重新跑一遍 `locate()`」逐位相同。
+    ///
+    /// **为什么必须由控件自己算**：`wrap_content` 的盒尺寸只在构建期 `locate()` 里算一次，
+    /// 运行期文本一变，布局层手里的还是建件时那份字面量（绑定文本根本没有字面量，只能落
+    /// 100px 兜底），不会为一次 `set_text` 重跑整树布局。不在这里补算，`width` 就永远停在
+    /// 建件值——表现为文字变长后越出自身盒（并盖住兄弟）、变短后盒内留一大片空白。
+    ///
+    /// 边界：**兄弟件的重排仍归框架的布局通道**（`layout_bindings` 触发整树重建）。本函数
+    /// 只保证「本件自报的盒子 = 本件内容所需」，不移动任何兄弟（控件拿不到父布局）。
+    ///
+    /// 只动**声明了内容驱动的那一轴**：定宽/定高的 Label（`with_size`、`width: 200px` 等）
+    /// 盒尺寸归布局所有，控件擅自改写会让同一份声明出现两套几何。
+    pub fn remeasure_content(&mut self) {
+        if self.width_follows_content() {
+            self.width = huiyu_gui_ui::tree::locate::estimate_text_width_sp(
+                &self.text,
+                self.font_size,
+                self.letter_spacing,
+            );
+        }
+        // 单行盒高与文本内容无关（一行墨迹高是常量的 `font_size`），只多行需要按新的
+        // 文本长度/盒宽重算行数——故这里刻意不含单行分支：那会把 `Label::new` 与
+        // `height: wrap_content` 单行的既有盒高改掉，而它们本就没有「内容多少」可言。
+        if self.height_follows_content() && self.multiline {
+            self.height = huiyu_gui_ui::tree::locate::estimate_text_height(
+                &self.text,
+                self.font_size,
+                self.effective_line_height(),
+                self.width,
+                self.max_lines,
+                true,
+            );
         }
     }
 
@@ -382,9 +378,12 @@ impl Label {
 
     pub fn set_font_size(&mut self, size: f32) {
         self.font_size = size;
-        if self.auto_size {
+        // 存量语义：`Label::new` 建的单行件盒高随字号（缺省 14 字身 / 20 盒高 = 字身 + 6）。
+        // 多行交回 `remeasure_content` 按行数重算（否则这里写下的「一行高」会盖掉它）。
+        if self.auto_size && !self.multiline {
             self.height = size + 6.0;
         }
+        self.remeasure_content();
     }
 
     pub fn set_font_weight(&mut self, weight: FontWeight) {
@@ -405,11 +404,15 @@ impl Label {
             let lines: Vec<&str> = self.text.split('\n').collect();
             self.height = (lines.len() as f32) * self.effective_line_height();
         }
+        // 行高/行数变了 ⇒ 内容驱动的盒高与盒宽（字距也参与宽）都得跟上同一份重算出口。
+        self.remeasure_content();
     }
 
     /// 设置多行行高（`line-height`）。`0.0` 复位为自动（`font_size + 4.0`）。
     pub fn set_line_height(&mut self, height: f32) {
         self.line_height = if height > 0.0 { height } else { 0.0 };
+        // 行高变化直接改多行盒高（`height: wrap_content` 的多行件必须跟着走）。
+        self.remeasure_content();
     }
 
     /// 设置字距（`letter-spacing`，逻辑像素）。
@@ -419,6 +422,8 @@ impl Label {
     /// 保证盒宽与真实绘制一致，不会把末字裁掉。
     pub fn set_letter_spacing(&mut self, spacing: f32) {
         self.letter_spacing = spacing;
+        // 字距计入估算宽（`estimate_text_width_sp`）⇒ 内容驱动的盒宽必须重算，否则末字被裁。
+        self.remeasure_content();
     }
 
     /// 一行文本的**实际绘制宽度**：基础字宽 + 字距 × (字符数 − 1)。
@@ -514,19 +519,6 @@ impl Label {
     /// 目标是贴近真实）。本函数要的是**界**：判「文字会不会溢出自身盒」时宁可高估——高估只是
     /// 多走一次全量帧（慢一点），低估就是残影（错画面）。故 ASCII 也按 1.0em，且**绝不得**拿去
     /// 参与布局尺寸计算。
-    /// 取 `text` 在本件字体条件下的**渲染侧实测宽**（`text_ink_memo`）。
-    ///
-    /// 字体族取自主题（`render` 走的是 `theme.font_family`，判据必须与绘制同源：CJK 下缺省族
-    /// 与真实族宽差可达数像素，用错族等于换了一套判据）。`None` = 本段文本还没画过。
-    fn measured_line_width(&self, text: &str) -> Option<f32> {
-        if text.is_empty() {
-            return None;
-        }
-        let family = crate::theme::get_theme().font_family.clone();
-        let bold = matches!(self.font_weight, FontWeight::Bold);
-        text_ink_memo::get(&family, self.font_size, self.letter_spacing, bold, text)
-    }
-
     fn pessimistic_line_width_upper(text: &str, font_size: f32, letter_spacing: f32) -> f32 {
         let n = text.chars().count() as f32;
         n * font_size + letter_spacing.max(0.0) * (n - 1.0).max(0.0)
@@ -579,14 +571,9 @@ impl Label {
             if new_text.contains('\n') {
                 return true;
             }
-            // 上界来源分两档：**渲染侧实测**（本段文本此前画过，`text_ink_memo` 已存真值）
-            // 优先；未渲染过才退回「字数 × font_size」的布局侧悲观上界。
-            // `advice 10.11`：时钟类 8 字符拉丁短串的悲观上界 112px 恒大于盒宽 70~90px，
-            // 只改这一档就从「每秒全量」变成「首帧全量、之后增量」。
-            let upper = self
-                .measured_line_width(new_text)
-                .unwrap_or_else(|| Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing));
-            if upper + 2.0 > self.width + 0.5 {
+            if Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing) + 2.0
+                > self.width + 0.5
+            {
                 return true;
             }
         }
@@ -621,6 +608,46 @@ impl Label {
 }
 
 impl Label {
+    /// **自身盒裁剪矩形**（逻辑像素）：本件所有绘制（底色 / 擦除条带 / 边框 / 字形）
+    /// 一律收在这里。`None` = 尚未布局（宽或高 ≤ 0）。
+    ///
+    /// 为什么必须裁：文本比盒宽时 [`Self::render_singleline`] 把整段原样交给渲染器
+    ///（未声明 `elide` 的存量语义），旧实现的底色还取 `max(盒宽, 实测字宽 + 2)`——
+    /// 两者都会画到**兄弟件**的像素上。增量帧不重画兄弟件，那一片就被本件的字压住了；
+    /// 只有裁在自身盒内，才能保证「本件画的像素都归本件」（也是 C8 判据的前提）。
+    ///
+    /// 两条放宽，都是为了**不改变既有的盒-字关系**：
+    /// - 横向宽取「盒宽 ∪ 实测字宽 + 2」，**仅当盒宽是内容驱动**（`wrap_content`）时生效：
+    ///   布局层按 `estimate_text_width`（ASCII 0.75em）估宽，真实字形常更宽，若硬裁到估算宽
+    ///   会把 `wrap_content` 的末字切掉。定宽盒（`width: 200px`）仍按声明值裁——那正是
+    ///   本件的盒边界。
+    /// - 纵向对单行放宽到至少一个字身 + 2（含 `\n` 时按段数 × 行高）：布局臂给
+    ///   `height: wrap_content` 单行 Label 的盒高就是一个 `font_size`，而字形盒还带下伸部
+    ///   与抗锯齿外缘——那是排版盒与字形盒的存量口径差，不该由裁剪来「修正」（否则 `g/p/y`
+    ///   的下半截被切掉）。多行按盒高硬裁：越盒的行就是压到下一个兄弟身上。
+    fn clip_box(&self, measured_w: f32) -> Option<(f32, f32, f32, f32)> {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return None;
+        }
+        let w = if self.width_follows_content() {
+            self.width.max(measured_w + 2.0)
+        } else {
+            self.width
+        };
+        let h = if self.multiline {
+            self.height
+        } else if self.text.contains('\n') {
+            self.height
+                .max(self.text.split('\n').count() as f32 * self.effective_line_height())
+        } else {
+            self.height.max(self.font_size + 2.0)
+        };
+        // 左/上向下取整、右/下向上取整：与全文件既有的 `as i32` 截断相比不丢小数像素列。
+        let x0 = self.x.floor();
+        let y0 = self.y.floor();
+        Some((x0, y0, (self.x + w).ceil() - x0, (self.y + h).ceil() - y0))
+    }
+
     pub fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
@@ -640,6 +667,21 @@ impl Label {
         let actual_border_width = self.border_width.unwrap_or(0.0);
         let has_border = actual_border_width > 0.0;
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+
+        // 字号 / 字重与真实绘制同族的测量上下文：背景宽度、擦除条带与自身盒裁剪都读它。
+        let fam = _theme.font_family.clone();
+        let bold = matches!(self.font_weight, FontWeight::Bold);
+        // 单行文本的**真实绘制宽度**（多行已按盒宽软换行、逐行必不越盒 ⇒ 不需要）。
+        let measured_w = if self.multiline || self.text.is_empty() {
+            0.0
+        } else {
+            self.line_width_in(&*render, &self.text, &fam, bold)
+        };
+        // 自身盒裁剪（口径见 [`Self::clip_box`]）：后续底色/边框/字形的每一笔都在它里面。
+        let clip = self.clip_box(measured_w);
+        if let Some((cx, cy, cw, ch)) = clip {
+            render.push_clip_f32(cx, cy, cw, ch);
+        }
 
         // 始终绘制背景矩形：增量渲染时旧文字像素需被覆盖，否则文本变化会产生重叠残影。
         // 无显式 background_color 时使用 theme.surface_color（浅色主题为白色），与大多数父容器一致。
@@ -691,27 +733,24 @@ impl Label {
             };
             // 擦除条带用代表纯色（渐变取其首色标），与背景色一致方可无缝擦除。
             let bg_color = bg_style.unwrap_or_color(_theme.surface_color);
-            // 本次文字实际需要的绘制宽度：取 max(self.width, 实测文本宽) 保证背景覆盖整行
-            // （否则变长溢出/变短残留）。关键：必须用【与文字光栅化完全相同的字体族/字重】测量。
-            // render.get_text_width 内部走 measure_text_width(family=None)，即 cosmic 默认回退字体；
-            // 而 draw_text_shape 用 text.font.family = theme.font_family（如微软雅黑）实际绘制。CJK 下
-            // 两者排版宽度不同，默认族测量偏窄 → 背景/擦除条带右边界停在真实字形右缘之内 → ecg_status
-            // 等动态文本变短时尾部残留（此前通用修复用 get_text_width 仍残留即因字体族不一致）。
-            // 额外 +2px 余量容纳抗锯齿边缘与末字形 side bearing。
-            let fam = _theme.font_family.clone();
-            let bold = matches!(self.font_weight, FontWeight::Bold);
-            let draw_w = if self.text.is_empty() || self.multiline {
-                // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
-                // 不能再走下面「max(整段文本单行实测宽)」——那会把背景撑成未换行的整行宽度而横向溢出父容器。
-                // （该 max 逻辑仅服务于单行动态文本变短时擦除右侧残留，对多行无意义。）
-                self.width
-            } else {
-                // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
-                let ink = self.line_width_in(&*render, &self.text, &fam, bold);
-                // 实测宽落盘（`text_ink_memo`）：供下一次写文本时判据 ④ 用真值代替
-                // 「字数 × font_size」上界。这是全仓唯一能拿到真实字形宽的位置。
-                text_ink_memo::put(&fam, self.font_size, self.letter_spacing, bold, &self.text, ink);
-                self.width.max(ink + 2.0)
+            // 本次文字实际需要的绘制宽度。
+            // - 已按自身盒裁剪（`clip` 有值）：取裁剪矩形的宽（= 盒 ∪ 实测字宽，见 `clip_box`）。
+            //   再宽也画不出去；若仍按未裁剪的实测宽记账，`prev_bg_w > width` 会让
+            //   C8 ③ 每次都要求整帧（白费一次整树重画）。
+            // - 未布局（无从裁剪）：沿用旧口径 max(盒宽, 实测字宽 + 2)，逐位零回归。
+            let draw_w = match clip {
+                Some((_, _, cw, _)) => cw,
+                None => {
+                    if self.text.is_empty() || self.multiline {
+                        // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
+                        // 不能再走下面「max(整段文本单行实测宽)」——那会把背景撑成未换行的整行宽度而横向溢出父容器。
+                        // （该 max 逻辑仅服务于单行动态文本变短时擦除右侧残留，对多行无意义。）
+                        self.width
+                    } else {
+                        // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
+                        self.width.max(measured_w + 2.0)
+                    }
+                }
             };
             // 动态文本变短时，上一帧更长文字画在 [draw_w, prev_w] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
             // 两处关键修正：
@@ -812,6 +851,9 @@ impl Label {
         }
 
         if self.text.is_empty() {
+            if clip.is_some() {
+                render.pop_clip();
+            }
             return;
         }
 
@@ -830,6 +872,11 @@ impl Label {
             self.render_multiline(render, color_with_opacity);
         } else {
             self.render_singleline(render, color_with_opacity);
+        }
+        // 与顶部 `push_clip_f32` 严格配对：底色 / 边框 / 字形三段一次收口（含上面那个
+        // 空文本早退分支，见那里的 pop）。
+        if clip.is_some() {
+            render.pop_clip();
         }
     }
 
@@ -1011,9 +1058,29 @@ impl Widget for Label {
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // `text` 必须先于派生宏的字段直写拦截：宏给 `String` 字段生成的只是
+        // `self.text = value.to_string()`，而内容驱动轴（`wrap_content`）的盒尺寸
+        // 必须在改文本后重算（见 [`Label::remeasure_content`]）——只有 `set_text` 做这件事。
+        // 漏了这一手，DSL `text: {{字段}}` 这条绑定腿就还是「只改文本不改宽度」。
+        if attr_name == "text" {
+            self.set_text(value);
+            return;
+        }
         // 先交派生宏按字段类型自动回填（覆盖 text/color/font-size/background-color/border-* 等全部可解析字段），
         // 未识别的再走公共兜底（width/height 经 set_size）。
         if self.set_bound_attr(attr_name, value) {
+            // 字形度量类属性一变，内容驱动的盒尺寸就得跟着重算（与 `set_text` 同一出口）。
+            // 派生宏是字段直写，不会经过 `set_font_size` / `set_letter_spacing` 这类 setter。
+            if matches!(
+                attr_name,
+                "font-size" | "font_size"
+                    | "letter-spacing" | "letter_spacing"
+                    | "line-height" | "line_height"
+                    | "max-lines" | "max_lines"
+                    | "multiline"
+            ) {
+                self.remeasure_content();
+            }
             return;
         }
         // 对齐三属性必须在这里补一手：`h_align`/`v_align` 是自定义枚举，不在 `BindableWidget`
@@ -1233,6 +1300,116 @@ mod tests {
         assert_eq!(Label::pessimistic_line_width_upper("中文", 14.0, 0.0), 28.0);
     }
 
+    /// 运行期改文本必须让**声明了 `wrap_content`** 的那一轴跟上内容（与布局同源口径）；
+    /// 定宽轴不得被控件改写（那会让同一份声明出现两套几何）。
+    ///
+    /// 旧实现：`set_text` 只在 `auto_size`（仅 `Label::new`）时按 `text.len() × 8` 估算——
+    /// 那是**字节数**×8（一个汉字算 24px，高估 3 倍）；而 DSL 建出来的件（`with_size`，
+    /// `auto_size = false`）根本不更新盒宽。
+    #[test]
+    fn set_text_remeasures_declared_wrap_width() {
+        use huiyu_gui_ui::tree::locate::estimate_text_width_sp;
+
+        let mut label = Label::with_size(0.0, 0.0, 100.0, 20.0, "占位");
+        // 定宽（DSL 未声明 `width: wrap_content`）⇒ 文本变化不得改写盒宽
+        label.set_text("一段更长得多的文本");
+        assert_eq!(label.width, 100.0, "定宽 Label 的盒宽归布局所有");
+
+        label.auto_width = true;
+        label.set_text("中文");
+        assert_eq!(
+            label.width,
+            estimate_text_width_sp("中文", 14.0, 0.0),
+            "wrap_content 宽必须跟上新文本（CJK 按 1em，不是字节数×8）"
+        );
+        assert_eq!(label.width, 28.0);
+
+        // 字距参与重算（否则末字落在盒外，被自身盒裁剪切掉）
+        label.set_letter_spacing(2.0);
+        assert_eq!(label.width, 30.0, "基础 28 + 字距 (2 字 − 1) × 2px");
+    }
+
+    /// 多行 `height: wrap_content`：文本/盒宽/行高/max-lines 任一变化都要按
+    /// 「折行行数 × 行高」重算盒高，且与布局臂同源（同一函数）。
+    #[test]
+    fn set_text_remeasures_declared_wrap_height_for_multiline() {
+        use huiyu_gui_ui::tree::locate::{estimate_multiline_line_count, estimate_text_height};
+
+        let mut label = Label::with_size(0.0, 0.0, 100.0, 20.0, "");
+        label.multiline = true;
+        label.auto_height = true;
+
+        let text: String = "中".repeat(30); // 100 / 14 = 7 字/行 ⇒ 5 行
+        label.set_text(&text);
+        let lines = estimate_multiline_line_count(&text, 14.0, 100.0);
+        assert!(lines > 1.0, "夹具应真的折成多行（实得 {lines} 行）");
+        assert_eq!(
+            label.height,
+            estimate_text_height(&text, 14.0, 18.0, 100.0, 0, true),
+            "多行 wrap_content 高度必须与布局臂同源"
+        );
+        assert_eq!(label.height, lines * 18.0, "行数 × 行高（字体 14 ⇒ 行高 18）");
+
+        // `max-lines` 截断同源生效：盒高不得高于渲染出的行数
+        label.max_lines = 2;
+        label.set_text(&text);
+        assert_eq!(label.height, 36.0, "max-lines: 2 ⇒ 两行高");
+
+        // 未声明内容驱动的轴不受影响
+        label.auto_height = false;
+        label.set_text("短");
+        assert_eq!(label.height, 36.0, "定高 Label 的多行盒高归布局所有");
+    }
+
+    /// 绑定腿（`set_attr("text", …)`）必须与 `set_text` 同一出口：派生宏对 `String` 字段是
+    /// **字段直写**，不经过 setter——不在这里拦一手，DSL `text: {{字段}}` 就还是
+    /// 「只改文本不改宽度」。字形度量属性同理（宏也不会调 `set_font_size`）。
+    #[test]
+    fn set_attr_text_routes_through_remeasure() {
+        let mut label = Label::with_size(0.0, 0.0, 100.0, 20.0, "");
+        label.auto_width = true;
+        label.set_attr("text", "中文");
+        assert_eq!(label.text, "中文");
+        assert_eq!(label.width, 28.0, "绑定腿与 set_text 同一出口（布局同源口径）");
+
+        label.set_attr("font-size", "20");
+        assert_eq!(label.width, 40.0, "字号变了，wrap_content 盒宽要跟着变");
+    }
+
+    /// DSL 静态腿：`width`/`height: wrap_content` 必须落到 `auto_width` / `auto_height` 上，
+    /// 否则控件不知道自己能不能改写盒尺寸（工厂一律走 `with_size`，`auto_size` 恒 false）。
+    /// 同时钉住**标志的落位在字形度量属性之后**：建件期的盒尺寸必须逐位等于布局层算的。
+    #[test]
+    fn factory_marks_declared_wrap_axes() {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| -> (f32, f32, bool, bool) {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let lay = (layouts[0].width, layouts[0].height);
+            let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("Label 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let l = guard.as_any_mut().downcast_mut::<Label>().expect("应为 Label");
+            assert_eq!(
+                (l.width, l.height),
+                lay,
+                "建件期的盒尺寸必须原样取布局结果（标志不得先于度量属性到位而触发重算）"
+            );
+            (l.width, l.height, l.auto_width, l.auto_height)
+        };
+
+        assert_eq!(
+            build(r#"Label { text: "标题" width: wrap_content height: 20px }"#),
+            (14.0 * 2.0, 20.0, true, false),
+            "宽度声明 wrap_content ⇒ 只有 auto_width"
+        );
+        let (_, _, w, h) = build(r#"Label { text: "标题" width: 200px height: wrap_content }"#);
+        assert_eq!((w, h), (false, true), "高度声明 wrap_content ⇒ 只有 auto_height");
+        let (_, _, w, h) = build(r#"Label { text: "标题" width: 200px height: 40px }"#);
+        assert_eq!((w, h), (false, false), "两轴都定长 ⇒ 都归布局所有");
+    }
+
     /// 造一个「已渲染过一帧、不透明底色铺满整盒」的底座（三项记账按 [`Label::render`] 的真实形态置入）。
     fn painted_label(width: f32, height: f32, font_size: f32, multiline: bool) -> Label {
         let mut label = Label::with_size(0.0, 0.0, width, height, "初始");
@@ -1309,24 +1486,6 @@ mod tests {
         squat.prev_paint_h.set(9.0);
         assert!(squat.text_change_needs_full_render("字"), "⑥ 盒高容不下一行字面 ⇒ 全量");
 
-        // ⑦ `advice 10.11`：④ 的「新文本宽上界」优先吃**渲染侧实测值**（`text_ink_memo`）。
-        //    时钟 `10:20:31` 放进 70px 盒：布局侧悲观上界 8×14=112 > 70 ⇒ 恒请整帧（这是
-        //    「数字时钟每秒一整帧」的根因）；实测约 61.6 ⇒ 61.6+2 ≤ 70 放行增量。
-        text_ink_memo::clear();
-        let fam = crate::theme::get_theme().font_family.clone();
-        let clock = painted_label(70.0, 24.0, 14.0, false);
-        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 未实测过 ⇒ 保守整帧");
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6);
-        assert!(!clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 61.6+2 ≤ 70 ⇒ 放行增量");
-        // 真值越盒 ⇒ 仍整帧。否则「确实画到盒外」的文案会被放进增量帧、残影留在兄弟件上。
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 80.0);
-        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 80+2 > 70 ⇒ 整帧");
-        // 键含字号：换成 20px 不得复用 14px 的实测值（复用＝「小盒放大字也敢走增量」）。
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6);
-        let bigger = painted_label(70.0, 24.0, 20.0, false);
-        assert!(bigger.text_change_needs_full_render("10:20:31"), "⑦ 字号不符 ⇒ 退回悲观上界");
-        text_ink_memo::clear();
-
         // 旋钮回退档：`=0` 时上面所有「放行」都退回全量，与改造前逐位同语义。
         knob.set(false);
         assert!(ok.text_change_needs_full_render("10:20:31 心率 72"), "HYGUI_LABEL_TEXT_INCR=0 必须退回旧语义");
@@ -1370,26 +1529,6 @@ mod c8_erase_equivalence_tests {
         label
     }
 
-    /// `advice 10.11`：实测宽必须**由渲染帧自己落盘**（那是判据自热缓存的唯一源头）。
-    /// 这条钉住「缓存不是外部喂的」——哪天 `render` 里那行 `text_ink_memo::put` 被删，
-    /// 判据就会在真机上悄悄退回「每秒一整帧」，而单测全绿（判据本身没坏）。
-    #[test]
-    fn render_feeds_text_ink_memo() {
-        Label::label_text_incr_knob().set(true);
-        super::text_ink_memo::clear();
-
-        let label = dyn_label("10:20:31", false);
-        let mut render = canvas();
-        render.clear();
-        label.render(&mut render);
-
-        let fam = crate::theme::get_theme().font_family.clone();
-        let w = super::text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:31")
-            .expect("渲染一帧后该文本的实测宽必须进记忆表");
-        assert!(w > 0.0 && w < 200.0, "实测宽应是一段 8 字符文本的合理值，实际 {w}");
-        super::text_ink_memo::clear();
-    }
-
     /// 记账本身要真实：`render` 后三项记账必须是本帧的实际值（不是估算值）。
     /// 这条钉住「判据的输入来自真实渲染」——哪天记账被删或被挪到估算分支，立刻红。
     #[test]
@@ -1411,6 +1550,40 @@ mod c8_erase_equivalence_tests {
         blank.render(&mut r2);
         assert_eq!(blank.prev_bg_alpha.get(), 255, "铺了不透明底就该记 255，不得与未渲染混同");
         assert_eq!(blank.prev_paint_h.get(), 0.0, "空文本没有墨迹，不得凭空记一个高度");
+    }
+
+    /// **自身盒裁剪的像素级证据**：盒 60×20、文本远超盒宽且未声明 `elide`。
+    /// 旧实现把整段原样交给渲染器（并让底色取 `max(盒宽, 实测字宽+2)`）⇒ 文字直接画到
+    /// 盒外、盖住右侧兄弟；本用例要求盒外**一个像素都不变**。
+    #[test]
+    fn render_clips_painted_pixels_into_own_box() {
+        // 定宽件（未声明 wrap_content）：盒边界就是声明值，不得被内容拓宽
+        let mut label = Label::with_size(10.0, 10.0, 60.0, 20.0, "WWWWWWWWWWWWWWWWWWWW");
+        label.set_font_size(14.0);
+        assert!(!label.width_follows_content(), "定宽件：盒宽归布局所有");
+
+        // 空白基准：同一次 clear 后取，不依赖 clear 的具体颜色
+        let mut blank_canvas = canvas();
+        blank_canvas.clear();
+        let blank = grab(&mut blank_canvas);
+
+        let mut render = canvas();
+        render.clear();
+        label.render(&mut render);
+        let pix = grab(&mut render);
+        assert_ne!(pix, blank, "盒内一个字都没画出来 ⇒ 本用例失去意义");
+
+        // 盒 = [10,70) × [10,30)（单行纵向放宽到 max(20, 14+2) = 20 ⇒ 底缘仍是 30）
+        for y in 0..CH {
+            for x in 70..CW {
+                assert_eq!(pix[y * CW + x], blank[y * CW + x], "越盒像素被画出：({x},{y})");
+            }
+        }
+        for y in 30..CH {
+            for x in 0..CW {
+                assert_eq!(pix[y * CW + x], blank[y * CW + x], "越盒像素被画出：({x},{y})");
+            }
+        }
     }
 
     /// **核心对照**：同一实例「先画长文本、再改短文本重画且不动画布」= 增量帧只重画本件；

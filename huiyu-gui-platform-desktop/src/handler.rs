@@ -253,12 +253,11 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
                 debug!("load_ui: cache hit for '{}'", ui_name);
             }
             
-            if components.is_empty() || components[0].tag != "Window" {
-                panic!("start_view root must be Window tag, but found: {}", 
-                    if components.is_empty() { "empty" } else { &components[0].tag });
+            assert!(!components.is_empty(), "start_view '{}' has no components", ui_name);
+            if components[0].tag != "Window" {
+                tracing::warn!("start_view '{}' has layout root '{}'; using default Window", ui_name, components[0].tag);
             }
-            
-            let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
+            let mut multi_result = huiyu_gui_ui::tree::locate::locate_start_windows(&components);
             // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
             // 不盖印则 resumed 建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
             for window_def in multi_result.windows.iter_mut() {
@@ -1475,7 +1474,23 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         .with_title(&window_config.title)
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
-                    
+
+                    // 尺寸约束 + 可拉伸性：与首窗路径保持同一口径（首窗见上方 resumed 分支）。
+                    // 此前动态建窗漏掉这三项 ⇒ DSL 声明 resizable:false / min-max 的全窗子窗
+                    // （如停靠厅重开的窗口）实际仍可拉伸、可缩到任意小。此处补齐，零回归：未声明
+                    // 时 min/max 为 0 不施加、resizable 默认 true 不调用。
+                    if window_config.min_width > 0 || window_config.min_height > 0 {
+                        let min_w = if window_config.min_width > 0 { window_config.min_width } else { 1 };
+                        let min_h = if window_config.min_height > 0 { window_config.min_height } else { 1 };
+                        window_attrs = window_attrs.with_min_inner_size(winit::dpi::LogicalSize::new(min_w as f64, min_h as f64));
+                    }
+                    if window_config.max_width > 0 && window_config.max_height > 0 {
+                        window_attrs = window_attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_config.max_width as f64, window_config.max_height as f64));
+                    }
+                    if !window_config.resizable {
+                        window_attrs = window_attrs.with_resizable(false);
+                    }
+
                     // display-mode=centered 的居中改为建窗后校正（见下方 `correct_centered_placement`），与首窗
                     // 共用同一函数（此前两份逐字相同算式改一处漏一处）；此处不再建窗前推算。
                     // 未写 centered 时维持动态窗此前的系统默认落位，零回归。

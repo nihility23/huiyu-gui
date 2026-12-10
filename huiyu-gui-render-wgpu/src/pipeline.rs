@@ -112,6 +112,16 @@ pub fn build_pipeline(
     shader: &wgpu::ShaderModule,
     bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
+    build_pipeline_with_samples(device, format, shader, bgl, SAMPLE_COUNT)
+}
+
+pub fn build_pipeline_with_samples(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    bgl: &wgpu::BindGroupLayout,
+    samples: u32,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("huiyu-wgpu-raster-layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -145,7 +155,7 @@ pub fn build_pipeline(
         },
         depth_stencil: None,
         multisample: wgpu::MultisampleState {
-            count: SAMPLE_COUNT,
+            count: samples,
             mask: !0,
             alpha_to_coverage_enabled: false,
         },
@@ -252,6 +262,16 @@ pub fn build_text_pipeline(
     shader: &wgpu::ShaderModule,
     bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
+    build_text_pipeline_with_samples(device, format, shader, bgl, SAMPLE_COUNT)
+}
+
+pub fn build_text_pipeline_with_samples(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    bgl: &wgpu::BindGroupLayout,
+    samples: u32,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("huiyu-wgpu-text-layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -297,7 +317,7 @@ pub fn build_text_pipeline(
         },
         depth_stencil: None,
         multisample: wgpu::MultisampleState {
-            count: SAMPLE_COUNT,
+            count: samples,
             mask: !0,
             alpha_to_coverage_enabled: false,
         },
@@ -558,6 +578,16 @@ pub fn build_image_pipeline(
     shader: &wgpu::ShaderModule,
     bgl: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
+    build_image_pipeline_with_samples(device, format, shader, bgl, SAMPLE_COUNT)
+}
+
+pub fn build_image_pipeline_with_samples(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    shader: &wgpu::ShaderModule,
+    bgl: &wgpu::BindGroupLayout,
+    samples: u32,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("huiyu-wgpu-image-layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -598,7 +628,7 @@ pub fn build_image_pipeline(
         },
         depth_stencil: None,
         multisample: wgpu::MultisampleState {
-            count: SAMPLE_COUNT,
+            count: samples,
             mask: !0,
             alpha_to_coverage_enabled: false,
         },

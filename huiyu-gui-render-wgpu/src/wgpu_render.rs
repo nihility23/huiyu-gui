@@ -93,6 +93,28 @@ enum StreamCmd {
     Text(TextCmd),
 }
 
+fn equal_draw_state(a: &DrawUniform, b: &DrawUniform) -> bool {
+    if a.num_stops == 0 && b.num_stops == 0 {
+        a.resolution == b.resolution && a.color == b.color
+    } else { bytemuck::bytes_of(a) == bytemuck::bytes_of(b) }
+}
+
+/// 只合并相邻且状态相同的连续索引；跨类型、裁剪或纹理边界保持原顺序。
+fn coalesce_commands(cmds: &mut Vec<StreamCmd>, uniforms: &[DrawUniform]) {
+    let mut merged: Vec<StreamCmd> = Vec::with_capacity(cmds.len());
+    for cmd in cmds.drain(..) {
+        let joined = match (merged.last_mut(), &cmd) {
+            (Some(StreamCmd::Text(a)), StreamCmd::Text(b)) if a.scissor == b.scissor && a.first_index + a.index_count == b.first_index => { a.index_count += b.index_count; true }
+            (Some(StreamCmd::Image(a)), StreamCmd::Image(b)) if a.scissor == b.scissor && Arc::ptr_eq(&a.entry, &b.entry) && a.first_index + a.index_count == b.first_index => { a.index_count += b.index_count; true }
+            (Some(StreamCmd::Shape(a)), StreamCmd::Shape(b)) if a.scissor == b.scissor && a.first_index + a.index_count == b.first_index
+                && equal_draw_state(&uniforms[a.slot as usize], &uniforms[b.slot as usize]) => { a.index_count += b.index_count; true }
+            _ => false,
+        };
+        if !joined { merged.push(cmd); }
+    }
+    *cmds = merged;
+}
+
 /// 一张已上传纹理的图像：持纹理 + view（保活）+ 其 bind group + 纹理尺寸。
 ///
 /// 尺寸随条目一起存，是为了让 [`recycled`](WgpuRender::recycled) 复用池能按「同尺寸」匹配：
@@ -367,6 +389,7 @@ pub struct WgpuRender {
     window_id: u64,
 
     // —— GPU 资源 ——
+    sample_count: u32,
     msaa_texture: wgpu::Texture,
     msaa_view: wgpu::TextureView,
     resolve_texture: wgpu::Texture,
@@ -404,11 +427,12 @@ pub struct WgpuRender {
     /// Nearest/ClampToEdge 采样器：合成 1:1 拷贝 resolve（同尺寸、免重采样糊化）。
     copy_sampler: wgpu::Sampler,
     /// `save_background` 的背景快照纹理（与 framebuffer 同尺寸，copy 源/目标）。
-    backup_texture: Option<wgpu::Texture>,
+    background_slots: Vec<((u32, u32, u32, u32), wgpu::Texture)>,
     /// 滚动 blit 的中转纹理（同尺寸；同源/目标重叠时的两趟 copy 跳板）。
     scratch_texture: Option<wgpu::Texture>,
 
     // —— 文字：atlas 采样管线 + R8 字形图集 + CPU shaping/光栅 ——
+    text_bgl: wgpu::BindGroupLayout,
     text_pipeline: wgpu::RenderPipeline,
     atlas: Atlas,
     /// cosmic-text 字体系统（CPU shaping + 字面探测）；`Mutex` 保 `Render: Send + Sync`（对齐 tiny-skia）。
@@ -424,6 +448,9 @@ pub struct WgpuRender {
     text_indices: Vec<u32>,
     /// 文本宽度测量缓存（与光栅解耦，纯 CPU shaping）：`(文本, 字号 bits, 加粗, 斜体, 字体族)` → 逻辑宽。
     text_width_cache: Mutex<HashMap<(String, u32, bool, bool, Option<String>), f32>>,
+    text_layout_cache: HashMap<(String, String, u32, u16, String, u32, Option<u32>), Arc<Vec<(CacheKey, i32, i32)>>>,
+    batch_enabled: bool,
+    layout_cache_enabled: bool,
 
     // —— 本帧累积的绘制数据 ——
     vertices: Vec<[f32; 2]>,
@@ -434,6 +461,7 @@ pub struct WgpuRender {
     /// 同等数量的堆分配；改为就地写入同一块 Vec。
     uniform_bytes: Vec<u8>,
     cmds: Vec<StreamCmd>,
+    batch_bounds: Option<(u32, u32, u32, u32)>,
     /// 图像顶点（NDC pos + uv）与索引，与图元顶点分开（两管线顶点布局不同）。
     image_vertices: Vec<TextureVertex>,
     image_indices: Vec<u32>,
@@ -455,6 +483,10 @@ pub struct WgpuRender {
     recycled_bytes: usize,
     /// 非零拷贝上传路径的行对齐暂存（跨帧复用容量；对齐 [`PersistentBuffer`] 的免分配思路）。
     upload_scratch: Vec<u8>,
+    premultiply_pipeline: Option<wgpu::ComputePipeline>,
+    premultiply_params: wgpu::Buffer,
+    raw_upload_texture: Option<wgpu::Texture>,
+    shader_premultiply: bool,
     /// 取证计数：至今为图像**新建**过多少次 GPU 纹理（复用命中不计）。既是 M105·P0 的验收判据
     /// （流式页稳态下应不再增长），也供 `HYGUI_PERF` 与单测直接读取，故不能只挂在 `cfg(test)`。
     image_texture_creations: u64,
@@ -604,6 +636,32 @@ impl WgpuRender {
         let text_pipeline = pipeline::build_text_pipeline(&device, ctx.format, &text_shader, &text_bgl);
         let atlas = Atlas::new(&device, &text_bgl, ATLAS_SIZE, ATLAS_SIZE);
 
+        let premultiply_pipeline = if device.limits().max_compute_workgroup_size_x >= 8
+            && device.limits().max_compute_workgroup_size_y >= 8
+            && device.limits().max_storage_textures_per_shader_stage > 0 {
+        let premultiply_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("huiyu-image-premultiply"), source: wgpu::ShaderSource::Wgsl(r#"
+struct Params { premul: u32, alpha: u32, _pad: vec2<u32> };
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> params: Params;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(src);
+    if (id.x >= size.x || id.y >= size.y) { return; }
+    var c = vec4<u32>(round(textureLoad(src, vec2<i32>(id.xy), 0) * 255.0));
+    if (params.premul == 0u) { c = vec4<u32>((c.rgb * c.a + vec3<u32>(127u)) / 255u, c.a); }
+    c = (c * params.alpha + vec4<u32>(127u)) / 255u;
+    textureStore(dst, vec2<i32>(id.xy), vec4<f32>(c) / 255.0);
+}
+"#.into()) });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("huiyu-image-premultiply"), layout: None, module: &premultiply_shader,
+            entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+        Some(pipeline)
+        } else { None };
+        let premultiply_params = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut me = Self {
             ctx,
             width,
@@ -611,6 +669,7 @@ impl WgpuRender {
             scale_factor: 1.0,
             clear_rgba: [255, 255, 255, 255],
             window_id: 0,
+            sample_count: 4,
             msaa_texture: dummy_texture(&device),
             msaa_view: dummy_view(&device),
             resolve_texture: dummy_texture(&device),
@@ -636,8 +695,9 @@ impl WgpuRender {
             composite_ibo,
             composite_bind_group: None,
             copy_sampler,
-            backup_texture: None,
+            background_slots: Vec::new(),
             scratch_texture: None,
+            text_bgl,
             text_pipeline,
             atlas,
             font_system: Mutex::new(font_system),
@@ -647,11 +707,15 @@ impl WgpuRender {
             text_vertices: Vec::new(),
             text_indices: Vec::new(),
             text_width_cache: Mutex::new(HashMap::new()),
+            text_layout_cache: HashMap::new(),
+            batch_enabled: huiyu_gui_common::knob::env_flag("HYGUI_GPU_BATCH").unwrap_or(true),
+            layout_cache_enabled: huiyu_gui_common::knob::env_flag("HYGUI_GPU_TEXT_CACHE").unwrap_or(true),
             vertices: Vec::new(),
             indices: Vec::new(),
             uniforms: Vec::new(),
             uniform_bytes: Vec::new(),
             cmds: Vec::new(),
+            batch_bounds: None,
             image_vertices: Vec::new(),
             image_indices: Vec::new(),
             image_cache: HashMap::new(),
@@ -660,6 +724,10 @@ impl WgpuRender {
             recycled: Vec::new(),
             recycled_bytes: 0,
             upload_scratch: Vec::new(),
+            premultiply_pipeline,
+            premultiply_params,
+            raw_upload_texture: None,
+            shader_premultiply: huiyu_gui_common::knob::env_flag("HYGUI_GPU_PREMULTIPLY").unwrap_or(true),
             image_texture_creations: 0,
             perf: GpuBatchPerf::default(),
             pending: false,
@@ -671,6 +739,7 @@ impl WgpuRender {
             alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
         };
         me.recreate_targets();
+        if huiyu_gui_common::knob::env_flag("HYGUI_GPU_MSAA_1X").unwrap_or(false) { me.set_sample_count(1); }
         me
     }
 
@@ -680,9 +749,64 @@ impl WgpuRender {
         self.framebuffer_texture.clone()
     }
 
+    /// 原生桌面取证出口：读取真实 framebuffer，返回紧密排列的 RGBA8 预乘像素。
+    /// 显式调用才等待 GPU；正常呈现不经过此路径。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_frame_rgba(&mut self) -> Result<Vec<u8>, String> {
+        self.flush_shapes();
+        let bgra = match self.ctx.format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            other => return Err(format!("unsupported readback format: {other:?}")),
+        };
+        let bpr = (self.width * 4).next_multiple_of(256);
+        let buffer = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("huiyu-frame-readback"), size: bpr as u64 * self.height as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &self.framebuffer_texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(self.height) } },
+            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
+        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+        let slice = buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        self.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
+        let mut rgba = Vec::with_capacity(self.width as usize * self.height as usize * 4);
+        for row in mapped.chunks_exact(bpr as usize).take(self.height as usize) {
+            rgba.extend_from_slice(&row[..self.width as usize * 4]);
+        }
+        drop(mapped);
+        buffer.unmap();
+        if bgra { for px in rgba.chunks_exact_mut(4) { px.swap(0, 2); } }
+        Ok(rgba)
+    }
+
     /// 渲染器所选格式（= swapchain 格式，供呈现层校验 copy 兼容）。
     pub fn format(&self) -> wgpu::TextureFormat {
         self.ctx.format
+    }
+
+    /// 每页可选择 1×（像素对齐 UI）或 4×（含曲线/细线的 UI）。切换时清除旧目标与背景快照。
+    pub fn set_sample_count(&mut self, samples: u32) {
+        let samples = if samples == 1 { 1 } else { 4 };
+        if self.sample_count == samples { return; }
+        self.flush_shapes();
+        self.sample_count = samples;
+        let device = &self.ctx.device;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pipeline::SHADER.into()) });
+        let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pipeline::IMAGE_SHADER.into()) });
+        let text_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(pipeline::TEXT_SHADER.into()) });
+        self.pipeline = pipeline::build_pipeline_with_samples(device, self.ctx.format, &shader, &self.bgl, samples);
+        self.image_pipeline = pipeline::build_image_pipeline_with_samples(device, self.ctx.format, &image_shader, &self.image_bgl, samples);
+        self.text_pipeline = pipeline::build_text_pipeline_with_samples(device, self.ctx.format, &text_shader, &self.text_bgl, samples);
+        self.recreate_targets();
+        self.full_damage = true;
+        self.frame_reusable = false;
+        self.rendered = false;
     }
 
     /// 供 core `GpuPresent` 兜底读取的清屏底色（RGBA 0-255）。
@@ -702,7 +826,7 @@ impl WgpuRender {
             label: Some("huiyu-wgpu-msaa"),
             size,
             mip_level_count: 1,
-            sample_count: pipeline::SAMPLE_COUNT,
+            sample_count: self.sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: self.ctx.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -761,7 +885,7 @@ impl WgpuRender {
         self.framebuffer_view = framebuffer_view;
         self.composite_bind_group = Some(composite_bind_group);
         // 尺寸变：旧 backup/scratch 尺寸不符，丢弃（save/scroll 时按新尺寸重建）。
-        self.backup_texture = None;
+        self.background_slots.clear();
         self.scratch_texture = None;
     }
 
@@ -783,6 +907,14 @@ impl WgpuRender {
         if w <= 0 || h <= 0 {
             return;
         }
+        let rect = (x as u32, y as u32, w as u32, h as u32);
+        self.batch_bounds = Some(match self.batch_bounds {
+            Some((bx, by, bw, bh)) => {
+                let (nx, ny) = (bx.min(rect.0), by.min(rect.1));
+                (nx, ny, (bx + bw).max(rect.0 + rect.2) - nx, (by + bh).max(rect.1 + rect.3) - ny)
+            }
+            None => rect,
+        });
         if self.damage.len() >= 48 {
             self.full_damage = true;
             return;
@@ -881,6 +1013,11 @@ impl WgpuRender {
             Some(s) => s,
             None => return,
         };
+        let damage_scissor = scissor;
+        // 三角形本身限定图形边界；命令裁剪只保存真正的 clip，允许同状态邻接图元合批。
+        let scissor = match self.scissor_physical(clip_logical.0, clip_logical.1, clip_logical.2, clip_logical.3) {
+            Some(s) => s, None => return,
+        };
         // 渐变轴按原始包围盒求（不含裁剪交集），再随顶点同一变换映射到物理。
         let sf = self.scale_factor.max(f32::MIN_POSITIVE);
         let (start, end, num_stops, stops_color, stops_pos, solid) = match paint {
@@ -930,7 +1067,7 @@ impl WgpuRender {
             scissor,
         }));
         // 图元实际写入区 = 裁剪∩包围盒的物理 scissor，登记为脏区（对齐 tiny-skia add_damage_logical）。
-        self.add_damage(scissor.0 as i32, scissor.1 as i32, scissor.2 as i32, scissor.3 as i32);
+        self.add_damage(damage_scissor.0 as i32, damage_scissor.1 as i32, damage_scissor.2 as i32, damage_scissor.3 as i32);
         self.pending = true;
     }
 
@@ -1117,7 +1254,8 @@ impl WgpuRender {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
+                | if self.premultiply_pipeline.is_some() { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1180,6 +1318,35 @@ impl WgpuRender {
         let queue = self.ctx.queue.clone();
         if premul && alpha == 255 && src_bpr as u32 == bpr && data.len() >= need {
             queue.write_texture(target, data, layout, extent);
+            return;
+        }
+        if self.shader_premultiply && self.premultiply_pipeline.is_some() && (!premul || alpha != 255) && data.len() >= src_bpr * height as usize {
+            let renew = self.raw_upload_texture.as_ref().is_none_or(|t| t.width() != width || t.height() != height);
+            if renew {
+                self.raw_upload_texture = Some(self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("huiyu-raw-upload"), size: extent, mip_level_count: 1, sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] }));
+            }
+            let raw = self.raw_upload_texture.as_ref().unwrap();
+            queue.write_texture(wgpu::TexelCopyTextureInfo { texture: raw, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, extent);
+            queue.write_buffer(&self.premultiply_params, 0, bytemuck::cast_slice(&[u32::from(premul), alpha as u32, 0, 0]));
+            let raw_view = raw.create_view(&Default::default());
+            let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &self.premultiply_pipeline.as_ref().unwrap().get_bind_group_layout(0), entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&raw_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&entry._view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.premultiply_params.as_entire_binding() },
+                ] });
+            let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(self.premultiply_pipeline.as_ref().unwrap());
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            }
+            queue.submit(std::iter::once(encoder.finish()));
             return;
         }
         let k = alpha as u32;
@@ -1332,6 +1499,7 @@ impl WgpuRender {
     /// ② 合成趟把 resolve 1:1 src-over 绘进**持久 framebuffer**（首趟 `Clear` 铺底色、后续 `Load` 叠加）。
     /// framebuffer 是真源画布：`copy_texture_to_texture`（save/restore/滚动/resize）与 present 均作用其上。
     fn render_pass(&mut self) {
+        if self.batch_enabled { coalesce_commands(&mut self.cmds, &self.uniforms); }
         // —— M101·G0 分相插桩：本批 = 一次落帧（两条 pass + 一次 submit）——
         // 门关时 `perf_now` 返回 None ⇒ 不触碰时钟、也不出日志（口径见 `gpu_perf` 模块头）。
         let perf_on = gpu_perf::perf_enabled();
@@ -1361,12 +1529,12 @@ impl WgpuRender {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("huiyu-wgpu-raster-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.msaa_view,
-                    resolve_target: Some(&self.resolve_view),
+                    view: if self.sample_count == 1 { &self.framebuffer_view } else { &self.msaa_view },
+                    resolve_target: (self.sample_count > 1).then_some(&self.resolve_view),
                     depth_slice: None,
                     ops: wgpu::Operations {
                         // msaa 每趟独立：透明清底后绘本批图元，随后整幅合成进 framebuffer（src-over）。
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if self.sample_count == 1 { fb_load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1539,7 +1707,7 @@ impl WgpuRender {
         // resolve 恒为透明、src-over 合成是恒等变换，收窄与全屏绘制逐位一致。
         // 取到块外而非块内调用：G0 要把「本批是否真收窄了」记进 `cs=` 字段（纯读，无副作用）。
         let csc = self.composite_scissor();
-        {
+        if self.sample_count > 1 {
             let bind = self.composite_bind_group.as_ref().unwrap();
             let mut cpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("huiyu-wgpu-composite-pass"),
@@ -1574,7 +1742,7 @@ impl WgpuRender {
             tracing::info!(
                 "perf|gpu.raster|{}|{}",
                 encode_us + submit_us,
-                counts.extra(encode_us, submit_us, 2, pipeline::SAMPLE_COUNT, csc.is_some(), self.window_id)
+                counts.extra(encode_us, submit_us, if self.sample_count == 1 { 1 } else { 2 }, self.sample_count, self.sample_count > 1 && csc.is_some(), self.window_id)
             );
         }
 
@@ -1589,6 +1757,7 @@ impl WgpuRender {
         // 「唯一所有权」（`Arc::strong_count == 1`），否则 `recycle_texture` 会全部拒收、
         // 退化成每帧新建（表现为 M101·G5 的验收计数照涨）。
         self.cmds.clear();
+        self.batch_bounds = None;
         let dropped = std::mem::take(&mut self.transient_images);
         for entry in dropped {
             self.recycle_texture(entry);
@@ -1614,28 +1783,9 @@ impl WgpuRender {
         if !Self::composite_scissor_enabled() || !self.rendered || self.cmds.is_empty() {
             return None;
         }
-        // 并集（各 cmd scissor 已在累积时与整幅求交、裁到 >=0，故 u32 差值安全）。
-        let mut min_x = u32::MAX;
-        let mut min_y = u32::MAX;
-        let mut max_x = 0u32;
-        let mut max_y = 0u32;
-        for cmd in &self.cmds {
-            let (x, y, w, h) = match cmd {
-                StreamCmd::Shape(d) => d.scissor,
-                StreamCmd::Image(d) => d.scissor,
-                StreamCmd::Text(d) => d.scissor,
-            };
-            if w == 0 || h == 0 {
-                continue;
-            }
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x.saturating_add(w));
-            max_y = max_y.max(y.saturating_add(h));
-        }
-        if min_x == u32::MAX {
-            return None;
-        }
+        // 用本批实际落笔包围盒，而非控件未收窄的全屏 scissor。
+        let (min_x, min_y, width, height) = self.batch_bounds?;
+        let (max_x, max_y) = (min_x + width, min_y + height);
         // 收益门槛：并集未明显小于整幅时收窄不省事，仍回全屏（避免 set_scissor 状态切换空耗）。
         let (fw, fh) = (self.framebuffer_texture.width(), self.framebuffer_texture.height());
         let (ux, uy, uw, uh) = (min_x, min_y, max_x - min_x, max_y - min_y);
@@ -1759,8 +1909,12 @@ impl WgpuRender {
         // —— 阶段1：布局收集字形任务，块内释放 font_system 可变借用 ——
         // G0 取证：走到这里必然要付一次 CPU shaping（`Buffer::new` + `shape_until_scroll`），
         // 它是 G2「文本布局缓存」的直接对象（判据：连续 60 帧本计数为 0 或仅新文本首现时有）。
-        self.perf.bump_shape_calls();
-        let jobs: Vec<(CacheKey, i32, i32)> = {
+        let layout_key = (text.content.clone(), text.font.family.clone(), text.font.size.to_bits(), map_weight(text.font.weight).0,
+                          format!("{:?}", text.font.style), sf.to_bits(), text.max_width.map(|w| (w as f32).to_bits()));
+        let cached = self.layout_cache_enabled.then(|| self.text_layout_cache.get(&layout_key).cloned()).flatten();
+        let jobs = if let Some(jobs) = cached { jobs } else {
+            self.perf.bump_shape_calls();
+            let jobs: Vec<(CacheKey, i32, i32)> = {
             let physical_font_size = text.font.size * sf;
             let metrics = Metrics::new(physical_font_size, physical_font_size * 1.2);
             let mut font_system = self.font_system.lock().unwrap();
@@ -1791,8 +1945,15 @@ impl WgpuRender {
                     let mut key = pg.cache_key;
                     key.x_bin = SubpixelBin::Zero;
                     key.y_bin = SubpixelBin::Zero;
-                    jobs.push((key, physical_x + pg.x, physical_y + line_y + pg.y));
+                    jobs.push((key, pg.x, line_y + pg.y));
                 }
+            }
+            jobs
+        };
+            let jobs = Arc::new(jobs);
+            if self.layout_cache_enabled {
+                if self.text_layout_cache.len() >= 4096 { self.text_layout_cache.clear(); }
+                self.text_layout_cache.insert(layout_key, jobs.clone());
             }
             jobs
         };
@@ -1824,7 +1985,8 @@ impl WgpuRender {
         let mut new_glyphs = 0u32;
         let mut atlas_bytes = 0u64;
 
-        for (key, origin_x, origin_y) in jobs {
+        for &(key, dx, dy) in jobs.iter() {
+            let (origin_x, origin_y) = (physical_x + dx, physical_y + dy);
             let cached = glyph_cache.get(&key).copied();
             let info = match cached {
                 Some(i) => i,
@@ -2166,6 +2328,7 @@ impl Render for WgpuRender {
         self.indices.clear();
         self.uniforms.clear();
         self.cmds.clear();
+        self.batch_bounds = None;
         self.image_vertices.clear();
         self.image_indices.clear();
         self.text_vertices.clear();
@@ -2251,6 +2414,7 @@ impl Render for WgpuRender {
         self.indices.clear();
         self.uniforms.clear();
         self.cmds.clear();
+        self.batch_bounds = None;
         self.image_vertices.clear();
         self.image_indices.clear();
         self.text_vertices.clear();
@@ -2545,110 +2709,79 @@ impl Render for WgpuRender {
     /// 快照当前画面为背景（Overlay 合成）：先落帧（将 pending 图元合成进 framebuffer），
     /// 再把 framebuffer 整幅 copy 到备份纹理。对齐 tiny-skia：`save` 前必须 flush。
     fn save_background(&mut self) {
+        let sf = self.scale_factor.max(0.01);
+        self.save_background_regions(&[(0.0, 0.0, self.width as f32 / sf, self.height as f32 / sf)]);
+    }
+
+    fn save_background_regions(&mut self, regions: &[(f32, f32, f32, f32)]) {
         self.flush_shapes();
-        Self::ensure_copy_texture(
-            &mut self.backup_texture,
-            &self.ctx.device,
-            self.ctx.format,
-            self.width,
-            self.height,
-        );
-        let backup = self.backup_texture.as_ref().unwrap();
-        let mut enc = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("huiyu-wgpu-save-bg") });
-        // G0 取证（G4 的直接对象）：overlay 帧为快照付的一次**全幅**纹理 copy。
-        let perf_on = gpu_perf::perf_enabled();
-        let t_copy = gpu_perf::perf_now(perf_on);
-        enc.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.framebuffer_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: backup,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
-        );
-        let encode_us = gpu_perf::perf_us(&t_copy);
-        let t_submit = gpu_perf::perf_now(perf_on);
-        self.ctx.queue.submit(std::iter::once(enc.finish()));
-        let submit_us = gpu_perf::perf_us(&t_submit);
-        if perf_on {
-            tracing::info!(
-                "perf|gpu.copy|{}|kind=save_bg,encode_us={encode_us},submit_us={submit_us},bytes={},frame={}x{},win={}",
-                encode_us + submit_us,
-                self.width as u64 * self.height as u64 * 4,
-                self.width,
-                self.height,
-                self.window_id,
-            );
+        let sf = self.scale_factor;
+        let mut previous = std::mem::take(&mut self.background_slots);
+        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
+        let t = gpu_perf::perf_now(gpu_perf::perf_enabled());
+        let mut bytes = 0u64;
+        for &(x, y, w, h) in regions {
+            if ![x, y, w, h].iter().all(|n| n.is_finite()) || w <= 0.0 || h <= 0.0 { continue; }
+            let x0 = (x * sf).floor().clamp(0.0, self.width as f32) as u32;
+            let y0 = (y * sf).floor().clamp(0.0, self.height as f32) as u32;
+            let x1 = ((x + w) * sf).ceil().clamp(0.0, self.width as f32) as u32;
+            let y1 = ((y + h) * sf).ceil().clamp(0.0, self.height as f32) as u32;
+            if x1 <= x0 || y1 <= y0 { continue; }
+            let rect = (x0, y0, x1 - x0, y1 - y0);
+            let texture = if let Some(i) = previous.iter().position(|(r, _)| r.2 == rect.2 && r.3 == rect.3) {
+                previous.swap_remove(i).1
+            } else {
+                let mut slot = None;
+                Self::ensure_copy_texture(&mut slot, &self.ctx.device, self.ctx.format, rect.2, rect.3);
+                slot.unwrap()
+            };
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.framebuffer_texture, mip_level: 0, origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: rect.2, height: rect.3, depth_or_array_layers: 1 });
+            bytes += rect.2 as u64 * rect.3 as u64 * 4;
+            self.background_slots.push((rect, texture));
         }
-    }
-
-    /// 恢复快照背景：把备份纹理整幅 copy 回 framebuffer，画面全变需全量提交。
-    fn restore_background(&mut self) {
-        // G0 取证（G4）：收起 overlay 时把备份**整幅**回写 framebuffer，并连带置 `full_damage`
-        // ⇒ 本行的 `bytes` 与紧随其后的那条 `present.surface` 全幅提交是同一笔钱的两半。
-        // 字段与 `save_bg` 逐一对应（`encode_us` 记建 encoder + copy 命令记录、`submit_us` 记
-        // `queue.submit`）；无备份纹理时不出行——「没付钱」不该在日志里表现为「付了 0 微秒」。
-        let perf_on = gpu_perf::perf_enabled();
-        let copied = if let Some(backup) = self.backup_texture.as_ref() {
-            let t_copy = gpu_perf::perf_now(perf_on);
-            let mut enc = self
-                .ctx
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("huiyu-wgpu-restore-bg") });
-            enc.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: backup,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.framebuffer_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
-            );
-            let encode_us = gpu_perf::perf_us(&t_copy);
-            let t_submit = gpu_perf::perf_now(perf_on);
-            self.ctx.queue.submit(std::iter::once(enc.finish()));
-            let submit_us = gpu_perf::perf_us(&t_submit);
-            if perf_on {
-                tracing::info!(
-                    "perf|gpu.copy|{}|kind=restore_bg,encode_us={encode_us},submit_us={submit_us},bytes={},frame={}x{},full_damage=1,win={}",
-                    encode_us + submit_us,
-                    self.width as u64 * self.height as u64 * 4,
-                    self.width,
-                    self.height,
-                    self.window_id,
-                );
+        if !self.background_slots.is_empty() {
+            self.ctx.queue.submit(std::iter::once(encoder.finish()));
+            if gpu_perf::perf_enabled() {
+                tracing::info!("perf|gpu.copy|{}|kind=save_bg,bytes={},regions={},win={}", gpu_perf::perf_us(&t), bytes, self.background_slots.len(), self.window_id);
             }
-            true
-        } else {
-            false
-        };
-        if copied {
-            self.full_damage = true;
         }
     }
 
-    fn has_saved_background(&self) -> bool {
-        self.backup_texture.is_some()
+    fn restore_background(&mut self) {
+        self.flush_shapes();
+        if self.background_slots.is_empty() { return; }
+        let t = gpu_perf::perf_now(gpu_perf::perf_enabled());
+        let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
+        let mut bytes = 0u64;
+        let mut damage = Vec::new();
+        for &((x, y, w, h), ref texture) in &self.background_slots {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyTextureInfo { texture: &self.framebuffer_texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+            bytes += w as u64 * h as u64 * 4;
+            damage.push((x as i32, y as i32, w as i32, h as i32));
+        }
+        self.ctx.queue.submit(std::iter::once(encoder.finish()));
+        for (x, y, w, h) in damage { self.add_damage(x, y, w, h); }
+        if gpu_perf::perf_enabled() {
+            tracing::info!("perf|gpu.copy|{}|kind=restore_bg,bytes={},regions={},full_damage={},win={}", gpu_perf::perf_us(&t), bytes, self.background_slots.len(), u8::from(self.full_damage), self.window_id);
+        }
     }
 
-    fn clear_saved_background(&mut self) {
-        self.backup_texture = None;
+    fn has_saved_background(&self) -> bool { !self.background_slots.is_empty() }
+
+    fn clear_saved_background(&mut self) { self.background_slots.clear(); }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_to_rgba(&mut self, dst: &mut Vec<u8>) -> Option<(u32, u32)> {
+        match self.read_frame_rgba() {
+            Ok(pixels) => { *dst = pixels; Some((self.width, self.height)) }
+            Err(e) => { tracing::warn!("GPU readback failed: {}", e); None }
+        }
     }
 
     fn force_full_damage(&mut self) {
@@ -4050,6 +4183,129 @@ mod readback_tests {
                 if stale_keeper { " ←陈旧" } else { "" },
                 if stale { " ⇒ 存在陈旧命中" } else { " ⇒ 本轮无陈旧命中" },
             );
+        }
+    }
+
+    #[test]
+    fn m101_batch_and_cache_match_reference_pixels() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: GPU adapter unavailable"); return; };
+        let (w, h) = (320, 100);
+        let mut reference = WgpuRender::with_context(ctx.clone(), w, h);
+        reference.batch_enabled = false;
+        reference.layout_cache_enabled = false;
+        let mut optimized = WgpuRender::with_context(ctx, w, h);
+        fn scene(r: &mut WgpuRender) {
+            r.clear();
+            for i in 0..24 {
+                r.draw_shape(filled_rect(i * 8, 0, 8, 16, ColorStyle::Color(Color::rgb(80, 120, 200))));
+            }
+            r.draw_shape(Shape::Text(ShapeAttr(Text::new(8, 25, "GPU text cache 0123456789".into()), DrawAttr::new())));
+        }
+        scene(&mut reference);
+        scene(&mut optimized);
+        let before = optimized.cmds.len();
+        coalesce_commands(&mut optimized.cmds, &optimized.uniforms);
+        assert!(before >= optimized.cmds.len() * 5, "draw count: {before} -> {}", optimized.cmds.len());
+        assert_eq!(reference.read_frame_rgba().unwrap(), optimized.read_frame_rgba().unwrap());
+        for _ in 0..60 {
+            optimized.clear();
+            optimized.draw_shape(Shape::Text(ShapeAttr(Text::new(8, 25, "GPU text cache 0123456789".into()), DrawAttr::new())));
+            assert_eq!(optimized.perf.take().shape_calls, 0, "static layout must not shape again");
+            optimized.flush_shapes();
+        }
+    }
+
+    #[test]
+    fn rail_overlay_readback() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: GPU adapter unavailable"); return; };
+        for samples in [1, 4] {
+            let mut r = WgpuRender::with_context(ctx.clone(), 200, 120);
+            r.set_sample_count(samples);
+            r.clear();
+            r.draw_shape(filled_rect(0, 0, 200, 120, ColorStyle::Color(Color::rgb(240, 242, 245))));
+            r.draw_shape(filled_rect(0, 0, 48, 120, ColorStyle::Color(Color::rgb(111, 155, 216))));
+            let base = r.read_frame_rgba().unwrap();
+            r.take_present_damage();
+            r.save_background_regions(&[(0.0, 0.0, 48.0, 120.0), (70.0, 20.0, 50.0, 50.0)]);
+            assert_eq!(r.background_slots.len(), 2);
+            r.draw_shape(filled_rect(0, 0, 48, 120, ColorStyle::Color(Color::rgba(0, 0, 0, 128))));
+            r.draw_shape(filled_rect(70, 20, 50, 50, ColorStyle::Color(Color::rgb(250, 0, 0))));
+            let overlay = r.read_frame_rgba().unwrap();
+            let i = (60 * 200 + 20) * 4;
+            assert!(overlay[i] < base[i] && overlay[i + 2] < base[i + 2], "overlay must darken rail");
+            r.take_present_damage();
+            r.restore_background();
+            assert_eq!(r.read_frame_rgba().unwrap(), base, "restoring both slots must remove every overlay pixel");
+            let damage = r.take_present_damage().expect("small restore must stay local");
+            assert!(!damage.is_empty());
+        }
+        eprintln!("PIXEL_PASS rail_overlay_readback samples=1,4");
+    }
+
+    #[test]
+    fn rail_two_window_readback() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: GPU adapter unavailable"); return; };
+        let mut a = WgpuRender::with_context(ctx.clone(), 160, 100);
+        let mut b = WgpuRender::with_context(ctx, 240, 140);
+        for r in [&mut a, &mut b] {
+            r.clear();
+            r.draw_shape(filled_rect(0, 0, 48, 100, ColorStyle::Color(Color::rgb(111, 155, 216))));
+        }
+        let before = b.read_frame_rgba().unwrap();
+        a.resize(200, 120);
+        a.clear();
+        a.draw_shape(filled_rect(0, 0, 80, 120, ColorStyle::Color(Color::rgb(111, 155, 216))));
+        assert_eq!(b.read_frame_rgba().unwrap(), before, "resizing A must not change B pixels");
+        drop(a);
+        assert_eq!(b.read_frame_rgba().unwrap(), before, "closing A must not change B pixels");
+        eprintln!("PIXEL_PASS rail_two_window_readback resize_and_close");
+    }
+
+    #[test]
+    fn shader_premultiply_matches_cpu_for_alpha_and_filtering() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: GPU adapter unavailable"); return; };
+        for premul in [false, true] {
+            for alpha in [0, 1, 127, 173, 255] {
+                let data: Vec<u8> = (0..13 * 9 * 4).map(|i| ((i * 43 + 11) % 256) as u8).collect();
+                let mut cpu = WgpuRender::with_context(ctx.clone(), 65, 45);
+                cpu.shader_premultiply = false;
+                let mut gpu = WgpuRender::with_context(ctx.clone(), 65, 45);
+                for r in [&mut cpu, &mut gpu] {
+                    r.clear();
+                    r.queue_image(None, None, &data, 13, 9, (0.0, 0.0, 65.0, 45.0), premul, (0.0, 0.0, 65.0, 45.0), alpha);
+                }
+                assert_eq!(cpu.read_frame_rgba().unwrap(), gpu.read_frame_rgba().unwrap(), "premul={premul} alpha={alpha}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "4K upload CPU A/B; run explicitly and record hardware/backend"]
+    fn m101_stream_300_frame_probe() {
+        let ctx = headless_ctx().expect("GPU adapter required for performance evidence");
+        let (w, h) = (3840, 2160);
+        for shader in [false, true] {
+            let mut r = WgpuRender::with_context(ctx.clone(), w, h);
+            r.set_sample_count(1);
+            r.shader_premultiply = shader;
+            let mut timings = Vec::new();
+            let mut created_after_warm = 0;
+            for frame in 0..310 {
+                let value = (frame % 200 + 30) as u8;
+                let data = Arc::new([value, 80, 160, 173].repeat(w as usize * h as usize));
+                let t = std::time::Instant::now();
+                r.clear();
+                r.draw_shape(Shape::Image(ImageData::new(data, w, h, 0.0, 0.0, w as f32, h as f32)));
+                r.flush_shapes();
+                if frame == 9 { created_after_warm = r.image_texture_creations; }
+                if frame >= 10 { timings.push(t.elapsed().as_micros()); }
+            }
+            let steady_created = r.image_texture_creations - created_after_warm;
+            assert_eq!(steady_created, 0, "300 fresh Arc frames must reuse image textures");
+            timings.sort_unstable();
+            let pixels = r.read_frame_rgba().unwrap();
+            assert!(pixels[0] > 0, "last frame must be readable");
+            eprintln!("M101_STREAM shader={shader} sample_count=1 frames=300 frame={w}x{h} p50_us={} p95_us={} steady_tex_created={steady_created}", timings[149], timings[284]);
         }
     }
 }

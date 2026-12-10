@@ -1,0 +1,154 @@
+# Dropdown 下拉菜单示例页
+# 触发按钮在布局内正常排列，点击/悬停后菜单面板以按需 Overlay 浮层弹出；
+# 点击菜单项派发 @command（event.value = 该项 command 值），面板自动收起（hide-on-click 默认 true）。
+# 分割按钮模式（split: true）左侧主按钮派发 @click、右侧箭头展开菜单。
+# 菜单项多于 8 行时面板自动限高 + 出滚动条（光标在面板上时滚轮只滚面板）；
+# 面板越过窗口右缘/下缘时自动夹取或翻到触发器另一侧（贴屏检测，窗口尺寸由框架注入）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 20px
+    padding: 28px
+    Label { text: "下拉菜单 Dropdown" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "点击触发按钮弹出菜单面板（Overlay 浮层），点菜单项派发 @command 并自动收起；支持分割按钮、hover 触发、禁用项、自定义方位。" font-size: 14px color: #909399 width: match_parent height: 40px }
+    Label { text: `最近命令：{{dropdown_status}}` font-size: 14px color: #409EFF width: match_parent height: 24px }
+
+    Label { text: "基础用法（点击触发）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Dropdown {
+            label: "操作菜单"
+            name: "dd_basic"
+            width: 120px
+            height: 36px
+            DropdownItem { label: "新建"; command: "new" }
+            DropdownItem { label: "打开"; command: "open" }
+            DropdownItem { label: "保存"; command: "save" }
+            @command: "on_dropdown_command"
+        }
+        Dropdown {
+            label: "更多操作"
+            name: "dd_more"
+            width: 120px
+            height: 36px
+            DropdownItem { label: "编辑"; command: "edit" }
+            DropdownItem { label: "复制"; command: "copy" }
+            DropdownItem { separator: true }
+            DropdownItem { label: "删除"; command: "delete"; disabled: true }
+            @command: "on_dropdown_command"
+        }
+    }
+
+    Label { text: "分割按钮模式（split: true）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Dropdown {
+            label: "提交"
+            name: "dd_split"
+            split: true
+            width: 130px
+            height: 36px
+            @click: "on_dropdown_split_main"
+            DropdownItem { label: "直接提交"; command: "submit" }
+            DropdownItem { label: "保存草稿"; command: "draft" }
+            @command: "on_dropdown_command"
+        }
+        Dropdown {
+            label: "发布"
+            name: "dd_split2"
+            split: true
+            width: 130px
+            height: 36px
+            @click: "on_dropdown_split_main"
+            DropdownItem { label: "立即发布"; command: "publish_now" }
+            DropdownItem { label: "定时发布"; command: "publish_scheduled" }
+            DropdownItem { separator: true }
+            DropdownItem { label: "存为草稿"; command: "save_draft" }
+            @command: "on_dropdown_command"
+        }
+    }
+
+    Label { text: "悬停触发（trigger: hover）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Dropdown {
+            label: "悬停展开"
+            name: "dd_hover"
+            trigger: "hover"
+            width: 130px
+            height: 36px
+            DropdownItem { label: "选项一"; command: "hover_1" }
+            DropdownItem { label: "选项二"; command: "hover_2" }
+            DropdownItem { label: "选项三"; command: "hover_3" }
+            @command: "on_dropdown_command"
+        }
+        Dropdown {
+            label: "禁用态"
+            name: "dd_disabled"
+            disabled: true
+            width: 100px
+            height: 36px
+            DropdownItem { label: "不会弹出"; command: "never" }
+            @command: "on_dropdown_command"
+        }
+    }
+
+    Label { text: "弹出方位（placement）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Dropdown {
+            label: "上方弹出"
+            name: "dd_top"
+            placement: "top"
+            width: 120px
+            height: 36px
+            DropdownItem { label: "置顶"; command: "pin" }
+            DropdownItem { label: "取消置顶"; command: "unpin" }
+            @command: "on_dropdown_command"
+        }
+        Dropdown {
+            label: "右下对齐"
+            name: "dd_bottom_end"
+            placement: "bottom-end"
+            width: 130px
+            height: 36px
+            DropdownItem { label: "导出 PDF"; command: "export_pdf" }
+            DropdownItem { label: "导出图片"; command: "export_img" }
+            DropdownItem { separator: true }
+            DropdownItem { label: "分享链接"; command: "share" }
+            @command: "on_dropdown_command"
+        }
+    }
+
+    Label { text: "长列表限高滚动（超过 8 行自动出滚动条）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "面板最多显示 8 行，其余项靠滚轮查看；光标落在面板上时滚轮只滚面板，不会带动背后的整页滚动。" font-size: 13px color: #909399 width: match_parent height: 20px }
+    Dropdown {
+        label: "省份（12 项）"
+        name: "dd_long"
+        width: 140px
+        height: 36px
+        DropdownItem { label: "北京"; command: "beijing" }
+        DropdownItem { label: "上海"; command: "shanghai" }
+        DropdownItem { label: "天津"; command: "tianjin" }
+        DropdownItem { label: "重庆"; command: "chongqing" }
+        DropdownItem { label: "广东"; command: "guangdong" }
+        DropdownItem { label: "江苏"; command: "jiangsu" }
+        DropdownItem { label: "浙江"; command: "zhejiang" }
+        DropdownItem { label: "山东"; command: "shandong" }
+        DropdownItem { label: "河南"; command: "henan" }
+        DropdownItem { label: "四川"; command: "sichuan" }
+        DropdownItem { label: "湖北"; command: "hubei" }
+        DropdownItem { label: "湖南"; command: "hunan" }
+        @command: "on_dropdown_command"
+    }
+
+    Label { text: "右缘夹取请打开独立 Dropdown 页面，底部触发器直接贴窗边，面板自动留出 4px 边距。" font-size: 13px color: #909399 width: match_parent height: 40px }
+}

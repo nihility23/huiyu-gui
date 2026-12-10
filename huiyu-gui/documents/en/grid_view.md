@@ -208,29 +208,20 @@ The first version has no sort/filter proxy, so **source index == view cell numbe
 
 | Interaction | Behaviour |
 |------|------|
-| Mouse wheel / touch swipe | Whole grid scrolls vertically, immediate positioning (see trade-offs below) |
+| Mouse wheel / touch swipe | Whole grid scrolls vertically with easing and inertia by default |
 | Dragging the right scrollbar | 1:1 direct positioning; synthetic wheel deltas are swallowed while dragging (prevents 2× speed stacking) |
 | Pressing a cell | Only records "pending commit"; selection and @click dispatch happen on the **MouseClickEvent after release** ⇒ press-drag-scroll never accidentally selects a cell |
 | Clicking a cell gap | Counts as an extension of the previous cell (never a dead click); positions beyond the column count don't hit (right-side blank of an unfilled last row is not a cell) |
 | Hover | Per-cell highlight; background priority **selected > hover > `cell-background-color` > theme** |
 
-## Known trade-offs and gaps (honestly registered)
+## Layout, focus and model access
 
-The first version deliberately does only "compiles, scrolls, clicks, virtualizes". The following are **not implemented**, not "supported":
-
-- **`height: wrap_content` does not grow with content**: the layout layer has no `wrap_content` estimation branch for this widget; you get the default height (50px). **Write an explicit pixel height** — this widget is "fixed-height viewport + internal scrolling", same as List.
-- **No progressive / inertia animation**: wheel deltas position immediately. List's `scroll-easing` / `scroll-inertia` `ScrollAnim` pump has no branch for GridView (enabling it would touch three animation drive points in the registry); not done in v1.
-- **No sort/filter proxy**: D5's `sort-by` / `filter-by` currently exist only on List; this widget has no such attributes
-  (the catalog's `GridView` attribute table is registered from actual factory consumption points — not registered = not there).
-- **No row drag reordering** (`draggable`) and no OS file drop-in (`drop-target`).
-- **No empty-state text**: empty `data` ⇒ 0 cells drawn (background + frame stay, no thumb), no `empty-text` / `demo-when-empty`.
-- **No keyboard or accessibility**: not in the focusable whitelist (`focus_util::is_focusable_tag`) — that whitelist lists only widgets with real keyboard semantics, and this widget has no arrow-key / Enter selection semantics yet; also no `accessible-role` default. For keyboard access use List.
-- **Embedded support covers ScrollView only**: GridView inside a ScrollView content area has press / hover / wheel / release-commit / reset wired; but **not** inside Tab pages or Splitter panels, and no host forwarding for dragging the grid's own scrollbar
-  (same as embedded List — scrollbar dragging works only at top level).
-- **No imperative by-id facade**: List has `global_api::with_list_by_id`; there is no `with_grid_by_id` yet.
-  For imperative data changes use the `data:` binding (recommended) or `with_widget_by_id::<GridView, _>`.
-- **Runtime-state self-description not wired**: a grid fed only via `with_widget_by_id` with no `data:` binding in the DSL will be empty after a full tree rebuild (resize / DPI / hot reload). **Using `data:` binding avoids this entirely**
-  (the rebuild path re-pushes from the model).
+- height: wrap_content estimates rows, cell height and gaps, then reflows when bound data arrives. Explicit heights still provide fixed viewports.
+- scroll-easing and scroll-inertia default to true. The animation pump advances scrolling and rebakes widget delegates when needed; scrollbar dragging positions immediately.
+- GridView participates in Tab focus with a generic focus ring. Arrow/Enter selection and a default accessibility role are not provided.
+- Use global_api::with_grid_by_id or with_grid_by_id_in_view. Runtime snapshots restore unbound data, selection and scroll across rebuilds.
+- Fixed-height model bindings copy visible payloads first and fetch offscreen rows on demand. A busy model lock can make an offscreen read temporarily unavailable. Variable-height measurement uses a full snapshot; lightweight handles remain O(n).
+- Grid sort/filter, row dragging, OS file drops and empty-state labels are not provided. Nested interaction follows the existing host/ScrollView paths; full nested scrollbar support is not claimed.
 
 Gate tests (`grid_view::tests`):
 

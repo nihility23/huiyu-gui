@@ -494,3 +494,7 @@ Dragging a **non-root node** (path length ≥ 2), the parent-child relationship 
 - [List](list.md)
 - [Collapse](collapse.md)
 - [Checkbox](checkbox.md)
+
+## Row proxy
+
+Tree keeps full DFS source order separate from expanded/filtered display order through RowProxy. Expansion, filtering, moves and rebinding invalidate its cache. Events retain node-path semantics; the tree model still uses full snapshots.

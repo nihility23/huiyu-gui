@@ -1472,6 +1472,17 @@ pub fn locate_multi_window(tree: &Vec<Component>) -> MultiWindowResult {
     locate_multi_window_impl(tree)
 }
 
+/// 启动页可以直接使用布局根；为它建立默认窗口，保留原组件 id 与内容树。
+/// 空树仍返回空窗口，由平台报告无效启动页。
+pub fn locate_start_windows(tree: &Vec<Component>) -> MultiWindowResult {
+    if tree.is_empty() || tree.iter().any(|c| c.tag == "Window") {
+        return locate_multi_window(tree);
+    }
+    let mut shell = Component::new("Window".to_string());
+    shell.children = tree.clone();
+    locate_multi_window(&vec![shell])
+}
+
 pub fn locate_multi_window_with_dpi(tree: &Vec<Component>, _dpi: f32) -> MultiWindowResult {
     locate_multi_window(tree)
 }
@@ -3133,11 +3144,52 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
 /// 估算文本视觉宽度（逻辑像素）：CJK/全角字符约 1em，ASCII 约 0.75em。
 /// 用于布局引擎在无渲染器上下文时快速估算 wrap_content 尺寸。
 /// 注：ASCII 系数从 0.6 提升到 0.75，以更接近实际字体渲染宽度（尤其是等宽/混合字体）。
-fn estimate_text_width(text: &str, font_size: f32) -> f32 {
+///
+/// 对外出口：`Label::remeasure_content` 在运行期文本变化后要按**同一口径**重算盒宽——
+/// 否则「建件时量一次、改文本时另算一套」会让同一份 `wrap_content` 声明出现两种盒宽。
+pub fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     text.chars().map(|c| {
         // CJK Unified Ideographs、假名、全角符号、韩文等宽字符阈值
         if (c as u32) > 0x2E80 { 1.0 } else { 0.75 }
     }).sum::<f32>() * font_size
+}
+
+/// 带字距的估算宽度：基础字宽 + `letter_spacing × (字符数 − 1)`（末字之后不加间隔，
+/// 与渲染侧 `Label::draw_line` 的逐字符推进同源）。
+///
+/// 布局臂（[`calculate_content_size_with_context`] 的 Label 宽度支）与运行期
+/// `Label::remeasure_content` 都走这里——字距算式只此一处，否则盒宽会与实际绘制分叉。
+pub fn estimate_text_width_sp(text: &str, font_size: f32, letter_spacing: f32) -> f32 {
+    let base = estimate_text_width(text, font_size);
+    if letter_spacing.abs() > 0.01 {
+        base + letter_spacing * text.chars().count().saturating_sub(1) as f32
+    } else {
+        base
+    }
+}
+
+/// Label 的 `wrap_content` **高度**（不含 padding/margin，逻辑像素）。
+///
+/// 单行就是一个字身高；多行按 [`estimate_multiline_line_count`] 折行后 `行数 × 行高`，
+/// `max_lines > 0` 时行数钳到上限（与渲染侧 `text_overflow::wrap_and_elide` 的行数上限
+/// 同源）。宽度上下文缺失（`content_width <= 0`）时退回单行——与布局臂的兜底一致。
+///
+/// 布局臂与运行期 `Label::remeasure_content` 同走此处：`height: wrap_content` 的盒子在
+/// 「重新跑一遍布局」与「控件自己重算」之间必须是同一个值。
+pub fn estimate_text_height(
+    text: &str,
+    font_size: f32,
+    line_height: f32,
+    content_width: f32,
+    max_lines: usize,
+    multiline: bool,
+) -> f32 {
+    if !multiline || content_width <= 0.0 {
+        return font_size;
+    }
+    let lines = estimate_multiline_line_count(text, font_size, content_width);
+    let lines = if max_lines > 0 { lines.min(max_lines as f32) } else { lines };
+    lines.max(1.0) * line_height
 }
 
 /// 多行文本按可用宽度折行后的**行数**（估算口径，与渲染侧逐字贪心软换行同源）。
@@ -3233,12 +3285,9 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 // 否则 `wrap_content` 盒宽会比真实文本短 `spacing × (n−1)`，末字被父容器裁掉。
                 let letter_spacing = get_attr_as_float(component, "letter-spacing", 0.0);
                 if dimension == "width" {
-                    let text_width = estimate_text_width(text, font_size)
-                        + if letter_spacing.abs() > 0.01 {
-                            letter_spacing * text.chars().count().saturating_sub(1) as f32
-                        } else {
-                            0.0
-                        };
+                    // 字距算式收在 [`estimate_text_width_sp`]：布局臂与运行期
+                    // `Label::remeasure_content` 走同一处（否则盒宽与真实绘制分叉）。
+                    let text_width = estimate_text_width_sp(text, font_size, letter_spacing);
                     let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
                     // 设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
                     // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧
@@ -3270,33 +3319,28 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                             0.0
                         };
                         
-                        if content_width > 0.0 {
-                            // 按可用宽度逐字贪心折行统计行数——与渲染侧 `Label::render_multiline`
-                            // 的算法同源（逐字符累加宽度、放不下即断行）。此前用 `ceil(总估算宽 / 可用宽)`
-                            // 只按面积估行数，忽略成团字符/单词换行占不满行尾的空隙，常比真实折行少 1 行，
-                            // 于是 `wrap_content` 盒高矮于一行 → 多出的真实行溢出盒子、压到下一兄弟
-                            // （launcher 卡片描述文字重叠即此根因）。单字宽沿用 `estimate_text_width` 口径：
-                            // CJK/全角≈1em、其余≈0.75em。实现下沉为 [`estimate_multiline_line_count`]，
-                            // 供 Dialog 绑定文本推入后的重排复用（同一份算式，两侧不分叉）。
-                            let line_count = estimate_multiline_line_count(text, font_size, content_width);
-                            // 行高与 label.rs 中 render_multiline 同源：显式 line-height(>0) 优先，
-                            // 否则回退 font_size + 4.0（见 Label::effective_line_height）。
-                            let lh_attr = get_attr_as_float(component, "line-height", 0.0)
-                                .max(get_attr_as_float(component, "line_height", 0.0));
-                            let line_height = if lh_attr > 0.0 { lh_attr } else { font_size + 4.0 };
-                            // `max-lines` 截断估算行数→盒高（与渲染侧 wrap_and_elide 的行数
-                            // 上限同源）；>0 时行数不超 max-lines，未设（<=0）不限（零回归）。
-                            let max_lines = get_attr_as_float(component, "max-lines", 0.0).max(0.0) as usize;
-                            let line_count = if max_lines > 0 {
-                                line_count.min(max_lines as f32)
-                            } else {
-                                line_count
-                            };
-                            line_count * line_height + paddings.1 + paddings.3 + margins.1 + margins.3
-                        } else {
-                            // 无法确定宽度，回退到单行高度
-                            font_size + paddings.1 + paddings.3 + margins.1 + margins.3
-                        }
+                        // 行高与 label.rs 中 render_multiline 同源：显式 line-height(>0) 优先，
+                        // 否则回退 font_size + 4.0（见 Label::effective_line_height）。
+                        let lh_attr = get_attr_as_float(component, "line-height", 0.0)
+                            .max(get_attr_as_float(component, "line_height", 0.0));
+                        let line_height = if lh_attr > 0.0 { lh_attr } else { font_size + 4.0 };
+                        // `max-lines` 截断估算行数→盒高（与渲染侧 wrap_and_elide 的行数
+                        // 上限同源）；>0 时行数不超 max-lines，未设（<=0）不限（零回归）。
+                        let max_lines = get_attr_as_float(component, "max-lines", 0.0).max(0.0) as usize;
+                        // 折行统计 + 行高累加整体下沉到 [`estimate_text_height`]（与运行期
+                        // `Label::remeasure_content` 同一份算式）。它内部按可用宽度逐字贪心折行——
+                        // 与渲染侧 `render_multiline` 同源；此前用 `ceil(总估算宽 / 可用宽)` 只按
+                        // 面积估行数，忽略行尾空隙，常比真实折行少 1 行 ⇒ 盒高矮一行、多出的行
+                        // 溢出压到下一兄弟（launcher 卡片描述文字重叠即此根因）。宽度上下文缺失
+                        // （`content_width <= 0`）时它退回单行高度，与下方兜底同口径。
+                        estimate_text_height(
+                            text,
+                            font_size,
+                            line_height,
+                            content_width,
+                            max_lines,
+                            true,
+                        ) + paddings.1 + paddings.3 + margins.1 + margins.3
                     } else {
                         // 单行模式
                         font_size + paddings.1 + paddings.3 + margins.1 + margins.3
@@ -3435,6 +3479,23 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     item_count as f32 * (item_height + row_gap) - row_gap
                 };
                 content_height.max(100.0) + margins.1 + margins.3
+            }
+        }
+        "GridView" => {
+            let gap = get_attr_as_float(component, "cell-gap", 0.0).max(0.0);
+            let cell_w = get_attr_as_float(component, "cell-width", 0.0).max(0.0);
+            let min_w = get_attr_as_float(component, "min-cell-width", 0.0).max(0.0);
+            let columns = get_attr_as_float(component, "columns", 0.0).max(0.0) as usize;
+            let cols = if columns > 0 { columns } else if cell_w.max(min_w) > 0.0 && available_width > 0.0 {
+                ((available_width + gap) / (cell_w.max(min_w) + gap)).floor().max(1.0) as usize
+            } else { 1 };
+            let count = get_attr_as_float(component, "item-count", 0.0).max(0.0) as usize;
+            if dimension == "width" {
+                (if cell_w.max(min_w) > 0.0 { cell_w.max(min_w) * cols as f32 + gap * cols.saturating_sub(1) as f32 } else { 200.0 }) + margins.0 + margins.2
+            } else {
+                let rows = count.div_ceil(cols);
+                let cell_h = get_attr_as_float(component, "cell-height", 90.0).max(0.0);
+                cell_h * rows as f32 + gap * rows.saturating_sub(1) as f32 + margins.1 + margins.3
             }
         }
         "Table" => {
@@ -5581,5 +5642,46 @@ mod alpha_value_tests {
         // 父淡、子未声明 ⇒ 子件自身仍是恒等系数（父的 128 由渲染栈在绘制时乘上去）
         let plain = parse_layout("Window { VLayout { opacity: 0.5 Label { text: \"x\" } } }");
         assert_eq!(component_alpha(&plain[0].children[0].children[0]), 255);
+    }
+}
+
+#[cfg(test)]
+mod start_window_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+
+    #[test]
+    fn layout_start_page_becomes_real_window_with_original_content() {
+        let tree = parse_layout(r#"VLayout { width: match_parent height: match_parent Button { text: "loaded" width: 90px height: 32px } }"#);
+        let result = locate_start_windows(&tree);
+        assert_eq!(result.windows.len(), 1);
+        let window = &result.windows[0];
+        assert_eq!(window.components[0].id, tree[0].id);
+        assert_eq!(window.components[0].tag, "VLayout");
+        assert_eq!(window.layouts[0].children.len(), 1);
+        assert!(window.layouts[0].children[0].width > 0.0);
+        assert!(locate_start_windows(&Vec::new()).windows.is_empty());
+    }
+
+    #[test]
+    fn explicit_windows_keep_their_configuration() {
+        let tree = parse_layout("Window { width: 900px height: 700px VLayout {} }");
+        let result = locate_start_windows(&tree);
+        assert_eq!(result.windows.len(), 1);
+        assert_eq!(result.windows[0].config.width, 900);
+        assert_eq!(result.windows[0].config.height, 700);
+    }
+}
+
+#[cfg(test)]
+mod grid_content_fit_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+    #[test]
+    fn grid_wrap_height_counts_rows_and_only_internal_gaps() {
+        let tree = parse_layout("VLayout { width: 400px height: wrap_content GridView { width: match_parent height: wrap_content columns: 4 cell-height: 50px cell-gap: 10px item-count: 9 } Label { text: done width: 80px height: 20px } }");
+        let layout = locate_with_size(&tree, 400, 600);
+        assert_eq!(layout[0].children[0].height, 170.0);
+        assert_eq!(layout[0].children[1].y, 170.0);
     }
 }

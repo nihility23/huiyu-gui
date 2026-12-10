@@ -258,7 +258,7 @@ fn build_prop_rows(
     cands
         .into_iter()
         .map(|c| {
-            let kind = catalog::guess_kind(&c.name);
+            let kind = catalog::attr_kind(main, &c.name);
             let shown = c.val.unwrap_or_else(|| "—".to_string());
             // 形参行加 🧩 前缀：与内置专有行一眼区分（值域由定义块默认、可留空）。
             let mark = if c.section == "param" { "🧩 " } else { "" };
@@ -3261,6 +3261,14 @@ mod tests {
         assert_eq!(rows.iter().find(|r| r.id == "x").unwrap().section, "universal");
         // 空值行以 `—` 占位。
         assert!(rows.iter().find(|r| r.id == "icon").unwrap().name.ends_with('—'));
+    }
+
+    #[test]
+    fn m43_separator_editor_kind_follows_selected_tag() {
+        let item = build_prop_rows("DropdownItem", |_| None);
+        let crumb = build_prop_rows("Breadcrumb", |_| None);
+        assert!(item.iter().find(|r| r.id == "separator").unwrap().name.starts_with("☑"));
+        assert!(crumb.iter().find(|r| r.id == "separator").unwrap().name.starts_with("🔗"));
     }
 
     /// B3 门禁：未知 tag 仅得通用集；别名归一到主 tag（Text→Label）后仍有其专有属性。

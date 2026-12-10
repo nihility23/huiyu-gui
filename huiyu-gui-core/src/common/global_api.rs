@@ -2718,3 +2718,14 @@ mod view_access_facade_tests {
         WidgetFactory::unregister_view(view_id).await;
     }
 }
+
+/// 按 DSL id 操作网格，覆盖主树及宿主内部网格。
+pub fn with_grid_by_id<F>(id: &str, f: F) -> bool
+where F: FnMut(&mut crate::component::widget::grid_view::GridView) {
+    with_widget_by_id::<crate::component::widget::grid_view::GridView, _>(id, f)
+}
+
+pub fn with_grid_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
+where F: FnMut(&mut crate::component::widget::grid_view::GridView) {
+    with_widget_by_id_in_view::<crate::component::widget::grid_view::GridView, _>(view_id, id, f)
+}

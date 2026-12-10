@@ -1463,7 +1463,50 @@ impl TextArea {
 // 剪贴板读写已收敛到 [`crate::platform`]（桌面内建 arboard 默认实现，
 // Web/Android 由各自平台 backend 注入），组件不再直接依赖 arboard。
 
+/// 重建时只搬编辑态；布局、拖拽与渲染缓存由新树重新计算。
+struct TextAreaRuntimeState {
+    text: Option<String>,
+    cursor: usize,
+    selection: (Option<usize>, Option<usize>),
+    scroll_y: f32,
+    focused: bool,
+    text_on_focus: String,
+    ime_preedit: Option<String>,
+    editing: bool,
+}
+
 impl Widget for TextArea {
+    fn runtime_state_snapshot(&self, bound_attrs: &[String]) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let text_bound = bound_attrs.iter().any(|a| matches!(a.as_str(), "text" | "value"));
+        Some(Box::new(TextAreaRuntimeState {
+            text: (!text_bound).then(|| self.text.clone()),
+            cursor: self.cursor,
+            selection: (self.selection_start, self.selection_end),
+            scroll_y: self.scroll_y,
+            focused: self.is_focused,
+            text_on_focus: self.text_on_focus.clone(),
+            ime_preedit: self.ime_preedit.clone(),
+            editing: self.editing,
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<TextAreaRuntimeState>() else { return };
+        if let Some(text) = st.text { self.text = text; }
+        let len = self.text.chars().count();
+        self.cursor = st.cursor.min(len);
+        self.selection_start = st.selection.0.map(|v| v.min(len));
+        self.selection_end = st.selection.1.map(|v| v.min(len));
+        // 首次渲染尚无 max_scroll_cache，不用旧布局的上界裁掉有效滚动位置。
+        self.scroll_y = st.scroll_y.max(0.0);
+        self.auto_scroll_cursor = self.cursor;
+        self.is_focused = st.focused;
+        self.text_on_focus = st.text_on_focus;
+        self.ime_preedit = st.ime_preedit;
+        self.editing = st.focused && st.editing;
+        self.cursor_visible.set(st.focused);
+        self.cursor_blink_counter.set(0);
+    }
     // =====  文字选区拖拽：TextArea 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；否则返回 `None`，由原生「按下拖动扩展选区」接管。
@@ -2036,6 +2079,44 @@ impl Widget for TextArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m41_rebuild_keeps_editor_state_and_empty_text() {
+        let mut old = TextArea::new();
+        old.text = "中文abc".into();
+        old.cursor = 3;
+        old.selection_start = Some(1);
+        old.selection_end = Some(4);
+        old.scroll_y = 42.0;
+        old.set_focused(true);
+        old.editing = true;
+        old.ime_preedit = Some("拼".into());
+        let mut fresh = TextArea::new();
+        fresh.restore_runtime_state(old.runtime_state_snapshot(&[]).unwrap());
+        assert_eq!((&fresh.text, fresh.cursor, fresh.selection_start, fresh.selection_end), (&old.text, 3, Some(1), Some(4)));
+        assert_eq!(fresh.scroll_y, 42.0);
+        assert!(fresh.is_focused && fresh.editing && fresh.cursor_visible.get());
+        assert_eq!(fresh.ime_preedit.as_deref(), Some("拼"));
+        old.text.clear();
+        fresh.restore_runtime_state(old.runtime_state_snapshot(&[]).unwrap());
+        assert!(fresh.text.is_empty());
+        assert_eq!(fresh.cursor, 0);
+    }
+
+    #[test]
+    fn m41_bound_text_wins_and_indices_are_clamped() {
+        for attr in ["text", "value"] {
+            let mut old = TextArea::new();
+            old.set_text("旧内容较长");
+            old.selection_start = Some(2);
+            old.selection_end = Some(6);
+            let mut fresh = TextArea::new();
+            fresh.set_attr(attr, "新");
+            fresh.restore_runtime_state(old.runtime_state_snapshot(&[attr.into()]).unwrap());
+            assert_eq!(fresh.text, "新");
+            assert_eq!((fresh.cursor, fresh.selection_start, fresh.selection_end), (1, Some(1), Some(1)));
+        }
+    }
     use std::sync::{Arc, Mutex};
     use crate::component::widget::widget_trait::{WidgetPtr, WidgetRegistry};
     use crate::event::EventType;

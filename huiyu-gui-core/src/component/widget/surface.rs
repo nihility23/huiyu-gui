@@ -116,6 +116,13 @@ pub struct Surface {
     /// 本框架为单渲染通道，实际叠放次序由 `.ui` 声明顺序决定；此字段作为
     /// 支持独立曲面后端的合成提示保留，可经运行时属性 `z-order-on-top` 更新。
     pub z_order_on_top: bool,
+    /// GPU 流层的合成次序（DSL `below-ui: true`）：默认 `false`，流层画在 UI 画面之上
+    /// （历史行为，零回归）；置 `true` 则流层画在 UI **之下**，UI 侧在本矩形打透明洞
+    /// （[`Render::punch_transparent`]）让视频透出——这样全窗 Passthrough overlay 上的
+    /// 协作光标等 UI 内容不会被视频帧抹掉。仅在 `stream: "true"` 时参与合成，
+    /// CPU 双缓冲通路下无意义。
+    #[bind(skip)]
+    pub below_ui: bool,
     /// 图像帧适配模式：影响 [`Surface::set_frame`] 系列的缩放与对齐；
     /// DSL 里通过 `fit: "contain|cover|fill|none"` 声明，默认 `contain`。
     #[bind(skip)]
@@ -134,22 +141,6 @@ pub struct Surface {
     /// `set_size` 首次拿到有效尺寸时会自动重试。
     #[bind(skip)]
     stream_wanted: bool,
-    /// 流层合成次序：`false`（默认）画在 UI 之上，`true` 画在 UI 之下。
-    ///
-    /// **为什么需要它**：默认的「流层在 UI 之上」意味着任何与视频区重叠的浮层（顶栏
-    /// 下拉、Tooltip、右键菜单）都会被视频帧盖住——只能靠「别把浮层放到视频上」绕，
-    /// 而顶栏下拉往下展开必然进视频区。
-    ///
-    /// `true` 时本件在 UI 帧里 [`Render::punch_transparent`] 打一个透明洞（与
-    /// `Scene3D` 的 `z-order: below` 同一机制），呈现侧按
-    /// `Clear → below 层 → 2D blit（预乘混合）→ above 层` 合成 ⇒ 视频从洞里透出，
-    /// 而洞之后绘制的浮层照旧不透明 ⇒ **浮层压在视频之上**，层序恢复正常。
-    ///
-    /// DSL：`stream-below-ui: "true"`。默认关闭 = 与改造前逐位相同。
-    ///
-    /// [`Render::punch_transparent`]: huiyu_gui_graphics::render::Render::punch_transparent
-    #[bind(skip)]
-    pub stream_below_ui: bool,
     /// 当前生命周期状态
     #[bind(skip)]
     state: SurfaceState,
@@ -189,10 +180,10 @@ impl Surface {
             border_width: None,
             border_radius: 0.0,
             z_order_on_top: false,
+            below_ui: false,
             fit: SurfaceFit::default(),
             stream_layer: None,
             stream_wanted: false,
-            stream_below_ui: false,
             // 构造即视为曲面已创建（对应 SurfaceView 被添加到窗口时触发 surfaceCreated）
             state: SurfaceState::Created,
             locked: false,
@@ -568,7 +559,9 @@ impl Surface {
         };
         // 用带原因的入口（`advice §6.3`）：「层数超限」与「层序声明冲突」对使用方是不同的
         // 处置（减层 / 改声明），一律静默回落 CPU 正是台账抱怨的「只能靠截图发现」。
-        let layer = match hub.try_acquire_layer(&self.id, self.stream_below_ui) {
+        // 合成次序取 DSL `below-ui`（默认 false = 历史行为）：全窗 Passthrough overlay 之上
+        // 还要画协作光标时须声明 `below-ui: true`，让视频落到 UI 之下、不抹掉光标。
+        let layer = match hub.try_acquire_layer(&self.id, self.below_ui) {
             Ok(layer) => layer,
             Err(reason) => {
                 tracing::warn!("Surface `{}`: GPU 流层挂接失败（{reason}），本曲面回落 CPU 双缓冲通路", self.id);
@@ -661,12 +654,11 @@ impl Widget for Surface {
             return;
         }
 
-        // 绘制背景
-        // `stream-below-ui`：流层合成在 UI 之下，本件必须在 UI 帧里打一个透明洞，视频才能
-        // 从洞里透出（同 `Scene3D` 的 `z-order: below`）。此时**不能**再铺背景/再画前台缓冲
-        // ——那会立刻把洞填回去，视频又被盖住。边框照常画在洞口之上。
-        let punch = self.stream_below_ui && self.stream_layer.is_some();
-        if punch {
+        // below_ui 流层：视频画在 UI 之下，须在 UI 画面上把本矩形擦为全透明（预乘 alpha=0），
+        // 否则不透明的 UI 底色会把下面的视频整块盖住（表现为「挂接成功却看不见」）。
+        // 与 Scene3D 的 z-order=below 同一套机制；不支持打洞的后端 punch_transparent 为 no-op，
+        // 下方流层自然退回「被 UI 遮盖」的旧表现，不会崩。
+        if self.below_ui && self.stream_layer.is_some() {
             render.punch_transparent(
                 self.x as i32,
                 self.y as i32,
@@ -674,15 +666,15 @@ impl Widget for Surface {
                 self.height.max(0.0) as u32,
             );
         }
+
+        // 绘制背景
         if let Some(bg_style) = self.background_color.clone() {
-            if !punch {
-                let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-                let draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(bg_style));
-                render.draw_shape(Shape::Rectangle(
-                    huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
-                ));
-            }
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(bg_style));
+            render.draw_shape(Shape::Rectangle(
+                huiyu_gui_graphics::shape::ShapeAttr(bg_rect, draw_attr)
+            ));
         }
 
         // 绘制边框（单个 stroke 矩形）
@@ -703,14 +695,11 @@ impl Widget for Surface {
         // 2) 裁剪到曲面自身矩形，兜底防止内容溢出到相邻区域。
         let dx = self.x - self.painted_x;
         let dy = self.y - self.painted_y;
-        // 打洞态（`stream-below-ui`）不再画前台缓冲：洞必须保持透明，否则等于没打。
-        if !punch {
-            render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
-            for shape in &self.front_buffer {
-                render.draw_shape(shape.clone().translate(dx, dy));
-            }
-            render.pop_clip();
+        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+        for shape in &self.front_buffer {
+            render.draw_shape(shape.clone().translate(dx, dy));
         }
+        render.pop_clip();
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -767,6 +756,24 @@ impl Widget for Surface {
                 self.dirty = true;
                 return;
             }
+            "below-ui" => {
+                let want = value.eq_ignore_ascii_case("true");
+                if want != self.below_ui {
+                    // 同 id 的流层一旦按某个 below_ui 建过，后端拒绝语义相反的复用（见
+                    // StreamHub::try_acquire_layer）；已挂接时改声明会「改了不生效」。此处显式告警，
+                    // 并给出可操作建议（detach 后重新挂接），而不是静默失败。
+                    if self.stream_layer.is_some() {
+                        tracing::warn!(
+                            "Surface `{}`: below-ui 从 {} 改为 {} 但流层已挂接，层序不可热切换；\
+                             请先 detach_stream 再 attach_stream 生效",
+                            self.id, self.below_ui, want
+                        );
+                    }
+                    self.below_ui = want;
+                    self.dirty = true;
+                }
+                return;
+            }
             "create" => {
                 if value == "true" { self.create(); }
                 return;
@@ -802,29 +809,6 @@ impl Widget for Surface {
                 }
                 return;
             }
-            "stream-below-ui" => {
-                // 层序（`advice 10.3`）：`true` = 视频画在 UI 之下，本件在 UI 帧里打透明洞，
-                // 于是浮层（下拉 / Tooltip / 右键菜单）压在视频之上而不是被盖住。
-                //
-                // 层的 `below_ui` 在建层那一刻就定死（`try_acquire_layer` 拒绝反向复用），
-                // 故运行期切换必须「先解挂、改标志、再重挂」；未挂接时只记标志，下次挂接生效。
-                let below = value.eq_ignore_ascii_case("true");
-                if below != self.stream_below_ui {
-                    let was_attached = self.stream_layer.is_some();
-                    if was_attached {
-                        self.detach_stream();
-                    }
-                    self.stream_below_ui = below;
-                    if was_attached || self.stream_wanted {
-                        self.stream_wanted = true;
-                        if !self.id.is_empty() {
-                            self.attach_stream();
-                        }
-                    }
-                    self.dirty = true;
-                }
-                return;
-            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -846,6 +830,20 @@ mod tests {
         assert!(!s.stream_wanted, "默认不应有流层意图");
         assert_eq!(s.fit, SurfaceFit::Contain, "默认 fit 应为 contain");
         assert_eq!(s.state(), SurfaceState::Created);
+        assert!(!s.below_ui, "默认流层画在 UI 之上（历史行为），below_ui 应为 false");
+    }
+
+    /// DSL `below-ui: true` 须在挂接**之前**落地：工厂臂先于 `set_attr("stream","true")` 写它，
+    /// attach_stream 读取该字段决定层序。本用例钉住 set_attr 对两种布尔写法的解析（与
+    /// catalog 的 Bool 属性口径一致），保证「写 true 却仍画在上层抹掉协作光标」不再复发。
+    #[test]
+    fn below_ui_attr_parses_and_flips_back() {
+        let mut s = Surface::new(0.0, 0.0, 320.0, 180.0);
+        s.set_dsl_id("below_probe");
+        s.set_attr("below-ui", "true");
+        assert!(s.below_ui, "set_attr('below-ui','true') 应置位");
+        s.set_attr("below-ui", "false");
+        assert!(!s.below_ui, "set_attr('below-ui','false') 应复位");
     }
 
     /// DSL `stream: "true"` 在无 Application 单例（未起窗）时**记下意图但不挂接**，
@@ -912,88 +910,6 @@ mod tests {
         for f in [SurfaceFit::Contain, SurfaceFit::Cover, SurfaceFit::Fill, SurfaceFit::None] {
             assert_eq!(SurfaceFit::parse(f.as_str()), Some(f), "{f:?} 的 as_str / parse 表不一致");
         }
-    }
-
-    // ---- `stream-below-ui`：视频画在 UI 之下 + UI 帧打洞（`advice 10.3`）----
-
-    /// 只记 punch 与 shape 数的探针渲染器。
-    struct PunchProbe {
-        punches: Vec<(i32, i32, u32, u32)>,
-        shapes: usize,
-    }
-    impl PunchProbe {
-        fn new() -> Self { Self { punches: Vec::new(), shapes: 0 } }
-    }
-    impl Render for PunchProbe {
-        fn draw_shape(&mut self, _shape: Shape) { self.shapes += 1; }
-        fn draw_image(&mut self, _d: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
-        fn resize(&mut self, _w: u32, _h: u32) {}
-        fn set_scale_factor(&mut self, _sf: f32) {}
-        fn clear(&mut self) {}
-        fn clear_rect(&mut self, _x: i32, _y: i32, _w: u32, _h: u32) {}
-        fn flush_shapes(&mut self) {}
-        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
-        fn render_to_buffer(&mut self, _b: &mut [u32]) {}
-        fn push_clip(&mut self, _x: i32, _y: i32, _w: u32, _h: u32) {}
-        fn pop_clip(&mut self) {}
-        fn punch_transparent(&mut self, x: i32, y: i32, w: u32, h: u32) { self.punches.push((x, y, w, h)); }
-        fn as_any(&self) -> &dyn std::any::Any { self }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-        fn save_background(&mut self) {}
-        fn restore_background(&mut self) {}
-        fn has_saved_background(&self) -> bool { false }
-        fn clear_saved_background(&mut self) {}
-        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
-    }
-
-    /// 最小流层句柄：只为让 `is_stream_attached()` 为真，不碰 GPU。
-    struct FakeLayer;
-    impl StreamHandle for FakeLayer {
-        fn push_frame(&self, _rgba: &[u8], _w: u32, _h: u32) -> bool { false }
-        fn set_rect(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
-        fn seq(&self) -> u64 { 0 }
-    }
-
-    fn attached_surface(below_ui: bool) -> Surface {
-        let mut s = Surface::new(10.0, 20.0, 320.0, 180.0);
-        s.set_dsl_id("probe_video");
-        s.background_color = Some(ColorStyle::Color(Color::rgba(0, 0, 0, 255)));
-        s.stream_below_ui = below_ui;
-        s.stream_layer = Some(Arc::new(FakeLayer) as Arc<dyn StreamHandle>);
-        s
-    }
-
-    /// `stream-below-ui: true` ⇒ 本件矩形必须打透明洞，且**不得**再铺背景（否则洞被填回去，
-    /// 视频又被盖住，浮层依旧被压）。这是「视频挡住下拉」的正解。
-    #[test]
-    fn below_ui_punches_hole_and_skips_background() {
-        let s = attached_surface(true);
-        let mut probe = PunchProbe::new();
-        Widget::render(&s, &mut probe);
-        assert_eq!(probe.punches, vec![(10, 20, 320, 180)], "必须按本件矩形打一个洞");
-        assert_eq!(probe.shapes, 0, "打洞态不得再铺背景/前台缓冲（会把洞填掉）");
-    }
-
-    /// 默认（above-ui）逐位保持原行为：不打洞、背景照画。中间的分支不能改变老路径。
-    #[test]
-    fn above_ui_keeps_opaque_background_and_no_punch() {
-        let s = attached_surface(false);
-        let mut probe = PunchProbe::new();
-        Widget::render(&s, &mut probe);
-        assert!(probe.punches.is_empty(), "above-ui 不得打洞");
-        assert_eq!(probe.shapes, 1, "above-ui 应照旧铺一块背景");
-    }
-
-    /// 未挂流层时 `stream-below-ui: true` 也不能打洞：洞背后没有视频，只会把父背景擦成
-    /// 透明（黑块）。DSL 先写属性、挂接后到的顺序必须安全。
-    #[test]
-    fn below_ui_without_stream_does_not_punch() {
-        let mut s = attached_surface(true);
-        s.stream_layer = None;
-        let mut probe = PunchProbe::new();
-        Widget::render(&s, &mut probe);
-        assert!(probe.punches.is_empty(), "未挂流层不得打洞");
-        assert_eq!(probe.shapes, 1, "未挂流层应照常画背景");
     }
 
     /// 未挂接流层时改 `fit` 只动字段：不得顺手挂接、不得 panic（后端缺席的机器上

@@ -322,7 +322,7 @@ flowchart TD
   （`Application::request_redraw_dirty()`）——层里没有定时器。目前**只有 `GpuPresent` 实作**，其余呈现面走 trait 默认 `None` ⇒ 取不到就应
   自动回落 `Surface` 组件通路；`Camera` / `Video` 组件也**尚未**接线到流层（Roadmap M105·A3）。⚠ 这条**仍然不是硬件视频层**：
   swapchain 每次 acquire 内容未定义，只要提交就得整幅重建可见画面——「独立」只落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**
-  三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/roadmap/RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)
+  三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/roadmap/RoadmapFinished.md#m105)
   一节（原并列为出处的仓根流媒体建议文档已于 2026-12-08 删除，其载体选型结论已收进本节与 M105 归档章）。
 
 > 上表只对照了本框架内两个同名概念。与 Android 官方 `SurfaceView` 的**功能级差异**（是否走硬件合成、能否跨线程 `lockCanvas`、`z-order-on-top` 是否真实生效、尺寸变化时旧帧处理路径）见 [surface.md · 与 Android SurfaceView 的差异](huiyu-gui/documents/zh/surface.md#与-android-surfaceview-的差异)——本框架的 `Surface` **仿的是 API 语义、不是硬件模型**，同名不等于同机制。
@@ -566,7 +566,7 @@ RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致
 > 池化 drawable 上一轮的内容不能假设还是本 UI 的）。脏区→上传矩形的折算、damage 内 alpha 补齐两个决策都在
 > `huiyu-gui-graphics/src/render.rs`（`upload_regions` / `force_opaque_in_damage`，cfg-free + 常驻单测）。
 > ⚠ **该通路的收益与画面正确性只有 mac / iOS 真机能取证**（撕裂 / 闪烁 / vsync 对齐），四条判据在册未勾，
-> 故默认**关**；见 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化cpu-提交链路softbuffergdi--macos-iosurface2026-12-05-立项)。
+> 故默认**关**；见 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)。
 >
 > **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
 > `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
@@ -4274,17 +4274,21 @@ fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回�
 | `Splitter` | 逐条折叠侧 + 折叠前比例快照 | 恒认领（`collapsed` 是 `#[bind(skip)]` 且 `set_attr` 不认）；`boundaries`（拖定比例）仍走 `get_all_splitter_ratios` |
 | `TabControl` | 选中页 + 分屏 pane 选中页 | 恒认领；数据驱动页仍走 `restore_data_tab_pages`，本钩子只管索引 |
 | `Table` | 排序列与方向 / 分组列 / 选中行 / 勾选集 / 折叠组 / 树展开集 | 前三者须**未绑** `sort-column`/`group-column`/`selected-row`（三者中只有 `selected-row` 有下发通道，且直到后来覆写 `set_attr` 才真实存在，此前那句「须未绑」只是注释里预留的白名单；另两者既未登记 catalog 也全仓零消费点，写 `{{}}` 只会连带让快照不认领、属性本身不生效——已知边界）；后三者是 `HashSet`，恒认领 |
+| `TextArea` | 全文 / 光标 / 选区 / 焦点 / 滚动 / IME / 编辑闩 | 全文仅在未绑 `text`/`value` 时认领（含清空态）；索引按新文本字符数钳制 |
+| `Code` | 全文 / 行列光标 / 选区 / 焦点 / 滚动 / 折叠行 | 全文仅在未绑 `text`/`value`/`code` 时认领；行列按新内容钳制 |
+| `RichEditor` | 富文档 / 光标 / 选区 / 焦点 / 滚动 / IME / 输入样式 / 撤销重做 | 全文与历史仅在未绑 `text`/`value` 时认领；不恢复工具栏弹层与拖拽瞬态 |
+| `SpeedDial` 等浮层宿主 | 展开态与宿主位置 | 已由 `OverlayHostState` 通用钩子接管；M41·R3 复核不再列为手写例外 |
 | 容器 `child_widget_entries` | —— | `Splitter` / `TabControl` / `ScrollView` / `Dialog` / `Drawer` / `FloatLayout` 已覆写 |
 
-**仍走独立手写对的例外**（各有硬性不适配理由，勿「顺手统一」）：
+**仍走独立手写对的例外**（2026-12-09 R3 评估结论：保留现有通路）：
 
 | 态 | 为什么不走钩子 |
 |----|----------------|
 | `active-group` 选中项 | 记的是 **`(group, active-value)`** 而非 widget id（**跨件**组态）；逐件自述会在同组成员间互相清零 |
 | Tab 数据驱动页集 | 载荷是 `Vec<TabDynamicPage>` 且必须**先于**选中索引回注，与 `restore_data_tab_pages` 同一原子步骤 |
-| Tree 展开/选中、Select 选中与选项、SpeedDial 显隐、滚动偏移、Splitter 比例、Video 播放态 | 已有 `set_*`/`get_all_*` 门面且带副作用（Video 要重载引擎并 seek 续播，`restore_runtime_state` 签名里拿不到新实例的引擎句柄语义） |
+| Tree 展开/选中、Select 选中与选项、滚动偏移、Splitter 比例、Video 播放态 | 已有 `set_*`/`get_all_*` 门面且带副作用（Video 要重载引擎并 seek 续播，`restore_runtime_state` 签名里拿不到新实例的引擎句柄语义） |
 
-回注顺序是**约束**而非风格：`restore_data_tab_pages` → `restore_active_selections` → Tree → SpeedDial →
+回注顺序是**约束**而非风格：`restore_data_tab_pages` → `restore_active_selections` → Tree →
 滚动偏移 → Splitter 边界 → **`apply_runtime_states`** → Video。三条理由：① 选中索引要钳到已回填好的页集；
 ② 折叠标志须与折叠后的边界同帧到位，否则箭头指反；③ 钩子跑在 `{{}}` 绑定重放与数据回填**之后**，
 不与绑定下发抢顺序。
@@ -4301,7 +4305,7 @@ fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回�
    整树重建末尾另有 `request_full_render()` 兜底。
 
 **验证**：`widget_trait.rs` 的 `mod tests` 用 `StateProbe` 钉死三条递归契约（子件不进主注册表也必须被抓到
-且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略）；七个组件各有
+且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略）；十个组件各有
 roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」「同 key 塌到首行」等负例）；端到端不挂工厂级测
 （`build_widgets_for_view_sync` 需全局 view registry 夹具），由 `scripts/verify_rail_overlay.ps1` 实机闸门承担
 （截图像素基线，见 §3.8 常驻导航层）。
@@ -4310,35 +4314,20 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 ## 12. Roadmap
 
-完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**。**当前在册章节（2026-12-05 清理批次后共 13 章，同日新增 M104 ⇒ 14 章，2026-12-06 再新增 M105 ⇒ 现 15 章）**：
-**M101 · CPU / GPU 双链路性能瓶颈评估与优化路线**（P1，2026-12-04 立项；在册 `[ ]` 的口径是「判据全项闭合」而非「做过一次实验」）、
-**M102 · 提交面优化**（2026-12-05 立项，基线与优化轮 1 已交付，余 `HYGUI_PAR_RASTER` 自适应默认档等待办）、
-**M103 · 回测期暴露的框架与工装缺口**（2026-12-05 自 M90 摘出的 6 条**真实缺口**，不随授权结清）、
-**M104 · 流媒体接入（拉流渲染 / 摄像头推流）**（P2，2026-12-05 立项，**框架不做编解码、不做协议栈**（用户定案），登记「接帧契约（NV12 + GPU 色转）/ 交帧即刷 / 拉流样例 / 采集帧出口 / 载体定案 / 端到端延迟实测」**六条待办**；立项时的第七条 **S1（GPU 纹理陈旧命中，已实测复现的画面正确性缺陷）已于 2026-12-06 交付并归档** → [RoadmapFinished · M104 S1](huiyu-gui/roadmap/RoadmapFinished.md#m104--流媒体接入s1-gpu-纹理陈旧命中修复2026-12-06-交付已交付部分)，M101·G5 未被顺带销项；实测与取证原见仓根一份流媒体建议文档，该文档已于 2026-12-08 删除 ⇒ 现以归档章为唯一出处）（[章](huiyu-gui/roadmap/Roadmap.md#m104--流媒体接入拉流渲染--摄像头推流p22026-12-05-立项)）、
-**M105 · 独立呈现面（视频 / 摄像头帧的流层旁路）**（P1，2026-12-06 依用户指令「PresentSurface 方案，实现支持」立项并**同日交付 P0**：能力挂在 `PresentSurface::stream_hub`（**不是** `Render`），层自持 ring 纹理、present 时在 swapchain 上与 UI 画面合成一次，其余五后端走 trait 默认 `None` ⇒ 零改动且 `None` 即能力探测；**这不是硬件视频层**（backbuffer 未定义 ⇒ 只要提交仍须整幅重建可见画面），「独立」落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**三点上。P0 与同批的接帧降本（原登记为「§10 步 1」：纹理复用池 + 零拷贝，⇒ **M101·G5 转 `[~]`**）已归档 → [RoadmapFinished · M105 P0](huiyu-gui/roadmap/RoadmapFinished.md#m105--独立呈现面流层p0-已交付部分2026-12-06-交付)，余 A1–A4（生产者直写纹理 / `below` 层自动打洞 / DSL 绑线与 `Camera`·`Video` 接线 / 多窗·高 DPI·多层真机复测）；**无头用例、三处负对照与四轮真机读数只登记在上面那一个归档章内**，Roadmap 只留指针、原仓根实测文档已于 2026-12-08 删除）（[章](huiyu-gui/roadmap/Roadmap.md#m105--独立呈现面视频--摄像头帧的流层旁路p12026-12-06-立项并同日交付-p0)）、
-**M31 · 数据密集视图基座**（2026-11-21 交付 D1-D5：`component/virtual_view.rs` 成为全仓「滚动偏移 → 该渲染哪几行」的**唯一算式**，List / Tree 行循环上界改走该区间，**D4 新增 `GridView` 模型驱动网格、D5 为 `List` 接上排序过滤代理**；余判据 3·4·6 与 `GridView` 四项已登记缺口）、
-**M32 · 通用手势识别层**（待开工）、**M34 · 样式与视觉能力补齐**（待开工）、
-**M35 · 文本能力补齐**（2026-11-13 交付 P1/P2/P4，P3 RTL/bidi 因「零 C/FFI」铁律阻塞拆期）、
-**M36 · 应用级能力补齐**（2026-11-13 交付 N1/N2/N4，N3 托盘 / 通知同受该铁律阻塞）、
-**M40 · 常驻层按窗口实例化（rail per-window）**（P2，W5 三条对外语义未拍板不得开工）、
-**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、
-**M43 · Dropdown 下拉菜单**（2026-11-16 交付 D1-D7 一期，余 X1-X8 偏差与两处半成品）、
-**advice 驱动批次（外部 ecg-mis 台账 · M44–M69）**（第二批已交付 + 真机走查已取证 + §31 衍生两缺口已修，余台账编号对账与业务侧回退收尾），
-以及批次总章 [对照 QML 盘点立项批次（M26–M37）](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)。
-**M29 · 布局能力补齐已于 2026-11-20 整章关闭**（G0/G1/G1b/G1c/G3 于 2026-11-11 交付归档，G2/G4/G7 于 2026-11-13 交付、G1b 余项同批补齐，**G5** 由用户拍板「不做」、**G6** `opacity` 于 2026-11-20 按「全量覆盖（含内层件独立生效）」交付 ⇒ G0–G7 十档全清，归档见 [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)）；
-M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章均已关闭，逐条一行链接见 Roadmap.md 文末
-**[已关闭里程碑（指针）](huiyu-gui/roadmap/Roadmap.md#已关闭里程碑指针)**。
+路线图待办统一维护在 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)，完成记录见 [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)。
 
-> ⚠ **2026-12-05 授权结清口径**（Roadmap.md 维护规则第 7 条）：本批将 Roadmap.md 内**全部 `[~]` 真机 / 回测待验项按用户显式授权视为通过并结清**；
-> 这是**非真机取证结论**、本轮未取得任何新读数，结清**不等于「已验证通过」**，后续复现的问题按**新 bug 重新立项**（本批即据 M90 摘出 6 条已证伪缺口另立 M103）。
+**2026-12-09 整理后**：在册 11 个章节，31 条待办、7 条部分交付或待验。M103 已实现归档；M31/M40/M101 已交付实现仅保留完整快照边界、OS 双窗和真实呈现/视频页验收。其余为 M102、M32/M34/M35/M36、advice 与 M104/M105。
 
-上述各条**已完成正文一律依维护规则第 4 条移入 [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**（`[~]` 真机待验项默认留在 Roadmap.md，仅在用户显式授权时方可随章结清归档，见上条口径）⇒ Roadmap.md 各章只留触发来源、未完成 `[ ]` 项与「边界与不做」；
+**M41–M43 已关闭**：M41 补齐三类编辑器保态并完成迁移评估；M42 沿用既有交付；M43 补独立示例、命令字段、catalog 按组件校验，并验证直接 TabPage 浮层通道。三项收尾见 [2026-12-09 归档](huiyu-gui/roadmap/RoadmapFinished.md#validation)。
+
+历史关闭索引见 [已关闭里程碑](huiyu-gui/roadmap/RoadmapFinished.md#baseline)。2026-12-05 的回测结清为用户授权，**非新增真机取证**；本批不扩展该结论。进行中的真机待验项继续保留，后续复现按新缺陷登记。
+
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
-[RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
+[RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
 整批登记为 **M26–M37**，判据已定、开工顺序待点名（**M29 已被点名，并于 2026-11-20 十档全清整章关闭**，**M27 已于 2026-11-20 交付**），批次内已无「未拍板不得开工」的前置项（**M30 / M37 / M28 已于 2026-11-20 明确不做**，三章整章作废归档）；
 2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
-（[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）
+（[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#baseline)）
 归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
 
 - **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
@@ -4367,7 +4356,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
   F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
   各 GUI 交互项随 2026-11-09 关闭结清，F6 与 E 边界转常设入口；逐项销项见
-  [2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)
+  [2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#baseline)
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，已关闭）**：标签项自定义 DSL 模板、`tab-position` 四方位、
@@ -4455,15 +4444,15 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   **按字段最小回灌**（标量走值快照自动 diff，集合走 `mark_dirty` 显式脏集；高频档分案不动 M23 定案）。
   **A/B/C 三组全量交付**、判据 1–8 全绿（最新：core 711 passed、workspace 1180 passed）；
   定案 A（属性级冻结）已落地；实机取证 V1/V2/V3 全部达标；Badge 穿透缺陷已修复并进常驻门禁。
-  整章归档见 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)
+  整章归档见 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25)
 - **M26–M37 · 对照 QML 盘点立项批次（2026-11-10 登记，M29 已部分开工）**：P0–P3 四档 + 布局 L1/L2/L3 整批立项，
   各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
-  批次标题里的「M26–M37」是 2026-11-10 的原始登记区间（**12 条中现仅在册 5 条**：M31 / M32 / M34 / M35 / M36；
+  批次标题里的「M26–M37」是 2026-11-10 的原始登记区间（**12 条中保留能力待办的为 4 条**：M32 / M34 / M35 / M36；M31 仅余矩阵验收；
   **M30 / M37 / M28 已于 2026-11-20 明确不做**，见下面三条各自条目；**M29 不属「明确不做」，系十档全清后整章关闭**，见上条；
   **M26 / M27 / M33 已于 2026-12-05 授权批次结清并整章归档**）。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
-  [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
-- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿；实机项 `[~]` **已随 2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭并移入文末指针清单。交付正文见 [RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/zh/visual_state.md)
+  [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md)
+- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿；实机项 `[~]` **已随 2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭并移入文末指针清单。交付正文见 [RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26) 与 [visual_state.md](huiyu-gui/documents/zh/visual_state.md)
 - **M27 · Loader 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
   `Loader { source / active / as / on-loaded / on-unloaded }`，`source` 与 `active` 走 M25 `eval_binding_expr`
   单一出口，三形态属性抽取统一在 `loader.rs::decl_of`——引号串含 `{{` 也算绑定、`Expression` 必须包回 `{{}}`）、
@@ -4480,8 +4469,8 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   且保留占位**不 panic**、`active` 求值失败**冻结**上一轮结论。无头判据 **1·2·3·5 全绿**（core `loader` 16 passed，
   含 ScrollView/Dialog/Badge 内嵌宿主的登记点覆盖面、1000 轮装卸逐字段零残账、同源两处撞号换发）；
   **判据 4 的真机 `callback=` 长尾读数未取** ⇒ 该 `[~]` 项已随 **2026-12-05 授权批次结清（非真机取证）**、归集于 M90 桌面腿，整章就此关闭。
-  交付正文与偏差登记见 [RoadmapFinished · M27（已交付 2026-11-20）](huiyu-gui/roadmap/RoadmapFinished.md#m27--loader-动态装载与按需实例化p0已交付2026-11-20)、
-  [RoadmapFinished · M27（L1-L5 与判据明细）](huiyu-gui/roadmap/RoadmapFinished.md#m27--loader-动态装载与按需实例化p0已完成l1-l5-与判据-1235-已交付-2026-11-20)
+  交付正文与偏差登记见 [RoadmapFinished · M27（已交付 2026-11-20）](huiyu-gui/roadmap/RoadmapFinished.md#m27)、
+  [RoadmapFinished · M27（L1-L5 与判据明细）](huiyu-gui/roadmap/RoadmapFinished.md#m27)
   与 [loader.md](huiyu-gui/documents/zh/loader.md)
 - **M28 · 自定义组件对外契约（P2，2026-11-20 明确不做）**：~~`signal` / `required property` / `property alias`
   三项对外契约（信号原拟复用 `invoke_callback` 而不新建第二条派发链）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
@@ -4489,13 +4478,13 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   待拍板前置至此清零。替代面：对外通知走已交付的 `#[callback]` + `invoke_callback` 单链（M27 的
   `on-loaded`/`on-unloaded` 即其标准写法）、必传约束自补去重告警、属性透出只能在 B 通道手写转发、
   跨组件连线走宿主字段 + 绑定或 `global_api`。作废存档见
-  [RoadmapFinished · M28 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m28--自定义组件对外契约p2明确不做2026-11-20-拍板)
+  [RoadmapFinished · M28 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m28)
 - **M29 · 布局能力补齐（P1，已关闭 2026-11-20 · G0–G7 十档全清）**：**G0 + G1 已交付（2026-11-10）**——G0 把 `align` / `gravity`
   从 `UNIVERSAL_ATTRS` 的**空头登记**改为 locate 真正消费的**双轴复合简写**（逐轴回落链「子件显式 > 子件简写 >
   容器显式 > 容器简写 > left/top」，词表源复用 `Gravity` 枚举而不另造词汇），`border-style` 同批摘除，
   并新增**门禁⑭**「`UNIVERSAL_ATTRS` 每项必须有消费点」防复发；G1 交付 `justify-content` 六档主轴分布
   （仅 `HLayout`/`VLayout`；与 `weight` 互斥、负 slack 钳 0、`wrap_content` 自动退化；缺省值逐位等于改造前行为）。
-  归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)。
+  归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29)。
   **G1c 演示页已于 2026-11-11 交付**（`ac/layout_justify`〔后续已折入全部组件 `ac/all_components` →「分布与对齐 justify/gravity」分类〕：六档分布 + 六例简写 + 5 条常驻无头测试 +
   两只实机读数脚本 `m29_g1c_log.ps1` / `m29_g1c_census.ps1`，读数与金标逐位相等）⇒ 五处同步的 ⑤ 就此闭环。
   **G3 `GridLayout` 四项增强已于 2026-11-11 交付**（`col-span`/`row-span`、`flow: column`、
@@ -4505,7 +4494,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   词表与算式仍只有 `locate.rs` 一处出口、容器侧只做薄转发；无交叉轴语义的三处
   —— `Table` 列单元格模板 / `Splitter` 面板自身 ratio 分配 / `ScrollView` 内 `GridLayout`·`PathLayout`
   —— 已在 `documents/zh/container.md` 的「不适用清单」明确登记。归档见
-  [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)；
+  [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29)；
   该档余项 ⑤ 演示页（`ac/layout_selfdraw`〔后续已折入全部组件 `ac/all_components` →「自绘容器对齐」分类〕：用 `List` 行模板现场画 gravity/justify 两把尺子，页面侧金标经
   `List::get_clicked_child` 读回子件落位、与 core 无头金标逐位相等）与判据 1 实机重跑（`verify_layout_parity.ps1`
   修脚本抢早 0×0 句柄 bug 后于 Windows 本机跑通、四宿主等值图证）均已于 2026-11-13 补齐）。
@@ -4526,61 +4515,28 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   opacity 腿只维护覆盖矩形、`opacity` 不进组件字段也不参与命中与焦点。
   G1c / G2 / G3 / G4 / G7 与 G1b 余项的交付正文（含判据 1-5 实测读数）此前已归档 ⇒ Roadmap.md 正文区已**不含 M29 整章**，
   依维护规则第 4 条只在文末指针表留一行；G5 定档不做与 G6 交付明细见
-  [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)，
-  前两批见 [RoadmapFinished · M29 第二批](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分第二批2026-11-11-至-2026-11-13)；
+  [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29)，
+  前两批见 [RoadmapFinished · M29 第二批](huiyu-gui/roadmap/RoadmapFinished.md#m29)；
   该章 `[~]` 真机项原归集于 M90 桌面腿，已随 **2026-12-05 授权批次结清（非真机取证）**，见
-  [RoadmapFinished · M90 真机测评](huiyu-gui/roadmap/RoadmapFinished.md#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项) 桌面腿
+  [RoadmapFinished · M90 真机测评](huiyu-gui/roadmap/RoadmapFinished.md#m90) 桌面腿
 - **M30 · 锚点布局体系（P2，2026-11-20 明确不做）**：~~类 QML `anchors` 的关系定位（`anchor-*-to` /
   `anchor-margin-*` / `fill-to` / `center-in`），使窗口任意缩放不破版~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
   连同两条前置拍板项（① anchors 与 `weight` / 交叉轴对齐 / M29 分布的优先级覆盖表；② 作用域只做
   `FloatLayout` 内 vs 全容器通用）一并作废，不再讨论、不再进开工队列。替代面：`weight` 弹性分配 +
   `justify-content` / `align-items` / `h-align` / `v-align` + `FloatLayout` 绝对坐标与百分比宽高 +
   resize 时整树重建；复杂页按窗手排。`ConstraintLayout` 同属不做。
-  作废存档见 [RoadmapFinished · M30 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m30--锚点布局体系p2明确不做2026-11-20-拍板)
-- **M31 · 数据密集视图基座（P1，进行中 · D1-D5 已交付 2026-11-21）**：本轮交付 **D1 抽公共基座**
-  （新建 `huiyu-gui-core/src/component/virtual_view.rs`：`visible_range` 成为全仓「滚动偏移 → 该渲染哪几行」的
-  **唯一算式**（与 Table 原式逐位等值，由金标钉住），配 `VisibleRange` / `RowWindow` / `row_top` /
-  `row_index_at` / `content_extent`，并预置 D4 的 `CellWindow` 与 D5 的 `RowProxy` 等数据侧原语；14 条常驻金标）、
-  **D2 List 接入**（行循环上界由 `0..count` 全量遍历改为**区间**，一万行不再跑万次循环；`content_height`
-  与基座同源；3 条金标）、**D3 Tree 接入**（可见行按深度优先**展平**后复用同一区间——折叠与过滤掉的节点不进序列，
-  区间之上的**整棵子树一次跳过**、越末缘即收尾，`visible_count` 每帧只数一次；4 条金标，并顺带修掉旧递归
-  「先下钻后占位」造成的**悬停/回调行号滞后**缺陷）、**D4 `GridView`**（新 tag：`data: {{…}}` 模型 +
-  `GridItemLayout` 单元委托模板 + `columns` 定列 / `min-cell-width` 自适应两档，可视区间**只调**基座
-  `visible_cell_range`、不自写第二套裁剪；滚动 / 命中 / 按下提交 / 悬停全套接线，10 条金标）、
-  **D5 排序过滤代理接线**（`List` 消费 `RowProxy`：DSL `sort-by` / `sort-order` / `filter-by` / `filter-text`
-  四属性 + 命令式 `set_sort` / `set_filter`，**先排序后过滤折成一张视图映射表、源 `Vec` 一律不重排**；
-  `$index` 报视图行号而 `@click` 报源下标，代理态下行拖拽早退；5 条金标 ⇒ **判据 5 的组件侧读数补齐**），
-  外加 **Tree 内容总高收口**（`get_max_scroll_offset` / 滑块拖拽 / 命中 / 绘制四处统一走基座
-  `content_extent`，1 条金标）。当轮四道门禁全绿（core `--lib` **1095 passed / 0 failed / 4 ignored**、
-  example **107 passed**）。「行委托回收」在本仓退化为**行循环的区间裁剪**（自绘模板本就没有每行一个 widget 实例），判据 1 的口径据此写死；
-  **判据 3·4·6（含三后端矩阵）仍未开工**，
-  `GridView` 的四项缺口（`wrap_content` 无估算、无命令式门面、不进焦点链、不接滚动动画）与「代理只接了
-  `List` 一家」已如实登记 ⇒ 两批交付正文与偏差登记均已归档，Roadmap.md 只留上述余项（`[~]` 实机项已随 2026-12-05 授权批次结清）。
-  **判据 1 的性能对照腿已于 2026-11-21 随 结清**：三家新增同名只读出口
-  `virtual_stats() -> VirtualStats`（`total / walked / first / offset / content_extent / walked_ratio`，
-  与基座 `visible_range` **同源**、不构成第二份算式，金标 `virtual_stats_mirror_the_single_visible_range_formula`），
-  对照夹具页 `ui/ac/m93_perf_probe`（100 / 10 000 行 List + 5 050 行 Tree + 2 000 项 GridView + 多值 `padding`
-  三档）已建，桌面腿 47 项判据全绿（万行 `walked=6` vs 100 行 `walked=4`、深滚 p50 **1.61ms** vs 参照档
-  **1.54ms**、5×40 帧深滚后 ws **+5.7MB**、线程数不变）。⚠ 原判据要的「**与改造前**同页对照」永远取不到
-  （D1 已合入、无回退开关、基线从未采过）⇒ 实际执行的是「**同页不同量级**」这一**替代判据**；
-  且 `perf|render.incr` 是单帧增量成本、**不是帧间隔**（页侧心跳 ≈33ms ≠ vsync）。见
-  [Roadmap.md · M31](huiyu-gui/roadmap/Roadmap.md#m31--数据密集视图基座p1进行中d1-d5-与对照页已交付判据-346-未闭合)、
-  [RoadmapFinished · M31（D1-D3）](huiyu-gui/roadmap/RoadmapFinished.md#m31--数据密集视图基座p1已交付部分d1-d32026-11-21)
-  、[RoadmapFinished · M31（D4-D5）](huiyu-gui/roadmap/RoadmapFinished.md#m31--数据密集视图基座p1已交付部分d4-gridview-与-d5-代理接线2026-11-21)
-  与 [RoadmapFinished · M93 与桌面腿第八批](huiyu-gui/roadmap/RoadmapFinished.md#m93--性能对照夹具页与-m92h51-现场2026-11-21-交付已交付部分)，
-  组件侧口径见 [list.md · 虚拟可视区间](huiyu-gui/documents/zh/list.md#虚拟可视区间) /
-  [list.md · 排序与过滤代理](huiyu-gui/documents/zh/list.md) 与
-  [tree.md · 虚拟可视区间](huiyu-gui/documents/zh/tree.md#虚拟可视区间)、[grid_view.md](huiyu-gui/documents/zh/grid_view.md)
+  作废存档见 [RoadmapFinished · M30 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m30)
+- **M31 · 数据密集视图（部分交付，剩余完整快照边界）**：统一 List/Tree/Table 行代理，Table 保留源下标；Grid 补估高、门面、焦点链和动画。List/Grid 的等高模型按可视区复制 payload，排序/过滤/变高及 Table/Tree 保留全量快照。见 [完成归档](huiyu-gui/roadmap/RoadmapFinished.md#m31) 与 [剩余边界](huiyu-gui/roadmap/Roadmap.md#m31--数据密集视图基座p1剩余取数边界)。
 - **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
   互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
   ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
-- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，已关闭 2026-12-05 · 2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）的执行手段 `test_driver` 门面已于 2026-11-20 随 M37 整体明确不做 ⇒ 判据 5 结清为「登记不做」**（代偿读数：K1-K4 无头单测 + M90 桌面腿 `pkey` 真按键走查；缺的是全示例页脚本化按键基线，如实登记不谎称）；演示页 `ac/focus_accessibility`。K1-K4 落地明细、五处同步 ③④⑤ 实测与判据 1-4 已归档 ⇒ **整章已于 2026-12-05 授权批次结清关闭**（判据 5 定档「登记不做」，`[~]` 实机项系非真机取证结清）。见 [RoadmapFinished · M33（已交付部分）](huiyu-gui/roadmap/RoadmapFinished.md#m33--键盘导航声明式动作与无障碍最小集p1已交付部分k1-k42026-11-14) 与 [RoadmapFinished · M33（章正文）](huiyu-gui/roadmap/RoadmapFinished.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-登记不做)
+- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，已关闭 2026-12-05 · 2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）的执行手段 `test_driver` 门面已于 2026-11-20 随 M37 整体明确不做 ⇒ 判据 5 结清为「登记不做」**（代偿读数：K1-K4 无头单测 + M90 桌面腿 `pkey` 真按键走查；缺的是全示例页脚本化按键基线，如实登记不谎称）；演示页 `ac/focus_accessibility`。K1-K4 落地明细、五处同步 ③④⑤ 实测与判据 1-4 已归档 ⇒ **整章已于 2026-12-05 授权批次结清关闭**（判据 5 定档「登记不做」，`[~]` 实机项系非真机取证结清）。见 [RoadmapFinished · M33（已交付部分）](huiyu-gui/roadmap/RoadmapFinished.md#m33) 与 [RoadmapFinished · M33（章正文）](huiyu-gui/roadmap/RoadmapFinished.md#m33)
 - **M34 · 样式与视觉能力补齐（P2，待开工）**：`Style` 选择器块（tag/.class/#id/后代四类 + 层叠定案表）、
   跟随系统深浅色（core 出一个 `system_color_scheme()` 抽象，四端各实现）、效果层
   （`backdrop-blur` / glow / alpha-mask，**先过三后端成本闸门，无数字不实现**）、粒子（离屏 + 一次性纹理）。
   自定义 shader 登记不做。见 [Roadmap.md · M34](huiyu-gui/roadmap/Roadmap.md#m34--样式与视觉能力补齐p2待开工)
-- **M35 · 文本能力补齐（P2，进行中·P1/P2/P4 已交付）**：本轮交付 **P1 字体回退链**（`font-family: "A, B, sans-serif"` 逗号回退 + 系统字体枚举 + emoji/图标**按 run 切段**渲染，靠 cosmic-text 逐 codepoint 字体回退，**不捆绑字体二进制**）、**P2 通用 `elide` + `max-lines`**（`text_overflow::wrap_and_elide` 统一六件 Label / Text / Button / Tab 页签 / Table 单元格 / List 行、`render.get_text_width` 真实测量与渲染同源）、**P4 对外 `measure_text` API**（复用 `content_size_with_context` 同一出口，不写第二套估算，布局侧启发式、非像素级）；**P3 RTL/bidi 本轮不做**——零 C/FFI 冲突 + Windows-only 无法取证 RTL 四端 ⇒ 保持 `[ ]` 并拆期登记（`direction` 不进 `UNIVERSAL_ATTRS`）。演示页 `ac/text_overflow`〔后续已折入全部组件 `ac/all_components` →「文本溢出 elide/测量」分类〕。P1/P2/P4 落地明细与判据 1-3 已归档 ⇒ Roadmap.md 只留 P3 与五处同步余项（`[~]` 四端取证项已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--文本能力补齐p2进行中p1p2p4-已交付p3-rtl-拆期) 与 [RoadmapFinished · M35](huiyu-gui/roadmap/RoadmapFinished.md#m35--文本能力补齐p2已交付部分回退链省略号与测量-api2026-11-13)
-- **M36 · 应用级能力补齐（P3，进行中）**：本轮交付 **N1 i18n**（`tr`/`tr_fmt` 扩 M25 函数白名单两项、Qt 风「源串即 key」+ 回退链、语言切换全视图绑定重放不重建）、**N2 `Settings` 声明式持久化**（typed 键值 + 原子替换写盘 + 节流；桌面落文件、Web/Android/iOS 内存降级）、**N4 argv 与单实例**（`--hy-*` 保留 / `--` 透传、loopback TCP 锁天然自愈、次实例转发 argv 后退出、web/Android/iOS 不适用文档写死）；**N3 系统托盘与 OS 通知本轮未做**——依赖平台原生 API 与「零 C-FFI」铁律正面冲突 + 本机仅 Windows 无法四端取证 ⇒ 登记阻塞并拆为 N3-a~e 子里程碑、保持 `[ ]`。N1/N2/N4 落地明细、五处同步实测与判据 1、2、4 已归档 ⇒ Roadmap.md 只留 N3 阻塞项（`[~]` 实机走查已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--应用级能力补齐p3进行中n1n2n4-已交付n3-阻塞待排期) 与 [RoadmapFinished · M36](huiyu-gui/roadmap/RoadmapFinished.md#m36--应用级能力补齐p3已交付部分i18nsettings-与单实例2026-11-13)
+- **M35 · 文本能力补齐（P2，进行中·P1/P2/P4 已交付）**：本轮交付 **P1 字体回退链**（`font-family: "A, B, sans-serif"` 逗号回退 + 系统字体枚举 + emoji/图标**按 run 切段**渲染，靠 cosmic-text 逐 codepoint 字体回退，**不捆绑字体二进制**）、**P2 通用 `elide` + `max-lines`**（`text_overflow::wrap_and_elide` 统一六件 Label / Text / Button / Tab 页签 / Table 单元格 / List 行、`render.get_text_width` 真实测量与渲染同源）、**P4 对外 `measure_text` API**（复用 `content_size_with_context` 同一出口，不写第二套估算，布局侧启发式、非像素级）；**P3 RTL/bidi 本轮不做**——零 C/FFI 冲突 + Windows-only 无法取证 RTL 四端 ⇒ 保持 `[ ]` 并拆期登记（`direction` 不进 `UNIVERSAL_ATTRS`）。演示页 `ac/text_overflow`〔后续已折入全部组件 `ac/all_components` →「文本溢出 elide/测量」分类〕。P1/P2/P4 落地明细与判据 1-3 已归档 ⇒ Roadmap.md 只留 P3 与五处同步余项（`[~]` 四端取证项已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--rtlbidip2) 与 [RoadmapFinished · M35](huiyu-gui/roadmap/RoadmapFinished.md#m35)
+- **M36 · 应用级能力补齐（P3，进行中）**：本轮交付 **N1 i18n**（`tr`/`tr_fmt` 扩 M25 函数白名单两项、Qt 风「源串即 key」+ 回退链、语言切换全视图绑定重放不重建）、**N2 `Settings` 声明式持久化**（typed 键值 + 原子替换写盘 + 节流；桌面落文件、Web/Android/iOS 内存降级）、**N4 argv 与单实例**（`--hy-*` 保留 / `--` 透传、loopback TCP 锁天然自愈、次实例转发 argv 后退出、web/Android/iOS 不适用文档写死）；**N3 系统托盘与 OS 通知本轮未做**——依赖平台原生 API 与「零 C-FFI」铁律正面冲突 + 本机仅 Windows 无法四端取证 ⇒ 登记阻塞并拆为 N3-a~e 子里程碑、保持 `[ ]`。N1/N2/N4 落地明细、五处同步实测与判据 1、2、4 已归档 ⇒ Roadmap.md 只留 N3 阻塞项（`[~]` 实机走查已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--系统托盘与通知p3) 与 [RoadmapFinished · M36](huiyu-gui/roadmap/RoadmapFinished.md#m36)
 - **M37 · 网络与生态（P3，2026-11-20 明确不做）**：~~WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
   `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
@@ -4591,7 +4547,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   进度/取消走已交付的 `Upload` 组件 + `background_task::Task`（M85 可取消后台任务）；组件库版本化走 crate
   版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；UI 自动化走 `scripts/hy_gui_probe.ps1` 的
   「真实光标 + 真实按键 + 日志读数」取证配方，不公开 `test_driver` 门面。
-  作废存档见 [RoadmapFinished · M37 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m37--网络与生态p3明确不做2026-11-20-拍板)
+  作废存档见 [RoadmapFinished · M37 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m37)
 - **M38 · 渲染合成收尾（P2，已关闭）**：常驻层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口。
   **R1（rail 与 overlay 覆盖顺序）已定案「overlay 压 rail」并交付**：把 `render_dirty_window` 三个 overlay 增量分支
   （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到 `save_background`/`render_overlays`
@@ -4600,7 +4556,7 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   `scripts/verify_rail_overlay.ps1`，rail 采样点在全量 / overlay_just_changed / overlay_dirty 三帧路径恒在 overlay 之下 → `[PASS]`）。
   **R2（子件 `overflow_rect()` 裁剪钩子）经源码核实**：全仓仅 ScrollView 按脏子件矩形裁剪且已处理，
   Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。整章归档见
-  [RoadmapFinished · M38](huiyu-gui/roadmap/RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)（Roadmap.md 仅留标题 + 指针）。
+  [RoadmapFinished · M38](huiyu-gui/roadmap/RoadmapFinished.md#m38)（Roadmap.md 仅留标题 + 指针）。
 - **M39 · 条件分支指令 if / else-if / else（P1，已关闭 2026-12-05 · B1-B6 已交付 2026-11-13）**：给连续兄弟组件标注
   `if` / `else-if` / `else` 即可写出**互斥条件分支**——建窗注册时 `transform_conditional_branches` 把一条
   条件链**折叠**成各分支的 `hidden: {{表达式}}`、复用运行期既有 `hidden` 布局通道（命中语义交给
@@ -4610,77 +4566,21 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   repeater 行作用域测 + catalog 门禁⑭ + 设计器无损往返（取样 `conditional_branch.ui`）+ 反应式 parity 不破坏 +
   演示页注册测。**判据 1-6 已随 B1-B6（2026-11-13）交付并进常驻门禁 ⇒ 交付正文依维护规则第 4 条归档**；
   演示页真机走查 `[~]` 已随 **2026-12-05 授权批次结清（非真机取证）** ⇒ **整章关闭**、进入「已关闭里程碑（指针）」清单。见
-  [RoadmapFinished · M39](huiyu-gui/roadmap/RoadmapFinished.md#m39--条件分支指令-if--else-if--elsep1已交付部分b1-b62026-11-13)
+  [RoadmapFinished · M39](huiyu-gui/roadmap/RoadmapFinished.md#m39)
   与 [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md)
-- **M40 · 常驻层按窗口实例化（rail per-window）（P2，待拍板）**：A 档「窗口级显示门控 + resize 串扰修复」已于
-  2026-11-15 交付（提交 `dbb13c6`），B 档即本条——把常驻 rail 从**进程单例**改为**每窗一份实例**
-  （`PersistentLayer` 加 `window`/`win_w`/`win_h`、新增 `built_for(window)` 过滤入口、五个读取入口换集合来源、
-  `destroy_window` 侧按窗回收）。**W5 三条对外语义未拍板不得开工**（多窗高亮各自独立 / 每窗一份 rail View 实例的
-  状态复制 / DSL 仍不暴露窗口维）。见 [Roadmap.md · M40](huiyu-gui/roadmap/Roadmap.md#m40--常驻层按窗口实例化rail-per-windowp2待拍板)
-- **M41 · 运行期态自述钩子（整树重建不丢态）（P1，已完成 · R1 已交付 2026-11-15，余 R2/R3）**：把「整树重建不丢
-  运行期态」从工厂里**逐组件手写快照对**改为**组件自述 + 一条通用递归**——`Widget::child_widget_entries` /
-  `runtime_state_snapshot(&[String]) -> Option<RuntimeState>` / `restore_runtime_state(RuntimeState)` 三个**全有默认实现**
-  的钩子，工厂只在「重建前 collect / 末尾 apply」两处接线（时机在绑定重放、数据回填、`restore_data_tab_pages`、
-  Splitter 边界**之后**）；R1a 七件接入（Splitter/Collapse/DatePicker/Table/TabControl/Input/Button）、R1b 六容器覆写
-  （Splitter/TabControl/ScrollView/Dialog/Drawer/FloatLayout）、R1c 文档，当轮 core 872 passed + example 83。
-  余 **R2**（TextArea/Code/RichEditor 须逐件核实是否真有绑定通道）与 **R3**（`active-group` 与 Tab 数据驱动页
-  **定案不迁**，另五对手写对待有痛点再评估）。交付正文归档见
-  [RoadmapFinished · M41](huiyu-gui/roadmap/RoadmapFinished.md#m41--运行期态自述钩子整树重建不丢态p1已交付部分r1-三钩子与七件六容器2026-11-15)，
-  见 [Roadmap.md · M41](huiyu-gui/roadmap/Roadmap.md#m41--运行期态自述钩子整树重建不丢态p1已完成r1-已交付-2026-11-15余-r2r3-待迁评估)（机制另见 §11.10）
-- **M42 · 集合回灌节流改「惰性 opt-in」（P1，已完成 2026-11-15 交付 T1-T4，余实机走查已结清）**：回调里
-  `self.rows = 新切片` 改了模型、表格却停在视图注册那次全量灌入的内容（「换页码高亮会动、行数据不变」）。
-  **T1** `#[doc(hidden)] pub throttle_enabled` 惰性开关（Default 恒 false、撞名 `compile_error!`、打开后粘住）、
-  **T2** 只由 `Vec<T>` 字段经 `__hyui_is_collection_field(name)` 自动打开（不给未采用节流的视图增加任何每轮成本）、
-  **T3** 文档四处、**T4** 宏生成物两条常驻单测（当轮 core 872 / example 85）；**不动** 「不做集合自动 diff」定案。
-  交付正文归档见 [RoadmapFinished · M42](huiyu-gui/roadmap/RoadmapFinished.md#m42--集合回灌节流改惰性-opt-inp1已交付部分t1-t42026-11-15)，
-  `[~]` 分页演示页实机走查已随 **2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭、章正文见
-  [RoadmapFinished · M42（章正文）](huiyu-gui/roadmap/RoadmapFinished.md#m42--集合回灌节流改惰性-opt-inp1已完成2026-11-15-交付-t1t4余实机走查)（口径另见 §6.12.4）
-- **M43 · Dropdown 下拉菜单（P2，进行中 · 2026-11-16 一期落地）**：仿 Element UI 的「触发器 + 命令菜单」浮层件——
-  `Dropdown` 主体 + 结构性子节点 `DropdownItem`（`RESERVED_TAGS` 就地解析进 items），菜单项点击派发 `@command`
-  携带该项 `command` 值，另有 `@visible-change`；面板走**按需 Overlay**（与 Select 同一路径、可嵌 ScrollView 并以
-  `scroll_offset` 折算）；命令式门面 `show/hide/toggle_dropdown_by_name`。catalog 五面登记 + `documents/zh/dropdown.md`
-  + 演示分区 `assets/ui/ac/dropdown.ui`。当轮 `cargo test -p huiyu-gui-core --lib` **903 passed / 0 failed / 3 ignored**
-  （dropdown 相关 17 测），提交 `9611894` + `a035298`。**源码核实后如实登记 7 条偏差 + 两处半成品留在 Roadmap**
-  （X1 贴屏翻转未做、X2 面板限高只做一半 ⇒ 第 8 项之后画得出点不进、X3 `divided` ↔ `separator` 三方不一致、
-  X4 触发器 `icon` 变体口径、X5 文档 API 签名与实签不符、X6 判据 1/2/6 无常驻断言、X7 演示页形态偏离、
-  X8 `command` 借 `ContextMenuItem.shortcut` 字段）**⇒ 不得按「已按立项交付」引用**。D1-D7 交付实况与偏差依据归档见
-  [RoadmapFinished · M43](huiyu-gui/roadmap/RoadmapFinished.md#m43--dropdown-下拉菜单p2已交付部分d1-d7-一期2026-11-16)，
-  见 [Roadmap.md · M43](huiyu-gui/roadmap/Roadmap.md#m43--dropdown-下拉菜单p2进行中) 与 [dropdown.md](huiyu-gui/documents/zh/dropdown.md)
+- **M40 · 每窗常驻层（实现已交付，待桌面验收）**：每窗独立 ViewId、几何、高亮与生命周期，拖动只改当前窗。真实构建/注销与双 renderer 像素测试通过；OS 两窗截图、拖动观感及帧时仍待验。见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m40)。
+- **M41 · 运行期态自述钩子（P1，已关闭 2026-12-09）**：TextArea/Code/RichEditor 接入重建保态，绑定内容优先；特殊手写通路按评估保留。见 [收尾归档](huiyu-gui/roadmap/RoadmapFinished.md#m41)及 §11.10。
+- **M42 · 集合回灌节流（P1，已关闭）**：集合字段显式 mark_dirty 后惰性启用节流，既有 T1–T4 交付与授权结清口径见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m42)。
+- **M43 · Dropdown（P2，已关闭 2026-12-09）**：独立演示页、command 独立字段、catalog 按 tag 校验与属性类型修正；TabPage 直接内嵌浮层通道已有回归验证。见 [收尾归档](huiyu-gui/roadmap/RoadmapFinished.md#m43)和 [组件文档](huiyu-gui/documents/zh/dropdown.md)。
 - **M44–M69 · advice 驱动批次（P2，进行中）**：由外部业务工程 ecg-mis 的 `advice` 台账驱动的框架补丁——
   第二批已交付、真机走查已取证、§31 衍生两缺口已修；在册仅剩台账**编号对账**与**业务侧回退收尾**一项 `[ ]`
   （⚠ 该章两条 `[~]` **不是真机回测项**，故不随 2026-12-05 授权批次结清）。见
-  [Roadmap.md · advice 驱动批次](huiyu-gui/roadmap/Roadmap.md#advice-驱动批次外部-ecg-mis-台账--m44m69进行中第二批已交付--真机走查已取证--31-衍生两缺口已修余编号补齐与业务侧回退收尾)
+  [Roadmap.md · advice 驱动批次](huiyu-gui/roadmap/Roadmap.md#advice-驱动批次p2)
 - **M90 · 真机测评（桌面 / 跨端取证归集）（P1，已关闭 2026-12-05）**：桌面腿九批 + 跨端与硬件腿的取证台账总集；
   本批把全部 `[~]` 真机待验项**按用户授权结清（非真机取证结论、本轮未取得新读数）**，整章归档见
-  [RoadmapFinished · M90](huiyu-gui/roadmap/RoadmapFinished.md#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)
-  与 [RoadmapFinished · 已关闭项的外移归档（2026-12-05 清理批次）](huiyu-gui/roadmap/RoadmapFinished.md#roadmapmd-已关闭项的外移归档2026-12-05-清理批次)
-- **M101 · CPU / GPU 双链路性能瓶颈评估与优化路线（P1，2026-12-04 立项，进行中）**：两条链路各一张瓶颈表 + 一份优化路线——
-  CPU 侧 C0–C7（热点已从「少数巨兽图元」转移到**全量帧触发 + 行带重复工作 + 动态文本 miss + 提交带宽**），
-  GPU 侧的 G 编号**两套并存**（⚠ 错位一格：§4 瓶颈表用 **G1–G8**、§5 方案清单用 **G0–G6**，§4·Gk = §5·G(k−1)；
-  另有 `CpuOptReviewList.md` §二′ 的第三套命名，引用前先对照 CpuPerfReport §5.4 头部）——瓶颈在
-  **CPU 提交：逐图元/逐字形 draw call、每 flush 的 MSAA/合成 pass、overlay 全幅纹理 copy**；
-  在册 `[ ]` 的口径是「**判据全项闭合**」而非「做过一次实验」（既有读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，
-  C2′ / C3 / C6 三条已交付并归档；**G5 于 2026-12-06 随 M105 P0 同批转 `[~]`**——纹理复用池 + 零拷贝已落地，
-  预乘下沉 shader 与 4K ≤12ms 仍未达）。「`perf|render.incr` 不是帧间隔」「改前同页对照取不到」两条口径限制照旧。
-  **2026-12-05 微基准收口**：同页 A/B 复测与「行带并行 vs 顺序」的精度全貌已补入该报告 §2.4（复测与交付轮
-  同向、幅度普遍低 2~13pp ⇒ 微基准百分比一律按**区间**引用），取证工装 `ab_m101_bench` / `diag_par_diff`
-  随即删除，常跑等价性门禁保留（见该报告 §2.4.4）。
-  **2026-12-08 CPU 侧结清 + GPU 侧 G0 落码**：§3 的 **C0 / C1 / C2 / C4 / C5 五条逐条结清 `[x]`** 并外移归档
-  （→ [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/roadmap/RoadmapFinished.md#roadmapmd-已结清项的外移归档2026-12-08-m101-cpu-侧结清批次)），
-  ⚠ **结清不等于判据原样达标**——四条判据按实测如实改写：C1 的 `band_drawn/total` 是 **0.518（未达 < 0.5）** 且真实页
-  **定档保持关**、C2 的「静态底」半条**已排除不做**、C4 的「连续 60 帧 miss=0」**不能归因给容量闸**、
-  C5 的「clip mask 计数下降」**按现行插桩读不出来**（派生一条 burden 出口缺口）。同批把 **G0 分相插桩落码**
-  （新模块 `gpu_perf.rs`，节点 `gpu.raster` / `gpu.copy` + 8 条常驻单测），当批**未取真机读数 ⇒ G0 暂留 `[ ]`**、
-  G1~G6 不得排期；在册未完成 `[ ]` 由 12 条降到 **7 条**。
-  **2026-12-09 G0 取证销项 `[x]`**：按 §6.1 的前置要求新建三合一压力页夹具 `ui/ac/m101_gpu_probe`
-  （overlay + 动态文本 + 视频帧，五段扫描、**不动渲染码**；该夹具两文件在登记当时尚未入库，
-  直到同日的 C8 批才随 `7c4def8` 一并提交），`HYGUI_PERF=1` + wgpu/Vulkan 档两轮真机读数
-  （`gpu.raster` 154 / 157 行、`gpu.copy` 40 行）已进
-  [CpuPerfReport.md · §5.4](huiyu-gui/roadmap/CpuPerfReport.md)——⚠ 该夹具跑在 **scale 1.00 / 1080×720**，与 §5.3 的
-  2800×1960 / scale 2.00 读数**绝对毫秒不可比大小**。据读数 §5 末已出 G1~G6 **排期建议**（首位 G4、G1+G2 同批、
-  G6 不排），并新登一条 **C8**（动态文本一变就把增量帧打成全量帧，实测 40/40 帧退化 `render.full`）；
-  ⚠ **建议不等于拍板**，G1~G6 仍 `[ ]`。（**2026-12-09 同日续**：本条里的 C8 已拍板并结清 `[x]`，见下一条。）见
-  [Roadmap.md · M101](huiyu-gui/roadmap/Roadmap.md#m101--cpu--gpu-双链路性能瓶颈评估与优化路线p12026-12-04-立项待排期)
+  [RoadmapFinished · M90](huiyu-gui/roadmap/RoadmapFinished.md#m90)
+  与 [RoadmapFinished · 已关闭项的外移归档（2026-12-05 清理批次）](huiyu-gui/roadmap/RoadmapFinished.md#baseline)
+- **M101 · GPU 性能优化（实现已交付，待剩余验收）**：合批、文本缓存、MSAA 策略、局部快照与 shader 预乘已落地；GL 3D 兼容、4K 视频页端到端和单 pass 呈现实验待验。读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，交付见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m101)。
 - **M101·C8（2026-12-09 拍板 · 落码 · 真机 A/B 结清 `[x]`，提交 `7c4def8`）**：用户指令「先清 C8…同时补 overlay 分支的
   `perf|render.*` 插桩」。根因在 `widget_trait.rs::set_widget_attr` 对 Label `text` 无条件 `needs_full_render`
   （旧注释理由「防残影」，但读完 `Label::render` 后**该前提被推翻**：本件每帧自铺不透明底 + 自擦旧字）。
@@ -4699,43 +4599,8 @@ M26 / M27 / M28 / M29 / M30 / M33 / M37 / M38 / M39 / M42 / M90 等其余各章�
   目标：mac `perf|present.surface` 的 `submit` 不再随窗口面积线性增长（~25ms → 1~3ms）。
   ⚠ **该目标是立项预测，尚无真机读数**——`presentsWithTransaction=false` 下的撕裂/闪烁/vsync 对齐只能真机取证，
   四条判据全部在册未勾。见
-  [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化cpu-提交链路softbuffergdi--macos-iosurface2026-12-05-立项)
-- **M103 · 回测期暴露的框架与工装缺口（P1，2026-12-05 自 M90 摘出）**：6 条**已证伪的真实缺口**
-  （G1 `--hy-start-view` panic · G2/G3 缺口 A/D 未覆盖面 · G4 取证工装不可用 · G5 取证脚本已不可恢复（原「不入版本」，2026-12-05 清理 `target/` 后本机副本亦已丢失）· G6 演示用例名不副实）——
-  依维护规则第 7 条**不随授权结清批次关闭**，留册待新一轮测试复现后按新 bug 立项修复。
-  **2026-12-09 另入一条 G7（已修 `[x]`）**：跑 M101 门禁时发现 HEAD `6196557`（advice §8.1）给
-  `get_input_bindings` 加了「只收用户真改过的 `Input`」这道横切闸却没复跑工作区门禁，把 §7.1 的常驻单测
-  `lock_contention_notes_pending_and_unregister_reclaims` 留在**确定性红态**；本批按 §8.1 自带回归的同一口径
-  只改测试夹具（走编辑原语置闩）转绿，**生产代码零改动**；留册的是那条纪律而不是那行断言。见
-  [Roadmap.md · M103](huiyu-gui/roadmap/Roadmap.md#m103--回测期暴露的框架与工装缺口p12026-12-05-自-m90-摘出)
-- **advice §5-§6 门面批次（2026-12-06 交付）**：外部 advice.md §5.1 / §5.2 / §6.1 三条一次性落地——
-  **§5.1** `Application::start_guarded(main_ui, guard_ui)` 起窗带引导模态门面（复用现有 `ModalLink` 全套、
-  四平台 backend `resumed()` 尾部一次调用 `fire_bootstrap_modal_if_pending`，`Option::take()` 保证只兑现一次；
-  见 [application.md §2.3](huiyu-gui/documents/zh/application.md)）；
-  **§5.2** `#[view]` 宏新增字段属性 `#[default = "字面量"]`（`FromStr::from_str().unwrap_or_default()` 生成初值）
-  与同步生命周期钩子 `fn on_init(&mut self)`（`new()` 里 `Default::default()` 之后自动调一次），
-  `#[view_impl]` 的 5 个 async 生命周期集合不含 `on_init`（保持同步、不进 View trait；见 [§3.9](#39-字段初值-default-与-on_init-钩子)）；
-  **§6.1** `StackLayout { current: {{i}} }` 反应式切页契约固化——`fold_stack_layouts` 折叠出的
-  `hidden: Expression((i) != j)` 本就接入 `apply_layout_bindings`，运行时改状态天然切页，本轮补
-  [container.md](huiyu-gui/documents/zh/container.md) 文档说明 + `huiyu-gui-example` 演示页 `m106_stack_layout_pages`
-  + `widget_factory::stack_layout_runtime_switch_tests` 4 条加固单测（正向切页 / 常量分支不参与 / 嵌套独立绑定 / 重建懒渲染）。
-  回归覆盖：`huiyu-gui-macros::view_default_and_init_tests` 9 测 + `huiyu-gui-core::app::app::start_guarded_tests` 4 测
-  + `huiyu-gui-core::ui::widget_factory::stack_layout_runtime_switch_tests` 4 测；三处 workspace check 全绿。
-
-**文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
-[`huiyu-gui/documents/zh/SUMMARY.md`](huiyu-gui/documents/zh/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
-
-```powershell
-cargo install mdbook --locked   # 一次性安装
-mdbook serve site               # 本地预览 http://localhost:3000，内置全文检索
-mdbook build site               # 静态产物 site/_build/，可托管任意静态服务器
-```
-
-已完成基线：桌面 / Web / Android **三端实测跑通**（iOS 代码与打包流水线就绪，真机未验）、
-50+ DSL 组件、平台后端成员拆分、四端统一入口宏 `app_main!`（§3.1）。
-
----
-
+  [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)
+- **M103 · 框架与取证工装（已交付，2026-12-09）**：修复非 Window 根启动、内部布局回流、List/Tree/Table 行 StackLayout；提供 GPU readback、恢复可版本化脚本并修正 Dropdown 真贴边演示。无头像素证据与 OS presentation 分开记录，见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m103)。
 ## 附录 A · 运行期开关（环境变量）速查
 
 框架的运行期开关（环境变量旋钮）统一收敛在 [`huiyu-gui-common/src/knob.rs`](huiyu-gui-common/src/knob.rs)
@@ -4749,12 +4614,7 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 - **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
 - **wasm / Web**：无环境变量能力，全部开关走缺省档（`HYGUI_GPU_COMPOSITE_SCISSOR` 恒启用、插桩恒关）。
 - 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
-- **本附录是全集**：全仓 `HYGUI_` 前缀标识符共 **54** 个（含 `build_android.ps1` 侧的 `HYGUI_JAVA_HOME`），
-  除 5 个单测占位（`HYGUI_TEST_KNOB_NO_ENV*`）与 1 个宏生成符号名（`HYGUI_UI_DEPS_<视图名>`，**不是**
-  环境变量）外，其余 **48 条逐条在册**（A.2–A.8）——其中 47 条是环境变量开关（A.2–A.7），1 条是编译期
-  注入值（`HYGUI_UI_ASSETS_STAMP`，A.8）。2026-12-08 按解析站点逐个复核（`TriKnob::` / `env_flag` /
-  `env_parsed` / `env_present` / `env_raw` / 直读 `std::env::var*` 六类），缺省档与合法域均以源码为准；
-  **2026-12-09 随 M101·C8 新增 `HYGUI_LABEL_TEXT_INCR`（入 A.3），两个总数各 +1。**
+- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；不以漂移的固定总数代替源码核对。
 - ⚠ **两处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
   `HYGUI_DISABLE_MSAA` 走 `std::env::var_os` 的**旧口径**「非空且 ≠ `"0"`」⇒ 设 `false` / `off` 会被当成
   「**已禁用**」，与统一口径**相反**；`HYGUI_METAL_XACT` 走**正向白名单** `"1" | "true" | "yes"` ⇒ 写 `on` /
@@ -4812,7 +4672,7 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 > 而 `shape_hit` / `blit_hoist` / `swizzle_px` / `damage_*` / `text_evict` 五项仅存在于 `Burden::snapshot()`
 > （其唯一消费方 `ab_m101_bench` 工装已于 2026-12-05 删除）⇒ 真机侧**复采不到**，做 A/B 时别把这些指标
 > 当成可用读数。缺口登记与结清依据见
-> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/roadmap/RoadmapFinished.md#roadmapmd-已结清项的外移归档2026-12-08-m101-cpu-侧结清批次)。
+> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/roadmap/RoadmapFinished.md#m101)。
 
 **core 侧脏渲染分腿的日志节点（受 `HYGUI_PERF` 总门，CPU/GPU 两条链路共用）**——实现见
 [`huiyu-gui-core/src/common/perf.rs`](huiyu-gui-core/src/common/perf.rs) 模块头与 `app.rs::render_dirty_window`。
@@ -4839,6 +4699,8 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 | `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 缺省**关**（即照常尝试 4x）；⚠ 旧口径「非空且 ≠ `0`」⇒ `false`/`off` 也算禁用，见 A.1；非 `TriKnob` |
 | `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（`advice §6.3`，M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
 
+本轮新增 GPU 开关：HYGUI_GPU_BATCH=0 关闭合批，HYGUI_GPU_TEXT_CACHE=0 关闭布局缓存，HYGUI_GPU_PREMULTIPLY=0 回 CPU 预乘；HYGUI_GPU_MSAA_1X=1 选择 1×，HYGUI_GPU_PRESENT_SAMPLE=1 开启呈现采样实验。默认 4× 和原 copy 呈现保留，完整口径见 [性能报告 §7](huiyu-gui/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
+
 **GPU 分相日志的两个节点（M101·G0，2026-12-08 落码、2026-12-09 取证销项，受 `HYGUI_PERF` 总门）**——实现集中在
 [`huiyu-gui-render-wgpu/src/gpu_perf.rs`](huiyu-gui-render-wgpu/src/gpu_perf.rs)。取数夹具为 example 侧压力页
 `ui/ac/m101_gpu_probe`（`--hy-start-view=ui/ac/m101_gpu_probe` 直达，五段扫描 dyn_text / video_frame /
@@ -4847,7 +4709,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 | 节点 | 触发边界 | 字段 |
 |---|---|---|
-| `perf\|gpu.raster\|<us>\|…` | **一次 `render_pass` 落帧批次**（恒 2 pass + 1 submit）；一帧多次 flush 就出多行 | `encode_us,submit_us,us_per_draw,draws,draws_shape,draws_image,draws_text,glyph_new,shape_calls,upload_bytes,tex_upload_bytes,atlas_upload_bytes,tex_created,pass_count,msaa,cs,win` |
+| `perf\|gpu.raster\|<us>\|…` | **一次 `render_pass` 落帧批次**（1× 为 1 pass，4× 为 2 pass；均 1 submit）；一帧多次 flush 就出多行 | `encode_us,submit_us,us_per_draw,draws,draws_shape,draws_image,draws_text,glyph_new,shape_calls,upload_bytes,tex_upload_bytes,atlas_upload_bytes,tex_created,pass_count,msaa,cs,win` |
 | `perf\|gpu.copy\|<us>\|kind=…` | 一次「纯拷贝型」提交 | 公共 `kind,encode_us,submit_us,bytes,win`；`kind=save_bg` / `restore_bg` 另给 `frame=WxH`（restore 再带 `full_damage=1`），`kind=scroll_blit` 另给 `moved=WxH,dy=` |
 
 ⚠ **口径五条（读 GPU 日志前先看）**：① `encode_us`/`submit_us` 是 **CPU 侧墙钟**，wgpu 提交异步无栅栏 ⇒
@@ -4904,7 +4766,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/roadmap/CpuPerfReport.md`](huiyu-gui/roadmap/CpuPerfReport.md)
 （CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95
-（该脚本与 A/B 驱动已随 2026-12-05「整理文件夹」提交 `ff9267d` 从工作区删除，取回命令见该报告 §6）。
+（两支脚本已于 2026-12-09 恢复到 scripts 并纳入白名单，命令见报告 §6）。
 仓内的隔离微基准工装（`#[ignore]` 的 `ab_m101_bench` / `diag_par_diff`）已于 2026-12-05 结清删除，
 读数与取回路径记在该报告 §2.4；新增同类基准前先看该节，避免再造第二份夹具。
 
