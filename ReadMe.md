@@ -4614,7 +4614,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 - **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
 - **wasm / Web**：无环境变量能力，全部开关走缺省档（`HYGUI_GPU_COMPOSITE_SCISSOR` 恒启用、插桩恒关）。
 - 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
-- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；不以漂移的固定总数代替源码核对。
+- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；2026-12-11 补登记 `HYGUI_REPEATER_STRICT`（M106·C/D 接线时只改了 §12、漏进 A.6），不以漂移的固定总数代替源码核对。
 - ⚠ **两处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
   `HYGUI_DISABLE_MSAA` 走 `std::env::var_os` 的**旧口径**「非空且 ≠ `"0"`」⇒ 设 `false` / `off` 会被当成
   「**已禁用**」，与统一口径**相反**；`HYGUI_METAL_XACT` 走**正向白名单** `"1" | "true" | "yes"` ⇒ 写 `on` /
@@ -4733,8 +4733,8 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 ### A.6 DSL 语义与绑定重放的对照开关（正确性，不是性能）
 
-这四条改的是**行为剖面**而非耗时，缺省档都是「已标定后的正解」，`*_STRICT` 两条只为对照取证而存在。
-⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）。
+这五条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径，其像素一致性与真机读数尚未复验，见 [§12 M106·E](#12-roadmap)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
+⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）；无 ⚑ 的三条 `*_STRICT` 都是 `OnceLock` **每进程只读一次**，运行中改环境变量不生效。
 
 | 环境变量 | 作用 | 取值 / 缺省 |
 |---|---|---|
@@ -4742,6 +4742,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 | `HYGUI_INPUT_EDIT_GUARD` | 绑定重放护栏（`advice §7.2`）：`Input` / `TextArea` 在「**本框聚焦** 且 **自上次被接受的推入后又改过内容**」时跳过 `value` / `text` 覆盖、光标也不弹到文末，避免陈旧模型值抹掉用户刚敲的字；**重新获焦**或推入被接受即解除（**失焦不清闩**——闩位兼作「框内文本归用户所有」的反写判据，见 `advice §8.1`）。作用域外一律照旧覆盖，应用侧 `set_widget_attr` 仍是强制归一的逃生通道 | ⚑ `TriKnob`，缺省**开**；`=0` 逐字退回旧剖面；进程内旁路 `WidgetFactory::set_input_edit_guard(false)`；详见 [input](huiyu-gui/documents/zh/input.md)、[textarea](huiyu-gui/documents/zh/textarea.md) |
 | `HYGUI_SYNC_STRICT` | 低频事件收尾（阶段 ③）一律退回**全量回灰**，忽略视图侧脏字段集——回归保险兼判据 6 的对照面 | 缺省**关**（走最小重放）；详见 [widget_factory](huiyu-gui/documents/zh/widget_factory.md) |
 | `HYGUI_REPLAY_STRICT` | 回调收尾的 ①② 两段（字段级最小重放 + 布局前置门）一律退回改造前的**全量**语义。与 ③ 的 `HYGUI_SYNC_STRICT` 配对，同一 exe 交叉跑两档即可量化降幅 | 缺省**关**；两档**终值恒等、只有成本不同**（由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住） |
+| `HYGUI_REPEATER_STRICT` | **M106·C/D**（2026-12-11 接线）：`Repeater` 行集变化时的展开收尾**一律整树重建**，把 `WidgetFactory::repeater_incremental_plan`（`huiyu-gui-core/src/ui/widget_factory.rs`）那九条分流闸门短路成「恒不过」⇒ 同一个 exe 退回改造前的全量剖面。只短路闸门、**不改** `RepeaterDelta` 的差分算法，关闭后与从未开启逐字等价。两个用途：① 判据 3（强开/强关像素 A/B）的对照面；② 增量档上线后的**运行期回退路径**——某页行集变化出现难以定位的偏差时，一行环境变量回到旧行为，无须改码重发版 | 缺省**关**（闸门照常分流，命中即走增量建件）；`=1` 强制整树重建。⚠ **非** `TriKnob`、无进程内切档旁路（与 `HYGUI_SYNC_STRICT` / `HYGUI_REPLAY_STRICT` 同范式）⇒ 两档得各起一个进程。读数配套 `HYGUI_PERF=1`：`perf\|repeater.incremental` / `perf\|repeater.full` 的 extra 为 `view=/admitted=/created=/removed=/survivor=/strict=/bail=`——`admitted=true` 却仍落在 `repeater.full` ⇒ 不是闸门拒的，而是增量入口中途对账落空，`bail=` 即落空阶段名（闸门自身的拒因另有不受总门的 `repeater.gate:` debug）。⚠ 该开关的缺省档（增量）**尚未真机复验**，见 [§12 M106·E](#12-roadmap) |
 
 ### A.7 构建 / 打包工具用（`cargo hygui`，不是框架运行期开关）
 

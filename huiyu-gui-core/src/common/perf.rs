@@ -217,6 +217,23 @@ pub fn replay_strict() -> bool {
     })
 }
 
+/// `HYGUI_REPEATER_STRICT=1`：Repeater 行集变化的展开收尾**一律整树重建**，跳过 M106·D 的增量分流闸门。
+///
+/// 与 [`sync_strict`] / [`replay_strict`] 同族同范式（都是**行为**开关、不是仪表开关，与 [`enabled`]
+/// 无关；wasm 无 env 能力 ⇒ 恒 false）。两个用途：
+/// 1. **判据 3 的对照面**：同一个 exe、同一次会话里交叉跑「增量 / 全量」两档采像素与耗时，消除
+///    「两个构建、两个进程、机器热度不同」带来的噪声（Roadmap M106 验收判据 3）；
+/// 2. 增量档上线后的**运行期回退路径**：某页出现难以定位的行集变化偏差时，一行环境变量即可回到
+///    改造前的剖面，无须改码重发版。
+///
+/// 开关只短路闸门（恒返 `None`），不改 `RepeaterDelta` 的任何算法 ⇒ 关掉后与未开启逐字等价。
+pub fn repeater_strict() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        huiyu_gui_common::knob::env_flag("HYGUI_REPEATER_STRICT").unwrap_or(false)
+    })
+}
+
 // ==================== 本线程 CPU 时间探针 ====================
 //
 // 判据（见模块头）：墙钟高而 CPU 低 = 在等；两者同高 = 在烧。缺这一维，后续所有

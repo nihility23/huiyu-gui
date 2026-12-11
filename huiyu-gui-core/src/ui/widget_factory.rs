@@ -4802,10 +4802,15 @@ impl WidgetFactory {
     /// 形状照 [`Self::update_region`]——仓内既有的「局部 drop + 局部 build」先例；两者差异只在
     /// 「对账依据来自 B 的 `RepeaterDelta`」与「`survivor` 也要动（行位移 ⇒ 几何几乎必变）」。
     ///
-    /// 返回 `false` = **本轮没做成，调用方必须回落整树重建**。触发点全是「账对不上」的形态，一律按
-    /// 未知即全量处理（口径同 B 阶段事实 2）：视图不存在 / `survivor` 里有 id 在件表查无此件
-    /// （`collect_ids_into` 无条件递归 ⇒ id 集比建件集宽，静态 `hidden` 子树与委托模板母版都进账
-    /// 却不建件）/ 单件锁被持（让路，绝不在 UI 线程上 park）/ 树里找不到该 id 的节点或布局矩形。
+    /// 返回 `Err(原因)` = **本轮没做成，调用方必须回落整树重建**。触发点全是「账对不上」的形态，一律按
+    /// 未知即全量处理（口径同 B 阶段事实 2）：视图不存在（`no-view`）/ `survivor` 里有 id 在件表查无实例
+    /// （`survivor-unbuilt`——`collect_ids_into` 无条件递归 ⇒ id 集比建件集宽，静态 `hidden` 子树与委托模板
+    /// 母版都进账却不建件）/ 单件锁被持（`survivor-locked`、`outside-locked`，让路，绝不在 UI 线程上
+    /// park）/ 树里找不到该 id 的节点或布局矩形（`survivor-node-missing`、`survivor-widget-missing`、
+    /// `created-rect-missing`）。
+    ///
+    /// ⚠ 那些字符串**同时是 `perf|repeater.*` 里 `bail=` 的取值**：真机复采时「闸门拒」与「闸门放行却
+    /// 落空」必须能一眼分开，否则优化的靶子会指错地方（闸门太严 ⇒ 调 D 的判据；落空 ⇒ 修 C 的对账）。
     ///
     /// ⚠ **半途失败可直接回落**（调用方的义务只有再调一次全量档）：本函数改过的每一张表都在
     /// `clear()` + 全量建件的可覆盖范围内，不存在「半增量态」。这也是不把校验拆成「预检 + 执行」
@@ -4823,12 +4828,12 @@ impl WidgetFactory {
         components: &[Component],
         layout_results: &[LayoutResult],
         delta: &RepeaterDelta,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         use crate::component::widget::widget_trait::{apply_baked_attrs_if_changed, apply_widget_rect};
 
         let (overlays_before, overlays_after) = {
             let mut view_registry = VIEW_REGISTRY.write().unwrap();
-            let Some(view_info) = view_registry.get_mut(view_id) else { return false };
+            let Some(view_info) = view_registry.get_mut(view_id) else { return Err("no-view") };
 
             // 与全量档同口径先把两棵树写进视图：后续渲染与反查都以 ViewInfo 里这份为准。
             view_info.layout_results = layout_results.to_vec();
@@ -4846,7 +4851,7 @@ impl WidgetFactory {
             // 这一条同时是 D 闸门之外的第二道关：模板里写了 `hidden` 分支、`TabPage` 那类委托 tag
             // 时，本轮整轮回落——宁多付一次重建，也不拿一个「id 在但件不在」的错账去增量登记。
             if delta.survivor.iter().any(|id| !reg.contains(*id)) {
-                return false;
+                return Err("survivor-unbuilt");
             }
             let overlays_before = Self::collect_overlay_handles(&reg);
 
@@ -4874,10 +4879,10 @@ impl WidgetFactory {
                 let (Some(node), Some(layout)) = (
                     Self::find_component_ref(components, id),
                     Self::find_layout_ref(layout_results, id),
-                ) else { return false };
-                let Some(ptr) = reg.get(id) else { return false };
+                ) else { return Err("survivor-node-missing") };
+                let Some(ptr) = reg.get(id) else { return Err("survivor-widget-missing") };
                 // 单件锁按仓内铁律一律 `try_lock`：拿不到就整轮回落，绝不在 UI 线程上 park。
-                let Ok(mut w) = ptr.try_lock() else { return false };
+                let Ok(mut w) = ptr.try_lock() else { return Err("survivor-locked") };
                 apply_widget_rect(&mut **w, layout);
                 let (rebaked, fp) =
                     apply_baked_attrs_if_changed(&mut **w, node, view_info.baked_fingerprints.get(&id));
@@ -4903,7 +4908,7 @@ impl WidgetFactory {
             let mut rect_of: HashMap<u64, &LayoutResult> = HashMap::new();
             Self::collect_layout_rects(layout_results, &mut rect_of);
             if !Self::apply_rects_outside_scope(components, &rect_of, &scoped, &mut reg) {
-                return false;
+                return Err("outside-locked");
             }
 
             // ---- 3) created：全路径建件 + 登记 ----
@@ -4919,7 +4924,7 @@ impl WidgetFactory {
                     let (Some(node), Some(layout)) = (
                         Self::find_component_ref(components, root_id),
                         Self::find_layout_ref(layout_results, root_id),
-                    ) else { return false };
+                    ) else { return Err("created-rect-missing") };
                     let mut reverse = HashMap::new();
                     Self::build_widgets_recursive(
                         std::slice::from_ref(node),
@@ -4955,8 +4960,8 @@ impl WidgetFactory {
                 delta.removed.len(),
                 delta.survivor.len()
             );
-            (overlays_before, overlays_after)
-        };
+            Ok::<_, &'static str>((overlays_before, overlays_after))
+        }?;
 
         // 出 VIEW 写锁后才碰这三条腿（它们各自还要再取 VIEW 读锁，持写锁调用即自死锁）。
         // 增量档同样可能把某个 `Surface` 从树上摘掉，故 10.6 的归还照走。
@@ -4970,7 +4975,7 @@ impl WidgetFactory {
             &overlays_after.1,
         );
         Self::release_orphan_stream_layers(crate::app::app::Application::try_window_id_of_view(view_id));
-        true
+        Ok(())
     }
 
     /// 把嵌套的布局树按 id **摊平**进 `out`（`LayoutResult::children` 是子层，顶层 `Vec` 只装根节点）。
@@ -5118,6 +5123,19 @@ impl WidgetFactory {
                 return None;
             };
             if old_sigs.get(rid).map(String::as_str) != Some(st.signature.as_str()) {
+                // 「无账」与「记了账但值变了」是两回事：前者说明上一轮就没给这个 rid 落账（初次展开后
+                // 紧接着改数据的那一轮就是这样），左集为空 ⇒ 差分无从谈起。真机复采时得能一眼看出
+                // 闸门是被哪一类挡住的，故把两个签名（控制字符转成可读分隔）都打出来。
+                let flat = |s: &str| -> String {
+                    let t = s.replace('\u{1}', "<f>").replace('\u{2}', "#").replace('\u{3}', "|");
+                    t.chars().take(200).collect()
+                };
+                tracing::debug!(
+                    "repeater.gate: rid={rid} 签名{}（旧 [{}] → 新 [{}]）",
+                    if old_sigs.contains_key(rid) { "变化" } else { "无账" },
+                    old_sigs.get(rid).map(|s| flat(s.as_str())).unwrap_or_default(),
+                    flat(st.signature.as_str())
+                );
                 changed.push(*rid);
             }
         }
@@ -7989,31 +8007,59 @@ impl WidgetFactory {
         // M106·C/D：闸门过了就走增量建件，不过（或增量中途对不上账）就原路整树重建。
         // 两条腿互斥且都收在同一个 `components`/`new_layouts` 上，所以「增量失败回落」是幂等的：
         // 增量档改过的每一张表都在全量档 `clear()` + 全量建件的可覆盖范围内，不存在半增量态。
-        let plan = Self::repeater_incremental_plan(
-            updates,
-            &old_sigs,
-            &old_item_index,
-            &repeater_item_index,
-            &repeater_enclosing,
-            &repeater_state,
-            &components,
-            // ⑦ 的分母 = 整页件数。⚠ 不是 `new_layouts.len()`——那是**嵌套布局树的根条数**（单根页面
-            // 恒为 1），拿它当分母会让任何 churn>0 的轮次都被判成「不划算」而增量档永久失守。
-            Self::count_layouts(&new_layouts),
-        );
+        // `HYGUI_REPEATER_STRICT=1` 把闸门整个短路成「永不过」⇒ 同 exe 退回改造前的全量剖面，
+        // 即判据 3「两档像素一致」的对照面（口径见 [`crate::common::perf::repeater_strict`]）。
+        let strict = crate::common::perf::repeater_strict();
+        let plan = strict.then_some(None).unwrap_or_else(|| {
+            Self::repeater_incremental_plan(
+                updates,
+                &old_sigs,
+                &old_item_index,
+                &repeater_item_index,
+                &repeater_enclosing,
+                &repeater_state,
+                &components,
+                // ⑦ 的分母 = 整页件数。⚠ 不是 `new_layouts.len()`——那是**嵌套布局树的根条数**（单根页面
+                // 恒为 1），拿它当分母会让任何 churn>0 的轮次都被判成「不划算」而增量档永久失守。
+                Self::count_layouts(&new_layouts),
+            )
+        });
+        // E 要采的两个数全部落在这行 `perf|repeater.*` 里：**同口径的建件腿墙钟**（两档严格可比）
+        // 与三列计数（能直接算出「省下了多少件」）。门关时 `now_opt()` 返回 `None` ⇒ 读数恒 0 且不
+        // 多打一行（与 `pump.lag` 同一范式）。
+        let leg_start = crate::common::perf::now_opt();
+        let (admitted, created, removed, survivor) = match &plan {
+            Some(d) => (true, d.created.len(), d.removed.len(), d.survivor.len()),
+            None => (false, 0, 0, 0),
+        };
+        // 落空阶段名（只在 `admitted=true` 且增量没做成时有意义），直接进上面那行 `perf|repeater.*`。
+        let mut bail: &'static str = "-";
         let incremental = match plan {
-            Some(delta) => Self::build_widgets_incremental_for_view_sync(view_id, &components, &new_layouts, &delta),
+            Some(delta) => match Self::build_widgets_incremental_for_view_sync(view_id, &components, &new_layouts, &delta) {
+                Ok(()) => true,
+                Err(reason) => {
+                    bail = reason;
+                    false
+                }
+            },
             None => false,
         };
-        // 命中率与降幅是 E 复验要采的两个数，故两档都留一行（`mark` 在 `HYGUI_PERF` 关时零成本）。
-        crate::common::perf::mark(
-            if incremental { "repeater.incremental" } else { "repeater.full" },
-            0,
-            &format!("view={view_id}"),
-        );
+        if admitted && !incremental {
+            // 闸门放行却没做成：只有可能是 C 自己那几道对账/锁检查落空（不看 HYGUI_PERF 也要能看见）。
+            tracing::debug!("repeater.bail: view={view_id} 落空于 {bail}，回落整树重建");
+        }
         if !incremental {
             Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
         }
+        // `admitted=true` 却走了 `repeater.full` ⇒ 不是闸门拒的，而是 C 对账落空中途回落（三类分开才能
+        // 定位「闸门太严」还是「账算错了」）；`strict=1` 则标明本轮是被环境变量强制退回的对照臂。
+        crate::common::perf::mark(
+            if incremental { "repeater.incremental" } else { "repeater.full" },
+            crate::common::perf::elapsed_us(&leg_start),
+            &format!(
+                "view={view_id},admitted={admitted},created={created},removed={removed},survivor={survivor},strict={strict},bail={bail}"
+            ),
+        );
 
         // 重建已把展开后的 `components` 写回 ViewInfo.components；此处再补写展开记账与反查索引。
         let mut registry = VIEW_REGISTRY.write().unwrap();
@@ -15158,8 +15204,8 @@ mod repeater_incremental_tests {
             index_aligned: true,
         };
         assert!(
-            !WidgetFactory::build_widgets_incremental_for_view_sync(view_id, &comps, &layouts, &delta),
-            "账对不上必须返 false 交调用方回落全量"
+            WidgetFactory::build_widgets_incremental_for_view_sync(view_id, &comps, &layouts, &delta).is_err(),
+            "账对不上必须返回 Err 交调用方回落全量"
         );
         assert_eq!(widget_count(view_id), before, "回落前件表已被改动 ⇒ 半途失败不再等价");
         assert!(Arc::ptr_eq(&head_ptr, &ptr_of(view_id, head).unwrap()), "head 件被复核之外的腿换掉了");

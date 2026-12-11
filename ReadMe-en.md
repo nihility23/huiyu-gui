@@ -494,6 +494,12 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   Both switches exist for A/B evidence collection — run the **same binary** in two tiers; they never
   change any bound end value, only the cost (pinned by the resident test
   `strict_replay_stage_matches_min_replay_end_state`).
+  `HYGUI_REPEATER_STRICT=1` is the same kind of lever for the M106 Repeater path: it short-circuits the
+  nine-condition gate so every row-set change goes back to a full-tree rebuild instead of the incremental
+  widget build (also read-once per process, so each tier needs its own process). Pair it with
+  `HYGUI_PERF=1` and read `perf|repeater.incremental` / `perf|repeater.full` — the extra carries
+  `admitted=/created=/removed=/survivor=/bail=`. Its pixel-identity claim is still unverified on device
+  (Roadmap M106·E).
 - `await`-ing one of the four view-locking framework services of your own view inside a callback
   (`sync_view_data`, `apply_attr_bindings`, `apply_layout_bindings`, `apply_attr_bindings_min`) is
   auto-downgraded to "post a message, takes effect next frame" instead of self-deadlocking
