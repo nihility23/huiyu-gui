@@ -17,8 +17,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// `crate::perf::TriKnob` 可用，既有 `K_*` 常量与调用点零改动。
 pub use huiyu_gui_common::knob::TriKnob;
 
-/// **C1** 带级图元裁剪：每条带只画包围盒落在带内的图元。默认关（保守：先取读数再定默认档）。
-pub static K_BAND_CULL: TriKnob = TriKnob::new("HYGUI_BAND_CULL");
+/// **C1** 带级图元裁剪：每条带只画包围盒落在带内的图元。默认**开**。
+///
+/// 剔除只减少像素写入、不改任何被保留图元的绘制参数，故与「每带全画」逐位一致；唯一
+/// 退化条件是图元行区间不可判定（文本靠已缓存的位图高算精确区间，烘焙了变换的形状靠
+/// `bounding_box()` 判不出）⇒ 该图元一律绘制，方向保守。定为默认档的依据是同页 A/B 的
+/// geo 夹具 −87% 读数（CpuPerfReport §2.4.1）；`HYGUI_BAND_CULL=0` 回到每带全画，只作
+/// 对照档。它与行带并行默认档（`HYGUI_PAR_RASTER`）是一对：没有 C1，每条带重复光栅
+/// 全部图元，并行必净损失。
+pub static K_BAND_CULL: TriKnob = TriKnob::with_default("HYGUI_BAND_CULL", true);
 /// **C2** 假全量拆多矩形：脏区并集包围盒越过 60% 但真实并集面积很小时，逐矩形提交。默认关。
 pub static K_DAMAGE_SPLIT: TriKnob = TriKnob::new("HYGUI_DAMAGE_SPLIT");
 /// **C4** 文本位图缓存容量闸：超限淘汰以防无界增长。默认开（不改像素，只防内存膨胀）。
@@ -51,8 +58,12 @@ pub fn mark(node: &str, elapsed_us: u128, extra: &str) {
 
 /// 本帧各带**实际派发绘制**的图元次数合计（C1：裁剪开则显著下降）。
 pub static BAND_DRAWN: AtomicU64 = AtomicU64::new(0);
-/// 本帧各带**候选**图元次数合计 = 图元数 × 带数（未裁剪时的 BAND_DRAWN）。
-/// 被裁剪跳过的次数由 `BAND_TOTAL − BAND_DRAWN` 得出，不单设计数器（避免两处真相）。
+/// 本帧各带**候选**图元次数合计 = 图元数 × **活跃带**数。
+///
+/// 计数在带线程内累加，所以被整条跳过的空带不计入（自适应默认档下两者会同时下降，
+/// `drawn/total` 读的是「活跃带内部的剔除率」，而「跳过多少带」看 `raster.bands` 行的
+/// `skipped=`）。跳带前本值就是「图元数 × 带数」。被裁剪跳过的次数由
+/// `BAND_TOTAL − BAND_DRAWN` 得出，不单设计数器（避免两处真相）。
 pub static BAND_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// 文本位图缓存命中次数（C0：成功路径也要打命中日志，M19 教训）。
 pub static TEXT_HIT: AtomicU64 = AtomicU64::new(0);

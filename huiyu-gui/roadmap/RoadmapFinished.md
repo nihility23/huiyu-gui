@@ -328,8 +328,9 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
 <a id="m106"></a>
 ## M106 · Repeater 行集变化的增量建件
 
-立项来源是应用侧聊天页的真机取证：展开/收起一次 Repeater 要 4.58ms 展开 + 3.25ms locate + 1.92ms 建件同步，
-而 `changed_widgets=3` —— 病灶不在布局，在「行集一变就把整视图件表清空重烘」。2026-12-11 交付四期并全部接线：
+立项来源是应用侧聊天页的真机取证（立项 2026-12-10）：展开/收起一次 Repeater 要 4.58ms 展开 + 3.25ms locate + 1.92ms 建件同步，
+而 `changed_widgets=3` —— 病灶不在布局，在「行集一变就把整视图件表清空重烘」。四期分两批：2026-12-10 交付
+A、B 两件但**均未接线**（零行为变更），2026-12-11 交付 C、D 并完成接线：
 
 - **A · 落位与烘值例程**：`apply_widget_rect` / `apply_baked_attrs` / `apply_baked_attrs_if_changed`（复用既有
   `Widget::set_attr` 通道，不搬 tag 分支）+ `baked_survivor_update_tests` 等价单测。核出四处偏差：单位口径
@@ -338,17 +339,19 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
 - **B · 槽位差分**：`RepeaterDelta` + `repeater_slot_groups` + `diff_repeater_slots`，左右两集取
   `ViewInfo.repeater_item_index`（该表每轮新建、建完件才覆盖回去 ⇒ 展开前读到的就是上轮注入全集）。算法定为
   「集合比 + `index_aligned` 自检」而非按槽数算前缀，以免把今天的尾部增删策略硬编码进 diff。顺带根治
-  `COMPONENT_ID_COUNTER` 与夹具硬编码锚点撞号导致的窄子集假红（夹具统一 `FID` 抬号）。
+  `COMPONENT_ID_COUNTER` 与夹具硬编码锚点撞号导致的窄子集假红（夹具统一 `FID` 抬号）。本批 9 例单测。
 - **C · 增量建件入口**：`build_widgets_incremental_for_view_sync`（前置复核 → removed → survivor → 作用域外
   只刷几何 → created，收尾与全量档逐条对齐），配套 `ViewInfo::baked_fingerprints` 与 `WidgetRegistry::drop_widgets`
   （补齐 16 处侧表摘除）。与字面口径差三处：不做 snapshot/restore 闭包化（闸门⑤ 已把残留绑定整类拒掉，
   而运行期态因实例未销毁而原地存活）、新增作用域外几何腿（Roadmap 未列，不补则判据 3 当场不成立）、
   `LayoutResult` 是嵌套树必须递归摊平 —— 最后一条由端到端单测反抓出两处真缺陷（闸门 ⑦ 分母恒为 1 ⇒
-  增量档对增删行永久失守、几何补刷静默变 no-op）。
+  增量档对增删行永久失守、几何补刷静默变 no-op）。**接线落点**：`expand_repeater_content` 的 locate 之后 / 建件
+  之前 —— 闸门不过、或增量入口中途对账落空，都原路退回整树重建（裸行号随批次漂移，权威锚点以本节描述为准）。
 - **D · 分流闸门**：`repeater_incremental_plan`（全程只读、不进 `WidgetRegistry`）实装十条拒因
-  ①②③④⑤⑤b⑤c⑥⑦⑧，每条一行 `repeater.gate:` debug；判「变化」必须比 `repeater_signature`（行数 + 模板
-  引用字段的值），只看结构差会漏掉「行数没变、文本变了」。对照旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`
-  每进程只读一次，不是 TriKnob）把闸门短路成「恒不过」。
+  ①②③④⑤⑤b⑤c⑥⑦⑧（**交付当时是九条**，⑧ 随 F 补入成十条），每条一行 `repeater.gate:` debug；判「变化」必须比
+  `repeater_signature`（行数 + 模板引用字段的值），只看结构差会漏掉「行数没变、文本变了」。对照旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`
+  每进程只读一次，不是 TriKnob）把闸门短路成「恒不过」。随 C/D 新增 `repeater_incremental_tests` 17 例（当时
+  core 1447 / ui 156 全绿），运行期自此真正走增量档。
 - **E · 真机复采**：`HYGUI_PERF` 两页×两档同 exe A/B + 逐帧像素差分（见性能报告 §8）。**做成率 0/7**：示例
   项目仅有的两个 Repeater 页，其行都住在宿主 `ScrollView` 内层，五轮放行全落空 `survivor-unbuilt`；十帧
   像素全等，但绿得平凡（两档跑的是同一条全量路）。取证过程本身又抓出一处会错画的存量危险（见下）。
@@ -363,9 +366,18 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
   repeater」的落地判据，12 次交互全部一次落地——像素 A/B 自此带输入可达性证明。本轮零运行时代码改动。
 
 **结论与代价**：建件成本在真实页面上**一分没省**，M106 收益面被宿主内层清零；本批换回的是十条拒因的确定性、
-`repeater_incremental_tests` 21 例常驻门禁（十条拒因逐条 + 增长/收缩/同数换值端到端 + 宿主内层两例回归）与一条
-边界结论。门禁 core 1451 passed / 4 ignored、ui 156 passed，零告警（以上均为无头与 Windows 桌面证据，不涉其他端）。
-在册余项（宿主内层扩面、布局族/伪类烘值覆盖、判据 3 靶页）见 [Roadmap · M106](Roadmap.md)。
+`repeater_incremental_tests` 21 例常驻门禁（D 批 17 例 → F 补判据⑧ 后 21 例；十条拒因逐条 + 增长/收缩/同数换值
+端到端 + 宿主内层两例回归）与一条边界结论。门禁 core 1451 passed / 4 ignored、ui 156 passed，零告警（以上均为无头
+与 Windows 桌面证据，不涉其他端）。⚠ **E/F 的验收判据均不勾**：结清是用户当日授权，不等于真机验收通过；宿主
+内层页面拿不到增量这一结论只到「已取证」为限，复现偏差按新缺陷重新立项。
+
+**明确不做（结清时钉死的边界，别被将来的改动破）**：不动 GridView 的可视区重注（`bake_window` 归 M31）；不收窄
+整树 `locate`（`locate.rs` 的 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 / 绑定重放 /
+Table 变高；**不拆 `C` 收尾那句 `request_full_render()`**——成因是新实例防残影态归零 ⇒ 增量渲染不刷父底 ⇒ 文字
+变短留残影，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动须附残影复现用例；本批次**只省建件、不省重绘**
+（`changed_widgets` 不该降——判据 4 的结论见 [CpuPerfReport · §8](CpuPerfReport.md)）。
+
+在册余项（X1 宿主内层扩面、X2 布局族/伪类烘值覆盖、X3 判据 3 靶页）见 [Roadmap · M106](Roadmap.md)。
 
 <a id="validation"></a>
 ## 2026-12-09 验证记录

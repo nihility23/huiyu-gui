@@ -2,8 +2,9 @@
 
 > 仅维护未完成项。全部交付记录见 [RoadmapFinished.md](RoadmapFinished.md)，性能读数见 [CpuPerfReport.md](CpuPerfReport.md)。
 > 2026-12-09：M103 实现归档，M31/M40/M101 仅留剩余验收；历史授权结清不等于新增真机验证。
-> 2026-12-10：M106 立项（Repeater 行集变化的增量建件），两条开工前提已代码取证闭合，见该章「前提确认」；同日交付改动 A（抽落位/烘值例程）与改动 B（按稳定 id 的子集 diff），两件均未接线。
-> 2026-12-11：M106 交付 C（增量建件入口）+ D（分流闸门）并接线、E 真机复采（做成率 0/7）、F 按用户裁决落判据⑧；结论是宿主内层列表整体不在收益面内，A–F 已归档，只剩三条边界余项。
+> 2026-12-10~11：M106（Repeater 行集变化的增量建件）已按用户裁决结清归档：四期 A–D 交付并接线、E 真机复采、F 落
+> 判据⑧，结论是宿主内层列表整体不在收益面内。A–F 的交付回顾与「明确不做」正文只住在
+> [完成归档 · M106](RoadmapFinished.md#m106)，本章只留 X1–X3 三条边界余项。
 
 **在册**：12 个章节，34 条待办、7 条部分交付或待验。
 
@@ -214,22 +215,16 @@
 
 ---
 
-## M106 · Repeater 增量建件（P1，已结清 —— 只剩宿主内层扩面与一笔烘值欠债）
+## M106 · Repeater 增量建件（P1，已结清 —— 只剩三条边界余项）
 
-> 立项 2026-12-10，2026-12-11 交付 A（落位/烘值例程）/ B（`RepeaterDelta` 槽位差分）/ C（增量建件入口
-> `build_widgets_incremental_for_view_sync`）/ D（十条拒因分流闸门 `repeater_incremental_plan`）并完成接线，
-> E 真机 `HYGUI_PERF` 复采 + 同 exe 强开/强关像素 A/B，F 按用户裁决落判据⑧。A–F 的交付记录、阶段偏差、
-> 根因取证与门禁明细见 [完成归档](RoadmapFinished.md#m106)，真机读数与复现命令见
-> [CpuPerfReport · §8](CpuPerfReport.md)。**结论：收益面归零**——宿主内层的 Repeater 拿不到增量，而示例项目
-> 仅有的两个 Repeater 页正是这种写法（做成率 0/7，十帧像素全等属「两档同路」）。回退旋钮
-> `HYGUI_REPEATER_STRICT=1`（`OnceLock`，每进程只读一次）；常驻门禁 `repeater_incremental_tests` 21 例。
+> A–F 的交付记录、十条拒因、阶段偏差、根因取证、门禁数字与**明确不做**的边界已整体入
+> [完成归档 · M106](RoadmapFinished.md#m106)，真机读数与复现命令见 [CpuPerfReport · §8](CpuPerfReport.md)；
+> 回退旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`，每进程只读一次）。下面三条是结清时按用户裁决留下的
+> **边界余项**，不是未做的交付，各自开工前须单独评审。
 
-- [ ] **X1 · 宿主内层的增量扩面（F 的出路 2，未采纳，须先单独评审）**：判据⑧ 已把「Repeater 锚点住在
-  `ScrollView`/`Badge`/`Dialog`/`Drawer`/`FloatLayout`/`Splitter`/`MenuBar`/`ToolBar`/`SpeedDial`/`Dropdown`/`Tab`
-  内层」整类显式拒掉——那批宿主的内层件不进主注册表（`build_widgets_recursive` 到 tag 止步），而宿主的
-  `content_template` 只是建件期快照 ⇒ 增量档要么 survivor 恒判「没建过件」（白落空），要么侥幸做成后新行
-  **不上屏**（错画，两例常驻回归钉住现状）。要放开得让 C 学会下钻宿主、走 ScrollView 那套内层插入/摘除 API
-  并通知宿主重建 `cached_widget_map`，另需重定内层件的脏区与整帧重绘口径，且会碰 M31/虚拟化那条链。
+- [ ] **X1 · 宿主内层的增量扩面（F 的出路 2，未采纳）**：判据⑧ 整类拒掉的「锚点住在宿主内层」要放开
+  （根因与两例常驻回归见归档 F 条），得让增量入口学会下钻宿主、走 ScrollView 那套内层插入/摘除 API 并
+  通知宿主重建 `cached_widget_map`，另需重定内层件的脏区与整帧重绘口径，且会碰 M31/虚拟化那条链。
   验收：宿主内层页面真机出现 `perf|repeater.incremental` 行、两档像素 A/B 一致、内层件命中与滚动正确。
 - [ ] **X2 · 布局族 / 伪类的烘值覆盖（⑤b/⑤c 欠债，源自 A 阶段偏差 2）**：`padding`/`padding-*`/`space`/
   `hidden` 等属性既进 locate 又进控件字段，而 `baked_attrs_of` 只读根表 ⇒ 行模板写 `if/else`（折成行作用域
@@ -239,12 +234,6 @@
 - [ ] **X3 · 判据 3 的有效靶页**：现有两页两档同路，像素全等只证明「回落等价」，不证明「增量 == 全量」。
   需在 `huiyu-gui-example` 造一个「单 Repeater + 不在宿主内层 + 模板无布局族/伪类行绑定」的页面，采到
   `admitted=true` 且 `repeater.incremental` 有行的一档，再跑同 exe 强开/强关逐帧像素 A/B。
-
-**边界与不做**（随结清保留，别被将来的改动破）：不动 GridView 的可视区重注（`bake_window` 归 M31）；不收窄
-整树 `locate`（`locate.rs` 的 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 /
-绑定重放 / Table 变高；**不拆 `C` 收尾那句 `request_full_render()`**——成因是新实例防残影态归零 ⇒ 增量渲染不刷
-父底 ⇒ 文字变短留残影，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动须附残影复现用例；本批次**只省
-建件、不省重绘**（`changed_widgets` 不该降，见归档里的判据 4 结论）。
 
 ---
 

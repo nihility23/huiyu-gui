@@ -57,8 +57,9 @@ pub fn env_parsed<T: std::str::FromStr>(name: &str) -> Option<T> {
 
 /// 某环境变量是否被**显式**设置（不关心取值，空串也算）。
 ///
-/// 用途：「显式设置即跳过自适应门」类语义（如 `HYGUI_PAR_RASTER` 显式设置时跳过
-/// D2 自适应档、行为同旧版）。wasm 恒 `false`。
+/// 用途：「显式设置即改变定档方式」类语义（如 `HYGUI_PAR_RASTER`：未设 = 按页面工作量
+/// 自适应；显式设过且非 0 = 跳过工作量模型满带强切，供极限 A/B；`=0` = 恒串行）。
+/// wasm 恒 `false`。
 pub fn env_present(name: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -79,8 +80,9 @@ pub fn env_present(name: &str) -> bool {
 pub struct TriKnob {
     state: AtomicU64,
     env: &'static str,
-    /// 环境变量缺省时的档位。改变像素或帧时语义的新路（C1/C2）默认**关**，
-    /// 纯防无界增长、逐位等价的外提（C4/C5）默认**开**。
+    /// 环境变量缺省时的档位。判据是「缺省开会不会改变像素」：只减少写入、与全画逐位
+    /// 等价的（C1 带级剔除）与纯防无界增长的外提（C4/C5）默认**开**；会改变提交区域、
+    /// 因而需要真机读数背书的（C2 假全量拆多矩形）默认**关**。
     default: bool,
 }
 

@@ -179,11 +179,16 @@ pub struct TinySkiaRender {
     /// 会直接改写主画布，池里的内容可能已经过期。每帧仍从主画布对应行拷入。
     #[cfg_attr(not(feature = "hy-par-raster"), allow(dead_code))]
     band_pool: Mutex<Vec<(i32, Pixmap)>>,
-    /// 带渲染器自己的脏区标记：带内坐标与主画布差一个 `band_y0`，逐图元登记绝对坐标
-    /// 极易出错，故带实例只置这一位布尔，由主实例汇总成「整带」矩形。
-    /// 未触及的带仍不登记，局部动画依旧能走增量提交。
+    /// 带渲染器自己的**紧致**脏区：带内坐标下本带实际落笔范围的并集 `(x0, y0, x1, y1)`，
+    /// `None` = 本带一个像素都没写过。主实例汇总时纵向加回 `band_y0` 还原成绝对坐标。
+    ///
+    /// 只维护四个标量（带实例被单条带线程独占，锁无竞争、也不建矩形列表，不占主实例的
+    /// 矩形额度）。这里曾是一位 `bool` + 主实例登记「整带」矩形（宽 = 全画布）：带并行
+    /// 因此把小脏帧放大成假全量整幅 swizzle，是真机 sweep 11.38ms 的主因，
+    /// 见 [CpuPerfReport.md §5.1](../../../huiyu-gui/roadmap/CpuPerfReport.md) 的 D2/D3 台账。
+    /// 未触及的带保持不登记，局部动画依旧能走增量提交。
     #[cfg_attr(not(feature = "hy-par-raster"), allow(dead_code))]
-    band_dirty: Arc<AtomicBool>,
+    band_damage: Mutex<Option<(i32, i32, i32, i32)>>,
     /// 上一帧的分相计时与慢图元榜（性能归因插桩，见 [`RasterProfile`]）。
     /// 只有 debug 日志会读它；带实例各记各的，主实例汇总。
     last_profile: Mutex<RasterProfile>,
@@ -1320,20 +1325,27 @@ impl TinySkiaRender {
 
     /// 门槛判定通过则真正执行行带并行；返回 `false` 时调用方走顺序路径。
     ///
-    /// **自适应档（D2，真机标定）**：raster 段并行**仅在 C1 带级裁剪生效时启用**。
-    /// 依据（2800×1960 真机 A/B）：C1 关（默认档）时每条带重复光栅化全部图元 × 带数，
-    /// 并行是净损失——hover 全帧 raster 9.6ms（并行）vs 6.9ms（串行）、sweep 2.19 vs
-    /// 1.99ms；而 C1 裁剪正是消掉这份重复工作的开关（geo 夹具 −89%）。C2′ 所在的
+    /// **自适应默认档**：默认档不看 C1 旋钮，而是由 [`Self::band_plan`] 按**页面工作量**
+    /// 决定「够不够贵到值得切」与「切几条带」（判据与 vello-cpu 后端共用一份，见
+    /// `page_adapt::target_bands` 的标定文档）。历史上这道门绑 C1（台账 D2），是因为 C1 关时
+    /// 每条带重复光栅化全部图元 × 带数，并行是净损失——hover 全帧 raster 9.6ms（并行）vs
+    /// 6.9ms（串行）、sweep 2.19 vs 1.99ms；而 C1 自己又被定档为永久关（台账 D3），于是那道门
+    /// 实际等价于「恒串行」，成了一个无法按页面生效的死档。现改为：
+    /// - 未设 `HYGUI_PAR_RASTER`：按页面工作量自适应（不够贵就不切，与 vello 后端同档）；
+    /// - `HYGUI_PAR_RASTER=1`（显式设置）：跳过工作量模型、按核数满带切分，供极限 A/B 与标定；
+    /// - `HYGUI_PAR_RASTER=0`：恒串行（一键回退不变）；
+    /// - `HYGUI_PAR_RASTER_BANDS=n`：覆写带数，优先级最高。
+    ///
+    /// 两项配套前置缺任一都会把收益吃回去：**C1 常态化**（缺省开，见 `perf::K_BAND_CULL`）
+    /// 消掉每带重复绘制；**带路径紧致脏区**（见 [`TinySkiaRender::band_damage`]）消掉「整带
+    /// 登记 → 包围盒假全量 → 整幅 swizzle」（真机 sweep 11.38ms 的主因）。C2′ 所在的
     /// copy/swizzle 段并行是带宽赢（4.8 vs 7.0ms），由 [`Self::copy_full_swizzle`]
     /// 独立门控，不受本门影响。
-    /// - `HYGUI_PAR_RASTER` 显式设置（含 `=1`）：跳过自适应门，行为同旧版（微基准/A/B 用）；
-    /// - 未设置：C1 旋钮开（环境变量或进程内 `set`）才走行带并行，否则串行；
-    /// - `HYGUI_PAR_RASTER=0`：恒串行（一键回退不变）。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn rasterize_bands_parallel(&self) -> bool {
         #[cfg(test)]
         {
-            // 单测显式覆写 = 测试自己声明要并行，跳过自适应门（不依赖旋钮状态）。
+            // 单测显式覆写 = 测试自己声明要并行，跳过环境旋钮（不依赖环境变量）。
             match PAR_RASTER_TEST_OVERRIDE.load(Ordering::Relaxed) {
                 1 => return self.rasterize_bands(),
                 2 => return false,
@@ -1343,14 +1355,12 @@ impl TinySkiaRender {
         if !self.par_raster_requested() {
             return false;
         }
-        if !Self::par_raster_env_explicit() && !crate::perf::K_BAND_CULL.get() {
-            return false;
-        }
         self.rasterize_bands()
     }
 
     /// `HYGUI_PAR_RASTER` 是否被**显式**设置（区别于「未设置走自适应档」）。
     /// OnceLock 只读一次：进程内一旦定档不再变（与 [`Self::par_raster_requested`] 同口径）。
+    /// 显式非 `0` 的语义是「跳过工作量自适应、满带强切」，见 [`Self::band_plan`]。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn par_raster_env_explicit() -> bool {
         static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1433,8 +1443,9 @@ impl TinySkiaRender {
     /// 行带并行的门槛：返回 `(带数, 带高)`；`None` 表示不值得切。
     ///
     /// 本实例只负责两件 tiny-skia 特有的事：带渲染器自己不再切带（防递归），以及
-    /// `HYGUI_PAR_RASTER_BANDS` 的运行期覆写。其余（目标带数、核数 / 上限 / 最小带高的
-    /// 三重收窄、带高回算）都在 [`page_adapt::band_plan`]，与 vello 后端同一份。
+    /// 两个运行期覆写（`HYGUI_PAR_RASTER_BANDS` 定带数、显式 `HYGUI_PAR_RASTER=1` 跳过
+    /// 工作量模型）。其余（目标带数、核数 / 上限 / 最小带高的三重收窄、带高回算）都在
+    /// [`page_adapt::band_plan`]，与 vello 后端同一份。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn band_plan(&self, mix: PageMix) -> Option<(usize, u32)> {
         // 带渲染器自己不再切带（防递归）
@@ -1443,6 +1454,10 @@ impl TinySkiaRender {
         }
         let want = match Self::par_band_override() {
             Some(n) => n,
+            // 显式设过 `HYGUI_PAR_RASTER`（非 0 才会走到这里）= 跳过工作量自适应、按核数
+            // 满带切分。这只该用于极限 A/B 与标定：图元数刚过门槛的页强切带是亏的
+            // （实测 36 图元：串行 0.75ms / 4 带 1.67ms），故不当默认档。
+            None if Self::par_raster_env_explicit() => page_adapt::full_band_count(),
             None => self.target_bands(mix),
         };
         let cores = std::thread::available_parallelism()
@@ -1500,7 +1515,7 @@ impl TinySkiaRender {
             band_y0: Some(y0),
             full_h: self.full_h,
             band_pool: Mutex::new(Vec::new()),
-            band_dirty: Arc::new(AtomicBool::new(false)),
+            band_damage: Mutex::new(None),
             last_profile: Mutex::new(RasterProfile::default()),
         }
     }
@@ -1539,13 +1554,39 @@ impl TinySkiaRender {
         // 就退回全画，绝不拿错位的区间去剔图元。
         let cull = spans.len() == shape_count;
 
+        // 空带（本带连一个候选图元都没有）整条跳过：不建线程、不从主画布载入、也不写回。
+        // 不写回是安全的——那些行的像素本来就是主画布里的上一帧内容，正是应呈现的结果；
+        // 自适应默认档下这是最常省的一笔（局部动画只脏几行，其余带高全空）。
+        // 判据只取「几何上无候选图元」，不取「本带没登记脏区」：后者隐含「所有落笔都
+        // 登记了脏区」这一假设，一旦哪个绘制点漏登记就会静默丢像素。
+        let mut band_work: Vec<bool> = vec![!cull; bands];
+        if cull {
+            let bh = band_h as i32;
+            let full_h = self.height as i32;
+            for &(lo, hi) in spans.iter() {
+                // 完全在画布外的图元不可能写到任何一条带（与带内剔除条件同判）
+                if hi <= 0 || lo >= full_h {
+                    continue;
+                }
+                let first = (lo.max(0) / bh).clamp(0, bands as i32 - 1) as usize;
+                let last = ((hi - 1).max(0) / bh).clamp(0, bands as i32 - 1) as usize;
+                for i in first..=last {
+                    band_work[i] = true;
+                }
+            }
+        }
+        let skipped = bands - band_work.iter().filter(|w| **w).count();
+
         // 取带画布：优先复用池里同 (y0, h) 的那块，避免每帧重建若干个与画布同宽的 Pixmap
-        // （新建会零初始化，3MB 级 memset × n）。
+        // （新建会零初始化，3MB 级 memset × n）。空带直接留 `None` 占位，既不占用也不新建。
         let mut pooled = std::mem::take(&mut *self.band_pool.lock().unwrap());
         pooled.retain(|(_, p)| p.width() == self.width);
-        let mut plan: Vec<(i32, u32, Pixmap)> = Vec::with_capacity(bands);
+        let mut plan: Vec<Option<(i32, u32, Pixmap)>> = Vec::with_capacity(bands);
         for i in 0..bands as u32 {
-            let y0 = (i * band_h) as i32;
+            let Some(y0) = band_work[i as usize].then(|| (i * band_h) as i32) else {
+                plan.push(None);
+                continue;
+            };
             let h = self.band_height_at(i, band_h);
             let exact = pooled
                 .iter()
@@ -1558,7 +1599,7 @@ impl TinySkiaRender {
                     None => return false,
                 },
             };
-            plan.push((y0, h, pm));
+            plan.push(Some((y0, h, pm)));
         }
         drop(pooled);
 
@@ -1573,10 +1614,14 @@ impl TinySkiaRender {
         let bands_done: Vec<TinySkiaRender> = {
             let data = guard.data_mut();
             std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(plan.len());
-                for ((y0, h, pm), chunk) in
-                    plan.drain(..).zip(data.chunks_mut(band_h as usize * stride))
+                let mut handles = Vec::with_capacity(bands - skipped);
+                // `chunks_mut` 按行区间切出互不相交的可变段，与 `plan` 同序一一对齐；
+                // 空带那格是 `None`，跳过它意味着那段 `chunk` 既不被读也不被写。
+                for (chunk, slot) in data.chunks_mut(band_h as usize * stride).zip(plan.iter_mut())
                 {
+                    let Some((y0, h, pm)) = slot.take() else {
+                        continue;
+                    };
                     let snapshot = Arc::clone(&snapshot);
                     handles.push(s.spawn(move || {
                         let band = self.band_render(y0, h, pm, snapshot);
@@ -1663,13 +1708,16 @@ impl TinySkiaRender {
             *self.last_profile.lock().unwrap() = merged;
         }
 
-        // 汇总脏区：带实例只知道自己被写过，绝对坐标在这里补。整带登记面积偏大，
-        // 但 `take_frame_damage` 会按 60% 阈值自动升级为全量提交，不会拖慢既有策略。
+        // 汇总脏区：带实例登记的是**带内**紧致并集，这里纵向加回 `band_y0` 还原成绝对坐标
+        // 再并入主实例。一个像素没写过的带不登记，局部动画因此仍能被 `take_frame_damage`
+        // 判成增量提交；若并集越过 60% 阈值，它会自行升级为包围盒/全量，不会拖慢既有策略。
         let mut dirty_bands = 0usize;
         for band in &bands_done {
-            if band.band_dirty.load(Ordering::Relaxed) {
-                let y0 = band.band_y0.unwrap_or(0);
-                self.add_damage(0, y0, self.width as i32, band.height as i32);
+            if let Some((x0, y0, x1, y1)) = *band.band_damage.lock().unwrap() {
+                // 宽高必须在**平移前**的带内坐标里算：先加 `band_y0` 再相减会把高度抵成 0
+                // （第 1 带 y1=100 减绝对 y0=100），除首带外的脏区会全部静默丢失。
+                let (dw, dh) = (x1 - x0, y1 - y0);
+                self.add_damage(x0, y0 + band.band_y0.unwrap_or(0), dw, dh);
                 dirty_bands += 1;
             }
         }
@@ -1704,7 +1752,7 @@ impl TinySkiaRender {
                 "raster.bands",
                 max_band as u128,
                 &format!(
-                    "bands={} band_h={} drawn={}/{} ratio={:.3} text_hit={}/{} dirty_bands={} sf={:.3} canvas={}x{}",
+                    "bands={} band_h={} drawn={}/{} ratio={:.3} text_hit={}/{} dirty_bands={} skipped={} sf={:.3} canvas={}x{}",
                     bands,
                     band_h,
                     b.band_drawn,
@@ -1713,6 +1761,7 @@ impl TinySkiaRender {
                     b.text_hit,
                     b.text_hit + b.text_miss,
                     dirty_bands,
+                    skipped,
                     self.scale_factor,
                     self.width,
                     self.full_h
@@ -1720,10 +1769,11 @@ impl TinySkiaRender {
             );
         }
         tracing::debug!(
-            "行带并行光栅化：{} 带 × {}px（脏带 {}，图元 {}，构成 vector {}/text {}/image {}，等效工作量 {}，几何份额 {}‰）",
+            "行带并行光栅化：{} 带 × {}px（脏带 {}、跳过 {}，图元 {}，构成 vector {}/text {}/image {}，等效工作量 {}，几何份额 {}‰）",
             bands,
             band_h,
             dirty_bands,
+            skipped,
             shape_count,
             mix.vector_n,
             mix.text_n,
@@ -1941,7 +1991,7 @@ impl TinySkiaRender {
             band_y0: None,
             full_h: height,
             band_pool: Mutex::new(Vec::new()),
-            band_dirty: Arc::new(AtomicBool::new(false)),
+            band_damage: Mutex::new(None),
             last_profile: Mutex::new(RasterProfile::default()),
         }
     }
@@ -2099,17 +2149,14 @@ impl TinySkiaRender {
         result
     }
 
-    /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。超过上限则改走全量提交。
+    /// 登记一个脏区（**绝对设备坐标**，自动 clamp 到本实例画布，丢弃空矩形）。
+    ///
+    /// 主实例：追加进 `damage` 列表，超过上限则改走全量提交。
+    /// 带实例：先减 `band_y0` 平移成带内坐标再并入紧致并集（绘制代码传进来的都是绝对坐标；
+    /// 唯一的例外是 [`blit_cached_text`](Self::blit_cached_text)，它拿到的已是带内值，故那里
+    /// 把 `band_y0` 加回去）。带实例不建矩形列表，故不占主实例的矩形额度。
     fn add_damage(&self, x: i32, y: i32, w: i32, h: i32) {
-        // 带实例只记「本带被写过」，绝对坐标由主实例汇总时补上 y0。
-        // 逐图元换算成绝对坐标再登记也会被汇总成整带，白白多算一遍还要跨线程抢锁。
-        if self.band_y0.is_some() {
-            if w > 0 && h > 0 {
-                self.band_dirty.store(true, Ordering::Relaxed);
-            }
-            return;
-        }
-        let (mut x, mut y, mut w, mut h) = (x, y, w, h);
+        let (mut x, mut y, mut w, mut h) = (x, y - self.band_y0.unwrap_or(0), w, h);
         // 负坐标以 0 为起点（相应缩短宽高）
         if x < 0 { w += x; x = 0; }
         if y < 0 { h += y; y = 0; }
@@ -2118,6 +2165,19 @@ impl TinySkiaRender {
         w = w.min(pw - x);
         h = h.min(ph - y);
         if w <= 0 || h <= 0 {
+            return;
+        }
+        if self.band_y0.is_some() {
+            let mut d = self.band_damage.lock().unwrap();
+            match &mut *d {
+                Some((x0, y0, x1, y1)) => {
+                    *x0 = (*x0).min(x);
+                    *y0 = (*y0).min(y);
+                    *x1 = (*x1).max(x + w);
+                    *y1 = (*y1).max(y + h);
+                }
+                None => *d = Some((x, y, x + w, y + h)),
+            }
             return;
         }
         let mut d = self.damage.lock().unwrap();
@@ -3370,7 +3430,9 @@ impl TinySkiaRender {
                 x2 = x2.min(cx2);
                 y2 = y2.min(cy2);
             }
-            self.add_damage(x1, y1, x2 - x1, y2 - y1);
+            // 这里的坐标与 `clip_rect` 都是**带内**值（`draw_text_shape` 已减过 `band_y0`），
+            // 而 `add_damage` 收的是绝对设备坐标，故纵向加回；主实例平移量为 0。
+            self.add_damage(x1, y1 + self.band_y0.unwrap_or(0), x2 - x1, y2 - y1);
         }
 
         // **C5** 裁剪判定外提：原先每个像素都要做「画布边界 + clip 窗」两次比较，
@@ -5806,6 +5868,7 @@ mod par_raster_tests {
     use super::*;
     use huiyu_gui_graphics::rect::Rect as ClipRect;
     use huiyu_gui_graphics::shape::ShapeAttr;
+    use huiyu_gui_graphics::transform::Affine;
     use huiyu_gui_ui::style::color::Color;
     use huiyu_gui_ui::style::radius::Radius;
     use huiyu_gui_ui::style::unit::Unit;
@@ -5893,6 +5956,21 @@ mod par_raster_tests {
             layers[0].shapes.push(Shape::Text(ShapeAttr(
                 Text::new(8, 20 + i * 24, "正文样本文本".to_string()),
                 solid(30, 30, 30),
+            )));
+        }
+    }
+
+    /// 局部脏帧：20 个无圆角纯色矩形全挤在第 100~148 行之间，其余画布干净。
+    ///
+    /// 自适应默认档下最常见的真实形态（悬停/按钮反馈级小脏）：它才能压住「未触及的带
+    /// 既不画也不登记」与「小脏帧不得放大成整幅」两条性质。纯矩形、sf=1、整数坐标 ⇒
+    /// 不带圆弧 AA，并行/串行可以要求**逐字节相等**而不必放容差。
+    fn build_local_frame(render: &TinySkiaRender) {
+        let mut layers = render.layers.write().unwrap();
+        for i in 0..20 {
+            layers[0].shapes.push(Shape::Rectangle(ShapeAttr(
+                Rectangle::new(20, 100 + i * 2, 120, 10),
+                solid(180, 90, 40),
             )));
         }
     }
@@ -6139,9 +6217,19 @@ mod par_raster_tests {
         );
     }
 
-    /// 带渲染器自身的脏区只标「整带被写过」，由主实例汇总成绝对坐标的整带矩形。
+    /// 取出本帧登记的脏区矩形（并行跑完后主实例上的那一份）。
+    fn take_damage(render: &mut TinySkiaRender) -> Vec<(i32, i32, i32, i32)> {
+        let mut d = render.damage.lock().unwrap();
+        std::mem::take(&mut *d)
+    }
+
+    /// 带路径脏区必须是**紧致**并集，不再是「整带矩形」。
+    ///
+    /// 回归用例（台账 D3）：曾甲每条脏带都登记 `x=0, w=全画布宽`，小脏帧因此被放大成
+    /// 假全量整幅 swizzle（真机 sweep raster_copy 5.2ms vs 串行 1.08ms）。本夹具内容
+    /// 从 x=4 起、到 x=W-4 止，脏区摆右都必须留出空白列。
     #[test]
-    fn band_damage_reports_whole_strip() {
+    fn band_damage_is_tight_not_whole_strip() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
         let mut r = new_render();
@@ -6149,17 +6237,280 @@ mod par_raster_tests {
         r.rasterize_layers();
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
 
-        let rects: Vec<(i32, i32, i32, i32)> = {
-            let mut d = r.damage.lock().unwrap();
-            std::mem::take(&mut *d)
-        };
+        let rects = take_damage(&mut r);
         assert!(!rects.is_empty(), "并行光栅化必须登记脏区，否则本帧不会被提交");
-        // 每条脏区都应是整带（x 从 0、宽等于画布宽）
-        for (x, _, w, h) in rects {
-            assert_eq!(x, 0, "脏带应从画布左边缘开始");
-            assert_eq!(w, W as i32, "脏带应覆盖整行宽度");
-            assert!(h > 0);
+        let min_x = rects.iter().map(|&(x, ..)| x).min().unwrap();
+        let max_x = rects.iter().map(|&(x, _, w, _)| x + w).max().unwrap();
+        assert!(min_x >= 1, "内容从 x=4 起，脏区左缘不该贴到画布左边缘：{min_x}");
+        assert!(
+            max_x <= W as i32 - 1,
+            "内容到 x=W-4 止，脏区右缘不该贴到画布右边缘：{max_x}"
+        );
+        for &(x, y, w, h) in &rects {
+            assert!(w > 0 && h > 0, "空矩形不该被登记");
+            assert!(x >= min_x && x + w <= max_x, "单条脏区越出了并集列范围");
+            assert!(x >= 0 && y >= 0 && x + w <= W as i32 && y + h <= H as i32, "脏区必须 clamp 到画布");
         }
+        // 旧语义（整带）的特征必须不再出现：没有任何一条脏区是「从 0 起、满宽」。
+        assert!(
+            rects.iter().all(|&(x, _, w, _)| !(x == 0 && w == W as i32)),
+            "仍在登记整带矩形，假全量回归了：{rects:?}"
+        );
+    }
+
+    /// 紧致不能以**漏登记**为代价：每个落笔图元的可见设备矩形都必须被脏区夹住。
+    ///
+    /// 只遒矩形图元（文本的 blit 区间由缓存位图另行决定，已有 `blit_cached_text` 自己
+    /// 的登记）。需与裁剪窗求交：被 clip 切掉的部分本来就无像素变化，不该要求覆盖。
+    #[test]
+    fn band_damage_covers_every_drawn_shape() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let mut r = new_render();
+        build_frame(&r);
+        // 渲染前先记下「图元实际可见区」（sf=1 ⇒ 逻辑坐标即设备坐标，已与 clip 求交）
+        let boxes: Vec<(i32, i32, i32, i32)> = {
+            let layers = r.layers.read().unwrap();
+            layers
+                .iter()
+                .flat_map(|l| l.shapes.iter())
+                .filter_map(|s| {
+                    let Shape::Rectangle(ShapeAttr(rect, attr)) = s else { return None };
+                    let (mut x0, mut y0) = (rect.x, rect.y);
+                    let (mut x1, mut y1) = (rect.x + rect.width, rect.y + rect.height);
+                    if let Some(c) = attr.clip_mask.as_ref() {
+                        x0 = x0.max(c.get_x() as i32);
+                        y0 = y0.max(c.get_y() as i32);
+                        x1 = x1.min((c.get_x() + c.get_width()) as i32);
+                        y1 = y1.min((c.get_y() + c.get_height()) as i32);
+                    }
+                    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+                })
+                .collect()
+        };
+        r.rasterize_layers();
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        assert!(boxes.len() > 20, "夹具应能给出多个矩形可见区，否则本用例空转");
+
+        let mut mark = vec![0u8; (W as usize) * (H as usize)];
+        let __rects = take_damage(&mut r);
+        for &(x, y, w, h) in &__rects {
+            for row in y.max(0)..(y + h).min(H as i32) {
+                for col in x.max(0)..(x + w).min(W as i32) {
+                    mark[row as usize * W as usize + col as usize] = 1;
+                }
+            }
+        }
+        for (x0, y0, x1, y1) in boxes {
+            for row in y0..y1 {
+                for col in x0..x1 {
+                    assert_eq!(
+                        mark[row as usize * W as usize + col as usize],
+                        1,
+                        "图元可见区 ({col},{row}) 未被任何脏区覆盖 ⇒ 局部提交会漏这一块像素"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 局部小脏：未触及的带一个像素也不登记，且并行与串行必须**逐字节相等**。
+    ///
+    /// 这条同时守住两件事：① 空带跳过（不建线程、不载入、不写回）不会改任何一个像素
+    /// ——那些行本来就是主画布里的上一帧内容；② 脏区不再是整带，提交区域只盖住内容行。
+    /// 纯矩形、sf=1、整数坐标 ⇒ 没有圆弧 AA 舍入，可以要求零容差（比 `build_frame`
+    /// 那条有界容差强，因为带平移影响不到硬边 fill_rect）。
+    #[test]
+    fn local_frame_parallel_matches_serial_and_keeps_damage_local() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if single_core() {
+            return;
+        }
+        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
+        let mut seq = new_render();
+        build_local_frame(&seq);
+        seq.rasterize_layers();
+        let seq_bytes = seq.pixmap.read().unwrap().data().to_vec();
+
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let mut par = new_render();
+        build_local_frame(&par);
+        assert!(par.rasterize_bands(), "局部帧也应走并行（否则本用例没有验证任何东西）");
+        let par_bytes = par.pixmap.read().unwrap().data().to_vec();
+        let (bands, band_h) = par
+            .last_profile
+            .lock()
+            .unwrap()
+            .par
+            .map(|(b, h, _, _)| (b, h as i32))
+            .expect("并行路径必须记录带数");
+        let rects = take_damage(&mut par);
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+
+        assert_eq!(par_bytes, seq_bytes, "纯矩形局部帧的并行/串行输出必须逐字节一致");
+        assert!(!rects.is_empty(), "内容行必须被登记为脏区");
+        // 内容行 [100,148] 加上登记的外扩垫存（±1px）与描边余量，仍远小于整幅；
+        // 关键是下方那大片带必须一条都不参与。
+        let bottom = rects.iter().map(|&(_, y, _, h)| y + h).max().unwrap();
+        let top = rects.iter().map(|&(_, y, ..)| y).min().unwrap();
+        assert!(top >= 95 && bottom <= 155, "脏区越出了内容行范围：[{top},{bottom})");
+        assert!(
+            bottom < H as i32 - 100,
+            "下面的空带仍被登记了脏区（bottom={bottom}/{H}）⇒ 旧假全量语义还在"
+        );
+        // 活跃带数必须明显少于总带数（空带跳过生效）
+        let active = (0..bands)
+            .filter(|&i| i as i32 * band_h < bottom && (i as i32 + 1) * band_h > top)
+            .count();
+        assert!(active < bands, "内容只占 {top}..{bottom}，却没有任何带被跳过（{active}/{bands}）");
+    }
+
+    /// 空带跳过的可观测判据：`BAND_TOTAL` 只由**活跃带**累加（不建线程就不计数）。
+    /// 同时守住「C1 开则剔、关则每带全画」两档的读数差异，以及 cull 关时不跳过带。
+    #[test]
+    fn cull_knob_controls_drawn_and_total_counts() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if single_core() {
+            return;
+        }
+        let shapes = 20usize;
+        let cull_default = perf::K_BAND_CULL.get();
+        huiyu_gui_common::knob::force_perf(true);
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+
+        // 档一：C1 开 + 局部帧 ⇒ 空带整条跳过，候选数只计活跃带
+        perf::K_BAND_CULL.set(true);
+        perf::reset_all();
+        let r = new_render();
+        build_local_frame(&r);
+        assert!(r.rasterize_bands());
+        let bands = r.last_profile.lock().unwrap().par.expect("应切带").0;
+        let total_on = perf::peek(&perf::BAND_TOTAL);
+        let drawn_on = perf::peek(&perf::BAND_DRAWN);
+        let active = (total_on / shapes as u64) as usize;
+
+        // 档二：C1 关 ⇒ 不剔也不跳，每条带都把全量图元列为候选
+        perf::K_BAND_CULL.set(false);
+        perf::reset_all();
+        let r2 = new_render();
+        build_local_frame(&r2);
+        assert!(r2.rasterize_bands());
+        let bands_off = r2.last_profile.lock().unwrap().par.expect("应切带").0;
+        let total_off = perf::peek(&perf::BAND_TOTAL);
+        let drawn_off = perf::peek(&perf::BAND_DRAWN);
+
+        // 档三：C1 开 + 跨全高帧 ⇒ 没有空带可跳，但带内必须剔掉不属于本带的图元
+        perf::K_BAND_CULL.set(true);
+        perf::reset_all();
+        let r3 = new_render();
+        build_frame(&r3);
+        assert!(r3.rasterize_bands());
+        let bands_full = r3.last_profile.lock().unwrap().par.expect("应切带").0;
+        let full_shapes = 24 * 3 + 1 + 6;
+        let total_full = perf::peek(&perf::BAND_TOTAL);
+        let drawn_full = perf::peek(&perf::BAND_DRAWN);
+
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        perf::K_BAND_CULL.set(cull_default);
+        huiyu_gui_common::knob::force_perf(false);
+
+        assert!(active >= 1 && active < bands, "局部帧应有带被跳过：{active}/{bands}");
+        assert_eq!(total_on, (shapes * active) as u64, "候选数应等于「图元数 × 活跃带数」");
+        assert_eq!(total_off, (shapes * bands_off) as u64, "C1 关时每条带都列全量候选");
+        assert_eq!(drawn_off, total_off, "C1 关时不得有任何剔除（每带全画）");
+        assert_eq!(total_full, (full_shapes * bands_full) as u64, "跨全高帧无空带可跳");
+        assert!(
+            drawn_full < total_full,
+            "C1 开时跨全高帧应剔掉不属于本带的图元：{drawn_full}/{total_full}"
+        );
+        // 局部帧的活跃带内仍有带内剔除（图元只占 48px 高，跨带边缘那些在本带被剔），
+        // 故只能要求单调不倒退，不能要求相等。
+        assert!(
+            drawn_on <= total_on,
+            "剔除后的计数不应超过候选数：{drawn_on}/{total_on}"
+        );
+    }
+
+    /// 自适应默认档不再要求 C1：未显式设 `HYGUI_PAR_RASTER`、C1 被关时，也必须按
+    /// 页面工作量走到并行（台账 D2 那道门已删）。本用例走**真实环境档**，不借单测覆写。
+    #[test]
+    fn par_raster_default_does_not_require_c1() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if single_core() {
+            return;
+        }
+        // 本用例判的就是「未显式设置」时的缺省档；外部设了就没有可比性
+        if std::env::var_os("HYGUI_PAR_RASTER").is_some() {
+            return;
+        }
+        let cull_default = perf::K_BAND_CULL.get();
+        perf::K_BAND_CULL.set(false);
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        let r = new_render();
+        build_frame(&r);
+        let ran = r.rasterize_bands_parallel();
+        perf::K_BAND_CULL.set(cull_default);
+        assert!(ran, "删门后 C1 关也应按页面工作量并行（旧 D2 门会在此返回 false）");
+    }
+
+    /// 带实例的 `add_damage` 收**绝对**坐标、存**带内**紧致并集（坐标口径回归）。
+    ///
+    /// 历史陷阱：绘制代码传给 `add_damage` 的绝大多数是绝对设备坐标，只有
+    /// `blit_cached_text` 拿到的是带内值；旧实现把数值丢弃只置一位 `bool`，混用才不会
+    /// 暴露。一旦消费数值就必须统一口径，否则脏区纵向会错一个 `band_y0`。
+    #[test]
+    fn band_add_damage_translates_absolute_to_local() {
+        let r = new_render();
+        let pm = Pixmap::new(W, 100).unwrap();
+        let snapshot = Arc::new(TextSnapshot { bitmaps: std::collections::HashMap::new() });
+        let band = r.band_render(200, 100, pm, snapshot);
+        assert_eq!(*band.band_damage.lock().unwrap(), None, "新建带实例应为「一个像素未写」");
+
+        // 绝对 (10,250,20,30) → 带内 (10,50)-(30,80)
+        band.add_damage(10, 250, 20, 30);
+        assert_eq!(*band.band_damage.lock().unwrap(), Some((10, 50, 30, 80)));
+
+        // 并集只向外扩张，并 clamp 到带尺寸（带高 100、带宽 160）
+        band.add_damage(5, 290, 400, 400);
+        assert_eq!(*band.band_damage.lock().unwrap(), Some((5, 50, 160, 100)));
+
+        // 完全落在本带之上 ⇒ 丢弃，不得把脏区往回拽
+        band.add_damage(0, 50, 10, 10);
+        assert_eq!(*band.band_damage.lock().unwrap(), Some((5, 50, 160, 100)));
+
+        // 主实例（band_y0=None）不受平移影响，走的仍是矩形列表 + 额度升级
+        let mut main = new_render();
+        main.add_damage(4, 500, 10, 10);
+        assert_eq!(take_damage(&mut main), vec![(4, 500, 10, 10)]);
+    }
+
+    /// 判不出行区间的图元一律不剔（方向保守）：烘焙了用户变换的矩形。
+    ///
+    /// 配合 `m101_ab::shape_y_span_covers_bounding_box`（文本未预热那条）构成「不可判定
+    /// ⇒ 全画」的完整守卫：宁可每带多画，不能少画一行。
+    #[test]
+    fn indeterminate_span_is_never_culled() {
+        let r = new_render();
+        let sf = r.scale_factor;
+        let cache = r.text_bitmap_cache.lock().unwrap();
+
+        let plain = Shape::Rectangle(ShapeAttr(Rectangle::new(10, 20, 40, 10), solid(1, 2, 3)));
+        assert_ne!(
+            r.shape_device_y_span(&plain, &cache, sf),
+            (i32::MIN, i32::MAX),
+            "无变换矩形应能算出行区间"
+        );
+
+        let turned = Shape::Rectangle(ShapeAttr(
+            Rectangle::new(10, 20, 40, 10),
+            solid(1, 2, 3).transform(Affine::rotation(0.3)),
+        ));
+        assert!(turned.bounding_box().is_none(), "有用户变换时 bbox 判不出");
+        assert_eq!(
+            r.shape_device_y_span(&turned, &cache, sf),
+            (i32::MIN, i32::MAX),
+            "判不出就必须返回全区间（永不剔除）"
+        );
     }
 
     /// copy 相切带并行与串行必须**逐字节等价**；门槛以下/旋钮关闭时必须
