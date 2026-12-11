@@ -2131,6 +2131,54 @@ impl WidgetRegistry {
             // 拖拽层的保留 Overlay 条目同样要撤，否则源已销毁而幽灵层还挂在表上占着 Overlay 分支。
             self.clear_drag_overlay();
         }
+        // ==================== M106·C 补齐的侧表 ====================
+        //
+        // 上面那段是 `update_region` 时代写下的口径，当时只关心「主表 + 渲染/鼠标」几张表。Repeater
+        // 增量建件（`build_widgets_incremental_for_view_sync`）第一次把「局部摘件」用在一个**长期存活**
+        // 的注册表上（整树重建那条路每轮都会 `clear()` 兜住漏网表，所以漏了也看不出来），漏摘的账就此
+        // 可观察。逐条按「键是 widget id ⇒ 不剪就会引用已销毁件」筛，与 `clear()` 清的那批一一对齐：
+        let gone = |id: u64| ids.contains(&id);
+        // 待重注册 Overlay 的件：留着会让下一轮 `pending_overlay_reregister` 扫到已销毁 id 去 `get` 落空。
+        self.pending_overlay_reregister.retain(|id| !gone(*id));
+        // 全局快捷键声明件：这两张表是按键派发的入口集合，陈旧 id 会让每轮按键都白跑一次回调查表。
+        self.global_keydown_widgets.retain(|id| !gone(*id));
+        self.global_keyup_widgets.retain(|id| !gone(*id));
+        // 表单三张表：`form_fields` 是双向的（字段件 → FormItem 件），两端任一端被摘都要剪，否则失焦
+        // 校验会把事件推给已销毁的 FormItem；`form_item_ids`/`form_initial_values` 同理。
+        self.form_fields.retain(|k, v| !gone(*k) && !gone(*v));
+        self.form_item_ids.retain(|id| !gone(*id));
+        self.form_initial_values.retain(|k, _| !gone(*k));
+        // Canvas 节流时间戳按画布 id 存，不剪则每轮换一个新画布就净增一项（无界增长）。
+        self.canvas_event_last_at.retain(|k, _| !gone(*k));
+        // 顶层 Tooltip 悬停态：与 `mouse_area_hover` 同规矩——只有「正悬停的那个件被摘了」才归零。
+        if let Some(t) = self.base_tooltip_hover {
+            if gone(t) {
+                self.base_tooltip_hover = None;
+            }
+        }
+        // 未完成的重排请求：宿主已销毁则没人再消费它，留着会被下一次无关拖放误认成待回写。
+        if let Some((owner, _, _)) = self.dnd_reorder_pending {
+            if gone(owner) {
+                self.dnd_reorder_pending = None;
+            }
+        }
+        // 在途补间的目标件消失 ⇒ 继续插值只会写向查无此件（`tick` 侧 `get` 落空但条目永不自愈）。
+        self.active_tweens.retain(|t| !gone(t.target));
+        // 模态焦点域栈：摘掉的正是浮层宿主时必须整帧弹出，否则焦点链永久封闭在一个已不存在的
+        // 作用域里（Tab 键在该页彻底失效）。帧内的作用域成员同样按 id 剪，避免链上留死件。
+        self.modal_stack.retain(|f| !gone(f.source_id));
+        for frame in self.modal_stack.iter_mut() {
+            frame.scope_ids.retain(|id| !gone(*id));
+        }
+        // 状态机五张声明表按**宿主 id** 分组。⚠ 它们与上面几张不同：`clear()` 故意不清它们
+        //（resize 传入的树已不含结构标签、不会重跑 `collect_state_declarations`，抹掉即永久失效）。
+        // 但本函数是「这些宿主确实已从组件树消失」的显式对账点，留着就是无界增长 + 换发同值 id 时
+        // 串到无关件上，故在此按 id 剪；幸存宿主的声明一律不动（增量档正是靠这一点不重跑 collect）。
+        self.visual_states.retain(|k, _| !gone(*k));
+        self.state_transitions.retain(|k, _| !gone(*k));
+        self.implicit_anims.retain(|k, _| !gone(*k));
+        self.state_base_values.retain(|k, _| !gone(*k));
+        self.active_state.retain(|k, _| !gone(*k));
     }
 
     pub fn set_window_size(&mut self, w: f32, h: f32) {

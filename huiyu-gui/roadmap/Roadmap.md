@@ -213,18 +213,23 @@
 
 ---
 
-## M106 · Repeater 行集变化的增量建件（P1）——进行中（A/B 已交付、未接线）
+## M106 · Repeater 行集变化的增量建件（P1）——进行中（A/B/C/D 已交付并接线，E 待真机复验）
 
 > 来源：2026-12-10 应用侧（huiyu-meetting 会议房间聊天）真机 `HYGUI_PERF` 取证——展开/收起一次 Repeater：
 > `expand_repeater_content` 4.58ms + locate 3.25ms + 建件同步 1.92ms，而 `changed_widgets=3`。
-> 病灶不在布局，在「行集一变就把整视图件表清空重烘」：`widget_factory.rs` L7326 直调
-> `build_widgets_for_view_sync`（L4234），内部 L4335 `widget_registry.clear()` + 四条绑定表 clear + L4349 全量建件，
-> 而快路径判据 `repeater_expansion_needed`（L8527）在「无记账 L8554 / 嵌套或长度变 L8556 / 签名变 L8564」
-> 三处一律 `true`、不区分变化幅度。**本条只治「建件」这一腿，不改「布局」与「渲染」。**
+> 病灶不在布局，在「行集一变就把整视图件表清空重烘」：`widget_factory.rs` L8015 直调
+> `build_widgets_for_view_sync`（L4374），内部 L4475 `widget_registry.clear()` + 四条绑定表 clear 后全量建件，
+> 而快路径判据 `repeater_expansion_needed`（L9248）在「无记账 / 嵌套或长度变 / 签名变」三处一律 `true`、
+> 不区分变化幅度（以上裸行号为 2026-12-11 C/D 接线后的当前值）。**本条只治「建件」这一腿，不改「布局」与「渲染」。**
 
 条目严格有序，A 可独立提交（纯重构、零行为变化）。**裸行号已在 2026-12-10 B 交付后按当前文件重新校正**
 （A/B 均为纯新增，故其插入点之后的旧锚点整体后移：`widget_factory.rs` L178 之后 +35、L8456 之后 +102，
 `widget_trait.rs` `create_widget` 之前 +618）：
+
+**2026-12-11 再校正一次**：C/D 亦为纯新增（`widget_factory.rs` +1147，`widget_trait.rs` +48），插入点在
+`widget_factory.rs` L217（+15）/ L428（+17）/ L4485（+3）/ L4789（+507）/ 接线 L7934+L7989（净 +37）/
+单测 L14604（+566）⇒ 上文 A/B 条目里未改写的历史裸行号，落在其后各段的依次按 +15 / +32 / +35 / +542 /
++579 / +1145 换算。**已接线的 C/D 条目一律写当前值**。
 
 - [~] **A · 抽公共落位/烘值例程**：`create_widget` 各 tag 分支把 `LayoutResult` 摊进字段是逐分支手写的
   （如 L17024 `input.x = layout.x`），无通用出口。抽 `apply_widget_rect(&mut dyn Widget, &LayoutResult)`
@@ -257,8 +262,8 @@
   **不复用 `parse_cache::compute_incremental_update`（L294）**——它按 tag/属性差异算，与「骨架 id 保号 +
   尾部增删」（L8313-8327 已具备）不是一回事；且当前**有两处**调用者（`reload_view` L4697、
   `reload_view_sync` L4785，原记「只在 `reload_view` 打日志」不准）。
-  **2026-12-10 交付**：`RepeaterDelta`（L188，紧跟 `RepeaterRenderState`）+ `repeater_slot_groups`（L8466）+
-  `diff_repeater_slots`（L8494），**未接入任何现有路径**（纯新增 102 行、零行为变更，待 C 接线）；单测
+  **2026-12-10 交付**：`RepeaterDelta`（L201，紧跟 `RepeaterRenderState`）+ `repeater_slot_groups`（L9157）+
+  `diff_repeater_slots`（L9203），**未接入任何现有路径**（纯新增 102 行、零行为变更，待 C 接线）；单测
   `repeater_expand_tests` 新增 9 例（含两例走真实展开的端到端），core 1423 / ui 156 全绿。算法定为
   **集合比 + `index_aligned` 自检**而非「按槽数算前缀长度」：后者把今天「前缀保号 + 尾部增删」的复用策略
   硬编码进 diff，将来改成按业务 key 复用就会把漂移静默算成保号。
@@ -281,19 +286,63 @@
   （表现为注入项少一行）。全量跑时计数器早已越过该区间故不复现——即 E 的「`incremental_reuse_keeps_head_ids_and_appends_tail`
   不红」此前只在默认全量档成立。处置：`repeater_expand_tests` 引入 `const FID: u64 = 4_000_000_000` 统一抬号
   （只动夹具与注释、不动任何断言），现该模块**任意子集**可复现。
-- [ ] **C · 增量建件入口 `build_widgets_incremental_for_view_sync`**：不清件表；`removed` 摘 registry 与
+- [~] **C · 增量建件入口 `build_widgets_incremental_for_view_sync`**：不清件表；`removed` 摘 registry 与
   attr/options/layout/data 四张绑定表条目；`survivor` 就地跑 A 的两件例程刷几何与烘值；`created` 走全路径建件并登记。
   **按触及 id 保留绑定重放**（前提 1/2）⇒ 得先把 L4263-4377 的十几条 snapshot/restore 腿与 L4379+ 的 RE-SYNC
   闭包化（`view_ref` 借用范围收窄，避免与 factory 自持 `RwLock<ViewInfo>` 撞锁序）。收尾仍调
   `set_focus_source`、overlay diff、`close_stale_overlays`，并置 `attr_index_ready = false`（同 L4344 口径）。
-- [ ] **D · 分流闸门（首版从严）**：`expand_repeater_content` L7326 前判，全满足才走增量，否则**原路全量**：
+  **2026-12-11 交付**：入口 L4821（形状照 L9738 `update_region` 那条「局部 drop + 局部 build」先例），分段为
+  前置复核 L4845（`survivor` 有 id 件表查无此件 ⇒ 整轮回落，兑现 B 阶段事实 2/3）→ `removed` L4854 →
+  `survivor` L4873 → **作用域外只刷几何** L4891 → `created` L4910，收尾 L4946 起与全量档逐条对齐
+  （`set_focus_source` / overlay diff / `invalidate_attr_index()`（即原文的 `attr_index_ready = false`，仓内已有
+  封装）/ 出写锁后 `sync_html_for_view` + `sync_video_for_view` + `close_stale_overlays` + advice 10.6 归还）。
+  配套两件地基：`ViewInfo::baked_fingerprints`（L440，跨轮烘值指纹账；全量档 L4485 整表作废，否则增量档
+  会把旧指纹当成「未变」而静默不刷）与 `WidgetRegistry::drop_widgets`（`widget_trait.rs` L2082，补齐 16 处
+  侧表摘除、含状态机五张声明表——旧版只摘 `update_region` 时代那几张，而整树重建每轮 `clear()` 会兜住
+  漏网表，故漏摘从未暴露）；返 `false` 即可直接回落（本批改过的每张表都在 `clear()` 覆盖范围内，不存在半增量态）。
+
+  **C 阶段与 Roadmap 字面的三处口径差**（已按此实现，不静默）：
+  1. **不做 snapshot/restore 闭包化，也不按触及 id 保留绑定重放**（原文那句前提 1/2 的改造量归零）。原因是
+     闸门⑤ 已把「烘值后仍有残留绑定形态」整类拒掉 ⇒ 进增量档的 `survivor` 不可能需要视图级 RE-SYNC；而那些
+     运行期态（滚动偏移/选中态/播放中的 Video/折叠态）因**实例根本没被销毁**而原地存活，搬运本身失去对象。
+     省掉的正是立项要省的那笔成本（代价由闸门⑤ 承担：行数据解不出的字段一律回落全量）。
+  2. **新增「作用域外只刷几何」腿**（L4891 + `apply_rects_outside_scope` L5004）：Roadmap 未列，但行增删会把
+     Repeater 的后续兄弟与祖先链整体位移，不补这一步判据 3（两档像素一致）当场不成立。浮层宿主子树跳过
+     （全量档会重跑 overlay 重注册与摆位腿，增量档不会，照布局矩形硬写会把正开着的浮层拽回流内位置）。
+  3. **`LayoutResult` 是嵌套树、`locate_with_size` 返回根森林**（`locate.rs` L1261，顶层 `Vec` 只放根节点，
+     单根页面 `len()==1`）⇒ 凡拿布局建表/计数处必须递归摊平（新增 `collect_layout_rects` L4978 /
+     `count_layouts` L4989）。本条是端到端单测抓出的真缺陷（见 D 条目末）。
+- [~] **D · 分流闸门（首版从严）**：`expand_repeater_content`（L7900）建件腿入口前判，全满足才走增量，否则**原路全量**：
   ① 本轮仅一个顶层 Repeater 变化；② `!st.nested`；③ delta 全落在其注入子树；④ 注入子树无浮层宿主 tag
   （Dialog/Drawer/ContextMenu…）；⑤ 烘值后**无残留绑定形态**（`Interpolation`、含 `{{` 的 `Template`、
   视图作用域 `Expression`）——否则需重放视图绑定，回落；⑥ 模板内无 B 通道自定义组件（前提 3）；
   ⑦ delta 占比超阈值（0.6 口径见 L315，本条自定并写进注释）。
+  **2026-12-11 交付并接线**：`repeater_incremental_plan`（L5100，全程只读、不进 `WidgetRegistry`）接在
+  `expand_repeater_content` 的 locate 之后 / 建件之前（L7989–8016）：`Some(delta)` 才试增量，`None` 或增量返
+  `false` 都原路 `build_widgets_for_view_sync`（L8015）；两档各落一行 `perf::mark`（`repeater.incremental` /
+  `repeater.full`）供 E 采命中率与降幅。七条实装为 ①②③④⑤⑤b⑤c⑥⑦ 九条拒因，每条一行
+  `repeater.gate:` 前缀的 `tracing::debug!`。**不只看结构差，必须比 `repeater_signature`**（行数 + 模板引用
+  字段的值）才能覆盖到「行数没变、文本变了」那一类。入参口径：`old_sigs`/`old_index` 必须从展开前的
+  `ViewInfo` 拷出（接线处 L7934 那十行），`new_index`/`state`/`enclosing`/`components` 取展开后那份。
+
+  **D 阶段与 Roadmap 字面的三处口径差**：一、⑦ 原文未记分母，此处取**整页布局节点数**（而不是该 Repeater
+  自己的行数）——本条比的是「增量 vs 整树重建」两笔成本，分母就该是整树；二、⑤b/⑤c 不在七条里，是偿还
+  A 阶段偏差 2（布局族属性吞掉控件字段）与伪类表口径（`baked_attrs_of` 只读根表）的两笔欠债；三、判据 ③
+  的「delta 全落在注入子树」由 `repeater_slot_groups` 按 rid 筛天然成立，额外只再校 `index_aligned`。
+  ⚠ **2026-12-11 单测抓出两处真 bug（纯编译与存量档都看不到的）**：⑦ 的分母用了 `new_layouts.len()`
+  （嵌套布局树的**根条数**，单根页面恒为 1）⇒ 任何 churn>0 的轮次都被判成不划算，增量档对增删行**永久
+  失守**（只有 churn=0 的值刷新能过）；同时 2b 腿的矩形表只收了根节点 ⇒ head/foot 这类深层件全漏、几何
+  补刷静默变 no-op。两者均由「嵌套树必须递归摊平/计数」这一个事实引起，修后 17 例全绿。
 - [ ] **E · 复验与常驻门禁**：新增三例（6→64 只 created；64→6 只 removed 且 survivor 保号；行值翻转时
   survivor 烘值刷新且反查仍命中）；现有 L13331 `incremental_reuse_keeps_head_ids_and_appends_tail` 不红；
   真机 `HYGUI_PERF` 复采同段交互，`sync` 腿耗时与建件次数下降（`changed_widgets` **不该**降，见判据 4）。
+  **2026-12-11 进度**：三例的**无头部分**已随 C/D 交付——`repeater_incremental_tests`（L14611）17 例（13 条
+  纯函数逐条钉住闸门九条拒因 + 3 条走真实 `expand_repeater_content` 的端到端（增长/收缩/同数换值）
+  + 1 条对账落空回落），且正是这几例抓出了上文 D 条目末那两处真 bug；门禁复跑 core **1447 passed / 4 ignored**、
+  ui **156 passed**（零回归零告警，2026-12-11）。**但判据 3 仍只有代理**（实例守恒 / 祖先位移 / 文本刷新
+  三项断言，不是像素），真机 `HYGUI_PERF` 复采与闸门强开/强关同 exe A/B **均未执行** ⇒ 本条不得视为验收通过，
+  增量档在真机上的像素与耗时结论一律待验。（存量锚点换算：`incremental_reuse_keeps_head_ids_and_appends_tail`
+  现位于 L14068。）
 
 **前提确认（2026-12-10 代码取证）**
 
@@ -304,6 +353,8 @@
 2. **行数据解不出的字段原样保留绑定形态**（L242、L287-291；`Expression` 只有 `hidden` 键按行求值 L297-302）
    ⇒ 这类件仍进 `attr_bindings` 走绑定重放 ⇒ 增量路径**不能整段跳过 RE-SYNC**（立项前的一版判断据此修正），
    只能按触及 id 收窄，或在闸门⑤直接回落。
+   **2026-12-11 定案取后者**：闸门⑤ 把「烘值后仍有残留绑定」整类拒回全量，于是 C 根本不需要搬那十几条
+   snapshot/restore 与 RE-SYNC 腿（代价：带视图级绑定的行模板拿不到增量收益，见 C 条目口径差 1）。
 3. **`set_position`/`set_size` 是必填 trait 方法**（widget_trait.rs L326-327，无默认体），全仓 6 处空实现
    （L25011/L25077/L25417/L25970/L27077、custom_widget.rs L356）**均为 `#[cfg(test)]` 探针**，内置件无一空转
    ⇒ survivor 刷几何对内置件普遍成立；唯一风险面是 B 通道 `register_custom_widget` 的自实现（factory 签名
@@ -315,16 +366,20 @@
 **验收判据**
 
 1. **件表守恒**：增量前后非该 Repeater 作用域的件 **id 与实例指针均不变**（`Arc::ptr_eq`），防误伤他树。
-2. **反查不变**：`repeater_context`（L8650）/ `repeater_item_field`（L8668）在增删行后仍指对行与字段
+   —— 无头部分已由 `repeater_incremental_tests` 的增长/收缩两例覆盖（接线后的真机回归仍靠判据 3 的 A/B）。
+2. **反查不变**：`repeater_context`（L9371）/ `repeater_item_field`（L9389）在增删行后仍指对行与字段
    （应用侧 `open_attachment` 这类按 `widget_id` 反查的回调不得失效）。
 3. **行为等价**：同一交互序列在闸门「强开 / 强关」两档下像素一致（同 exe A/B，仿附录 A.6 的 `*_STRICT` 口径）。
+   —— **未执行**；2026-12-11 新增的 `perf::mark` 两档记账就是为这一条准备的取数入口。
 4. **收益口径**：本条省的是建件 + 十余条状态搬运，**不是重绘**；收起/展开会让内容整体位移，survivor 几何必变，
    故不以渲染读数充当证据。
 
 **边界与不做**：不动 GridView 的可视区重注（`bake_window` 那条链属 M31）；不收窄整树 `locate`（`locate.rs` L1286 起
 全部 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 / 绑定重放 / Table 变高；
-**不拆 L4589 的 `request_full_render()`**——其成因注释 L4585-4588（新实例防残影态归零 ⇒ 增量渲染不刷父底 ⇒
-文字变短留残影）仍成立，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动另立 1b 子项并附残影复现用例。
+**不拆 L4589 的 `request_full_render()`**（接线后现值 L4732）——其成因注释（现 L4728-4731：新实例防残影态归零 ⇒
+增量渲染不刷父底 ⇒ 文字变短留残影）仍成立，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动另立 1b
+子项并附残影复现用例。**C 已接线后本条边界照守**：增量档收尾同样调 `reg.request_full_render()`（L4948），
+即「本批次只省建件、不省重绘」在代码里可直接验。
 
 ---
 

@@ -4316,7 +4316,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 路线图待办统一维护在 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)，完成记录见 [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)。
 
-**2026-12-10 更新后**：在册 12 个章节，34 条待办、9 条部分交付或待验。M103 已实现归档；M31/M40/M101 已交付实现仅保留完整快照边界、OS 双窗和真实呈现/视频页验收。其余为 M102、M32/M34/M35/M36、advice 与 M104/M105；**M106（Repeater 行集变化的增量建件）为 2026-12-10 新立项，同日已交付改动 A（抽公共落位/烘值例程 + 等价性单测）与改动 B（按稳定 id 的子集 diff `RepeaterDelta` + 9 例单测），两件均未接线、零行为变更，C–E 待开工**。
+**2026-12-11 更新后**：在册 12 个章节，32 条待办、11 条部分交付或待验。M103 已实现归档；M31/M40/M101 已交付实现仅保留完整快照边界、OS 双窗和真实呈现/视频页验收。其余为 M102、M32/M34/M35/M36、advice 与 M104/M105；**M106（Repeater 行集变化的增量建件）为 2026-12-10 新立项，同日已交付改动 A（抽公共落位/烘值例程 + 等价性单测）与改动 B（按稳定 id 的子集 diff `RepeaterDelta` + 9 例单测），两件均未接线、零行为变更**。2026-12-11 再交付 C（增量建件入口 `build_widgets_incremental_for_view_sync`）+ D（九条拒因分流闸门）并完成接线（`expand_repeater_content` L7989–8016：闸门不过、或增量中途对账落空，都原路整树重建），新增 `repeater_incremental_tests` 17 例（core 1447 / ui 156 全绿），并由这几例反抓出「`LayoutResult` 是嵌套树却被当平铺表用」导致的两处真缺陷（闸门 ⑦ 分母恒为 1 ⇒ 增量档对增删行永久失守、作用域外几何补刷静默 no-op）⇒ **运行期自此真正走增量档**；但判据 3 的强开/强关像素 A/B 与真机 `HYGUI_PERF` 复采均未执行，**E 仍待真机复验**。
 
 **M41–M43 已关闭**：M41 补齐三类编辑器保态并完成迁移评估；M42 沿用既有交付；M43 补独立示例、命令字段、catalog 按组件校验，并验证直接 TabPage 浮层通道。三项收尾见 [2026-12-09 归档](huiyu-gui/roadmap/RoadmapFinished.md#validation)。
 
