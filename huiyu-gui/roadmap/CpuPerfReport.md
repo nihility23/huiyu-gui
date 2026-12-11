@@ -511,3 +511,66 @@ $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 f
 后端矩阵：render-wgpu --features 3d 的 DX12 / Vulkan 各 109 passed、2 ignored；GL 为 97 passed、12 failed、2 ignored。失败集中于原有 pbr-pipeline 的 WGSL depth textureLoad→GLSL 转换（本轮 render3d 文件未修改）；新增 2D 像素夹具在 GL 通过，完整 3D GL 兼容仍在 Roadmap。
 
 工装：scripts/verify_rail_overlay.ps1 以 GPU framebuffer 自动像素断言验证 overlay/rail 和多窗 renderer 隔离；verify_floating_position.ps1 解析真实 Dropdown 演示几何。无头 framebuffer 不是 OS 窗口截图。tiny-skia 新增 perf|cpu.burden 单行；HYGUI_PERF 门控不变，负担计数沿现有 snapshot 语义解释，不能当 GPU 计时。
+
+## 8. M106 建件侧（Repeater 增量）真机读数（2026-12-11，E 复验）
+
+> **口径**：本节测的是**建件腿墙钟**（`perf|repeater.full` / `perf|repeater.incremental`，从进函数到出锁），
+> 不是帧时、不是渲染读数（判据 4）。两档跑**同一个 exe**（`target\release\huiyu-gui-example.exe`，含 C/D 接线
+> 与 E 取数设施），唯一差异是 `HYGUI_REPEATER_STRICT=1`（该旋钮短路闸门、恒走整树重建）。同页同交互序列、
+> 两档各起一进程；窗口固定 1240×880（客户区 1214×809 物理，dpi=192 / sf=2.0）。
+
+### 8.1 `ui/ac/repeater`（两个 Repeater，行均住在宿主 `ScrollView` 内层——由 f2–f6 的 `survivor-unbuilt` 反证）
+
+交互序列 append×3 → remove → reset → append（f0 为首帧展开，窗段起点取进程启动，故 f0 含启动两轮）：
+
+| 帧 | 默认档建件腿 | strict 档 | 默认档闸门判词（`repeater.gate:` / `repeater.bail:` 原文摘要） |
+|---|---:|---:|---|
+| f0 | 12 478µs | 8 674µs | rid=17/25 同时「签名无账」⇒ **拒于①（本轮变化的 Repeater 有 2 个）** |
+| f1 | 9 825µs | 10 083µs | 同上，仍拒于① |
+| f2 | **29 701µs** | 18 791µs | 走增量（新建 4 / 摘除 0 / 复用 16）⇒ **落空 `survivor-unbuilt`**、回落全量 |
+| f3 | 11 181µs | 15 406µs | 走增量（4/0/20）⇒ 落空 `survivor-unbuilt` |
+| f4 | 11 330µs | 9 828µs | 走增量（0/4/20）⇒ 落空 `survivor-unbuilt` |
+| f5 | 13 578µs | 9 067µs | 走增量（0/8/12）⇒ 落空 `survivor-unbuilt` |
+| f6 | 13 491µs | 13 005µs | 走增量（4/0/12）⇒ 落空 `survivor-unbuilt` |
+
+- **做成率 0/7**：五轮闸门放行、无一做成，`admitted=true` 的轮次 `bail` 全为 `survivor-unbuilt`（日志里
+  `repeater.incremental` 行为零，`repeater.full` 七轮全在）。
+- **两档均值**：默认 14 512µs / strict 12 122µs，Δ+2 390µs；但逐帧差值正负混杂（−4 225 … +10 910µs），
+  **不足以断定闸门本身净增成本**，能断定的只有「收益为零、白付了一遍差分与对账」。
+- **像素 A/B**：f0–f6 **七帧逐帧 diffPix=0、maxDelta=0**，两档客户区 PNG 的 sha256 前缀逐帧相同
+  （如 f1 两档均 `8caf3547d1eb845e5c43`）⇒ 判据 3 在真机为**绿**，但绿得平凡：两档跑的是同一条全量路。
+
+### 8.2 `ui/ac/conditional_branch`（单 Repeater 在 `ScrollView` 内、行模板用 `if/else` 语法糖）
+
+交互为点「翻转各行 done」两次（g0 初帧 / g1 翻转后 / g2 翻回）：
+
+| 帧 | 默认档建件腿 | strict 档 | 默认档闸门判词 |
+|---|---:|---:|---|
+| g0 | 11 852µs | 12 256µs | rid=32 签名无账 ⇒ **拒于⑤b/⑤c（布局族 / 伪类属性带了行绑定）** |
+| g1 | 9 051µs | 10 236µs | 同 ⑤b/⑤c（`if/else` 折成的行作用域 `hidden` 属布局族） |
+| g2 | 14 185µs | 11 894µs | 同 ⑤b/⑤c |
+
+- **默认档连闸门都进不去**：行模板里的 `if: {{done}}` / `else: true` 在建窗注册时被折成 `hidden: {{…}}`，
+  而 `hidden`/`padding` 这类布局族属性既进 locate 又进控件字段、`baked_attrs_of` 却不覆盖（A 阶段偏差 2）
+  ⇒ ⑤b 恒拒。**「Repeater 行内条件显隐」这条极常见的写法整体落在 M106 收益面之外**，须随结论一并登记。
+- 两档均值 11 696µs / 11 462µs（Δ+234µs，噪声）；像素 A/B：g0/g1/g2 **三帧 diffPix=0**。
+  ⚠ 取证坑（已修）：首轮 g0 曾差 14 596 像素（≈按钮面积、maxDelta=50），成因是上一档脚本把光标留在
+  flip 按钮上、新进程窗口在该位置下生成 ⇒ `:hover` 态不对称。**截图前必须先把光标挪出客户区**，且挪动要发生在
+  窗口创建之前，否则 `g0` 这帧不可比。
+
+### 8.3 复现命令
+
+```powershell
+# 工装（本地产物，.gitignore 隐藏 *.ps1/*.png/*.log）：
+#   target\e106_ab.ps1   -Arm default|strict   ui/ac/repeater（7 帧 + 按 UTC 时间戳切段的 perf_S/perf_D.csv）
+#   target\e106_cb.ps1   -Arm default|strict|diff  ui/ac/conditional_branch（3 帧 + cb_perf_*.txt + cb_diff.txt）
+#   target\e106_diff.ps1 -ArmA D -ArmB S        逐帧像素比对（diffPix / maxDelta / sumDelta / sha）
+# 两档各自起进程（`HYGUI_REPEATER_STRICT` 是 OnceLock 每进程只读一次，不是 TriKnob，不能同进程切档）
+$env:HYGUI_PERF = '1'; .\target\e106_ab.ps1 -Arm default   # → perf_D.csv / cli_D_f*.png
+.\target\e106_ab.ps1 -Arm strict                            # → perf_S.csv / cli_S_f*.png
+.\target\e106_diff.ps1                                      # → ab_result.txt（本批七帧全 0）
+```
+
+> 日志侧注意：`repeater.gate:` / `repeater.bail:` 是不受 `HYGUI_PERF` 门控的 `tracing::debug!`，而
+> `perf|repeater.*` 受门控；子进程 stdout 块缓冲 ⇒ 分段一律按行首 UTC 时间戳，不按文件字节偏移。
+

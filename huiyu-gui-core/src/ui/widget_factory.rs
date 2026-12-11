@@ -15006,6 +15006,18 @@ mod repeater_incremental_tests {
         None
     }
 
+    /// 同 `find_tag`，但收全部命中（真机夹具页里有两个 Repeater）。
+    fn find_all_tag(nodes: &[Component], tag: &str) -> Vec<u64> {
+        let mut out = Vec::new();
+        for n in nodes {
+            if n.tag == tag {
+                out.push(n.id);
+            }
+            out.extend(find_all_tag(&n.children, tag));
+        }
+        out
+    }
+
     /// 按字面 `text` 反查节点 id：head / foot 靠它区分，不必给 DSL 另造 id 属性。
     fn find_text(nodes: &[Component], want: &str) -> Option<u64> {
         for n in nodes {
@@ -15209,6 +15221,149 @@ mod repeater_incremental_tests {
         );
         assert_eq!(widget_count(view_id), before, "回落前件表已被改动 ⇒ 半途失败不再等价");
         assert!(Arc::ptr_eq(&head_ptr, &ptr_of(view_id, head).unwrap()), "head 件被复核之外的腿换掉了");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 与 `PAGE` 同形，只把 Repeater 从顶层挪进 `ScrollView` 的内层容器 —— 这正是真机夹具
+    /// `huiyu-gui-example/assets/ui/ac/repeater.ui` 的写法（示例页的滚动列表几乎都长这样）。
+    const SCROLL_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    Label { text: "头部" width: match_parent height: 40px }
+    ScrollView { width: match_parent height: 300px background-color: #f0f2f5
+        VLayout { width: match_parent height: wrap_content space: 10px
+            Repeater { model: {{words}}
+                VLayout { width: match_parent height: 40px background-color: #eeeeee
+                    Label { text: {{title}} width: match_parent height: 20px }
+                }
+            }
+        }
+    }
+    Label { text: "尾部" width: match_parent height: 40px }
+}"#;
+
+    /// 同上但**两个** Repeater（真机夹具就是一个顶层项集 + 一个分组集）：首轮两个都无旧账 ⇒
+    /// 判据① 拒（变化的有 2 个）⇒ 首轮走全量。这正是真机 f0/f1 的形状。
+    const SCROLL_PAGE2: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    ScrollView { width: match_parent height: 500px background-color: #f0f2f5
+        VLayout { width: match_parent height: wrap_content space: 10px
+            Repeater { model: {{words}}
+                VLayout { width: match_parent height: 40px background-color: #eeeeee
+                    Label { text: {{title}} width: match_parent height: 20px }
+                }
+            }
+            Repeater { model: {{words}}
+                HLayout { width: match_parent height: 40px background-color: #dddddd
+                    Label { text: {{title}} width: 100px height: 20px }
+                }
+            }
+            Label { text: "尾部" width: match_parent height: 40px }
+        }
+    }
+}"#;
+
+    /// 某 rid 本轮在反查账里的全部注入 id（行根 + 其内件，按 id 升序）。
+    fn injected_ids(view_id: ViewId, rid: u64) -> Vec<u64> {
+        let mut v: Vec<u64> = item_index(view_id)
+            .iter()
+            .filter(|(_, (r, _))| *r == rid)
+            .map(|(id, _)| *id)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// 宿主 `ScrollView` 自己那批内容件的 id 集（`inner_widget_entries` 会顺带触发一次
+    /// `ensure_content_widgets`，口径与渲染腿一致）。每次重新取 `ptr_of`：全量档会换掉宿主实例。
+    fn host_ids(view_id: ViewId, sv: u64) -> std::collections::HashSet<u64> {
+        use crate::component::widget::scrollview::ScrollView;
+        let ptr = ptr_of(view_id, sv).expect("ScrollView 宿主件应在主注册表");
+        let g = ptr.lock().unwrap();
+        let scroll = g
+            .as_any()
+            .downcast_ref::<ScrollView>()
+            .expect("该件应为 ScrollView");
+        scroll.inner_widget_entries().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// **M106·E 真机复采抓出的第一个范围缺陷**（钉成回归，不必等 release 重建 + 真机再采一轮）：
+    ///
+    /// 真机上闸门五轮全放行（`created=4/removed=0/survivor=16…`），五轮却全落空于
+    /// `survivor-unbuilt`。根因不在 B 的差分、也不在 D 的闸门，而在 C 前置复核问的那张表：
+    /// `build_widgets_recursive` 走到 `ScrollView` 就止步（原文注释「内部自行渲染子组件……不走主
+    /// 递归」），行件由宿主的 `cached_widget_map` 自持；而 `WidgetRegistry::contains`/`get` 只查
+    /// 顶层 `widgets`（`widget_trait.rs` 里 `find_nested_widget` 的说明就是这条既有口径：
+    /// ScrollView / TabControl / Splitter「都持有不进主注册表的内部子件」）⇒ 嵌在宿主里的注入件
+    /// 恒被判「没建过件」，增量档在第一道复核就回落整树重建。
+    ///
+    /// ⚠ 本例断言的是**现状**而非期许：若哪天 C 学会下钻宿主内层件，后两个断言会失败，提醒同步
+    /// 改掉 `repeater_incremental_plan` 的边界说明与 ReadMe / Roadmap 的登记。
+    #[tokio::test]
+    async fn scrollview_hosted_survivors_are_invisible_to_the_incremental_entry() {
+        let (view_id, rid1) = stage(SCROLL_PAGE2);
+        let rid2 = {
+            let both = find_all_tag(&tree_of(view_id), "Repeater");
+            assert_eq!(both.len(), 2, "夹具页该有两个 Repeater（真机同形）");
+            both[1]
+        };
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        // 首轮：两个 Repeater 同时展开 ⇒ 闸门① 拒 ⇒ 整树重建（行件进宿主缓存、不进主表）。
+        WidgetFactory::expand_repeater_content(view_id, &[(rid1, rows(&["A", "B", "C"])), (rid2, rows(&["X", "Y"]))]);
+        let ids = injected_ids(view_id, rid1);
+        assert_eq!(ids.len(), 6, "3 行 × 2 件都该进反查账，实得 {}", ids.len());
+        assert_eq!(alive(view_id, &ids), 0, "全量档竟把宿主内层行件建进了主表 ⇒ 盲区前提变了");
+        assert!(!ids.is_empty() && ids.iter().all(|id| host_ids(view_id, sv).contains(id)), "全量档的行件应在宿主缓存里（否则本例靶子不成立）");
+
+        // 次轮：只有一个 Repeater 变化 ⇒ 闸门放行；C 的前置复核却在主表查不到那些 survivor。
+        WidgetFactory::expand_repeater_content(view_id, &[(rid1, rows(&["A", "B", "C", "D"])), (rid2, rows(&["X", "Y"]))]);
+        let ids = injected_ids(view_id, rid1);
+        let comps = tree_of(view_id);
+        let layouts = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().layout_results.clone();
+        let delta = RepeaterDelta {
+            created: Vec::new(),
+            survivor: ids.clone(),
+            removed: Vec::new(),
+            slot_of: HashMap::new(),
+            index_aligned: true,
+        };
+        assert_eq!(
+            WidgetFactory::build_widgets_incremental_for_view_sync(view_id, &comps, &layouts, &delta).err(),
+            Some("survivor-unbuilt"),
+            "宿主内层的 survivor 必须落空在 survivor-unbuilt，而不是别的阶段名（真机 perf 行读到的就是它）"
+        );
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **M106·E 真机没暴露、却更严重的那一条**：单 Repeater 嵌在 ScrollView 里时，首轮就只有一个
+    /// 变化的 Repeater ⇒ 闸门① 放行，C 也不会落空（survivor 空）⇒ **增量档自认做成了**：它把行件
+    /// 建进主注册表。可画面渲染的不是那张表——`create_widget("ScrollView")` 在建件当时把
+    /// `component.children` 快照进 `set_content_template`（`widget_trait.rs` 的 ScrollView 臂），行件
+    /// 靠宿主自持的 `cached_widget_map` 画；增量档既不重建宿主也不换它的模板 ⇒ 新行既不上屏也不
+    /// 参与命中。判据 3「优化只改速度不改画面」在这类页面上直接红。
+    ///
+    /// 本例同时给出**同页对照**：再走一遍全量档，行件立刻从主表消失、转而出现在宿主缓存里——
+    /// 证明分叉是增量档的性质，不是夹具写法。⚠ 断言的是现状：修好（闸门加判据或 C 学会通知宿主）
+    /// 后第一个断言会失败，届时须连同 ReadMe / Roadmap 的边界登记一起改。
+    #[tokio::test]
+    async fn incremental_leg_builds_scrollview_rows_where_the_renderer_never_looks() {
+        let (view_id, rid) = stage(SCROLL_PAGE);
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        expand(view_id, rid, &["A", "B", "C"]);
+        expand(view_id, rid, &["A", "B", "C", "D"]);
+        let ids = injected_ids(view_id, rid);
+        assert_eq!(ids.len(), 8, "4 行 × 2 件");
+
+        // 1) 增量档自认做成：行件全进了主注册表（全量档一个都不会放进去）。
+        assert_eq!(alive(view_id, &ids), ids.len(), "行件没进主表 ⇒ 增量档这轮其实回落了，本例靶子变了");
+        // 2) 可宿主自己那批内容件里一个都没有 ⇒ 屏幕停在旧行集，新行不显示。
+        let host = host_ids(view_id, sv);
+        assert_eq!(ids.iter().filter(|id| host.contains(id)).count(), 0, "宿主缓存竟收了这些行件 ⇒ 两档不再分叉，本例结论要重写");
+
+        // 3) 同页走一遍全量档：行件立刻改住宿主缓存、主表反倒一个不剩。
+        let comps = tree_of(view_id);
+        let layouts = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().layout_results.clone();
+        WidgetFactory::build_widgets_for_view_sync(view_id, &comps, &layouts);
+        let host_after = host_ids(view_id, sv);
+        assert!(ids.iter().all(|id| host_after.contains(id)), "全量档也没把行件交给宿主 ⇒ 前提变了，需重查渲染口径");
+        assert_eq!(alive(view_id, &ids), 0, "全量档竟也把行件建进主表 ⇒ 两档同表，不存在分叉");
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 }
