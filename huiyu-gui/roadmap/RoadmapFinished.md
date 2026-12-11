@@ -325,6 +325,44 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
 
 交付纹理所有权与 UI 光栅分离的 PresentSurface 流层、CPU 帧交接、槽池复用和既有零拷贝路径。独立流层不是硬件视频层，swapchain 仍须重建完整可见画面；生产者直写、自动打洞、Camera/Video 接线与跨场景复测仍留 Roadmap。
 
+<a id="m106"></a>
+## M106 · Repeater 行集变化的增量建件
+
+立项来源是应用侧聊天页的真机取证：展开/收起一次 Repeater 要 4.58ms 展开 + 3.25ms locate + 1.92ms 建件同步，
+而 `changed_widgets=3` —— 病灶不在布局，在「行集一变就把整视图件表清空重烘」。2026-12-11 交付四期并全部接线：
+
+- **A · 落位与烘值例程**：`apply_widget_rect` / `apply_baked_attrs` / `apply_baked_attrs_if_changed`（复用既有
+  `Widget::set_attr` 通道，不搬 tag 分支）+ `baked_survivor_update_tests` 等价单测。核出四处偏差：单位口径
+  （`dp`/`pt` 必须先折成裸像素）、布局族吞掉控件字段、`elide`/`max-lines` 建件腿零引用（存量，tripwire 钉住）、
+  `Image::set_src` 类 setter 非同值幂等（故 C 只能调 `_if_changed`，否则稳定行的图缓存被反复抹掉）。
+- **B · 槽位差分**：`RepeaterDelta` + `repeater_slot_groups` + `diff_repeater_slots`，左右两集取
+  `ViewInfo.repeater_item_index`（该表每轮新建、建完件才覆盖回去 ⇒ 展开前读到的就是上轮注入全集）。算法定为
+  「集合比 + `index_aligned` 自检」而非按槽数算前缀，以免把今天的尾部增删策略硬编码进 diff。顺带根治
+  `COMPONENT_ID_COUNTER` 与夹具硬编码锚点撞号导致的窄子集假红（夹具统一 `FID` 抬号）。
+- **C · 增量建件入口**：`build_widgets_incremental_for_view_sync`（前置复核 → removed → survivor → 作用域外
+  只刷几何 → created，收尾与全量档逐条对齐），配套 `ViewInfo::baked_fingerprints` 与 `WidgetRegistry::drop_widgets`
+  （补齐 16 处侧表摘除）。与字面口径差三处：不做 snapshot/restore 闭包化（闸门⑤ 已把残留绑定整类拒掉，
+  而运行期态因实例未销毁而原地存活）、新增作用域外几何腿（Roadmap 未列，不补则判据 3 当场不成立）、
+  `LayoutResult` 是嵌套树必须递归摊平 —— 最后一条由端到端单测反抓出两处真缺陷（闸门 ⑦ 分母恒为 1 ⇒
+  增量档对增删行永久失守、几何补刷静默变 no-op）。
+- **D · 分流闸门**：`repeater_incremental_plan`（全程只读、不进 `WidgetRegistry`）实装十条拒因
+  ①②③④⑤⑤b⑤c⑥⑦⑧，每条一行 `repeater.gate:` debug；判「变化」必须比 `repeater_signature`（行数 + 模板
+  引用字段的值），只看结构差会漏掉「行数没变、文本变了」。对照旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`
+  每进程只读一次，不是 TriKnob）把闸门短路成「恒不过」。
+- **E · 真机复采**：`HYGUI_PERF` 两页×两档同 exe A/B + 逐帧像素差分（见性能报告 §8）。**做成率 0/7**：示例
+  项目仅有的两个 Repeater 页，其行都住在宿主 `ScrollView` 内层，五轮放行全落空 `survivor-unbuilt`；十帧
+  像素全等，但绿得平凡（两档跑的是同一条全量路）。取证过程本身又抓出一处会错画的存量危险（见下）。
+- **F · 判据⑧（用户裁决）**：锚点的祖先链上有宿主 tag（`ScrollView`/`Badge`/`Dialog`/`Drawer`/`FloatLayout`/
+  `Splitter`/`MenuBar`/`ToolBar`/`SpeedDial`/`Dropdown`/`Tab`，名单逐条对齐 `build_widgets_recursive` 的止步臂）
+  ⇒ 闸门显式拒。根因两条：宿主内容子件不进主注册表 ⇒ C 的前置复核恒判「没建过件」；而宿主的
+  `content_template` 只是建件期快照 ⇒ 侥幸只剩 created 时新行建进主表却不上屏。修后复采（§8.4）：两页共
+  10 轮全改由 ⑧ 拦下、`bail` 行消失、像素跨批次仍逐帧全等。
+
+**结论与代价**：建件成本在真实页面上**一分没省**，M106 收益面被宿主内层清零；本批换回的是十条拒因的确定性、
+`repeater_incremental_tests` 21 例常驻门禁（十条拒因逐条 + 增长/收缩/同数换值端到端 + 宿主内层两例回归）与一条
+边界结论。门禁 core 1451 passed / 4 ignored、ui 156 passed，零告警（以上均为无头与 Windows 桌面证据，不涉其他端）。
+在册余项（宿主内层扩面、布局族/伪类烘值覆盖、判据 3 靶页）见 [Roadmap · M106](Roadmap.md)。
+
 <a id="validation"></a>
 ## 2026-12-09 验证记录
 
