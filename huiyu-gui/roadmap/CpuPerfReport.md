@@ -626,3 +626,70 @@ $env:HYGUI_PERF = '1'                                       # perf|repeater.* �
 > 产物：`target\e106f\`（第一轮 repeater + conditional_branch）、`target\e106f2\`（第二轮 repeater）；
 > E 批次原始证据 `target\e106\` 完整保留未覆盖。
 
+### 8.5 归档后再确认（第三轮，2026-12-11 同日，附带修掉一处取证工装缺陷）
+
+用户裁定「再跑一轮真机复采验证」后，前两次复跑**没有**复现 §8.4 的七帧全 0，追下来根因不在被测代码，
+而在工装。三条偏差记录按实登记：
+
+| 轮次（产物目录） | 现象 | 判定 |
+|---|---|---|
+| `target\e106f3_aborted_locked\` | 七帧 PNG sha **全等于** `49c15b04…`、`seg f1–f6 rows=0`、日志里 `Registered Click handler` 只在启动出现 | **工作站锁屏**：`qwinsta` 显示 console 活动但 LogonUI（pid 22092，15:46:35 起）在场；探针实测 `GetForegroundWindow()=0`、`SetForegroundWindow→False`、`SetCursorPos 578,490 → GetCursorPos 0,0`。输入注入全被吞，而 `PrintWindow` 仍能拿到锁屏前最后一帧 ⇒ 整档作废，**未写入任何读数** |
+| `target\e106f3\`（第三轮真跑） | `diffPx`：f0 68 / **f1 284 960** / f2 561 / f3 501 / f4 359 / f5 0 / f6 0 | **整列滞后一次交互**，非两档画面不同：D 档 f1 与 f0 **同帧**（均 `49c15b04…`）且该窗段 `rows=0`；目视 `cli_D_f1.png` 仍是「反查回显：(尚未点击任何 Repeater 项)」，同序号 `cli_S_f1.png` 已是「已追加：现共 7 项（前 6 项复用原节点）」并列出三张行卡片。f0 那 68px 是稀疏抗锯齿边缘（bbox 192×68 落在文本/按钮带、四角与中心同色），非结构差异 |
+| `target\e106f4\`（`-SettleMs 2400`） | f0 归 0，但 f1 **273 023** 依旧，D 档 f1 仍等于 f0 | 排除「渲染没停稳」⇒ 钉死为 **Windows 前台锁 click-through**：`SetForegroundWindow` 从后台进程失败时，注入的首次点击只用于激活窗口、不派发给控件，此后每一帧都错位一格 |
+
+**工装修法（`e106_ab.ps1` 与 `e106_cb.ps1` 同修，不改任何运行时代码）**——四道守卫：
+1. `LogonUI` 在场直接拒跑（`diff` 一类的纯比对模式除外），不再产出「七帧全等」的假象数据；
+2. `Fore()` 改为返回成败并校验 `GetForegroundWindow()==hwnd`：`AttachThreadInput` 接前台线程输入队列 →
+   `LockSetForegroundWindow(LSW_UNLOCK)` → `BringWindowToTop` → `SetForegroundWindow`，仍不行才补一次
+   `VK_MENU` 轻击兜底；开跑前重试 12×250ms，拿不到前台就**中止该档**；
+3. `Click()` 用 `GetCursorPos` 回读确认光标真落在目标上（回读失败=会话已断），否则不发按键；
+4. 每次点击以「日志新增一条 repeater 行」为**落地判据**（该夹具空闲时静默，任何真实数据变化必发一行），
+   未落地则重取前台后重试（≤3 次），`tries/landed/cursor` 一并写进 `index_*.txt`。
+
+**第五轮读数**（`target\e106f5\`，同一 exe、同一交互序列、同一窗口 1240×880 / 客户区 1214×809 / dpi=192；
+12 次交互**全部 `tries=1 landed=1`**，两档 `foreground acquired=True`）。`ui/ac/repeater` 建件腿墙钟（µs）：
+
+| 帧 | 默认档 | strict 档 | 两档客户区 sha（逐帧相同） | 默认档闸门判词 |
+|---|---:|---:|---|---|
+| f0 | 14 076 | 8 770 | `49c15b04aa06047dd9bd` | rid=17/25 签名无账 ⇒ **拒于①（变化的 Repeater 有 2 个）** |
+| f1 | 10 163 | 13 492 | `8caf3547d1eb845e5c43` | 同上，仍拒于① |
+| f2 | 10 427 | 10 488 | `5d871c2715aa4aa40630` | **拒于⑧（rid=17 在 ScrollView 内层，注入件不进主注册表）** |
+| f3 | 12 371 | 18 950 | `e89f800851bfccdd7518` | 同 ⑧ |
+| f4 | 9 580 | 19 415 | `a6509ea059e603d95443` | 同 ⑧ |
+| f5 | 14 079 | 13 666 | `c0f16d6214bb8386f651` | 同 ⑧ |
+| f6 | 11 549 | 10 979 | `8caf3547d1eb845e5c43` | 同 ⑧ |
+| **均值** | **11 749** | **13 680** | 逐帧 `diffPx=0 / maxDelta=0 / sumDelta=0` | 七帧全 0 |
+
+`ui/ac/conditional_branch` 同轮复采：默认档 65 970 / 10 530 / 14 956µs、strict 档 12 733 / 14 695 / 12 890µs
+（默认档 g0 是**冷启动首轮**，与 §8.1/§8.4 的暖帧读数不可比，故单列不入均值）；三帧 **`diffPix=0 / maxDelta=0`**，
+`distinct` 900/913/912 与 §8.4 逐帧相同；三行判词全部是 **`拒于⑧`**（rid=32 在 ScrollView 内层）。
+
+**结论（对 §8.4 的再确认与加固）**：
+1. **判据 3 仍是绿，且这次不再平凡**：七帧 sha 只有 f1==f6 一处重复（reset 后再 append 回到同状态，属合理
+   重复），其余五帧各不相同，说明每一格交互都真被应用接收并改了画面，而两档在**逐帧、逐位**上完全一致 ⇒
+   强开/强关对画面零影响这一条是带着「点击已落地」证明成立的。前两轮（§8.1/§8.4）的序列本身没有重复帧，
+   故其全等结论同样站得住，只是当时缺这一层验证。
+2. **做成率仍是 0/7**：`repeater.incremental` 行为零、`admitted=false` 七轮全在、`created/removed/survivor` 归零；
+   strict 档连 gate 行都不产生（闸门被短路）却依旧走全量路 ⇒ 判据 4 不变，建件成本一分没省。
+3. **两档耗时差仍是噪声，且更明确**：跨轮 Δ(默认−strict) 依次为 **+3 270 / +298 / −1 931µs**，符号在三轮间翻转，
+   量级小于同一档位的跨轮抖动（默认档 13 788 → 11 441 → 11 749）⇒ **不能**据此断定闸门的净增成本。
+4. **⑧ 依旧是主拒因**，⑤b/⑤c 那条欠债仍被它盖住（conditional_branch 三帧全拒于⑧）——与 §8.4 结论 5 一致。
+5. **本轮零运行时代码改动**：偏差全部出在取证工装；修好工装后第一次就取到与 §8.1/§8.4 逐位一致的序列，
+   反过来证明前几轮的数据本身可信。教训值得单列：**GUI 像素 A/B 必须验证「输入已落地」，否则采到的是时序
+   错位而不是差异**——单靠 `diffPx≠0` 无法区分「两档不同」与「一档少一次交互」。
+
+复现（本轮命令，`-SettleMs` 可调；工装现在会在拿不到前台或点击未落地时直接中止而不是产出脏数据）：
+
+```powershell
+.\target\e106_ab.ps1 -Arm default -OutDir target\e106f5      # 读 run 输出里的 foreground acquired / landed / tries
+.\target\e106_ab.ps1 -Arm strict  -OutDir target\e106f5
+.\target\e106_diff.ps1 -OutDir target\e106f5                # → ab_result.txt（本轮七帧全 0）
+.\target\e106_cb.ps1 -Arm default -OutDir target\e106f5
+.\target\e106_cb.ps1 -Arm strict  -OutDir target\e106f5
+.\target\e106_cb.ps1 -Arm diff    -OutDir target\e106f5     # → cb_diff.txt（三帧全 0）
+```
+
+> 产物：`target\e106f5\`（本轮，可作准）；`target\e106f3\` / `target\e106f4\`（工装缺陷轮，仅留作根因证据）；
+> `target\e106f3_aborted_locked\`（锁屏废轮，含 `ABORTED.txt` 说明）。E/F 批次原始证据未覆盖。
+
+
