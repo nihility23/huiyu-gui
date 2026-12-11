@@ -5091,6 +5091,7 @@ impl WidgetFactory {
     /// | ⑤c 模板的伪类表不带行绑定 | 四张伪类表只在建件期折进控件专用字段，指纹账看不到它们 |
     /// | ⑥ 注入子树无 B 通道自定义组件 | 前提 3：B 通道 factory 拿得到 `&LayoutResult` 却可无视，`apply_widget_rect` 对它不成立 |
     /// | ⑦ 变化面 ≤ 整页的 3/5 | 占比过半时省下的建件数抵不过增量对账本身，回落更划算 |
+    /// | ⑧ 锚点不在「内层宿主」容器里 | 那批容器（ScrollView/Badge/Dialog·Drawer·FloatLayout/Splitter/MenuBar 族/Tab）的内容子件由宿主自持、**不进主注册表**；增量腿会把它们建错表 ⇒ 既躲不过 C 的前置复核（`survivor-unbuilt`），又会在侥幸通过时把新行画不出来（见 [`Self::inner_host_tag`]） |
     ///
     /// ⚠ 与 Roadmap 字面的两处口径差（已按此实现，不静默）：
     /// 1. ⑦ 原文只写「delta 占比超阈值」未记分母。这里取**整页件数**（`page_size`，由调用方传新布局树
@@ -5146,6 +5147,16 @@ impl WidgetFactory {
         let rid = changed[0];
         if enclosing.contains_key(&rid) {
             tracing::debug!("repeater.gate: 拒于①（rid={rid} 嵌在别的 Repeater 模板里，不是顶层）");
+            return None;
+        }
+        // ---- ⑧ 锚点不能落在内层宿主容器里 ----
+        // M106·E 真机复采抓出的范围缺陷（Roadmap M106·F）：`build_widgets_recursive` 到下面这批 tag 一律
+        // 止步不下钻，其内容子件由宿主自持、永不进主注册表。于是宿主内层的 Repeater 在增量档两头不讨好：
+        // survivor 过不了 C 的前置复核（恒 `survivor-unbuilt`，白付一遍闸门与差分），而侥幸只剩 created 时
+        // 又会把新行建进渲染器不看的那张表（宿主持的是建件期的 `content_template` 快照）⇒ 新行不上屏。
+        // 故在闸门就显式拒，把落空换成一条可读拒因；要放行这类页面得先让 C 学会通知宿主，属另立项。
+        if let Some(host) = Self::find_host_ancestor(components, rid, None) {
+            tracing::debug!("repeater.gate: 拒于⑧（rid={rid} 在 {host} 内层，注入件不进主注册表）");
             return None;
         }
         // ---- ② 模板不含内层 Repeater ----
@@ -5215,6 +5226,53 @@ impl WidgetFactory {
             delta.survivor.len()
         );
         Some(delta)
+    }
+
+    /// 闸门⑧ 的名单：**主递归到此止步、内容子件不进主注册表**的那批宿主 tag。
+    ///
+    /// ⚠ 本表必须与 [`Self::build_widgets_recursive`] 里那串 `else if component.tag == …` 止步臂逐条对齐
+    /// （ScrollView / Badge / Dialog·Drawer·FloatLayout / Splitter / MenuBar·ToolBar·SpeedDial·Dropdown），
+    /// 外加 `Tab`（它的 `layout.children` 为空，主递归事实上也下不去，页内容由 L10408 那条专用臂登记）。
+    /// 改那一处名单必须同步改这里：多一项⇒增量档错画，少一项⇒白落空一轮。两例常驻回归
+    /// （`gate_rejects_when_the_repeater_lives_inside_an_inner_host` 与同族的分叉例）就是钉这个的。
+    fn inner_host_tag(tag: &str) -> Option<&'static str> {
+        match tag {
+            "ScrollView" => Some("ScrollView"),
+            "Badge" => Some("Badge"),
+            "Dialog" => Some("Dialog"),
+            "Drawer" => Some("Drawer"),
+            "FloatLayout" => Some("FloatLayout"),
+            "Splitter" => Some("Splitter"),
+            "MenuBar" => Some("MenuBar"),
+            "ToolBar" => Some("ToolBar"),
+            "SpeedDial" => Some("SpeedDial"),
+            "Dropdown" => Some("Dropdown"),
+            "Tab" => Some("Tab"),
+            _ => None,
+        }
+    }
+
+    /// 沿组件树找 `rid` 的锚点，并回报它上方最近的宿主容器 tag（无则 `None`）。
+    ///
+    /// 只追**祖先链**、不查注入子树内部：行里自己嵌一个 `ScrollView` 是合法的（该宿主节点照常进主表，
+    /// 它的内容由它自持，与全量档同形）。只有 Repeater 本身在宿主内层时，它的行才会落进另一张表。
+    fn find_host_ancestor<'a>(
+        nodes: &'a [Component],
+        rid: u64,
+        host: Option<&'static str>,
+    ) -> Option<&'static str> {
+        for node in nodes {
+            let under = host.or_else(|| Self::inner_host_tag(&node.tag));
+            if node.id == rid {
+                return under;
+            }
+            if !node.children.is_empty() {
+                if let Some(hit) = Self::find_host_ancestor(&node.children, rid, under) {
+                    return Some(hit);
+                }
+            }
+        }
+        None
     }
 
     /// 把 `ids` 里的节点从组件树上摘进 `out`（命中后**继续下探**：`collect_ids_into` 登记的是注入项
@@ -14732,6 +14790,14 @@ mod repeater_incremental_tests {
         vec![root]
     }
 
+    /// 把整棵展开树包进一个容器，模拟「Repeater 嵌在某容器内层」的页面写法。
+    fn wrapped(tag: &str, inner: Vec<Component>) -> Vec<Component> {
+        let mut w = Component::new(tag.to_string());
+        w.id = FID + 500;
+        w.children = inner;
+        vec![w]
+    }
+
     /// 按 id 就地取节点（测试侧改树用：塞残留绑定、换浮层 tag）。
     fn node_mut<'a>(nodes: &'a mut [Component], id: u64) -> Option<&'a mut Component> {
         for n in nodes.iter_mut() {
@@ -14858,6 +14924,34 @@ mod repeater_incremental_tests {
         let mut c = gate_case();
         c.enclosing.insert(RID, (FID + 20, 0));
         assert!(plan(&c).is_none(), "①：本锚点嵌在别的 Repeater 模板里，不是顶层");
+    }
+
+    /// **M106·F（判据⑧）**：锚点落在「内容子件不进主注册表」那批宿主容器内层 ⇒ 显式拒。
+    ///
+    /// 这条不是泛泛的保守，是把 M106·E 真机复采量到的两头不讨好一次堵住：宿主内层的 survivor
+    /// 恒过不了 C 的前置复核（五轮全白付一遍差分与对账，落空于 `survivor-unbuilt`），而侥幸只剩
+    /// created 时又会把新行建进渲染器不看的那张表（新行不上屏）。拒在闸门里 = 一条可读拒因。
+    #[test]
+    fn gate_rejects_when_the_repeater_lives_inside_an_inner_host() {
+        for host in [
+            "ScrollView", "Badge", "Dialog", "Drawer", "FloatLayout", "Splitter", "MenuBar", "ToolBar",
+            "SpeedDial", "Dropdown", "Tab",
+        ] {
+            let mut c = gate_case();
+            c.components = wrapped(host, tree(&NEW_ROWS, master()));
+            assert!(plan(&c).is_none(), "⑧：{host} 的内容子件由宿主自持，增量档建的行件不进主注册表");
+        }
+    }
+
+    /// ⑧ 的边界：只拦 [`WidgetFactory::inner_host_tag`] 那份名单，普通容器里照常放行。
+    /// 误杀「Repeater 套在分组面板里」这类最常见写法的代价是收益面归零，故必须钉住反面。
+    #[test]
+    fn gate_admits_the_same_shape_under_a_plain_container() {
+        for plain in ["VLayout", "HLayout", "GridLayout", "StackLayout"] {
+            let mut c = gate_case();
+            c.components = wrapped(plain, tree(&NEW_ROWS, master()));
+            assert!(plan(&c).is_some(), "⑧ 只拦内层宿主名单，{plain} 不该挡路");
+        }
     }
 
     #[test]
@@ -15294,8 +15388,9 @@ mod repeater_incremental_tests {
     /// ScrollView / TabControl / Splitter「都持有不进主注册表的内部子件」）⇒ 嵌在宿主里的注入件
     /// 恒被判「没建过件」，增量档在第一道复核就回落整树重建。
     ///
-    /// ⚠ 本例断言的是**现状**而非期许：若哪天 C 学会下钻宿主内层件，后两个断言会失败，提醒同步
-    /// 改掉 `repeater_incremental_plan` 的边界说明与 ReadMe / Roadmap 的登记。
+    /// ⚠ 本例直调 C 的入口（不经闸门），钉的是 C 自身那道前置复核的口径。接线后真机已不会走到这里：
+    /// 判据⑧ 会在闸门先把这类锚点拒掉（见 `scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight`），
+    /// 本例继续留着是为了「万一有人单独复用 C」时仍能暴露这张表的盲区。
     #[tokio::test]
     async fn scrollview_hosted_survivors_are_invisible_to_the_incremental_entry() {
         let (view_id, rid1) = stage(SCROLL_PAGE2);
@@ -15332,38 +15427,39 @@ mod repeater_incremental_tests {
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 
-    /// **M106·E 真机没暴露、却更严重的那一条**：单 Repeater 嵌在 ScrollView 里时，首轮就只有一个
-    /// 变化的 Repeater ⇒ 闸门① 放行，C 也不会落空（survivor 空）⇒ **增量档自认做成了**：它把行件
-    /// 建进主注册表。可画面渲染的不是那张表——`create_widget("ScrollView")` 在建件当时把
-    /// `component.children` 快照进 `set_content_template`（`widget_trait.rs` 的 ScrollView 臂），行件
-    /// 靠宿主自持的 `cached_widget_map` 画；增量档既不重建宿主也不换它的模板 ⇒ 新行既不上屏也不
+    /// **M106·E 真机没暴露、却更严重的那一条 —— 已由判据⑧ 堵住（M106·F）**：单 Repeater 嵌在
+    /// `ScrollView` 里时，首轮就只有一个变化的 Repeater ⇒ 闸门① 曾放行，C 也不会落空（survivor 空）
+    /// ⇒ **增量档自认做成了**：它把行件建进主注册表。可画面渲染的不是那张表——`create_widget("ScrollView")`
+    /// 在建件当时把 `component.children` 快照进 `set_content_template`（`widget_trait.rs` 的 ScrollView 臂），
+    /// 行件靠宿主自持的 `cached_widget_map` 画；增量档既不重建宿主也不换它的模板 ⇒ 新行既不上屏也不
     /// 参与命中。判据 3「优化只改速度不改画面」在这类页面上直接红。
     ///
-    /// 本例同时给出**同页对照**：再走一遍全量档，行件立刻从主表消失、转而出现在宿主缓存里——
-    /// 证明分叉是增量档的性质，不是夹具写法。⚠ 断言的是现状：修好（闸门加判据或 C 学会通知宿主）
-    /// 后第一个断言会失败，届时须连同 ReadMe / Roadmap 的边界登记一起改。
+    /// 现在 ⑧ 在闸门就拒掉这类锚点 ⇒ 两轮都走全量档，行件**始终**只在宿主缓存里。本例钉的是修复后
+    /// 的不变量（此前它钉的是分叉本身）：若哪天放宽 ⑧ 或让 C 学会通知宿主，本例会失败，届时须连同
+    /// ReadMe / Roadmap 的边界登记一起改。
     #[tokio::test]
-    async fn incremental_leg_builds_scrollview_rows_where_the_renderer_never_looks() {
+    async fn scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight() {
         let (view_id, rid) = stage(SCROLL_PAGE);
         let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+
+        // 首轮：锚点在宿主内层 ⇒ ⑧ 拒 ⇒ 整树重建，行件只进宿主缓存。
         expand(view_id, rid, &["A", "B", "C"]);
+        let first = injected_ids(view_id, rid);
+        assert_eq!(first.len(), 6, "3 行 × 2 件");
+        assert_eq!(alive(view_id, &first), 0, "全量档的行件漏进主表 ⇒ 宿主止步臂的前提变了，本例结论要重写");
+        assert!(first.iter().all(|id| host_ids(view_id, sv).contains(id)), "首轮行件应全在宿主缓存里");
+
+        // 增长轮：3→4 行仍被 ⑧ 拒 ⇒ 仍走全量，新行同样只落在宿主缓存（= 屏幕上真能看到第 4 行）。
         expand(view_id, rid, &["A", "B", "C", "D"]);
         let ids = injected_ids(view_id, rid);
         assert_eq!(ids.len(), 8, "4 行 × 2 件");
-
-        // 1) 增量档自认做成：行件全进了主注册表（全量档一个都不会放进去）。
-        assert_eq!(alive(view_id, &ids), ids.len(), "行件没进主表 ⇒ 增量档这轮其实回落了，本例靶子变了");
-        // 2) 可宿主自己那批内容件里一个都没有 ⇒ 屏幕停在旧行集，新行不显示。
+        assert_eq!(alive(view_id, &ids), 0, "⑧ 失守：增量档又把行件塞进了主注册表 ⇒ 屏幕停在旧行集");
         let host = host_ids(view_id, sv);
-        assert_eq!(ids.iter().filter(|id| host.contains(id)).count(), 0, "宿主缓存竟收了这些行件 ⇒ 两档不再分叉，本例结论要重写");
-
-        // 3) 同页走一遍全量档：行件立刻改住宿主缓存、主表反倒一个不剩。
-        let comps = tree_of(view_id);
-        let layouts = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().layout_results.clone();
-        WidgetFactory::build_widgets_for_view_sync(view_id, &comps, &layouts);
-        let host_after = host_ids(view_id, sv);
-        assert!(ids.iter().all(|id| host_after.contains(id)), "全量档也没把行件交给宿主 ⇒ 前提变了，需重查渲染口径");
-        assert_eq!(alive(view_id, &ids), 0, "全量档竟也把行件建进主表 ⇒ 两档同表，不存在分叉");
+        assert_eq!(
+            ids.iter().filter(|id| host.contains(id)).count(),
+            ids.len(),
+            "新行没进宿主缓存 ⇒ 第 4 行不会上屏（Roadmap 判据 3 红灯）"
+        );
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 }

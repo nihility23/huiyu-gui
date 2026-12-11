@@ -3,8 +3,9 @@
 > 仅维护未完成项。全部交付记录见 [RoadmapFinished.md](RoadmapFinished.md)，性能读数见 [CpuPerfReport.md](CpuPerfReport.md)。
 > 2026-12-09：M103 实现归档，M31/M40/M101 仅留剩余验收；历史授权结清不等于新增真机验证。
 > 2026-12-10：M106 立项（Repeater 行集变化的增量建件），两条开工前提已代码取证闭合，见该章「前提确认」；同日交付改动 A（抽落位/烘值例程）与改动 B（按稳定 id 的子集 diff），两件均未接线。
+> 2026-12-11：M106 交付 C（增量建件入口）+ D（分流闸门）并接线、E 真机复采（做成率 0/7）、F 按用户裁决落判据⑧；结论是宿主内层列表整体不在收益面内。
 
-**在册**：12 个章节，34 条待办、9 条部分交付或待验。
+**在册**：12 个章节，31 条待办、13 条部分交付或待验。
 
 | 章节 | 待办 | 部分/待验 |
 |---|---|---|
@@ -19,7 +20,7 @@
 | advice 驱动批次（P2） | 1 | 2 |
 | M104 · 流媒体接帧（P2） | 6 | 0 |
 | M105 · 独立呈现面扩展（P1） | 4 | 0 |
-| M106 · Repeater 增量建件（P1，A/B 已交付未接线） | 3 | 2 |
+| M106 · Repeater 增量建件（P1，A–F 已交付，收益面被宿主内层清零） | 0 | 6 |
 
 ---
 
@@ -213,7 +214,7 @@
 
 ---
 
-## M106 · Repeater 行集变化的增量建件（P1）——进行中（A/B/C/D 已交付并接线，E 真机复验**已执行且结论为失守**，修法待裁决见 F）
+## M106 · Repeater 行集变化的增量建件（P1）——进行中（A/B/C/D 已交付并接线，E 真机复验**已执行且结论为失守**，F 已按裁决交付判据⑧ ⇒ 收益面归零、剩一条边界结论）
 
 > 来源：2026-12-10 应用侧（huiyu-meetting 会议房间聊天）真机 `HYGUI_PERF` 取证——展开/收起一次 Repeater：
 > `expand_repeater_content` 4.58ms + locate 3.25ms + 建件同步 1.92ms，而 `changed_widgets=3`。
@@ -238,6 +239,15 @@ L4983 / `apply_rects_outside_scope` L5009 / `repeater_incremental_plan` L5105 / 
 L8038 试增量、L8052 回落），**测试与反查类锚点一律 +46**（`repeater_incremental_tests` L14657、存量
 `incremental_reuse_keeps_head_ids_and_appends_tail` L14114、`repeater_context` L9417、`repeater_item_field`
 L9435）。**E 条目本身写的是当前值**。
+
+**2026-12-11 F 批次再校正（同上口径，不逐个改写）**：判据⑧ 在 `widget_factory.rs` 生产段插三处共 **+58**
+（gate 文档表一行 ⇒ 函数签名 L5105→L5106；⑧ 拒因块十二行 L5152-5163；两个 helper 含文档 L5231-5276）⇒
+**E 条目与 C/D 条目里凡 ≥ L5231 的生产裸行号一律再 +58**（判闸门 L8072、试增量 L8096、回落 L8110、拷账段
+L8002、`repeater_context` L9475、唯一入表处 `registry.insert` L10162、宿主止步臂 L10358-10407 + `Tab`
+专用臂 L10408）；L5105 之前（入口 L4826 / 前置复核 L4853 / created 腿 L4929 / 收尾 L4953 / `collect_layout_rects`
+L4983 / `apply_rects_outside_scope` L5009）**逐字不动**。测试段另插两处共 **+37**（`wrapped` 夹具 + ⑧ 的正反
+两例）⇒ **E 条目里的测试锚点一律 +58（模块起点 L14715）或 +95（⑧ 之后，如 L15395 / L15441）**。
+**F 条目本身写的是当前值**。
 
 - [~] **A · 抽公共落位/烘值例程**：`create_widget` 各 tag 分支把 `LayoutResult` 摊进字段是逐分支手写的
   （如 L17024 `input.x = layout.x`），无通用出口。抽 `apply_widget_rect(&mut dyn Widget, &LayoutResult)`
@@ -328,7 +338,7 @@ L9435）。**E 条目本身写的是当前值**。
   **2026-12-11 交付并接线**：`repeater_incremental_plan`（L5100，全程只读、不进 `WidgetRegistry`）接在
   `expand_repeater_content` 的 locate 之后 / 建件之前（L7989–8016）：`Some(delta)` 才试增量，`None` 或增量返
   `false` 都原路 `build_widgets_for_view_sync`（L8015）；两档各落一行 `perf::mark`（`repeater.incremental` /
-  `repeater.full`）供 E 采命中率与降幅。七条实装为 ①②③④⑤⑤b⑤c⑥⑦ 九条拒因，每条一行
+  `repeater.full`）供 E 采命中率与降幅。七条实装为 ①②③④⑤⑤b⑤c⑥⑦⑧ 十条拒因（⑧ 由 F 批次补，见 F 条目），每条一行
   `repeater.gate:` 前缀的 `tracing::debug!`。**不只看结构差，必须比 `repeater_signature`**（行数 + 模板引用
   字段的值）才能覆盖到「行数没变、文本变了」那一类。入参口径：`old_sigs`/`old_index` 必须从展开前的
   `ViewInfo` 拷出（接线处 L7934 那十行），`new_index`/`state`/`enclosing`/`components` 取展开后那份。
@@ -344,10 +354,11 @@ L9435）。**E 条目本身写的是当前值**。
 - [~] **E · 复验与常驻门禁**：新增三例（6→64 只 created；64→6 只 removed 且 survivor 保号；行值翻转时
   survivor 烘值刷新且反查仍命中）；现有 L13331 `incremental_reuse_keeps_head_ids_and_appends_tail` 不红；
   真机 `HYGUI_PERF` 复采同段交互，`sync` 腿耗时与建件次数下降（`changed_widgets` **不该**降，见判据 4）。
-  **2026-12-11 进度（无头部分）**：三例已随 C/D 交付——`repeater_incremental_tests`（L14657）现 19 例（13 条
-  纯函数逐条钉住闸门九条拒因 + 3 条走真实 `expand_repeater_content` 的端到端（增长/收缩/同数换值）
+  **2026-12-11 进度（无头部分）**：三例已随 C/D 交付——`repeater_incremental_tests`（现 L14715）本批次 19 例（13 条
+  纯函数逐条钉住闸门当时那九条拒因 + 3 条走真实 `expand_repeater_content` 的端到端（增长/收缩/同数换值）
   + 1 条对账落空回落 + 本条复采新增的 2 条范围缺陷，见下），且正是这几例抓出了上文 D 条目末那两处真 bug。
-  （存量锚点换算：`incremental_reuse_keeps_head_ids_and_appends_tail` 现位于 L14114。）
+  （F 交付后现为 **21 例** = 15 纯函数钉十条拒因 + 6 端到端，存量锚点换算：`incremental_reuse_keeps_head_ids_and_appends_tail`
+  现位于 L14172。）
 
   **2026-12-11 真机复采已执行（读数与命令全在 [CpuPerfReport · §8](CpuPerfReport.md)）**，两页 × 两档同 exe A/B：
   1. **`ui/ac/repeater`**（两个 Repeater、行在 `ScrollView` 内）：f0/f1 拒于①（一轮里两个 Repeater 同时变化），
@@ -361,9 +372,9 @@ L9435）。**E 条目本身写的是当前值**。
      **diffPix=0 / maxDelta=0**（客户区 PNG 的 sha 前缀逐帧相同）⇒ 判据 3 形式上成立，只是因为**两档跑的都是
      同一条全量路**。示例项目里不存在「增量真做成」的页面，故判据 3 的**有效**验证仍缺靶页（见 F）。
 
-  **复采钉出的根因（已从推断升级为两例常驻回归，L15300 / L15346）**：
+  **复采钉出的根因（已从推断升级为两例常驻回归，现 L15395 / L15441）**：
   - `build_widgets_recursive` 走到 `ScrollView`（及 Badge/Dialog/Drawer/FloatLayout/Splitter/MenuBar）一律**止步
-    不下钻**（L10301-10345，唯一入表处 `registry.insert` 在 L10104），行件由宿主 `cached_widget_map` 自持；而
+    不下钻**（L10358-10407，唯一入表处 `registry.insert` 在 L10162），行件由宿主 `cached_widget_map` 自持；而
     `WidgetRegistry::get/contains` 只查顶层 `widgets` ⇒ C 的前置复核（L4853）对宿主内层 survivor **恒判「没建过件」**。
     真机之所以连首轮都不给做，是因为夹具两个 Repeater ⇒ 首轮被①拒 ⇒ 走全量（行件进宿主缓存）⇒ 之后每轮必落空。
   - **更严重的一条（当前只有无头证据，真机上没有页面触发）**：C 的 created 腿（L4929）拿注入行节点切片直调
@@ -371,20 +382,44 @@ L9435）。**E 条目本身写的是当前值**。
     但新行建进**主注册表**，而宿主的 `content_template` 是建件当时 `component.children.clone()` 的快照
     （`widget_trait.rs` L20666-20675），只有 `set_content_template` 才清缓存重建（`scrollview.rs` L809）——增量档
     既不重建宿主也不换模板 ⇒ **新行不上屏、不参与命中**，`request_full_render()` 也救不回来。这是 C/D 接线**新引入
-    的错画回归面**（`incremental_leg_builds_scrollview_rows_where_the_renderer_never_looks` 已把两档分叉钉住）。
+    的错画回归面**（已由 F 的判据⑧ 在闸门挡住；那例已从头等分叉取证改写为修复回归
+    `scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight`）。
 
   ⇒ 本条**不得视为验收通过**：判据 3 的真机 A/B 已做但对象是「两档同路」，判据 4 要省的建件成本在真机上**一两都没省**。
-  门禁复跑 core **1449 passed / 4 ignored**、ui **156 passed**（零回归零告警，2026-12-11）。
-- [ ] **F · E 复验引出的范围缺陷处置（2026-12-11 立，待用户裁决，未动任何修复代码）**：两条出路，成本与风险差一个量级。
-  1. **便宜且诚实**：闸门加判据⑧「注入子树落在宿主类 tag（`ScrollView`/`TabControl`/`Splitter`/`Badge`/`Dialog`/
-     `Drawer`/`FloatLayout`）内层 ⇒ 显式拒」，把 `survivor-unbuilt` 落空前移成一条可读拒因，并顺手堵住上面第二条
-     错画面。**代价**：M106 收益面近乎归零（示例项目仅有的两个 Repeater 页，其行都落在 `ScrollView` 内层），本条实际转为「已评估、
-     暂不做」，立项成本 3 期只换回一个边界结论。
-  2. **结构性扩面**：让 C 认得宿主内层件——下钻宿主、走 ScrollView 那套内层插入/摘除 API、并通知宿主重建
-     `cached_widget_map`（或改 `content_template`），另需重新定义内层件的脏区与整帧重绘口径。工作量大得多，
-     且会碰 M31/虚拟化那条链，须先单独评审。
-  无论走哪条，都需一并回答「行模板带 `if/else`（⇒⑤b 恒拒）」要不要补布局族烘值覆盖——那笔欠债在 A 阶段偏差 2
-  就登记过，如今它决定了 M106 在真实页面上的可用面宽度。
+  门禁复跑 core **1449 passed / 4 ignored**、ui **156 passed**（零回归零告警，2026-12-11；F 批次加两例后为 1451）。
+- [~] **F · E 复验引出的范围缺陷处置（2026-12-11 立，同日按用户裁决取出路 1「判据⑧ 显式拒」交付并真机复采）**：
+  1. **已交付 · 判据⑧ 显式拒**：Repeater 锚点的**祖先链**上出现内层宿主 tag ⇒ 闸门直接返 `None`，把
+     `survivor-unbuilt` 的空落前移成一条可读拒因，并顺手堵住上面第二条错画面。实装三处：拒因块 L5152-5161
+     （**执行上紧跟 ①**，故文档表里虽排末位、日志中却会盖过后面的 ④⑤⑤b —— 不是重复判据，只是早退）、
+     名单 `inner_host_tag` L5238（11 个 tag：`ScrollView`/`Badge`/`Dialog`/`Drawer`/`FloatLayout`/`Splitter`/
+     `MenuBar`/`ToolBar`/`SpeedDial`/`Dropdown`/`Tab`）、追链 `find_host_ancestor` L5259。名单逐条对齐
+     `build_widgets_recursive` 的止步臂（L10358-10407 + `Tab` 专用臂 L10408），函数文档写明「改那一处必须同步改
+     这里：多一项 ⇒ 错画，少一项 ⇒ 白落空一轮」。**两条口径**：一、只追祖先链、**不查注入子树内部**——行里
+     自己嵌一个 `ScrollView` 合法（那宿主照常进主表），拦的只是「Repeater 住在宿主的内容区里」；二、⑧ 的名单与
+     ④ 的浮层名单本就不同（④ 取 `is_floating_component` = `huiyu-gui-ui/src/tree/locate.rs` L59，不含
+     ScrollView/Badge/Splitter/MenuBar/ToolBar/Dropdown/Tab），别当冗余。同一事实仓内早有先例：advice 10.6 的
+     流层对账文档 L3068-3070、GridView 真实件档的孤儿告警 L8259-8262（「嵌在 ScrollView / Dialog / Tab /
+     Splitter 等宿主自持容器里」）。
+  2. **未采纳 · 结构性扩面**：让 C 认得宿主内层件——下钻宿主、走 ScrollView 那套内层插入/摘除 API、通知宿主重建
+     `cached_widget_map`（或改 `content_template`），另需重定内层件的脏区与整帧重绘口径。工作量与风险高一个量级，
+     且会碰 M31/虚拟化那条链 ⇒ **须先单独评审，本批不做**。M106 的可用面自此定格为「Repeater 直接挂在普通布局
+     容器下的页面」，宿主内层列表整体在收益面之外。
+  3. **仍待决**：「行模板带 `if/else`（⇒⑤b 恒拒）」要不要补布局族烘值覆盖——A 阶段偏差 2 那笔欠债原样留着；⑧
+     只是把它盖在更靠前的拒因之后，一旦将来放开宿主内层（出路 2），它立刻重新变成主瓶颈。
+
+  **F 的交付证据**（读数与命令见 [CpuPerfReport · §8.4](CpuPerfReport.md)）：门禁 core **1451 passed / 4 ignored**、
+  ui **156 passed**、`cargo test --no-run` 零告警、release 重建通过（唯二 warning 是 `tally_unresolved_layout_bindings`
+  never-used —— 其唯一调用点 L4745 在 `#[cfg(debug_assertions)]` 块内，属存量、非本批引入）；
+  `repeater_incremental_tests` 19 例 → **21 例**（⑧ 的正反两例 L14935 / L14949，夹具 `wrapped` L14794 把整棵展开树
+  包进指定容器），E 那例错画取证改写为修复回归 `scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight`
+  （L15441）。真机同 exe 两档 × 两轮复采：repeater 页 f2–f6 五轮、conditional_branch 页三轮**全部改由
+  `repeater.gate: 拒于⑧` 拦下**，日志里 `repeater.bail:` 与 `bail=survivor-unbuilt` 彻底消失；像素 A/B 两轮 7+7 帧
+  + 3+3 帧 **diffPix=0 / maxDelta=0**，第二轮 PNG 的 sha 与第一轮逐帧相同；建件腿均值第一轮 13.79 vs 10.52ms、
+  第二轮 11.44 vs 11.14ms ⇒ 跨轮抖动大于跨档差，判两档同路、差值属噪声。
+
+  **代价（不粉饰）**：立项 3 期 + E 复验 + F 收口，**M106 收益面自此归零**——示例项目仅有的两个 Repeater 页，其行
+  都落在宿主 `ScrollView` 内层，闸门放行面在真实页面上是空集。本批换回的是十条拒因的确定性、一条宿主内层的边界
+  结论与 21 例常驻门禁。E 条目保持 `[~]`、「验收通过」不得勾；F 也不勾 `[x]`，因出路 2 与 ⑤b 欠债仍在册。
 
 **前提确认（2026-12-10 代码取证）**
 
@@ -417,14 +452,18 @@ L9435）。**E 条目本身写的是当前值**。
    ⇒ 像素全等只证明「回落等价」，不证明「增量与全量等价」。后者的真机验证缺靶页（需要一个「单 Repeater +
    模板无布局族/伪类行绑定 + 不在宿主内层」的页面），无头侧则由 `repeater_incremental_tests` 的实例守恒 /
    祖先位移 / 文本刷新三例充当代替。
+   **2026-12-11 F 修后复采**：两页共 10 轮全改由 ⑧ 拦下，两轮像素 A/B（7+7 帧 + 3+3 帧）仍逐帧全等 ⇒ 结论不变
+   （两档同路、绿得平凡），但补法已明确——先造一个「单 Repeater + 模板无布局族/伪类行绑定 + 不在宿主内层」的靶页。
 4. **收益口径**：本条省的是建件 + 十余条状态搬运，**不是重绘**；收起/展开会让内容整体位移，survivor 几何必变，
-   故不以渲染读数充当证据。—— **2026-12-11 真机实测：这笔成本一分没省**（做成率 0/7，见 E 条目与 §8.1）。
+   故不以渲染读数充当证据。—— **2026-12-11 真机实测：这笔成本一分没省**（做成率 0/7，见 E 条目与 §8.1）；
+   **F 的判据⑧ 之后照旧一分没省**，只是落空更早：白付的那一遍差分与对账省掉了，建件腿仍是整树重建
+   （§8.4 两档均值同量级）。
 
 **边界与不做**：不动 GridView 的可视区重注（`bake_window` 那条链属 M31）；不收窄整树 `locate`（`locate.rs` L1286 起
 全部 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 / 绑定重放 / Table 变高；
 **不拆 L4589 的 `request_full_render()`**（接线后现值 L4732）——其成因注释（现 L4728-4731：新实例防残影态归零 ⇒
 增量渲染不刷父底 ⇒ 文字变短留残影）仍成立，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动另立 1b
-子项并附残影复现用例。**C 已接线后本条边界照守**：增量档收尾同样调 `reg.request_full_render()`（L4948），
+子项并附残影复现用例。**C 已接线后本条边界照守**：增量档收尾同样调 `reg.request_full_render()`（现值 L4953），
 即「本批次只省建件、不省重绘」在代码里可直接验。
 
 ---

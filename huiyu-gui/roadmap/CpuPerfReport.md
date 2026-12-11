@@ -558,7 +558,7 @@ $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 f
   flip 按钮上、新进程窗口在该位置下生成 ⇒ `:hover` 态不对称。**截图前必须先把光标挪出客户区**，且挪动要发生在
   窗口创建之前，否则 `g0` 这帧不可比。
 
-### 8.3 复现命令
+### 8.3 复现命令（E 批次工装，F 批次沿用）
 
 ```powershell
 # 工装（本地产物，.gitignore 隐藏 *.ps1/*.png/*.log）：
@@ -573,4 +573,56 @@ $env:HYGUI_PERF = '1'; .\target\e106_ab.ps1 -Arm default   # → perf_D.csv / cl
 
 > 日志侧注意：`repeater.gate:` / `repeater.bail:` 是不受 `HYGUI_PERF` 门控的 `tracing::debug!`，而
 > `perf|repeater.*` 受门控；子进程 stdout 块缓冲 ⇒ 分段一律按行首 UTC 时间戳，不按文件字节偏移。
+
+### 8.4 F 修后复采（判据⑧ 显式拒，2026-12-11 同日两轮）
+
+**唯一变量**：`widget_factory.rs` 的闸门在 ① 之后新增判据⑧（锚点祖先链上有宿主 tag ⇒ 拒），release 重建
+后跑**同一套工装、同一交互序列、同一窗口尺寸**（1240×880 / 客户区 1214×809 / dpi=192）。
+
+`ui/ac/repeater`（建件腿墙钟，µs；一轮 = `target\e106f`，二轮 = `target\e106f2`）：
+
+| 帧 | 一轮默认 | 一轮 strict | 二轮默认 | 二轮 strict | 默认档闸门判词（两轮同） |
+|---|---:|---:|---:|---:|---|
+| f0 | 9 317 | 8 369 | 8 380 | 8 536 | rid=17/25 签名无账 ⇒ **拒于①（变化的 Repeater 有 2 个）** |
+| f1 | 18 572 | 12 760 | 10 465 | 9 578 | 同上，仍拒于① |
+| f2 | 18 362 | 9 587 | 16 210 | 13 300 | **拒于⑧（rid=17 在 ScrollView 内层，注入件不进主注册表）** |
+| f3 | 11 810 | 9 865 | 10 971 | 12 515 | 同 ⑧ |
+| f4 | 11 419 | 10 684 | 13 088 | 12 419 | 同 ⑧ |
+| f5 | 15 290 | 8 987 | 10 134 | 8 917 | 同 ⑧ |
+| f6 | 11 744 | 13 371 | 10 842 | 12 733 | 同 ⑧ |
+| **均值** | **13 788** | **10 518** | **11 441** | **11 143** | 二轮逐帧差 −156/+887/+2 910/−1 544/+669/+1 217/−1 891 |
+
+`ui/ac/conditional_branch`（默认档三轮全 **拒于⑧（rid=32 在 ScrollView 内层…）**）：一轮/唯一轮
+默认 12 625 / 10 253 / 10 154µs，strict 15 749 / 10 413 / 11 425µs；`cb_diff.txt` 三帧 **diffPix=0 /
+maxDelta=0**（两侧 `distinct` 与 `luma` 逐帧相同：900/913/912）。
+
+**结论**：
+1. **⑧ 确实生效**：E 批次 f2–f6 那五条「`走增量（新建 4 / 摘除 0 / 复用 16…）` + `落空于 survivor-unbuilt`」
+   在两轮里全部换成一条 `拒于⑧`；perf CSV 从 44 行（gate16+repeater7+render7/9+**bail5**）变 39 行
+   （同类目但 **bail=0**），`repeater.full` 的 `admitted` 由 `true` 回 `false`、`created/removed/survivor` 归零
+   ⇒ 白付的差分与对账真的省掉了。
+2. **做成率仍是 0/7**：`repeater.incremental` 行为零，`admitted=true` 一次都没有——只是落空点从 C 的前置
+   复核前移到闸门。判据 4 的结论不变（建件成本一分没省）。
+3. **像素跨批次可重复**：两轮 7+7 帧、每帧 `diffPix=0 / maxDelta=0 / sumDelta=0`，且第二轮客户区 PNG 的
+   sha256 前缀**与第一轮逐帧相同**（f0 `49c15b04aa06047dd9bd`、f1/f6 `8caf3547d1eb845e5c43`…）⇒ 闸门改动
+   未扰动画面，也说明这套夹具本身稳定。
+4. **耗时差属噪声**：跨轮抖动（一轮默认 13.79ms → 二轮 11.44ms）大于跨档差（二轮仅 −298µs），逐帧符号混杂
+   ⇒ 两档同路，本批仍**不能**据此断定闸门净增成本。若将来要量它，需同轮多次重复取中位数。
+5. **⑤b/⑤c 那条欠债没被修掉**：conditional_branch 页在 E 批次拒于⑤b/⑤c，现在只是被执行更靠前的 ⑧ 盖住
+   （`if/else` 折成的行作用域 `hidden` 仍不覆盖烘值通道）。一旦放开宿主内层，它会立刻重新成为主瓶颈。
+
+复现（与 §8.3 同工装，只是带 `-OutDir` 分开存放两轮产物）：
+
+```powershell
+$env:HYGUI_PERF = '1'                                       # perf|repeater.* 受该门控（gate/bail 行不受）
+.\target\e106_ab.ps1 -Arm default -OutDir target\e106f   # 再跑一次 -OutDir target\e106f2 得第二轮
+.\target\e106_ab.ps1 -Arm strict  -OutDir target\e106f
+.\target\e106_cb.ps1 -Arm default -OutDir target\e106f   # cb_perf_C.txt / cb_*_g*.png
+.\target\e106_cb.ps1 -Arm strict  -OutDir target\e106f
+.\target\e106_cb.ps1 -Arm diff    -OutDir target\e106f   # → cb_diff.txt
+.\target\e106_diff.ps1 -OutDir target\e106f              # → ab_result.txt
+```
+
+> 产物：`target\e106f\`（第一轮 repeater + conditional_branch）、`target\e106f2\`（第二轮 repeater）；
+> E 批次原始证据 `target\e106\` 完整保留未覆盖。
 
