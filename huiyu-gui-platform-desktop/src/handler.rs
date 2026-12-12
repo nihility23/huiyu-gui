@@ -648,6 +648,18 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     winit.set_window_icon(icon);
                 }
             }
+            // 运行时替换窗口标题（Application::set_window_title / global_api::set_window_title，
+            // 补齐 advice §11）：回投主线程执行 winit set_title()。锁序同 SetWindowIcon：先读锁
+            // clone 窗口句柄并释放，再锁窗口 clone winit 指针后立刻释放，避免持锁调用 winit。
+            UserEvent::SetWindowTitle(window_id, title) => {
+                let handle = {
+                    app.windows.blocking_read().get(&window_id).cloned()
+                };
+                if let Some(w) = handle {
+                    let winit = { w.lock().unwrap().winit_window.clone() };
+                    winit.set_title(&title);
+                }
+            }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；桌面有物理键盘无 IME 轮询，兜底忽略。

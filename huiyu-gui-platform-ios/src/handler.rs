@@ -434,6 +434,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
             UserEvent::SecondaryArgs(_) => {}
             // 设置窗口图标是桌面概念（标题栏/任务栏）；iOS 无对应载体，兜底忽略（与 android 一致）。
             UserEvent::SetWindowIcon(_, _) => {}
+            // 设置窗口标题是桌面/网页概念（标题栏/任务栏/标签页）；iOS 无对应载体，兜底忽略（与 android 一致）。
+            UserEvent::SetWindowTitle(_, _) => {}
             // Html 组件 webview 指令：本回调运行于主线程（UIKit 强制），可安全创建/操作 `!Send` 的 `wry::WebView`。
             // feature 关闭时不持有 webviews 表，兜底丢弃（core 便捷函数此时已 no-op，正常不会有此事件）。
             UserEvent::HtmlOp(cmd) => {

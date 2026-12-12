@@ -1420,6 +1420,28 @@ pub fn set_window_render_scale(window_id: u64, scale: f32) {
     Application::get_instance().set_window_render_scale(window_id, scale)
 }
 
+/// 运行期替换指定窗口的 **OS 标题栏 / 任务栏文本**（Web 为浏览器标签页标题，转发
+/// [`Application::set_window_title`]）。补齐 `advice §11`。
+///
+/// `window_id` 取 winit 运行期窗口 id（`get_current_window_id` / `get_focused_window_id` /
+/// `get_window_id_by_view_id` 等）。经事件循环回投 winit 主线程执行 `Window::set_title`：
+/// 桌面即时生效，Web 同步 `document.title`，android / iOS 无系统标题栏静默忽略。
+/// 典型用法：入会成功 / 改名 / 切会后把会议名写进系统标题栏。
+/// ```ignore
+/// if let Some(w) = global_api::get_current_window_id() {
+///     global_api::set_window_title(w, &format!("{meeting_name} · {meeting_id}"));
+/// }
+/// ```
+pub fn set_window_title(window_id: u64, title: &str) {
+    Application::set_window_title(window_id, title)
+}
+
+/// 运行期替换**当前活跃窗口**的标题（转发 [`Application::set_current_window_title`]）。
+/// 返回是否成功解析到目标窗口并投递事件。目标窗解析规则同 [`get_current_window_id`]。
+pub fn set_current_window_title(title: &str) -> bool {
+    Application::set_current_window_title(title)
+}
+
 // ==================== 窗级模态 ====================
 
 /// 以**当前活跃窗口为父窗**模态打开一个视图（转发 [`Application::open_modal_view`]）。

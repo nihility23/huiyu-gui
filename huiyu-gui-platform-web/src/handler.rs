@@ -476,6 +476,14 @@ impl ApplicationHandler<UserEvent> for WebApp {
             UserEvent::DragWindow(_) => {}
             // 运行时替换窗口图标为桌面概念；Web 页面图标由浏览器/标签管理，兜底忽略。
             UserEvent::SetWindowIcon(_, _) => {}
+            // 运行时替换窗口标题（advice §11）：Web「一个标签页 = 一个窗口」，标题载体是
+            // document.title（建窗处已显式补写同一入口）。winit web 后端不保证把 set_title 写进
+            // document.title，故此处直写 document.title（同值幂等、无副作用），不看 window_id。
+            UserEvent::SetWindowTitle(_window_id, title) => {
+                if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                    doc.set_title(&title);
+                }
+            }
             UserEvent::CloseWindow(window_id) => {
                 // 程序化关窗（Application::close_window 的泵未启动兜底路径）：Phase 1 起统一
                 // 走泵侧 `UiMessage::CloseRequested`——先跑视图 `on_view_leave` 回调，再由

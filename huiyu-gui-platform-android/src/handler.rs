@@ -416,6 +416,8 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             UserEvent::DragWindow(_) => {}
             // 运行时替换窗口图标为桌面概念；Android 无系统任务栏图标可换，兜底忽略。
             UserEvent::SetWindowIcon(_, _) => {}
+            // 运行时替换窗口标题为桌面/网页概念；Android 单 Activity 无系统标题栏载体，兜底忽略。
+            UserEvent::SetWindowTitle(_, _) => {}
             UserEvent::CloseWindow(window_id) => {
                 // 程序化关窗：Phase 1 起主线程不再跑用户回调，转投 UI 泵（见 DestroyWindow 臂注释）。
                 if let Some(sender) = &app.ui_sender {

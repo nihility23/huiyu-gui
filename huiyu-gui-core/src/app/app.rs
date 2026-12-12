@@ -2105,6 +2105,32 @@ impl Application {
         false
     }
 
+    /// 运行时替换指定窗口的 **OS 标题栏 / 任务栏文本**（Web 为浏览器标签页标题）：投递
+    /// [`UserEvent::SetWindowTitle`] 回 winit 主线程执行 `Window::set_title`。
+    ///
+    /// 补齐 `advice §11`：框架此前只有建窗期 builder `Window::with_title`，`Window` 根 DSL
+    /// `title: {{x}}` 亦不被 `WindowConfig::from_component` 采纳（只认 `AttrValue::String`），
+    /// 运行期无任何改 OS 标题的入口。本 API 让会议名一类的动态标题可随状态同步到系统标题栏。
+    /// 桌面即时生效；Web 同步 `document.title`；无系统标题栏的 android / iOS 静默无效。
+    /// 发送失败（事件循环已退出等）静默忽略，不会 panic。
+    pub fn set_window_title(window_id: u64, title: &str) {
+        // 走零 panic 的 [`peek_event_loop_proxy`]（非 `get_instance()`）：headless 单测 / 应用未起时
+        // 取不到代理即静默丢弃，不把探测型调用打死（同 `SecondaryArgs` 后台投递口径）。
+        if let Some(proxy) = Self::peek_event_loop_proxy() {
+            let _ = proxy.send_event(UserEvent::SetWindowTitle(window_id, title.to_string()));
+        }
+    }
+
+    /// 替换「当前活跃窗口」的标题，目标窗口解析规则同 [`Application::close_current_window`]。
+    /// 返回是否成功解析到目标窗口并投递事件。
+    pub fn set_current_window_title(title: &str) -> bool {
+        if let Some(window_id) = Self::get_current_window_id() {
+            Self::set_window_title(window_id, title);
+            return true;
+        }
+        false
+    }
+
     /// 设置**全局默认窗口图标**（标题栏 / Windows 任务栏图标）的资源路径。
     ///
     /// 通常在应用装配阶段（`configure`）调用一次：此后各平台建窗时，凡 DSL **未**声明
@@ -3679,6 +3705,13 @@ pub enum UserEvent {
     /// 故由各 backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
     /// 变体无条件定义（跨 target 类型一致）；无系统窗口概念的 backend（android/web）兜底忽略。
     SetWindowIcon(u64, String),
+    /// 替换窗口标题事件（携带目标窗口 ID 与新标题串）：专供运行期把 OS 标题栏 / 任务栏文本
+    /// （Web 为浏览器标签页 `document.title`）随应用状态动态更新（补齐 `advice §11`——此前
+    /// Window 根 `title` 只在建窗期取 `AttrValue::String` 静态串、无运行期入口）。因
+    /// `Window::set_title` 需在持有窗口的 winit 主线程调用，故经 `event_loop_proxy` 投递回主线程，
+    /// 在 `user_event` 中释完锁后执行。变体无条件定义（跨 target 类型一致）；
+    /// 无系统标题栏载体的 backend（android/ios）兜底忽略。
+    SetWindowTitle(u64, String),
     /// Web(wasm32) 启动期异步注册完成后，回投以在持有 `ActiveEventLoop` 的回调里同步建窗。
     /// 变体无条件定义（跨 target 类型一致）；原生 backend 收到时兜底忽略。
     StartupWindowsReady,
@@ -3857,5 +3890,32 @@ mod navigate_message_tests {
         let (window_id, _, new_window) = unpack(Application::navigate_message("ui/login", 0));
         assert_eq!(window_id, 0, "0 是「按当前活跃窗解析」的约定值，不能被替换成别的");
         assert!(!new_window);
+    }
+}
+
+#[cfg(test)]
+mod window_title_tests {
+    use super::*;
+
+    /// §11 运行期改标题链路上唯一会写错的地方，是把 `(window_id, title)` 带进 `UserEvent` 时丢了
+    /// id（改到别的窗）或改了串（标题残缺）。真正投递要事件循环、`set_title` 要真实窗口，无头都不
+    /// 成立，故只钉「变体原样携带两个字段」这一层契约。
+    #[test]
+    fn set_window_title_event_carries_payload_verbatim() {
+        let ev = UserEvent::SetWindowTitle(7, "产品与设计周会".to_string());
+        match ev {
+            UserEvent::SetWindowTitle(id, title) => {
+                assert_eq!(id, 7, "窗口 id 必须原样携带，否则改到别的窗");
+                assert_eq!(title, "产品与设计周会", "标题串不得被截断或改写");
+            }
+            other => panic!("窗口标题事件构造出了别的变体：{other:?}"),
+        }
+    }
+
+    /// 无头 / 无事件循环时两个入口都须安全 no-op、不 panic（`event_loop_proxy` 取不到即静默丢弃）。
+    #[test]
+    fn set_window_title_is_headless_safe_noop() {
+        Application::set_window_title(1, "无事件循环不应 panic");
+        let _ = Application::set_current_window_title("同上");
     }
 }
