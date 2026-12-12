@@ -76,6 +76,10 @@ pub mod m101_gpu_probe;
 // 未绑定 Input 演示「切走即重建」），顺带示范 §5.2 `#[default = "..."]` + `fn on_init` 用法
 // （经 --hy-start-view 直落，不进启动中心；无需 --features wgpu）
 pub mod m106_stack_layout_pages;
+// M106·X3 判据 3 的有效靶页：单 Repeater + 行容器是裸 VLayout（不入宿主内层）+ 模板无布局族/
+// 伪类行绑定 ⇒ 闸门应放行、采到 `perf|repeater.incremental` 那一档，供同 exe 两档逐帧像素 A/B
+// （经 --hy-start-view 直落，不进启动中心）
+pub mod m106_repeater_target;
 // 模态引导演示页：主视图 on_modal_result 三档分桶 + 引导子窗（Window modal: true 根）
 // 三出口；通过页内按钮手动 open_modal_view，不再提供起窗自动引导门面。
 pub mod m107_bootstrap_guarded;

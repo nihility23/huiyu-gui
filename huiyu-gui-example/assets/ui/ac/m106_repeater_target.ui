@@ -1,0 +1,109 @@
+# M106·X3 判据 3 的有效靶页（Roadmap M106 · X3）
+#
+# 立项原因：既有的两页 Repeater 演示（`ui/ac/repeater`、`ui/ac/m106_stack_layout_pages` 内页）
+# 都把行放在 `ScrollView` 里 ⇒ 恒被闸门判据⑧ 拒 ⇒ 两档逐帧像素全等只证明「回落等价」，
+# **不证明「增量 == 全量」**。本页存在的唯一目的就是把 `admitted=true` 且带
+# `perf|repeater.incremental` 行的那一档采出来，再拿同一个 exe 的 `HYGUI_REPEATER_STRICT=1`
+# 对照臂跑同一串点击，逐帧比像素。
+#
+# 因此本页的每一条写法都是**对着十条拒因反着挑**的（改任何一条都可能让页面静默退回全量档）：
+#   ① 全页只有一个 Repeater，且它不在别的 Repeater 模板里；
+#   ② 委托模板内不再嵌 Repeater；
+#   ③ 只在尾部追加 / 截断，不在中间插删（中间插删会让 survivor 换槽 ⇒ 拒于③）；
+#   ④⑥ 行内只用 HLayout / Label 这些内置件，无浮层宿主、无 B 通道自定义组件；
+#   ⑤ 模板里的 `{{index}}` / `{{name}}` 都会被 bake 成字面值，不留残留绑定；
+#   ⑤b/⑤c 自 M106·X2b 起**已撤销**：模板上的布局族属性与四张伪类表带行绑定不再被闸门拒，
+#       发生变化的那一行改由 `reconcile_style_churn` 原地整行重造。本页仍把
+#       `padding` / `space` / `weight` 写死常量、模板内不写 `:hover`——理由从「防拒」换成「防掺」：
+#       一旦有样式 churn，A/B 读数就混进重建开销，不再是 survivor 复烘腿的净差值；
+#   ⑦ 行数保持在个位数～十几行，单轮 churn 远小于整页件数的 3/5；
+#   ⑧ 锚点的祖先链上**没有** ScrollView / Badge / Dialog / Drawer / FloatLayout / Splitter /
+#       MenuBar / ToolBar / SpeedDial / Dropdown / Tab —— 这正是与另两页唯一的结构差别，
+#       行容器换成裸 `VLayout` 并用 `height: 0 weight: 1` 顶满剩余空间（不套滚动）。
+#
+# 取证方式（同 exe、两进程，每进程只读一次环境变量）：
+#   `cargo run -p huiyu-gui-example --release -- --hy-start-view=ui/ac/m106_repeater_target`
+#   默认档读 `perf|repeater.incremental`，`HYGUI_REPEATER_STRICT=1` 档读 `perf|repeater.full`；
+#   工装见 `target/e106_ab.ps1 -StartView ui/ac/m106_repeater_target` 与 `target/e106_diff.ps1`。
+Window {
+    title: "M106 · Repeater 增量靶页"
+    width: 1200px
+    height: 820px
+    display-mode: centered
+    background-color: #f0f2f5
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 10px
+        padding: 20px
+
+        # ===== 头部：固定几何，供「作用域外几何补刷」（C 的 leg 2b）当靶子 =====
+        Label { text: "M106 · Repeater 增量建件靶页（无宿主内层 / 无布局族与伪类行绑定）" width: 1160px height: 28px font-size: 17px font-weight: bold color: #1f2329 }
+        Label { text: {{hint}} width: 1160px height: 42px font-size: 12px color: #606266 multiline: true background-color: #ffffff border-width: 1px border-color: #e4e7ed border-radius: 6px }
+
+        # ===== 控制条：四个动作，颜色与 e106_ab.ps1 的按钮取色一致（别改色，改了工装找不到靶） =====
+        HLayout {
+            width: 1160px
+            height: 44px
+            space: 12px
+            v-align: center
+
+            Button { id: rt_append text: "追加一项" width: 120px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "append_row" }
+            Button { id: rt_remove text: "移除末项" width: 120px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "remove_last" }
+            Button { id: rt_reset text: "重置为 3 项" width: 132px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reset_rows" }
+            Button { id: rt_text text: "改全部文本" width: 132px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "shuffle_text" }
+            # 反引号 = AttrValue::Template（双引号里的 {{…}} 是字面量、既不登记绑定也不替换，
+            # 还会吃一条 warn_quoted_interp 告警）⇒ 页级动态文本一律走反引号，取证日志须零告警。
+            Label { text: `行数 {{row_count}}` width: 0 weight: 1 height: 34px font-size: 13px color: #909399 v-align: center }
+        }
+
+        # ===== 行容器：裸 VLayout（⑧ 的关键——它不是宿主，注入件照常进主注册表） =====
+        VLayout {
+            id: rt_rows
+            width: 1160px
+            height: 0
+            weight: 1
+            space: 6px
+            background-color: #ffffff
+            border-width: 1px
+            border-color: #dcdfe6
+            border-radius: 8px
+
+            Repeater {
+                model: {{rows}}
+                # 委托模板：几何常量 + 只有 text/color 吃行绑定 ⇒ 放行靠①②④⑤⑥⑧，样式面零 churn
+                HLayout {
+                    width: match_parent
+                    height: 34px
+                    space: 8px
+                    padding-left: 8px
+                    padding-right: 8px
+                    v-align: center
+                    background-color: #f5f7fa
+                    border-radius: 4px
+
+                    # `index` 与行字段都能被 bake 命中 ⇒ 烘完无残留 `{{` ⇒ 通判据⑤；
+                    # 仍写反引号（而非双引号）是为了不在日志里留 warn_quoted_interp 噪声。
+                    Label { text: `第 {{index}} 项` width: 96px height: 24px font-size: 13px color: #909399 v-align: center }
+                    Label { text: {{name}} width: 0 weight: 1 height: 24px font-size: 14px color: #303133 v-align: center }
+                    # 第三条同时吃两个绑定轴：`text`（值轴）与 `color`（非几何属性轴）——
+                    # 点「改全部文本」时它们是 survivor 的 `apply_baked_attrs_if_changed` 复烘证据。
+                    Label { text: {{mark}} width: 180px height: 24px font-size: 12px color: {{tint}} v-align: center }
+                }
+            }
+        }
+
+        # ===== 底部状态条：反查回显（页级绑定，不在注入子树内，不受闸门约束） =====
+        HLayout {
+            width: 1160px
+            height: 36px
+            space: 10px
+            v-align: center
+            background-color: #ffffff
+
+            Label { text: "反查回显：" width: 96px height: 24px font-size: 13px color: #606266 }
+            Label { id: rt_status text: {{status}} width: 0 weight: 1 height: 24px font-size: 14px color: #409EFF }
+        }
+    }
+}

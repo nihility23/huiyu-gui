@@ -16,7 +16,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::layout_util;
 
-use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry, render_child_in_alpha};
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry, render_child_in_alpha, BakedFingerprint};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -607,6 +607,15 @@ pub struct ScrollView {
     /// ensure_content_widgets 以本 ScrollView 自身 background-color 为种子沿内容模板计算，
     /// 供 create_single_widget 为无显式底色的内部 Label 注入，替代旧「恒铺主题 surface(白)」语义。
     inner_bg_map: RefCell<HashMap<u64, crate::component::widget::label::BgSource>>,
+    /// **M106·X1** 内层增量刷新的复用表（`id → (上一轮那个实例, 上轮烘给它的属性集)`）。
+    ///
+    /// 只在 [`Self::sync_content_children_incremental`] 重建内层账的那一小段里非空：
+    /// [`Self::reuse_or_build`] 命中即复用旧实例（只刷矩形 + 按指纹补推烘值），未命中才建新件。
+    /// 平时恒为 `None` ⇒ 常规渲染/全量建件路径逐字不变（唯一代价是一次 `RefCell` 读 + 判空）。
+    inner_reuse: RefCell<Option<InnerReuseTable>>,
+    /// **M106·X1** 复用失败位：任一复用件 `try_lock` 不上即置位，整次增量作废、交调用方回落整树重建
+    /// （仓内铁律：UI 线程一律 try_lock，绝不在建件腿里 park）。
+    inner_reuse_failed: Cell<bool>,
     /// 缓存的布局位置（避免每帧重新计算）
     cached_layout: RefCell<Option<CachedLayout>>,
     /// 当前 hover 的交互组件缓存。鼠标移动时只对"命中组件"和"上一个 hover 组件"
@@ -727,6 +736,12 @@ fn grid_dots(w: f32, h: f32, step: f32) -> Vec<(f32, f32)> {
     out
 }
 
+/// **M106·X1**：宿主内层增量的复用表条目（旧实例 + 上一轮推给它的那批字面属性）。
+///
+/// 指纹由调用方从**上一轮那棵已烘值的树**现算（口径同 `ViewInfo::baked_fingerprints` 与 X2b 的样式
+/// 指纹：新旧两棵树比，而不是在宿主里另存一本账）⇒ 本容器不留跨轮状态，全量档也看不见它。
+pub(crate) type InnerReuseTable = HashMap<u64, (WidgetPtr, BakedFingerprint)>;
+
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
 pub enum InnerSelectOverlayReq {
     /// 注册下拉 Overlay（entry 已换算为屏幕坐标）
@@ -781,6 +796,8 @@ impl ScrollView {
             cached_widgets: RefCell::new(Vec::new()),
             cached_widget_map: RefCell::new(HashMap::new()),
             inner_bg_map: RefCell::new(HashMap::new()),
+            inner_reuse: RefCell::new(None),
+            inner_reuse_failed: Cell::new(false),
             cached_layout: RefCell::new(None),
             hover_widget: RefCell::new(None),
             focused_child: RefCell::new(None),
@@ -805,6 +822,26 @@ impl ScrollView {
         }
     }
 
+    /// **内容子树的唯一合成口径**：把 `ScrollView` 的直接子节点包成一个 `VLayout` 模板。
+    ///
+    /// 建件腿（`widget_trait::create_widget` 的 ScrollView 臂）与 M106·X1 的增量落地腿
+    /// （[`sync_content_children_incremental`](Self::sync_content_children_incremental)）都必须经此
+    /// 出口，否则两腿会各自 `clone` 一份拼装逻辑：一旦 wrapper 的属性或 tag 改了，增量档送进去的
+    /// 模板与全量档建出来的就不是同一棵树 —— 而这条分叉只在「滚动列表 + Repeater」那类页面上屏后才
+    /// 看得见，最难查。⚠ `space` 的取值也一并收在这里：`widget_trait::get_attr_float` 会按 `dp`/`pt`/`px`
+    /// 折算单位，而 `WidgetFactory::get_attr_float` 不会，两处各取一次就足以让两腿的 `space` 差一个倍率。
+    /// ⚠ `Component::new` 每次分配新 id，故该 wrapper **自身**恒不参与内层复用（它无运行期态，重建
+    /// 无副作用；行件才是复用要保的对象）。
+    pub(crate) fn wrap_content_template(host: &Component) -> Component {
+        let space = crate::component::widget::widget_trait::get_attr_float(host, "space").unwrap_or(0.0);
+        let mut vlayout = Component::new("VLayout".to_string());
+        vlayout.children = host.children.clone();
+        if space > 0.0 {
+            vlayout.attributes.insert("space".to_string(), AttrValue::Number(space, None));
+        }
+        vlayout
+    }
+
     /// 设置内容模板
     pub fn set_content_template(&mut self, template: Option<Component>) {
         *self.content_template.borrow_mut() = template;
@@ -818,6 +855,103 @@ impl ScrollView {
         *self.anim_children.borrow_mut() = Vec::new();
         *self.anim_targets.borrow_mut() = HashMap::new();
         *self.anim_rects.borrow_mut() = HashMap::new();
+    }
+
+    /// **M106·X1 · 宿主内层增量的落地入口**：换新内容子树快照 + 按 `reuse` 复用旧实例重建内层账。
+    ///
+    /// 这是「Repeater 的行装在 `ScrollView` 里」那一类页面能走增量的前提（分流闸门判据⑧ 当年整类拒掉
+    /// 的就是它）：宿主的内容件**不进主注册表**（`build_widgets_recursive` 走到 ScrollView 即止步），
+    /// 所以增量档既不能往 `reg` 里塞行件、也不能靠 `apply_widget_rect` 刷它们——那批件的几何归宿主
+    /// 自己的 [`collect_all_widgets`](Self::collect_all_widgets) 算。本方法把「重建内层账」这件必须做的
+    /// 事交回宿主，同时把**建件**省掉：凡 `reuse` 里有同 id 实例就复用（保住 Select 展开态 / Input 光标 /
+    /// 图解码缓存 / 动画进度），只为新增件建件，被摘除的行随集合重建自然消失。
+    ///
+    /// 返回 `false` = 本次未能安全落地（复用件里有锁不上的），**调用方必须**回落整树重建。两条失败口
+    /// 的现场不同，故都不能留「半增量态」：
+    /// - **试锁预检**（下面那段）失败时三张账一字未动，回落只是白跑一趟；
+    /// - 万一中途 [`reuse_or_build`](Self::reuse_or_build) 才失败（预检与建件之间被背景线程插进来抢锁），
+    ///   内层账已按复用臂重排过 ⇒ 回落那条路会连宿主实例一起重造，那份旧账随旧宿主一并作废。
+    pub fn sync_content_children_incremental(&self, template: Component, reuse: InnerReuseTable) -> bool {
+        // **预检必须先于任何改动**：`ensure_content_widgets` 的下游几条腿用的是**阻塞** `lock()`
+        // （交互子集筛选 [`Self::widget_is_interactive`]、嵌套 ScrollView / Progress 的动画采集），
+        // 带着一个锁不上的件走进去会把 UI 线程 parked —— 那正是仓内「建件腿一律 try_lock」要防的事。
+        // 本批次不去把那几条腿改成 try_lock：背景线程短暂持锁时会让那一行静默漏出交互集合，
+        // 表现为「点不动」，比多落一回全量更难查。故在此一次性试锁，任一失败原地返回，账面干净。
+        if reuse.values().any(|(w, _)| w.try_lock().is_err()) {
+            return false;
+        }
+        *self.content_template.borrow_mut() = Some(template);
+        *self.inner_reuse.borrow_mut() = Some(reuse);
+        self.inner_reuse_failed.set(false);
+        // 清两张集合是为了让 `ensure_content_widgets` 的早退臂失效：它会顺带重算继承底色表、
+        // 重建交互/动画/动画目标三张子集，并失效拖拽候选与 hover/焦点缓存（与全量档同源）。
+        self.cached_widgets.borrow_mut().clear();
+        self.cached_widget_map.borrow_mut().clear();
+        self.ensure_content_widgets();
+        *self.inner_reuse.borrow_mut() = None;
+        if self.inner_reuse_failed.get() {
+            return false;
+        }
+        // 行增删必然改内层几何与内容总高 ⇒ 布局缓存作废 + 本帧走全量光栅：条带 blit 会把旧行像素
+        // 留在原地（与 [`set_grid`](Self::set_grid) 那条「增量路径复用上一帧像素」的成因同源）。
+        *self.cached_layout.borrow_mut() = None;
+        // `anim_rects` 按 component_id 存「动画覆盖矩形」，而 `ensure_content_widgets` 只重建
+        // cached_widgets/map/interactive/anim_*，**不碰这张表**（常规路径的模板整体换掉时它已由
+        // [`set_content_template`](Self::set_content_template) 清空）。增量档留着旧账 ⇒ 被摘除行腾出的
+        // 编号会被下一轮同 id 的新行认领，那一行凭空画在动画终点上。按新账剪一遍即可。
+        let alive: std::collections::HashSet<u64> = self.cached_widget_map.borrow().keys().copied().collect();
+        self.anim_rects.borrow_mut().retain(|k, _| alive.contains(k));
+        self.needs_full_redraw.set(true);
+        true
+    }
+
+    /// **M106·X1**：内层建件的复用臂 —— 命中复用表就用旧实例（刷矩形 + 按指纹补推烘值），
+    /// 未命中才走 `build` 建新件。表为空（所有常规路径）时与改造前逐字等价。
+    ///
+    /// 为什么不在此记指纹：那会让常规全量建件也为每个内层件分配一份账（本批次只省建件、不给
+    /// 非增量路径加成本）——旧指纹由调用方从上一轮那棵已烘值的树现算后随表传进来。
+    fn reuse_or_build(
+        &self,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        build: impl FnOnce() -> Option<WidgetPtr>,
+    ) -> Option<WidgetPtr> {
+        use crate::component::widget::widget_trait::{apply_baked_attrs_if_changed, apply_widget_rect};
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        let hit = self.inner_reuse.borrow().as_ref().and_then(|m| m.get(&component.id).cloned());
+        let Some((w, prev)) = hit else { return build() };
+        let Ok(mut g) = w.try_lock() else {
+            // 锁不上 ⇒ 不能降级去建新件（那会把旧实例从账上抹掉、它的运行期态随之丢失），
+            // 只能置失败位让整次增量作废。仍把旧实例交回去是为了不让 `ensure_content_widgets`
+            // 中途拿到 `None` 而把子树跳空——调用方紧接着就回落整树重建，这份账会被整体覆盖。
+            // ⚠ 正常情况下走不到这里：进入本方法前那道试锁预检已经把「有件被占着」的批次挡掉了，
+            // 留着只兜预检与建件之间被背景线程插队那一线窗口。
+            self.inner_reuse_failed.set(true);
+            return Some(w);
+        };
+        apply_widget_rect(
+            &mut **g,
+            &LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x,
+                y,
+                width,
+                height,
+                children: Vec::new(),
+            },
+        );
+        // 烘值只在不等时推（`Image::set_src` 一类方法型 setter 同值重推不幂等，A 阶段偏差 4）。
+        apply_baked_attrs_if_changed(&mut **g, component, Some(&prev));
+        drop(g);
+        // 继承底色在建件期注入 ⇒ 复用件也补一次（行的祖先底色可能被改过，与全量档同口径）。
+        let bg_map = self.inner_bg_map.borrow();
+        crate::component::widget::widget_trait::apply_inherited_bg(&w, component, &bg_map);
+        Some(w)
     }
 
     /// 内容区宽度（不含最右侧滚动条独占列）
@@ -1351,12 +1485,17 @@ impl ScrollView {
             // Badge 包裹子组件（内容 + 右上角标记）：叶子分支的空 children 布局会导致
             // Badge 工厂拿不到子布局、内容不渲染，故此处为其递归构造子布局树再创建
             let layout = self.build_badge_layout(template, x, y, width, height);
-            if let Some(w) = crate::component::widget::widget_trait::create_widget(template, &layout, 1.0) {
+            // M106·X1：Badge 走的是 `create_widget` 而不是 `create_single_widget`，故复用臂在此单独接一次
+            //（否则内层增量刷新时 Badge 每轮被重造，丢掉它的展开/计数态）。
+            if let Some(w) = self.reuse_or_build(template, x, y, width, height, || {
+                let w = crate::component::widget::widget_trait::create_widget(template, &layout, 1.0);
                 // Badge 内部子 Label 不进 registry，须经 apply_inherited_bg 走 Badge 特例注入继承底色。
-                {
+                if let Some(w) = &w {
                     let bg_map = self.inner_bg_map.borrow();
-                    crate::component::widget::widget_trait::apply_inherited_bg(&w, template, &bg_map);
+                    crate::component::widget::widget_trait::apply_inherited_bg(w, template, &bg_map);
                 }
+                w
+            }) {
                 widgets.push(CachedWidget {
                     template_id: template.id,
                     tag: template.tag.clone(),
@@ -1610,19 +1749,22 @@ impl ScrollView {
         use crate::component::widget::widget_trait::create_widget;
         use huiyu_gui_ui::tree::locate::LayoutResult;
 
-        let layout = LayoutResult {
-            id: component.id,
-            name: component.tag.clone(),
-            x, y, width, height,
-            children: Vec::new(),
-        };
-        let widget = create_widget(component, &layout, 1.0);
-        // 无显式底色的内部 Label 注入继承底色（映射由 ensure_content_widgets 以本容器底色播种算出）
-        if let Some(w) = &widget {
-            let bg_map = self.inner_bg_map.borrow();
-            crate::component::widget::widget_trait::apply_inherited_bg(w, component, &bg_map);
-        }
-        widget
+        // M106·X1：内层增量刷新时先走复用臂（表为空即直落下面的建新件，常规路径零差异）。
+        self.reuse_or_build(component, x, y, width, height, || {
+            let layout = LayoutResult {
+                id: component.id,
+                name: component.tag.clone(),
+                x, y, width, height,
+                children: Vec::new(),
+            };
+            let widget = create_widget(component, &layout, 1.0);
+            // 无显式底色的内部 Label 注入继承底色（映射由 ensure_content_widgets 以本容器底色播种算出）
+            if let Some(w) = &widget {
+                let bg_map = self.inner_bg_map.borrow();
+                crate::component::widget::widget_trait::apply_inherited_bg(w, component, &bg_map);
+            }
+            widget
+        })
     }
 
     /// 通过 component id 在缓存中查找 widget 实例
@@ -7944,6 +8086,169 @@ mod stack_layout_tests {
         let (cw, ch) = w.lock().unwrap().get_size();
         assert_eq!((x, y), (10.0, 10.0), "起点由 padding 收缩");
         assert_eq!((cw, ch), (300.0, 100.0), "match_parent 铺满 padding 后的内容盒");
+    }
+}
+
+/// **M106·X1 · 宿主内层增量的落地入口**（[`ScrollView::sync_content_children_incremental`]）。
+///
+/// 钉的是宿主自己那一半：行件不进主注册表，所以上层（`build_widgets_incremental_for_view_sync`）
+/// 只能把「新内容子树 + 旧实例复用表」递进来；本模块证明这份递接三件事都成立——
+/// **survivor 实例不换人**（否则交互态归零）、**烘值能落到旧件上**（否则画面停在旧文案，
+/// Roadmap 判据 3 当场红）、**安不安全落地有明确信号**（锁不上必须整次作废、交调用方回落）。
+/// 与闸门/接线那一半的端到端等价由 `widget_factory.rs` 的 `repeater_incremental_tests` 钉。
+#[cfg(test)]
+mod inner_incremental_tests {
+    use super::*;
+    use crate::component::widget::widget_trait::baked_attrs_of;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    const COL: u64 = 9100;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 一行：`Label { id text width height }`。
+    fn row(id: u64, text: &str) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+        c.attributes.insert("width".to_string(), px(300.0));
+        c.attributes.insert("height".to_string(), px(40.0));
+        c
+    }
+
+    /// 内容列（根 VLayout）：`(id, 文案)` 逐行展开。
+    fn column(rows: &[(u64, &str)]) -> Component {
+        let mut col = Component::new("VLayout".to_string());
+        col.id = COL;
+        col.attributes.insert("width".to_string(), px(300.0));
+        col.attributes.insert("space".to_string(), px(6.0));
+        // 容器有可见外观才会建件（`container_has_visual` 闸口），与主递归同口径。
+        col.attributes.insert("background-color".to_string(), AttrValue::String("#ffffff".to_string()));
+        for (id, text) in rows {
+            col.children.push(row(*id, text));
+        }
+        col
+    }
+
+    /// 把当前内层账拉成复用表：旧实例 + **从上一轮那棵树现算的烘值指纹**（调用侧的口径即如此）。
+    fn reuse_table(sv: &ScrollView, old: &Component) -> InnerReuseTable {
+        let mut out = InnerReuseTable::new();
+        for (id, ptr) in sv.inner_widget_entries() {
+            let mut stack = vec![old];
+            let mut node = None;
+            while let Some(cur) = stack.pop() {
+                if cur.id == id {
+                    node = Some(cur);
+                    break;
+                }
+                stack.extend(cur.children.iter());
+            }
+            // 旧树上查无此件 ⇒ 空指纹 ⇒ 按「可能变过」重推一轮，宁多推不漏推。
+            let fp = node.map(baked_attrs_of).unwrap_or_default();
+            out.insert(id, (ptr, fp));
+        }
+        out
+    }
+
+    fn text_of(sv: &ScrollView, id: u64) -> String {
+        use crate::component::widget::label::Label;
+        let w = sv.find_widget_by_id(id).expect("该行应已建件");
+        let g = w.lock().unwrap();
+        g.as_any().downcast_ref::<Label>().expect("行件应为 Label").get_text().to_string()
+    }
+
+    /// 主靶：尾增一行 ⇒ 前两行实例**不换人**且改了文案的那行真的推到了活件上。
+    ///
+    /// 这两件事在全量档里是分不开的（重造顺带把新值烘进去），拆成增量后一旦复用臂不推烘值，
+    /// 画面就停在旧文案——正是 Roadmap 判据 4 要防的那类静默错画。
+    #[test]
+    fn sync_reuses_survivor_instances_and_still_pushes_the_new_text() {
+        let old = column(&[(COL + 1, "A"), (COL + 2, "B")]);
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        sv.set_content_template(Some(old.clone()));
+        let before: InnerReuseTable = sv
+            .inner_widget_entries()
+            .into_iter()
+            .map(|(id, w)| (id, (w, Default::default())))
+            .collect();
+        assert_eq!(before.len(), 3, "夹具应有容器 + 两行（容器有底色 ⇒ 自身也建件）");
+
+        let reuse = reuse_table(&sv, &old);
+        let new = column(&[(COL + 1, "A2"), (COL + 2, "B"), (COL + 3, "C")]);
+        assert!(sv.sync_content_children_incremental(new, reuse), "三个件都锁得上 ⇒ 本轮应安全落地");
+
+        let live: std::collections::HashSet<u64> = sv.inner_widget_entries().into_iter().map(|(id, _)| id).collect();
+        assert!(live.contains(&(COL + 3)), "新行没建出来 ⇒ 第 3 行不会上屏");
+        for id in [COL, COL + 1, COL + 2] {
+            let kept = sv.find_widget_by_id(id).expect("survivor 应在内层账里");
+            assert!(
+                Arc::ptr_eq(&kept, &before[&id].0),
+                "survivor {id} 的实例被换掉了 ⇒ 交互态/图缓存归零，增量白做"
+            );
+        }
+        assert_eq!(text_of(&sv, COL + 1), "A2", "复用臂没把新烘值推到旧件上 ⇒ 画面停在旧文案");
+        assert_eq!(text_of(&sv, COL + 2), "B", "未改动的行须原样保留");
+        // 行插入后旧行要跟着位移：复用臂只刷矩形、不重算布局，落位靠宿主自己的内层布局腿重解。
+        let (_, y1) = sv.find_widget_by_id(COL + 1).unwrap().lock().unwrap().get_position();
+        let (_, y2) = sv.find_widget_by_id(COL + 2).unwrap().lock().unwrap().get_position();
+        assert!(y2 > y1 + 40.0, "两行必须纵向错开，实得 y1={y1} y2={y2}");
+    }
+
+    /// 尾删一行 ⇒ 该 id 从内层三张账上一起消失（只从 map 里摘不算数，命中检测走的是交互子集）。
+    #[test]
+    fn sync_drops_removed_rows_from_every_inner_ledger() {
+        let old = column(&[(COL + 1, "A"), (COL + 2, "B"), (COL + 3, "C")]);
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        sv.set_content_template(Some(old.clone()));
+        assert_eq!(sv.inner_widget_entries().len(), 4, "夹具应有容器 + 三行");
+
+        let reuse = reuse_table(&sv, &old);
+        let new = column(&[(COL + 1, "A"), (COL + 2, "B")]);
+        assert!(sv.sync_content_children_incremental(new, reuse));
+
+        let live: std::collections::HashSet<u64> = sv.inner_widget_entries().into_iter().map(|(id, _)| id).collect();
+        assert!(!live.contains(&(COL + 3)), "被摘除的行还留在 id 索引表里");
+        assert!(!sv.cached_widgets.borrow().iter().any(|c| c.template_id == COL + 3), "绘制集合里还有那一行");
+        assert!(
+            !sv.interactive_widgets.borrow().iter().any(|c| c.template_id == COL + 3),
+            "命中集合里还有那一行 ⇒ 点得到已经不存在的位置"
+        );
+    }
+
+    /// 护栏：任一复用件被**别的线程**占着 ⇒ 整次作废返 `false`（调用方据此回落整树重建），
+    /// 且不能把新烘值已经推到旧件上（否则回落那一帧之前是个半增量态）。
+    /// ⚠ 占锁必须放在线程上：宿主下游几条腿用的是阻塞 `lock()`，同线程自持 guard 再进 `sync`
+    /// 会当场把自己 park 住——而那正是入口那道试锁预检要挡掉的场景（预检存在的意义就在本例）。
+    #[test]
+    fn sync_abandons_the_round_when_a_reused_widget_is_locked() {
+        let old = column(&[(COL + 1, "A"), (COL + 2, "B")]);
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        sv.set_content_template(Some(old.clone()));
+        let reuse = reuse_table(&sv, &old);
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (free_tx, free_rx) = std::sync::mpsc::channel::<()>();
+        let blocked = sv.find_widget_by_id(COL + 1).expect("行件应在");
+        let holder = std::thread::spawn(move || {
+            let guard = blocked.lock().unwrap();
+            let _ = held_tx.send(());
+            let _ = free_rx.recv();
+            drop(guard);
+        });
+        held_rx.recv().expect("背景线程应已占住行件");
+
+        let outcome = sv.sync_content_children_incremental(column(&[(COL + 1, "A2"), (COL + 2, "B")]), reuse);
+        assert!(!outcome, "有复用件锁不上时必须返 false，而不是画出一幅半增量的画面");
+        assert!(sv.inner_reuse.borrow().is_none(), "复用表没收回 ⇒ 下一轮常规渲染会拿旧账去认件");
+
+        let _ = free_tx.send(());
+        holder.join().expect("背景线程应能正常收尾");
+        assert_eq!(text_of(&sv, COL + 1), "A", "作废那一趟不能已经把新文案推到旧件上");
+        // 回落那条路会连宿主一起重造，故此处只需证明失败不残留：再走一次全量模板 setter 即恢复。
+        sv.set_content_template(Some(column(&[(COL + 1, "A2"), (COL + 2, "B")])));
+        assert_eq!(text_of(&sv, COL + 1), "A2", "回落（整树重建）那条路必须照常对");
     }
 }
 

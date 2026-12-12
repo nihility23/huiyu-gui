@@ -212,22 +212,56 @@ pub struct RepeaterDelta {
     /// 右集是否仍与左集**逐槽对齐**：任一 survivor 换了槽位、或右集自身不自洽（同 id 出现在两处）
     /// 即置 `false`。调用方见此必须整轮回落全量，不得按本 diff 增量建件。
     pub index_aligned: bool,
+    /// **M106·X1**：锚点所在的**直接父宿主**节点 id（仅 `ScrollView`；`None` = 锚点不在任何宿主内层）。
+    ///
+    /// 由闸门判据⑧ 沿祖先链算出后随差分交下来，C 据此决定走不走「通知宿主」那条腿（见
+    /// [`Self::build_widgets_incremental_for_view_sync`]）。放进本结构而不是让 C 自己重算，是因为
+    /// 「能不能增量」与「怎么落地」必须是**同一个判定**的两半：两处各自 `find_host_chain` 一旦漂移
+    /// （一边收表、一边不收），出来的不是慢一点的等价画面，而是两档不等价的画面。
+    /// ⚠ 只由闸门填充：绕过闸门手造一个 `RepeaterDelta` 的调用方拿到的是 `None`，即「按顶层件表做」。
+    pub host: Option<u64>,
 }
 
 /// [`WidgetFactory::repeater_incremental_plan`]（M106·D）一次树遍历集齐的**三个拒因位**。
 ///
-/// 为什么折成结构体而不是三个早退的 `bool`：注入子树与模板母版是**两批不同的节点**（前者已烘值、
+/// 为什么折成结构体而不是几个早退的 `bool`：注入子树与模板母版是**两批不同的节点**（前者已烘值、
 /// 后者绑定原样都在），两类判据各自递归、最后合并，一趟树遍历就够，不必为每条判据各走一遍。
+///
+/// **M106·X2b 起本表只剩两位**：原第三位 `uncovered_binding`（⑤b/⑤c）随「模板布局族 / 四张伪类表带行
+/// 绑定」改由 C 的 [`WidgetFactory::reconcile_style_churn`] 整行原地重建而撤销 —— 那条判据是「增量档
+/// 推不动这批属性」的止血，如今止血变成了正治，拦下它反而白付一整页重建。
 #[derive(Default)]
 struct GateHits {
     /// 闸门④⑥：子树里有浮层宿主 tag（`is_floating_component`）或 B 通道自定义组件。
     host_or_custom: bool,
     /// 闸门⑤：**已烘值**的注入节点上仍残留绑定形态 ⇒ 本轮还得走视图级绑定重放（RE-SYNC）。
     residual_binding: bool,
-    /// 闸门⑤b/⑤c：模板母版上的绑定落在**烘值通道覆盖不到**的属性面上（布局族、四张伪类表）。
-    /// 两条口径的出处分别是 A 阶段偏差 2 与 `baked_attrs_of` 只读根属性表这一事实。
-    uncovered_binding: bool,
+    /// 闸门⑧b（**M106·X1 新增，只在宿主轮次累加**）：行子树里又出现任一内层宿主 tag。
+    ///
+    /// 与锚点自己住进宿主（判据⑧）不是一回事：那批件的实例在宿主账上，复用臂
+    /// （`ScrollView::reuse_or_build`）命中后只刷矩形 + 补推烘值，**不会换它的 `content_template` 快照**
+    /// ⇒ 行里那个嵌套宿主永远画的是上一轮的行集。全量档重造宿主、快照跟着换新，两档就此分叉（判据 3 红）。
+    /// 故宿主轮次一律拒这类行；锚点不在宿主时本位恒 `false`（行里嵌 `ScrollView` 照旧合法，
+    /// 宿主由全量档重建，语义与改造前逐字相同）。
+    inner_host: bool,
 }
+
+/// **M106·X2b**：一个节点的**样式面**指纹 —— 增量档判「这一行要不要原地重造」的唯一依据。
+///
+/// 与 A 阶段那张指纹账（`widget_trait.rs` 的 `BakedFingerprint`）的分工：后者管「survivor 的哪些值能经
+/// `set_attr` 文本口重推」，本表专管它**覆盖不到**的那一批 —— 布局族里既非几何轴亦非可见性轴的那些键
+/// （`padding*`/`margin*`/`space`/`gap`/`weight`/`min_*`/`max_*`/`opacity`，见
+/// [`WidgetFactory::is_style_axis_attr`]）加上**四张伪类表的全部键**。前一组被 `is_non_attr_channel_key`
+/// 整族排除在属性通道外，后一组 `baked_attrs_of` 根本不看（只读根表）；`opacity` 更是全局表 `ALPHA_OWN`
+/// 的私有账。于是行数据一改它们，survivor 腿**注定画不出新值**，唯一与全量档等价的落点就是重造这一行。
+///
+/// 为什么存 [`AttrValue`] 而不是像 `BakedFingerprint` 那样存文本：本表要比的是**烘完的字面值本身**，
+/// `Number(0.0, None)` 与 `String("0")` 折成文本会撞成同一个串（那边是靠先折算单位才没踩这类歧义），
+/// 而 `AttrValue` 自带 `PartialEq`，直接比就是逐变体、逐数值比，不必再造第二套折算口径。
+///
+/// ⚠ 键必须带**表序号前缀**（`0:` = 根属性表，`1..4` = hover / clicked / pressed / active）：五张表各自
+/// 是 `HashMap`，同名属性可以同时出现在两张表里，不带前缀就会互相覆盖，把「伪类里改了值」读成没改。
+type StyleFingerprint = Vec<(String, AttrValue)>;
 
 ///  一轮装载决策的产物：要把哪个 `Loader` 改成什么装载态。
 ///
@@ -4796,6 +4830,28 @@ impl WidgetFactory {
     /// - `created` → 复用既有 [`Self::build_widgets_recursive`] 全路径建件并登记（含 `@event`、伪类、
     ///   浮层 Overlay、`dsl_index`、父链），只把入参换成「注入项根 + 其布局子树」切片。
     ///
+    /// **M106·X2a**：三列进本函数只是**初稿**，`hidden` 这条轴要在 [`Self::reconcile_visibility`] 里
+    /// 重切一遍才算数。理由：显隐位**决定件存不存在**，而不是「件的某个值变了」——`build_widgets_recursive`
+    /// 命中 hidden 即整棵子树不建件、不注册绑定，而 locate 只给它推一个**零尺寸空占位**（占位仍在布局树里，
+    /// 故**不能**拿「有没有布局矩形」当可见性判据）。于是行作用域 `if/else` 折出的 `hidden: {{…}}`
+    /// 既不该靠 survivor 腿补推（那条腿只碰已存在的件），也不该被闸门 ⑤b 拦死；唯一正确的落点是回到
+    /// created/removed 两列去建/摘。下面各段与本函数末尾那行 debug 读数用的都是**重切后**的三列。
+    ///
+    /// **M106·X2b**：`hidden` 之外还有一条同样「补推不到」的轴 —— **样式面**（布局族里既非几何轴亦非
+    /// 可见性轴的那批，加上四张伪类表）。它们在运行期都没有下发口：`baked_attrs_of` 把布局族整族排除在
+    /// 属性通道外，伪类表只在建件期折进控件专用字段，`opacity` 落在全局表 `ALPHA_OWN` ⇒ 行数据一改，
+    /// survivor 腿同样画不出新值。改造前这类页面被闸门 ⑤b/⑤c 整页拒成全量重建；现在改由
+    /// [`Self::reconcile_style_churn`] 按行比对样式指纹（紧接着下面那道 0) 重切）：**只把值真变过的那一行**
+    /// 并进 removed+created 原地重造，其余行继续原地存活，重建面超过闸门⑦ 那把尺则落 `style-churn` 回落。
+    ///
+    /// **M106·X1**：闸门 ⑧ 原先把「锚点住在宿主内层」整类拒掉，因为那些件根本不在主注册表里。现在
+    /// **单层 `ScrollView`** 那一类放行（其余宿主与多层链照旧拒），条件是把 `delta.host` 交下来：
+    /// 前置那段先取宿主的内层旧账（`inner_live`）供下面几判「有没有实例」，2) 腿跳过那批 survivor，
+    /// **2c) 腿把新内容子树送回宿主**（[`ScrollView::sync_content_children_incremental`]）——新行由宿主
+    /// 建进它自己的 `cached_widget_map`（行件的几何、滚动、命中全靠那张账，写进 `reg` 渲染器根本不看），
+    /// 3) 腿则只补登记（内层绑定 + DnD 能力位）。两档的等价性止于「宿主自己那份内层账与整树重建时
+    /// 逐件同形」，由宿主侧的常驻测守住。
+    ///
     /// 三列之外还有一腿：行增删会把**作用域外**的后续兄弟与祖先容器整体位移，那批件只刷几何
     /// 不碰属性（见 [`Self::apply_rects_outside_scope`]）——不补这一步就达不到判据 3 的「两档像素一致」。
     ///
@@ -4803,11 +4859,19 @@ impl WidgetFactory {
     /// 「对账依据来自 B 的 `RepeaterDelta`」与「`survivor` 也要动（行位移 ⇒ 几何几乎必变）」。
     ///
     /// 返回 `Err(原因)` = **本轮没做成，调用方必须回落整树重建**。触发点全是「账对不上」的形态，一律按
-    /// 未知即全量处理（口径同 B 阶段事实 2）：视图不存在（`no-view`）/ `survivor` 里有 id 在件表查无实例
-    /// （`survivor-unbuilt`——`collect_ids_into` 无条件递归 ⇒ id 集比建件集宽，静态 `hidden` 子树与委托模板
-    /// 母版都进账却不建件）/ 单件锁被持（`survivor-locked`、`outside-locked`，让路，绝不在 UI 线程上
+    /// 未知即全量处理（口径同 B 阶段事实 2）：视图不存在（`no-view`）/ `survivor` 的 id 在新树上查无节点，
+    /// 或它上一轮就该有件却查无实例（`survivor-unbuilt`——X2a 之后只剩这两种形态：账被改坏、以及宿主自持的
+    /// 内层件那类盲区；原先「`collect_ids_into` 无条件递归 ⇒ 静态 `hidden` 子树进账却不建件」那一条已改由
+    /// 可见性重切就地摘出，不再白回落；X1 之后「宿主内层」那半边已由 `inner_live` 计入，剩下的只是
+    /// 绕过闸门直调 C 与未接落地腿的那类宿主）/ 单件锁被持（`survivor-locked`、`outside-locked`，让路，绝不在 UI 线程上
     /// park）/ 树里找不到该 id 的节点或布局矩形（`survivor-node-missing`、`survivor-widget-missing`、
-    /// `created-rect-missing`）。
+    /// `created-rect-missing`、X1 新增的 `created-node-missing`）/ 样式面重切后**重建面**超过 ⑦ 那把尺
+    /// （`style-churn`，X2b 新增：判据与⑦ 同为 3/5，量的是重切之后的三列，闸门侧无从预判）。
+    ///
+    /// X1 新增的宿主类 bail（`delta.host` 为 `None` 时永不触发）：`host-missing`（宿主实例不在主表——
+    /// 闸门只看了新树，而宿主上一轮未建件时这是可能的）/ `host-kind`（表里那个 id 不是 `ScrollView`，
+    /// 账已被改坏）/ `host-locked`（宿主被背景线程持着，绝不等锁）/ `host-node-missing`（新旧任一棵树里
+    /// 查不到宿主节点）/ `host-sync`（宿主落地时预检或复用臂拿不到某个旧件的锁，那一批已原路作废）。
     ///
     /// ⚠ 那些字符串**同时是 `perf|repeater.*` 里 `bail=` 的取值**：真机复采时「闸门拒」与「闸门放行却
     /// 落空」必须能一眼分开，否则优化的靶子会指错地方（闸门太严 ⇒ 调 D 的判据；落空 ⇒ 修 C 的对账）。
@@ -4817,11 +4881,17 @@ impl WidgetFactory {
     /// 两段的原因——拆了反而要证明两段之间无人插手。
     ///
     /// ⚠ **本函数不复核的前提**（全由 D 闸门 [`Self::repeater_incremental_plan`] 把关，写在这里是为了
-    /// 接线时看得见）：注入子树内无残留绑定形态、无浮层宿主 tag、无 B 通道自定义组件，且本轮只有一个
-    /// 顶层非嵌套 Repeater 变化。少任一条，下面「跳过 RE-SYNC / 跳过状态搬运」两步就不成立。
+    /// 接线时看得见）：注入子树内无残留绑定形态、无浮层宿主 tag、无 B 通道自定义组件、无第二层内层
+    /// 宿主（⑧b），且本轮只有一个顶层非嵌套 Repeater 变化。少任一条，下面「跳过 RE-SYNC / 跳过状态搬运」
+    /// 两步就不成立。
+    ///
+    /// ⚠ X1 同样**不复核**宿主账本身（`delta.host` 来自闸门⑧，本函数只在取不到/类型不对时落 bail）。宿主
+    /// 轮次不给 `view_info.baked_fingerprints` 记那批内层 id：那张表只被 2) 腿读，而宿主内层的 survivor 恒被
+    /// `inner_live` 跳过（烘值比对在 2c 腿里现算旧树），且全量档 `clear()` 会兜掉旧账 ⇒ 多记无用、少记无害。
     ///
     /// [`apply_widget_rect`]: crate::component::widget::widget_trait::apply_widget_rect
     /// [`apply_baked_attrs_if_changed`]: crate::component::widget::widget_trait::apply_baked_attrs_if_changed
+    /// [`ScrollView::sync_content_children_incremental`]: crate::component::widget::scrollview::ScrollView::sync_content_children_incremental
     /// [`WidgetRegistry::drop_widgets`]: crate::component::widget::widget_trait::WidgetRegistry::drop_widgets
     pub(crate) fn build_widgets_incremental_for_view_sync(
         view_id: ViewId,
@@ -4829,12 +4899,16 @@ impl WidgetFactory {
         layout_results: &[LayoutResult],
         delta: &RepeaterDelta,
     ) -> Result<(), &'static str> {
-        use crate::component::widget::widget_trait::{apply_baked_attrs_if_changed, apply_widget_rect};
+        use crate::component::widget::scrollview::{InnerReuseTable, ScrollView};
+        use crate::component::widget::widget_trait::{apply_baked_attrs_if_changed, apply_widget_rect, BakedFingerprint};
 
         let (overlays_before, overlays_after) = {
             let mut view_registry = VIEW_REGISTRY.write().unwrap();
             let Some(view_info) = view_registry.get_mut(view_id) else { return Err("no-view") };
 
+            // X2a 要拿「上一轮那棵已烘值的树」判 survivor 究竟是「一直隐着」还是「刚被隐掉」，
+            // 故必须在覆盖之前 `take` 出来（`mem::take` 只搬 Vec，不多拷一次整棵树）。
+            let old_components = std::mem::take(&mut view_info.components);
             // 与全量档同口径先把两棵树写进视图：后续渲染与反查都以 ViewInfo 里这份为准。
             view_info.layout_results = layout_results.to_vec();
             view_info.components = components.to_vec();
@@ -4847,19 +4921,55 @@ impl WidgetFactory {
             let mut reg = registry_arc.lock().unwrap();
             reg.set_window_size(view_info.window_width as f32, view_info.window_height as f32);
 
-            // ---- 0) 前置复核：survivor 必须件表真有实例（未知即全量）----
-            // 这一条同时是 D 闸门之外的第二道关：模板里写了 `hidden` 分支、`TabPage` 那类委托 tag
-            // 时，本轮整轮回落——宁多付一次重建，也不拿一个「id 在但件不在」的错账去增量登记。
-            if delta.survivor.iter().any(|id| !reg.contains(*id)) {
-                return Err("survivor-unbuilt");
-            }
+            // ---- 前置）定位宿主、取它的内层旧账（M106·X1）----
+            // 锚点住在 `ScrollView` 里时（闸门 ⑧ 唯一放行的形态），本批三列 id 的实例**全在宿主的
+            // `cached_widget_map` 上、不进主注册表**（`build_widgets_recursive` 走到 ScrollView 就止步）。
+            // 于是下面几腿那句「件在不在」必须把那张表也算进来，否则就是 M106·E 真机那五轮
+            // `survivor-unbuilt` 的原样复现。本步只取两份东西：宿主实例（2c 腿还要用）+ 旧账 id 集；
+            // 锁取完即放——中间那几步（摘件/刷几何）都可能要再锁同一件，绝不长期霸锁。
+            let (host_widget, inner_live): (Option<crate::component::widget::widget_trait::WidgetPtr>, HashSet<u64>) =
+                match delta.host {
+                    None => (None, HashSet::new()),
+                    Some(hid) => {
+                        let Some(ptr) = reg.get(hid) else { return Err("host-missing") };
+                        let Ok(g) = ptr.try_lock() else { return Err("host-locked") };
+                        let live: HashSet<u64> = match g.as_any().downcast_ref::<ScrollView>() {
+                            // `inner_widget_entries` 会顺带触发一次 `ensure_content_widgets`：宿主若还没
+                            // 渲过（刚建好就来数据），这一次把旧账补齐，口径与渲染腿完全一致。
+                            Some(scroll) => scroll.inner_widget_entries().into_iter().map(|(id, _)| id).collect(),
+                            None => return Err("host-kind"),
+                        };
+                        drop(g);
+                        (Some(ptr), live)
+                    }
+                };
+
+            // ---- 0) 可见性重切三列，顺带做完前置复核（M106·X2a）----
+            // 闸门给的是「按槽位差分」的初稿：转隐的 survivor 并进 `removed`、转显的并入 `created`、
+            // 两轮都隐着的整条摘出。重切后仍留在 `survivor` 的那些要么件表本就有实例，要么落
+            // `survivor-unbuilt`——宁多付一次重建，也不拿一个「id 在但件不在」的错账去增量登记。
+            let (mut survivor, mut created, mut removed) =
+                Self::reconcile_visibility(&old_components, components, delta, &reg, &inner_live)?;
+            // ---- 0b) 样式面重切（M106·X2b）----
+            // 布局族与四张伪类表上没有运行期下发口 ⇒ 谁的样式值变了就把谁**整行**并进 removed+created
+            // 原地重造（判据与成本口径见 [`Self::reconcile_style_churn`]）。放在可见性重切之后是必须的：
+            // 只有那一步能保证下面被比对的 survivor 个个都有活件，也不会把转隐/生隐的行算进重建面。
+            Self::reconcile_style_churn(
+                &old_components,
+                components,
+                delta,
+                &mut survivor,
+                &mut created,
+                &mut removed,
+                Self::count_layouts(layout_results),
+            )?;
             let overlays_before = Self::collect_overlay_handles(&reg);
 
             // ---- 1) removed：摘件 + 摘登记 ----
-            if !delta.removed.is_empty() {
-                reg.drop_widgets(&delta.removed);
-                let removed: HashSet<u64> = delta.removed.iter().copied().collect();
-                let gone = |id: u64| removed.contains(&id);
+            if !removed.is_empty() {
+                reg.drop_widgets(&removed);
+                let dropped: HashSet<u64> = removed.iter().copied().collect();
+                let gone = |id: u64| dropped.contains(&id);
                 view_info.callback_handlers.retain(|(wid, _), _| !gone(*wid));
                 view_info.attr_bindings.retain(|wid, _| !gone(*wid));
                 view_info.layout_bindings.retain(|wid, _| !gone(*wid));
@@ -4875,7 +4985,12 @@ impl WidgetFactory {
             // 几何一律刷（收起/展开会让整列位移，且 `set_position`/`set_size` 幂等）；烘值只在
             // 指纹变了时推（同值重推会踩方法型 setter 的非幂等，见 A 阶段偏差 4）。标脏不逐件补：
             // 末尾 `request_full_render()` 整帧刷接管（Roadmap「不拆全量请求」那条边界）。
-            for &id in &delta.survivor {
+            for &id in &survivor {
+                // 宿主内层的那批 survivor 交给 2c 腿：它们不在主表（`reg.get` 恒 None），而宿主的
+                // 复用臂做的正是同两件事——刷矩形 + 按指纹补推烘值（几何由宿主自算的内层布局权威）。
+                if inner_live.contains(&id) {
+                    continue;
+                }
                 let (Some(node), Some(layout)) = (
                     Self::find_component_ref(components, id),
                     Self::find_layout_ref(layout_results, id),
@@ -4896,12 +5011,12 @@ impl WidgetFactory {
             // ---- 2b) 作用域之外只刷几何 ----
             // 行增删会让 Repeater 的后续兄弟与祖先链上的容器**整体位移**：全量档靠「重造每一件」顺带把
             // 新矩形写进去，增量档没有那一步 ⇒ 必须自己补一遍，否则判据 3（两档像素一致）当场红。
-            // 跳过两类节点：① 本批 `delta` 里的 id（survivor 上面已刷、created 建件时自带矩形）；
+            // 跳过两类节点：① 重切后本批三列里的 id（survivor 上面已刷、created 建件时自带矩形）；
             // ② 浮层宿主子树——全量档会重跑 overlay 重注册与摆位腿、增量档不会，此处照布局矩形硬写反而
             // 会把一个正开着的浮层拽回它在流里的位置（闸门④已保证注入子树内没有浮层宿主）。
             let mut scoped: HashSet<u64> = HashSet::new();
-            scoped.extend(delta.survivor.iter().copied());
-            scoped.extend(delta.created.iter().copied());
+            scoped.extend(survivor.iter().copied());
+            scoped.extend(created.iter().copied());
             // 矩形按 id 建表再遍历：`find_layout_ref` 是线性扫，逐件去查会退化成 O(件数²)。
             // ⚠ 必须**摊平**建表：`LayoutResult` 是嵌套树，顶层 `Vec` 只放根节点（一条单根页面就是 len=1），
             // 直接 `layout_results.iter()` 建表会把 head/foot 这类深层件全漏光——几何补刷静默变 no-op。
@@ -4911,40 +5026,111 @@ impl WidgetFactory {
                 return Err("outside-locked");
             }
 
-            // ---- 3) created：全路径建件 + 登记 ----
-            if !delta.created.is_empty() {
-                let created: HashSet<u64> = delta.created.iter().copied().collect();
-                // 底色继承表按**整棵新树**算一次（与全量档同口径）：逐根单独算会把行内 Label 的
-                // 祖先底色种子丢掉，画出来与整树重建那一帧不等价（判据 3 要求两档像素一致）。
-                let mut bg_map = HashMap::new();
-                crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
+            // ---- 2c) 通知宿主重建内层账（M106·X1）----
+            // 这是「锚点在 ScrollView 内层」那一类页面从 ⑧ 整类拒掉换成放行的唯一前提：行件既不能
+            // 由本函数建进主表（渲染器不看那张表），也不能不建（新行不上屏），只能交回宿主自己建。
+            // 放在 2b 之后、3 之前：那是「主表能做的都做完了、剩下的全在宿主里」的分界线，且一旦此处
+            // 落空，本函数还未碰过任何 created 腿的账（回落全量档时代价最小）。
+            if let (Some(hid), Some(host_ptr)) = (delta.host, &host_widget) {
+                // 新旧两棵树里的宿主节点都要在：新树那份给宿主当模板，旧树那份算「上一轮烘了什么值」。
+                let (Some(host_node), Some(old_host_node)) = (
+                    Self::find_component_ref(components, hid),
+                    Self::find_component_ref(&old_components, hid),
+                ) else { return Err("host-node-missing") };
+                let template = ScrollView::wrap_content_template(host_node);
+                // 旧账的烘值集：以宿主旧子树为域一次性收集（逐 id 去新树查节点是线性扫，整轮会退化成
+                // O(件数²)，同 `collect_layout_rects` 那条教训）。多记不建件的节点无害，下面只取查得到的。
+                let mut old_baked: HashMap<u64, BakedFingerprint> = HashMap::new();
+                Self::remember_baked_fingerprints(old_host_node, &mut old_baked);
+                // 复用表 = 宿主旧账里**没被本批摘掉**的那些。⚠ 必须排除 `removed`：X2b 的样式重切把
+                // 「样式变了」的行同时并进 removed+created，而 `reuse_or_build` 命中旧实例就永远不会重造
+                // ⇒ 不排除等于那条腿在宿主轮次静默失效（两档不等价，而屏上只会「改了没反应」）。
+                let rebuilt_or_gone: HashSet<u64> = removed.iter().copied().collect();
+                let mut reuse: InnerReuseTable = HashMap::new();
+                {
+                    let Ok(g) = host_ptr.try_lock() else { return Err("host-locked") };
+                    let Some(scroll) = g.as_any().downcast_ref::<ScrollView>() else { return Err("host-kind") };
+                    for (id, widget) in scroll.inner_widget_entries() {
+                        if rebuilt_or_gone.contains(&id) {
+                            continue;
+                        }
+                        // 旧树上查无此 id ⇒ 不送进表：复用臂拿不到指纹就无法判「烘值变没变」。
+                        if let Some(fp) = old_baked.remove(&id) {
+                            reuse.insert(id, (widget, fp));
+                        }
+                    }
+                }
+                // 落地。返 `false` = 复用件里有锁不上的（宿主入口那道试锁预检挡住，未改任何账）；
+                // 此时**必须**回落，不能拿一个半增量的宿主账去画这一帧。
+                let Ok(g) = host_ptr.try_lock() else { return Err("host-locked") };
+                let Some(scroll) = g.as_any().downcast_ref::<ScrollView>() else { return Err("host-kind") };
+                if !scroll.sync_content_children_incremental(template, reuse) {
+                    return Err("host-sync");
+                }
+            }
+
+            // ---- 3) created：建件 + 登记 ----
+            // 两分支的分工线就是 2c：宿主轮次的新行已由宿主自己建进 `cached_widget_map`（渲染器
+            // 只认那张账），本腿只能补「登记腿」；非宿主轮次仍是全路径建件。
+            if !created.is_empty() {
+                let created_set: HashSet<u64> = created.iter().copied().collect();
                 let mut roots: Vec<(u64, Option<u64>)> = Vec::new();
-                Self::plan_created_roots(components, &created, &|id| reg.contains(id), None, false, &mut roots);
-                for (root_id, parent_id) in roots {
-                    let (Some(node), Some(layout)) = (
-                        Self::find_component_ref(components, root_id),
-                        Self::find_layout_ref(layout_results, root_id),
-                    ) else { return Err("created-rect-missing") };
-                    let mut reverse = HashMap::new();
-                    Self::build_widgets_recursive(
-                        std::slice::from_ref(node),
-                        std::slice::from_ref(layout),
-                        &mut reg,
-                        &mut view_info.callback_handlers,
-                        &mut view_info.bindings,
-                        &mut reverse,
-                        &mut view_info.options_bindings,
-                        &mut view_info.attr_bindings,
-                        &mut view_info.layout_bindings,
-                        dpi,
-                        &bg_map,
-                        parent_id,
-                    );
-                    // 关键区别于 `set_reverse_bindings`：增量档只能**并**入新子树那张，整表覆盖
-                    // 会抹掉其它区域早已登记的反向绑定（`update_region` 当年就是靠这条出口活的）。
-                    reg.extend_reverse_bindings(reverse);
-                    // 新建件的指纹当场记账：它们刚被 `create_widget` 按这份节点烘好，下轮同值即整条跳过。
-                    Self::remember_baked_fingerprints(node, &mut view_info.baked_fingerprints);
+                Self::plan_created_roots(components, &created_set, &|id| reg.contains(id), None, false, &mut roots);
+                if host_widget.is_some() {
+                    // M106·X1：只补登记，不重造。口径逐字照抄全量档 `build_widgets_recursive` 走到
+                    // ScrollView 时止步做的那两件事（内层绑定 + DnD 能力位）；它同时也不做别的事
+                    // （`register_form_item`、宿主自身的 `apply_dnd_caps`）——那就是两档的共同项。
+                    // ⚠ 不记 `view_info.baked_fingerprints`：宿主的复用臂不读那张表，它每轮从
+                    //   **上一轮那棵旧宿主子树**现算烘值（见 2c），记了也不会被读到。
+                    for (root_id, _) in roots {
+                        let Some(node) = Self::find_component_ref(components, root_id) else {
+                            return Err("created-node-missing");
+                        };
+                        let mut reverse = HashMap::new();
+                        Self::register_scrollview_inner_bindings(
+                            std::slice::from_ref(node),
+                            &mut view_info.bindings,
+                            &mut reverse,
+                            &mut view_info.options_bindings,
+                            &mut view_info.callback_handlers,
+                            &mut view_info.attr_bindings,
+                            &mut view_info.layout_bindings,
+                        );
+                        Self::register_dnd_caps_tree(std::slice::from_ref(node), &mut reg);
+                        // 同非宿主分支：只能**并**入新行那张，整表覆盖会抹掉其它区域早已登记的反向绑定。
+                        reg.extend_reverse_bindings(reverse);
+                    }
+                } else {
+                    // 底色继承表按**整棵新树**算一次（与全量档同口径）：逐根单独算会把行内 Label 的
+                    // 祖先底色种子丢掉，画出来与整树重建那一帧不等价（判据 3 要求两档像素一致）。
+                    let mut bg_map = HashMap::new();
+                    crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
+                    for (root_id, parent_id) in roots {
+                        let (Some(node), Some(layout)) = (
+                            Self::find_component_ref(components, root_id),
+                            Self::find_layout_ref(layout_results, root_id),
+                        ) else { return Err("created-rect-missing") };
+                        let mut reverse = HashMap::new();
+                        Self::build_widgets_recursive(
+                            std::slice::from_ref(node),
+                            std::slice::from_ref(layout),
+                            &mut reg,
+                            &mut view_info.callback_handlers,
+                            &mut view_info.bindings,
+                            &mut reverse,
+                            &mut view_info.options_bindings,
+                            &mut view_info.attr_bindings,
+                            &mut view_info.layout_bindings,
+                            dpi,
+                            &bg_map,
+                            parent_id,
+                        );
+                        // 关键区别于 `set_reverse_bindings`：增量档只能**并**入新子树那张，整表覆盖
+                        // 会抹掉其它区域早已登记的反向绑定（`update_region` 当年就是靠这条出口活的）。
+                        reg.extend_reverse_bindings(reverse);
+                        // 新建件的指纹当场记账：它们刚被 `create_widget` 按这份节点烘好，下轮同值即整条跳过。
+                        Self::remember_baked_fingerprints(node, &mut view_info.baked_fingerprints);
+                    }
                 }
             }
 
@@ -4956,9 +5142,9 @@ impl WidgetFactory {
             tracing::debug!(
                 "repeater.incremental: view={} 新建 {} / 摘除 {} / 复用 {}",
                 view_id,
-                delta.created.len(),
-                delta.removed.len(),
-                delta.survivor.len()
+                created.len(),
+                removed.len(),
+                survivor.len()
             );
             Ok::<_, &'static str>((overlays_before, overlays_after))
         }?;
@@ -4976,6 +5162,258 @@ impl WidgetFactory {
         );
         Self::release_orphan_stream_layers(crate::app::app::Application::try_window_id_of_view(view_id));
         Ok(())
+    }
+
+    /// **M106·X2a**：把 `hidden`（可见性轴）折进增量的三列账，返回重切后的 `(survivor, created, removed)`。
+    ///
+    /// 为什么这一步归 C 而不是归闸门：可见性的权威判据**既不在件表也不在布局树**——`build_widgets_recursive`
+    /// 命中 `is_hidden_component` 就 `continue`（整棵子树不建件、不注册绑定），而 locate 给 hidden 节点推的是
+    /// **零尺寸空占位**（只为与 `components` 逐位 zip 对齐），所以「有没有布局矩形」判不出显隐；而件表
+    /// 只反映**上一轮**。真正的判据是「新树上可不可见」×「旧树上可不可见」×「件表有没有实例」的组合：
+    ///
+    /// | 新树 | 实例（主表 ∪ 宿主内层） | 旧树 | 处置 |
+    /// |---|---|---|---|
+    /// | 可见 | 有实例 | — | 留在 `survivor`（原腿不变；属宿主内层的那批交给落地腿 2c） |
+    /// | 可见 | 无实例 | 隐着 | 并入 `created` —— 由隐转显，**补建** |
+    /// | 可见 | 无实例 | 也可见 | `Err("survivor-unbuilt")` —— 该建却没建 = 未接落地腿的那类宿主盲区 |
+    /// | 隐 | 有实例 | — | 并入 `removed` —— 由显转隐，**摘件** |
+    /// | 隐 | 无实例 | — | 三列全摘 —— 两轮都隐着、本来就没建（原先在此恒落 `survivor-unbuilt` 白回落） |
+    /// | 新树上查无此节点 | — | — | `Err("survivor-unbuilt")` —— 账与树对不上，保留原 bail 语义 |
+    ///
+    /// `created` 侧只摘掉「生而为 hidden」的注入项（全量档同样不会为它建件），其余原样保留。
+    ///
+    /// `inner_live` 是**宿主自持的那批内层件 id**（M106·X1：`ScrollView` 的 `cached_widget_map` 键集）。
+    /// 它们天然不进主注册表 ⇒ 只看 `reg.contains` 会把「上一轮确实有实例」误读成没有，故「有没有实例」
+    /// 这一列必须并上宿主账本一起判。判据不变的部分：由显转隐仍要摘件，只是摘的那笔落在宿主侧
+    ///（`sync_content_children_incremental` 按新模板重切 `cached_widget_map`，见落地腿 2c）。
+    ///
+    /// 成本：两趟带早退的树走（各 O(整页节点数)），换掉的是「行作用域 `if/else` 整页回落全量」；重切
+    /// 规模不会超过注入子树本身，且摘件腿比建件腿便宜，故不必另设占比护栏（⑦ 已按结构变化面把关）。
+    fn reconcile_visibility(
+        old: &[Component],
+        new: &[Component],
+        delta: &RepeaterDelta,
+        reg: &crate::component::widget::widget_trait::WidgetRegistry,
+        inner_live: &HashSet<u64>,
+    ) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>), &'static str> {
+        // 「上一轮有没有实例」的权威口径：主注册表 ∪ 宿主内层账本（X1 之前只有前者）。
+        let built = |id: u64| reg.contains(id) || inner_live.contains(&id);
+        let mut wanted: HashSet<u64> = HashSet::new();
+        wanted.extend(delta.survivor.iter().copied());
+        wanted.extend(delta.created.iter().copied());
+        let mut vis_new: HashMap<u64, bool> = HashMap::new();
+        Self::collect_visibility_flags(new, &wanted, false, &mut vis_new);
+        let mut vis_old: HashMap<u64, bool> = HashMap::new();
+        Self::collect_visibility_flags(old, &wanted, false, &mut vis_old);
+
+        // 生而为 hidden 的新行：全量档也不会为它建件 ⇒ 摘出去，省掉一次注定空跑的建件腿。
+        let mut created: Vec<u64> = delta
+            .created
+            .iter()
+            .copied()
+            .filter(|id| vis_new.get(id) != Some(&false))
+            .collect();
+        let mut removed: Vec<u64> = delta.removed.clone();
+        let mut survivor: Vec<u64> = Vec::with_capacity(delta.survivor.len());
+        let (mut turned_on, mut turned_off, mut stayed_off) = (0usize, 0usize, 0usize);
+        for &id in &delta.survivor {
+            match vis_new.get(&id) {
+                None => return Err("survivor-unbuilt"),
+                Some(true) => {
+                    if built(id) {
+                        survivor.push(id);
+                    } else if vis_old.get(&id) == Some(&false) {
+                        created.push(id);
+                        turned_on += 1;
+                    } else {
+                        // 上一轮可见、主表和宿主账本里却都没有件：只剩两种来源——绕过闸门直调 C 的调用方，
+                        // 以及 `Badge` / `Tab` 那类**已进闸门⑧ 拒因、落地腿却没接**的宿主（⑧ 只放 ScrollView）。
+                        // 这条 bail 必须留着——它是「C 被绕过闸门单独复用」时唯一的盲区探针。
+                        return Err("survivor-unbuilt");
+                    }
+                }
+                Some(false) => {
+                    if built(id) {
+                        removed.push(id);
+                        turned_off += 1;
+                    } else {
+                        stayed_off += 1;
+                    }
+                }
+            }
+        }
+        if turned_on + turned_off + stayed_off > 0 {
+            tracing::debug!(
+                "repeater.visibility: 转显补建 {turned_on} / 转隐摘件 {turned_off} / 两轮皆隐跳过 {stayed_off}"
+            );
+        }
+        Ok((survivor, created, removed))
+    }
+
+    /// 给 `wanted` 里的 id 打「本轮会不会真被建出来」的标记（`true` = 可见），口径逐字照抄
+    /// [`Self::build_widgets_recursive`] 那条 `is_hidden_component` 止步臂：自身或任一祖先声明 `hidden`
+    /// 即整棵子树不建件。
+    ///
+    /// ⚠ 递归**不剪枝**（命中 hidden 仍要继续往下记 `false`）：剪了就把「祖先被隐」的后代与「根本不在
+    /// 树上」混成同一种读法，而后者才是「账被改坏」那个必须落 bail 的形态。`Badge` 的 `hidden` 是
+    /// 「只藏标记不藏内容」的自有语义，已由 `is_hidden_component` 按 tag 排除 ⇒ 本函数与主递归同源，
+    /// 不再另立第二份词表。
+    fn collect_visibility_flags(nodes: &[Component], wanted: &HashSet<u64>, hidden: bool, out: &mut HashMap<u64, bool>) {
+        if out.len() >= wanted.len() {
+            return;
+        }
+        for node in nodes {
+            let off = hidden || huiyu_gui_ui::tree::locate::is_hidden_component(node);
+            if wanted.contains(&node.id) {
+                out.insert(node.id, !off);
+                if out.len() >= wanted.len() {
+                    return;
+                }
+            }
+            if !node.children.is_empty() {
+                Self::collect_visibility_flags(&node.children, wanted, off, out);
+                if out.len() >= wanted.len() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// **M106·X2b**：把「样式面发生变化」的行从 `survivor` 里重切进 `removed` + `created`（原地重造）。
+    ///
+    /// 为什么归 C 而不是一条闸门判据：判「变没变」要拿**上一轮那棵已烘值的树**与这一轮的比，而旧树只在
+    /// 建件腿里拿得到（闸门 [`Self::repeater_incremental_plan`] 手上只有新树 + 签名），故这一步天然落在
+    /// [`Self::reconcile_visibility`] 之后。两趟重切的关系是正交而非重叠：那一腿问「件该不该存在」，本腿
+    /// 问「已存在那件的样式值还有没有运行期通道能推过去」——答案是没有（覆盖面与依据见
+    /// [`StyleFingerprint`]），于是唯一与全量档等价的做法就是把这一行重造。
+    ///
+    /// ⚠ 重切**以行为单位**：同槽的任一 id 指纹不等 ⇒ 整行的 survivor 全部并入 removed+created。只重造
+    /// 行根会留下行内那些「建件期按容器尺寸 / padding 折出派生位」的旧件（`Button::apply_size()` 一类），
+    /// 两档就不等价了（判据 3 要求逐帧像素一致）。
+    ///
+    /// 护栏：重切后 `created.len() + removed.len()`（同一件计两次：摘一遍 + 建一遍）超过闸门⑦ 那把尺
+    /// 即整轮落 `style-churn` 回落全量——样式逐行不同的页（每行都带 `padding: {{pad}}`）本来就该走全量。
+    /// ⚠ 该判据只出现在本腿，闸门侧无法复制（它拿不到旧树），真机 `bail=` 读数里它与 `no-view` 同属
+    /// 「闸门放行却落空」那一类。
+    fn reconcile_style_churn(
+        old: &[Component],
+        new: &[Component],
+        delta: &RepeaterDelta,
+        survivor: &mut Vec<u64>,
+        created: &mut Vec<u64>,
+        removed: &mut Vec<u64>,
+        page_size: usize,
+    ) -> Result<(), &'static str> {
+        if survivor.is_empty() {
+            return Ok(());
+        }
+        let mut wanted: HashSet<u64> = HashSet::with_capacity(survivor.len());
+        wanted.extend(survivor.iter().copied());
+        let mut fp_new: HashMap<u64, StyleFingerprint> = HashMap::with_capacity(wanted.len());
+        Self::collect_style_fingerprints(new, &wanted, &mut fp_new);
+        let mut fp_old: HashMap<u64, StyleFingerprint> = HashMap::with_capacity(wanted.len());
+        Self::collect_style_fingerprints(old, &wanted, &mut fp_old);
+
+        // 行键：`slot_of` 给出的槽号（它覆盖右集全部 id，survivor 与 created 都在内，故不必再翻父链）。
+        // 查无槽号时退化以 id 自成一元：那只可能发生在绕过闸门直调 C 的调用方（`slot_of` 为空），
+        // 聚错了会把没变的行也重造，不聚那么细反而稳。
+        let row_key = |id: u64| -> u64 { delta.slot_of.get(&id).map(|slot| *slot as u64).unwrap_or(id) };
+        let mut dirty: HashSet<u64> = HashSet::new();
+        for id in survivor.iter() {
+            let changed = match (fp_new.get(id), fp_old.get(id)) {
+                (Some(n), Some(o)) => n != o,
+                // 旧树上查无此节点（上一轮它不在那棵树里）⇒ 按「可能变过」处理，宁重不漏。
+                _ => true,
+            };
+            if changed {
+                dirty.insert(row_key(*id));
+            }
+        }
+        if dirty.is_empty() {
+            return Ok(());
+        }
+
+        let mut keep: Vec<u64> = Vec::with_capacity(survivor.len());
+        let mut rebuilt = 0usize;
+        for id in survivor.iter().copied() {
+            if dirty.contains(&row_key(id)) {
+                removed.push(id);
+                created.push(id);
+                rebuilt += 1;
+            } else {
+                keep.push(id);
+            }
+        }
+        let churn = created.len() + removed.len();
+        let total = page_size.max(churn).max(1);
+        if churn * 5 > total * 3 {
+            tracing::debug!(
+                "repeater.style: 回落（样式面重造 {rebuilt} 件，折算变化面 {churn} / 整页 {total}，超过 3/5）"
+            );
+            return Err("style-churn");
+        }
+        tracing::debug!("repeater.style: {rebuilt} 件按行原地重造（脏行 {} 个）", dirty.len());
+        *survivor = keep;
+        Ok(())
+    }
+
+    /// 把 `wanted` 里 id 的样式指纹摘进 `out`。带早退的理由与 [`Self::collect_visibility_flags`] 完全一样：
+    /// 逐 id 调 `find_component_ref` 是线性扫，整轮会退化成 O(件数²)。
+    ///
+    /// ⚠ 与可见性那趟不同，本趟**不看 `hidden` 也不剪枝**：样式面与「件在不在」是两条正交的轴，而送进来
+    /// 比对的已经是可见性重切后那份只剩「有活件」的 survivor 集（hidden 子树早在上一道就被摘出去了）。
+    fn collect_style_fingerprints(
+        nodes: &[Component],
+        wanted: &HashSet<u64>,
+        out: &mut HashMap<u64, StyleFingerprint>,
+    ) {
+        if out.len() >= wanted.len() {
+            return;
+        }
+        for node in nodes {
+            if wanted.contains(&node.id) {
+                out.insert(node.id, Self::style_fingerprint_of(node));
+                if out.len() >= wanted.len() {
+                    return;
+                }
+            }
+            if !node.children.is_empty() {
+                Self::collect_style_fingerprints(&node.children, wanted, out);
+                if out.len() >= wanted.len() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 单节点的样式面指纹（口径与为何需要它见 [`StyleFingerprint`]）。纯函数、不碰件表，便于单测直查。
+    ///
+    /// 根表只取 [`Self::is_style_axis_attr`] 那一批；四张伪类表**整表**计入（伪类值全部只在建件期折进
+    /// 控件专用字段，没有一处能经运行期补推）。属性名做 kebab→snake 归一，与 [`Self::is_layout_attr`]
+    /// 同一口径，免得 `padding-left` / `padding_left` 两种写法比出两个不同键。
+    fn style_fingerprint_of(node: &Component) -> StyleFingerprint {
+        let mut out: StyleFingerprint = Vec::new();
+        for (idx, map) in [
+            &node.attributes,
+            &node.hover_attributes,
+            &node.clicked_attributes,
+            &node.pressed_attributes,
+            &node.active_attributes,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (name, value) in map {
+                if idx == 0 && !Self::is_style_axis_attr(name) {
+                    continue;
+                }
+                out.push((format!("{idx}:{}", name.to_lowercase().replace('-', "_")), value.clone()));
+            }
+        }
+        // 必须排序：来源是五张 `HashMap`，迭代序在两轮之间不保证一致，不排序就会把「一字未改」比成
+        // 不等（随机重造行，比恒定错更难查——同 `baked_attrs_of` 当年那条教训）。
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// 把嵌套的布局树按 id **摊平**进 `out`（`LayoutResult::children` 是子层，顶层 `Vec` 只装根节点）。
@@ -5087,18 +5525,22 @@ impl WidgetFactory {
     /// | ③ `delta.index_aligned` ∧ 三列 id 在新树上都找得到节点 | 保号却换槽 ⇒ 复用的不是原来那一行的件；账上有 id 而树上无节点 ⇒ 树已被改坏 |
     /// | ④ 注入子树无浮层宿主 tag | 浮层的开合/摆位靠全量档那套 overlay 重注册腿，增量档不跑它 |
     /// | ⑤ 烘值后无残留绑定形态 | 残留绑定要视图级重放（RE-SYNC）——增量档正是**不搬**那两条腿才省下成本 |
-    /// | ⑤b 模板的布局族属性不带行绑定 | A 阶段偏差 2：`padding`/`space`/`hidden` 既进 locate 又进控件字段，而 `baked_attrs_of` 把它们排除在属性通道外 |
-    /// | ⑤c 模板的伪类表不带行绑定 | 四张伪类表只在建件期折进控件专用字段，指纹账看不到它们 |
+    /// | ⑤b/⑤c（**已撤销**，M106·X2b） | 模板的布局族与四张伪类表**带行绑定不再被拒**：这类行改由 C 的 [`Self::reconcile_style_churn`] 按样式指纹整行原地重造（重建面过大则那边落 `style-churn` 回落）。拦下它从来不是判据，只是「增量档推不动这批属性」的止血；⑤ 本身照旧 |
     /// | ⑥ 注入子树无 B 通道自定义组件 | 前提 3：B 通道 factory 拿得到 `&LayoutResult` 却可无视，`apply_widget_rect` 对它不成立 |
     /// | ⑦ 变化面 ≤ 整页的 3/5 | 占比过半时省下的建件数抵不过增量对账本身，回落更划算 |
-    /// | ⑧ 锚点不在「内层宿主」容器里 | 那批容器（ScrollView/Badge/Dialog·Drawer·FloatLayout/Splitter/MenuBar 族/Tab）的内容子件由宿主自持、**不进主注册表**；增量腿会把它们建错表 ⇒ 既躲不过 C 的前置复核（`survivor-unbuilt`），又会在侥幸通过时把新行画不出来（见 [`Self::inner_host_tag`]） |
+    /// | ⑧ 锚点的宿主链只能是「**单层 `ScrollView`**」（M106·X1 放宽） | 其余宿主（Badge/Dialog·Drawer·FloatLayout/Splitter/MenuBar 族/Tab）与多层链各自都还缺一条「换子树但留住宿主实例」的落地腿；单层 ScrollView 的内容子件由 C 的 2c 腿交回宿主重建（见 [`Self::find_host_chain`]） | 
+    /// | ⑧b（M106·X1 新增）宿主轮次里行子树无内层宿主 | 嵌套宿主的实例在宿主的复用账上，而复用臂只刷矩形 + 补推烘值、**不换它的 `content_template` 快照** ⇒ 那批行永远画上一轮（见 [`GateHits::inner_host`]） |
     ///
     /// ⚠ 与 Roadmap 字面的两处口径差（已按此实现，不静默）：
     /// 1. ⑦ 原文只写「delta 占比超阈值」未记分母。这里取**整页件数**（`page_size`，由调用方传新布局树
     ///    摊平后的节点数，见 [`Self::count_layouts`]）而不是该 Repeater 自己的行数：本条要比的是「增量
     ///    vs 整树重建」两笔成本，分母就该是整树。否则「6 行→64 行」这种全量追加会被错判成不划算。
-    /// 2. ⑤b/⑤c 不在 Roadmap 七条里，是 A 阶段偏差 2 自已在注释里立的「须归 D 闸门」那条欠债，
-    ///    在此偿还；漏掉它会把「行数据驱动的 padding」增量成旧值（不报错，只是不动）。
+    /// 2. ⑤b/⑤c 不在 Roadmap 七条里，是 A 阶段偏差 2 自已在注释里立的「须归 D 闸门」那条欠债：
+    ///    M106·D 交付时以闸门判据偿还（拦成整页回落，因为漏它会把行数据驱动的 padding 增量成旧值）。
+    ///    M106·X2a 先把 `hidden` 从⑤b 拦下集里例外出去（它不靠烘值补推而靠 C 的可见性重切腿建/摘，
+    ///    见 [`Self::reconcile_visibility`]）；M106·X2b 再把剩下的布局族与四张伪类表**整体撤销**——
+    ///    它们由 [`Self::reconcile_style_churn`] 接住，判据从「拦」变成「重建」。**本闸门不再因属性面
+    ///    覆盖不足而拒任何一轮**，剩下的拒因全是「增量档缺了某条腿」（④⑤⑥⑧）与「不划算」（①②③⑦）。
     ///
     /// 入参口径：`old_sigs`/`old_index` 必须是**展开前**从 `ViewInfo` 拷出来的（`repeater_item_index`
     /// 每轮新建、建完件才整体覆盖回去，B 阶段就是这么拿到左集的）；`new_index`/`state`/`enclosing`/
@@ -5149,16 +5591,35 @@ impl WidgetFactory {
             tracing::debug!("repeater.gate: 拒于①（rid={rid} 嵌在别的 Repeater 模板里，不是顶层）");
             return None;
         }
-        // ---- ⑧ 锚点不能落在内层宿主容器里 ----
-        // M106·E 真机复采抓出的范围缺陷（Roadmap M106·F）：`build_widgets_recursive` 到下面这批 tag 一律
+        // ---- ⑧ 锚点所在的内层宿主 ----
+        // M106·E 真机复采抓出的范围缺陷（当年整类拒掉）：`build_widgets_recursive` 到下面这批 tag 一律
         // 止步不下钻，其内容子件由宿主自持、永不进主注册表。于是宿主内层的 Repeater 在增量档两头不讨好：
         // survivor 过不了 C 的前置复核（恒 `survivor-unbuilt`，白付一遍闸门与差分），而侥幸只剩 created 时
         // 又会把新行建进渲染器不看的那张表（宿主持的是建件期的 `content_template` 快照）⇒ 新行不上屏。
-        // 故在闸门就显式拒，把落空换成一条可读拒因；要放行这类页面得先让 C 学会通知宿主，属另立项。
-        if let Some(host) = Self::find_host_ancestor(components, rid, None) {
-            tracing::debug!("repeater.gate: 拒于⑧（rid={rid} 在 {host} 内层，注入件不进主注册表）");
+        //
+        // **M106·X1 把其中一类换成放行**：链上**恰好只有一个 `ScrollView`** 时不再拒，而是把宿主节点 id
+        // 随 delta 交下去，由 C 的 2c 腿通知宿主自己重建内层账（`sync_content_children_incremental`）。
+        // 其余宿主仍整类拦着，因为它们各自还缺一条等价的落地腿，不是「顺手也能改」：
+        // - `Badge` / `Dialog`·`Drawer`·`FloatLayout` / `Splitter` / `Tab`：内容由宿主工厂在建件期一次性
+        //   收走（`build_content_children` / 模板池 / 面板拆分），外部没有「换子树但留住宿主实例」的入口；
+        // - 链上有两层宿主（如 ScrollView 套 ScrollView）：只同步最内层会把外层那份旧模板留在账上，
+        //   同步行里再嵌宿主则是下一条 ⑧b 的形态。
+        // ⚠ 取的是**最内层**那个宿主（直接持有内容子树的那位），不是最外层——见 [`Self::find_host_chain`]。
+        let mut chain: Vec<(&'static str, u64)> = Vec::new();
+        if !Self::find_host_chain(components, rid, &mut chain) {
+            tracing::debug!("repeater.gate: 拒于⑧（rid={rid} 在新树里查无锚点）");
             return None;
         }
+        let host: Option<u64> = match chain.as_slice() {
+            [] => None,
+            [("ScrollView", hid)] => Some(*hid),
+            other => {
+                let names: Vec<&str> = other.iter().map(|(t, _)| *t).collect();
+                tracing::debug!("repeater.gate: 拒于⑧（rid={rid} 的宿主链是 [{}]，只有单层 ScrollView 已接上落地腿）", names.join(", "));
+                return None;
+            }
+        };
+        let hosted = host.is_some();
         // ---- ② 模板不含内层 Repeater ----
         if state.get(&rid).map(|st| st.nested).unwrap_or(true) {
             tracing::debug!("repeater.gate: 拒于②（rid={rid} 模板含内层 Repeater）");
@@ -5167,7 +5628,7 @@ impl WidgetFactory {
         // ---- ③ 槽位对齐 ----
         // 三列天然只含本 rid 的槽（`repeater_slot_groups` 按 rid 筛），所以上面那句「只一个变化」
         // 己把「delta 全落在其注入子树」一并成立；本步只再校 `index_aligned`。
-        let delta = Self::diff_repeater_slots(
+        let mut delta = Self::diff_repeater_slots(
             &Self::repeater_slot_groups(Some(old_index), rid),
             &Self::repeater_slot_groups(Some(new_index), rid),
         );
@@ -5188,16 +5649,18 @@ impl WidgetFactory {
             );
             return None;
         }
-        // ---- ④⑤⑥：烘完的注入节点扫一遍；⑤b⑤c：锚点下的模板母版另扫一遍 ----
+        // ---- ④⑤⑥：烘完的注入节点扫一遍；X2b 后锚点下的模板母版只剩④⑥（tag 类）要扫 ----
+        // 上面那句 `hosted` 多带一条判据（⑧b）：宿主轮次里行子树不得再含内层宿主，否则复用臂不会换
+        // 那个嵌套宿主的模板快照（两档分叉）。非宿主轮次传 `false`，与改造前逐字同形。
         let mut hits = GateHits::default();
         for node in scope {
-            Self::gate_hits_of_node(node, false, &mut hits);
+            Self::gate_hits_of_node(node, false, hosted, &mut hits);
         }
         let Some(anchor) = Self::find_component_ref(components, rid) else {
             tracing::debug!("repeater.gate: 拒于①（rid={rid} 在新树里找不到锚点）");
             return None;
         };
-        Self::scan_gate_nodes(&anchor.children, true, &mut hits);
+        Self::scan_gate_nodes(&anchor.children, true, hosted, &mut hits);
         if hits.host_or_custom {
             tracing::debug!("repeater.gate: 拒于④⑥（rid={rid} 子树里有浮层宿主 / B 通道自定义组件）");
             return None;
@@ -5206,8 +5669,8 @@ impl WidgetFactory {
             tracing::debug!("repeater.gate: 拒于⑤（rid={rid} 烘值后仍有残留绑定形态）");
             return None;
         }
-        if hits.uncovered_binding {
-            tracing::debug!("repeater.gate: 拒于⑤b/⑤c（rid={rid} 布局族 / 伪类属性带了行绑定）");
+        if hits.inner_host {
+            tracing::debug!("repeater.gate: 拒于⑧b（rid={rid} 已在宿主内层，行子树里又嵌了一个内层宿主）");
             return None;
         }
         // ---- ⑦ 变化面占比 ----
@@ -5220,11 +5683,16 @@ impl WidgetFactory {
             return None;
         }
         tracing::debug!(
-            "repeater.gate: rid={rid} 走增量（新建 {} / 摘除 {} / 复用 {}）",
+            "repeater.gate: rid={rid} 走增量（新建 {} / 摘除 {} / 复用 {}{}）",
             delta.created.len(),
             delta.removed.len(),
-            delta.survivor.len()
+            delta.survivor.len(),
+            match host {
+                Some(hid) => format!("，宿主 {hid}"),
+                None => String::new(),
+            }
         );
+        delta.host = host;
         Some(delta)
     }
 
@@ -5252,27 +5720,32 @@ impl WidgetFactory {
         }
     }
 
-    /// 沿组件树找 `rid` 的锚点，并回报它上方最近的宿主容器 tag（无则 `None`）。
+    /// 沿组件树找 `rid` 的锚点，把它上方的**整条内层宿主链**（自外向内）追加进 `chain`。
     ///
-    /// 只追**祖先链**、不查注入子树内部：行里自己嵌一个 `ScrollView` 是合法的（该宿主节点照常进主表，
-    /// 它的内容由它自持，与全量档同形）。只有 Repeater 本身在宿主内层时，它的行才会落进另一张表。
-    fn find_host_ancestor<'a>(
-        nodes: &'a [Component],
-        rid: u64,
-        host: Option<&'static str>,
-    ) -> Option<&'static str> {
+    /// 返 `false` = 树上查无该 id（调用方须按「账与树对不上」处理）。
+    ///
+    /// 与改造前那版（回报「最近的宿主 tag」）的唯一语义差是**内层覆盖外层**：命中即 `push`、回溯才
+    /// `pop`，所以 `chain.last()` 永远是**直接持有内容子树的那位宿主**。放宽 ⑧ 后 C 要用的正是它——
+    /// 拿最外层那位去同步，行会建进外层宿主的账、而内层宿主仍按自己的旧模板画，两档必然不等价。
+    /// 旧版那句「只追祖先链、不查注入子树」的口径保持不动：行里自己嵌一个 `ScrollView` 在锚点不
+    /// 宿主时照旧合法（该宿主节点照常进主表），只有宿主轮次才由 ⑧b 拦（见 [`GateHits::inner_host`]）。
+    fn find_host_chain(nodes: &[Component], rid: u64, chain: &mut Vec<(&'static str, u64)>) -> bool {
         for node in nodes {
-            let under = host.or_else(|| Self::inner_host_tag(&node.tag));
             if node.id == rid {
-                return under;
+                return true;
             }
-            if !node.children.is_empty() {
-                if let Some(hit) = Self::find_host_ancestor(&node.children, rid, under) {
-                    return Some(hit);
-                }
+            let host = Self::inner_host_tag(&node.tag);
+            if let Some(tag) = host {
+                chain.push((tag, node.id));
+            }
+            if Self::find_host_chain(&node.children, rid, chain) {
+                return true;
+            }
+            if host.is_some() {
+                chain.pop();
             }
         }
-        None
+        false
     }
 
     /// 把 `ids` 里的节点从组件树上摘进 `out`（命中后**继续下探**：`collect_ids_into` 登记的是注入项
@@ -5288,51 +5761,51 @@ impl WidgetFactory {
         }
     }
 
-    /// 递归扫模板母版（委托树，绑定原样都在）：只采④⑥与⑤b/⑤c 两类位，不采⑤——母版本来就满是绑定。
-    fn scan_gate_nodes(nodes: &[Component], master: bool, hits: &mut GateHits) {
+    /// 递归扫模板母版（委托树，绑定原样都在）：自 M106·X2b 起**只采④⑥两类 tag 位**——⑤b/⑤c 已撤销，
+    /// 而⑤ 本来就不适用于母版（母版本来就满是绑定）。递归继续留着是为了“行里藏了个浮层/自定义件”
+    /// 那种形态仍能被拒（只靠注入节点那一轮扫不到未展开的模板臂）。
+    /// `hosted` = 本轮是宿主轮次，额外采⑧b（见 [`GateHits::inner_host`]）。
+    fn scan_gate_nodes(nodes: &[Component], master: bool, hosted: bool, hits: &mut GateHits) {
         for node in nodes {
-            Self::gate_hits_of_node(node, master, hits);
+            Self::gate_hits_of_node(node, master, hosted, hits);
             if !node.children.is_empty() {
-                Self::scan_gate_nodes(&node.children, master, hits);
+                Self::scan_gate_nodes(&node.children, master, hosted, hits);
             }
         }
     }
 
     /// 单节点判据：tag 而**不**看子树（注入节点已由 `collect_scope_nodes` 逐个送到这里，母版那边由
     /// [`Self::scan_gate_nodes`] 递归）。
-    fn gate_hits_of_node(node: &Component, master: bool, hits: &mut GateHits) {
+    fn gate_hits_of_node(node: &Component, master: bool, hosted: bool, hits: &mut GateHits) {
         use crate::ui::custom_widget::lookup_custom_widget_factory;
         if huiyu_gui_ui::tree::locate::is_floating_component(&node.tag)
             || lookup_custom_widget_factory(&node.tag).is_some()
         {
             hits.host_or_custom = true;
         }
-        // 五张属性表一并看：烘值（`repeater::bake_component`）与指纹（`baked_attrs_of`）在这两点上
-        // 并不对称——前者五张表都烘、后者只读根表 ⇒ 伪类表上的行绑定增量档推不到。
-        for (idx, map) in [
+        // **M106·X1 判据⑧b**：只在宿主轮次累加（非宿主轮次恒 false，与改造前逐字同形）。
+        // 必须放在下面那个 `master` 早退之前——未展开的模板臂也要扫到。
+        if hosted && Self::inner_host_tag(&node.tag).is_some() {
+            hits.inner_host = true;
+        }
+        // **M106·X2b**：模板母版只剩 tag 类判据（④⑥）——原先此处要扫五张表拦⑤b/⑤c，现在那批
+        // 属性面全部交给 C 的 [`Self::reconcile_style_churn`] 接，绑在布局族 / 伪类表上不再拒。
+        if master {
+            return;
+        }
+        // 烘完的注入节点：五张属性表一并看，任一处仍有绑定形态 ⇒ ⑤（需视图级重放）。
+        // 烘值与指纹在这两点上并不对称——`repeater::bake_component` 五张表都烘，而 `baked_attrs_of`
+        // 只读根表 ⇒ 残留形态只能统一回落，不能指望增量档把伪类臂重放。
+        for map in [
             &node.attributes,
             &node.hover_attributes,
             &node.clicked_attributes,
             &node.pressed_attributes,
             &node.active_attributes,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            for (name, value) in map {
-                if !Self::attr_value_is_binding(value) {
-                    continue;
-                }
-                match (master, idx) {
-                    // 母版：根表上的布局族属性带绑定 ⇒ ⑤b；四张伪类表带绑定 ⇒ ⑤c。
-                    (true, 0) => {
-                        if Self::is_layout_attr(name) && !Self::is_rect_axis_attr(name) {
-                            hits.uncovered_binding = true;
-                        }
-                    }
-                    (true, _) => hits.uncovered_binding = true,
-                    // 烘完的节点：任何一处残留绑定 ⇒ ⑤（需视图级重放）。
-                    (false, _) => hits.residual_binding = true,
+        ] {
+            for value in map.values() {
+                if Self::attr_value_is_binding(value) {
+                    hits.residual_binding = true;
                 }
             }
         }
@@ -5340,11 +5813,10 @@ impl WidgetFactory {
 
     /// 布局族里「**只**由几何轴承担」的那四个：`width`/`height`/`x`/`y`。
     ///
-    /// 闸门⑤b 要把「带行绑定的布局族属性」拦下来（A 阶段偏差 2：`padding`/`space`/`hidden` 这些
-    /// 既进 locate 又进控件字段，而 `baked_attrs_of` 把它们排除在属性通道外），但这四个是例外：
-    /// 它们的值只经 locate 参与解算，结果再由 [`apply_widget_rect`](crate::component::widget::widget_trait::apply_widget_rect)
-    /// 无条件落件（`set_position` / `set_size` 是 trait 必填方法）⇒ 行数据驱动的 `height: {{text_h}}`
-    /// 这类常见写法能安全走增量。
+    /// 它们是样式面（[`Self::is_style_axis_attr`]）的第一条排除线：值只经 locate 参与解算，结果再由
+    /// [`apply_widget_rect`](crate::component::widget::widget_trait::apply_widget_rect) 无条件落件
+    /// （`set_position` / `set_size` 是 trait 必填方法）⇒ 行数据驱动的 `height: {{text_h}}` 这类常见写法
+    /// 不需重造件就能拿到新值（把它们并进样式面只会让动画页每帧重建，反噬增量收益）。
     /// 残留风险只有一条：行值在 `wrap_content` 与具体数值之间切换时，建件期据此折出的派生位
     /// （如 `Label::auto_width`）不会跟着改 —— 属边角形态，在 Roadmap 的登记口径里写明。
     fn is_rect_axis_attr(name: &str) -> bool {
@@ -5352,6 +5824,30 @@ impl WidgetFactory {
             name.to_lowercase().replace('-', "_").as_str(),
             "width" | "height" | "x" | "y"
         )
+    }
+
+    /// 布局族里由**可见性轴**承担的那一条：`hidden`。
+    ///
+    /// 它与几何轴（[`Self::is_rect_axis_attr`]）同为样式面的排除线，但机制完全不同：几何轴的值只经
+    /// locate 解算再无条件落件，而 `hidden` **决定件存不存在**——主递归命中即整棵子树不建件、不注册
+    /// 绑定。所以行绑定型 `hidden`（即 `if` / `else-if` / `else` 折叠出的行作用域显隐）既推不进 survivor
+    /// 腿的 `set_attr`，也不该计进样式指纹（否则同一行会被两条腿重复摘建）；它由
+    /// [`Self::reconcile_visibility`] 回到 created/removed 两列去建/摘。
+    /// **该例外与那条腿同进退**：拆了可见性重切腿就必须把 `hidden` 重新拦回闸门，否则行会从屏幕上
+    /// “消失”却依然挂在件表里（错得比不优化更隐蔽）。M106·X2b 撤销⑤b/⑤c 时**没有**动它。
+    fn is_visibility_axis_attr(name: &str) -> bool {
+        name.to_lowercase().replace('-', "_") == "hidden"
+    }
+
+    /// 布局族里由**样式面**承担的那一批（[`StyleFingerprint`] 在根表上的取键口径）。
+    ///
+    /// 三条线一起定集：在 [`Self::is_layout_attr`] 内、不在几何轴、不在可见性轴 —— 剩下的
+    /// `padding*`/`margin*`/`space`/`gap`/`weight`/`min_*`/`max_*`/`opacity` 全部**只在建件期**折进控件
+    /// 专用字段（`Button.padding_*` 一类）或全局表（`opacity` → `ALPHA_OWN`），运行期没有下发口 ⇒
+    /// 它们便进了 `reconcile_style_churn` 的重建名单。⚠ 本函数同时是那两条排除线的**唯一消费者**：
+    /// 拆了它，上面那两个谓词就变 dead code（它们作为⑤b 时代例外留到今日，靠本函数保持活性）。
+    fn is_style_axis_attr(name: &str) -> bool {
+        Self::is_layout_attr(name) && !Self::is_rect_axis_attr(name) && !Self::is_visibility_axis_attr(name)
     }
 
     /// 该属性值里是否**仍有绑定形态**（含 `Border`/`Values` 递归内层）。口径逐字对齐
@@ -14714,6 +15210,7 @@ mod repeater_expand_tests {
 #[cfg(test)]
 mod repeater_incremental_tests {
     use super::*;
+    use crate::component::widget::button::Button;
     use crate::component::widget::label::Label;
     use crate::component::widget::list::{FieldGettable, ListItemData};
     use std::sync::Arc;
@@ -14732,20 +15229,62 @@ mod repeater_incremental_tests {
     #[derive(Clone)]
     struct Row {
         title: String,
+        /// **M106·X2a** 夹具用的行作用域显隐位（模板写 `hidden: {{off}}`，即 `if`/`else` 折叠后的形态）。
+        /// 缺省 `false` ⇒ 既有各例的签名与行为一字不变（签名只覆盖模板引用到的字段）。
+        off: bool,
+        /// **M106·X2b** 夹具用的样式面字段：行根 `opacity: {{alpha}}`、行内 `Button { padding-left: {{pad}} }`。
+        /// 缺省空串 ⇒ 同理不进既有各例的签名（模板没引用到它，`repeater_signature` 就不看它）。
+        alpha: String,
+        pad: String,
     }
     impl FieldGettable for Row {
         fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
-            if name == "title" {
-                Some(huiyu_gui_common::Value::String(self.title.clone()))
-            } else {
-                None
+            match name {
+                "title" => Some(huiyu_gui_common::Value::String(self.title.clone())),
+                // 布尔原样交出：烘值链（`Value::to_string` → `bake_as_literal` → `attr_bool`）认
+                // `"true"/"false"` 两个字符串形态，与 DSL 里手写 `hidden: true` 同一条出口。
+                "off" => Some(huiyu_gui_common::Value::Bool(self.off)),
+                // 样式面两位一律给**文本**：`opacity` 不在 `is_typed_layout_attr` 里、烘出 `String`，
+                // `padding-left` 在表内、烘出 `Number(v, Some("px"))` —— 两种形态都要被样式指纹看见。
+                "alpha" => Some(huiyu_gui_common::Value::String(self.alpha.clone())),
+                "pad" => Some(huiyu_gui_common::Value::String(self.pad.clone())),
+                _ => None,
             }
         }
     }
     fn rows(names: &[&str]) -> Vec<Arc<dyn ListItemData>> {
         names
             .iter()
-            .map(|n| Arc::new(Row { title: n.to_string() }) as Arc<dyn ListItemData>)
+            .map(|n| Arc::new(Row {
+                title: n.to_string(),
+                off: false,
+                alpha: String::new(),
+                pad: String::new(),
+            }) as Arc<dyn ListItemData>)
+            .collect()
+    }
+    /// 带显隐位的行集：`(标题, 是否 hidden)`。X2a 两例专用。
+    fn rows_flagged(pairs: &[(&str, bool)]) -> Vec<Arc<dyn ListItemData>> {
+        pairs
+            .iter()
+            .map(|(n, off)| Arc::new(Row {
+                title: n.to_string(),
+                off: *off,
+                alpha: String::new(),
+                pad: String::new(),
+            }) as Arc<dyn ListItemData>)
+            .collect()
+    }
+    /// 带样式面字段的行集：`(标题, opacity, padding-left)`。X2b 的端到端例专用。
+    fn rows_styled(triples: &[(&str, &str, &str)]) -> Vec<Arc<dyn ListItemData>> {
+        triples
+            .iter()
+            .map(|(n, alpha, pad)| Arc::new(Row {
+                title: n.to_string(),
+                off: false,
+                alpha: alpha.to_string(),
+                pad: pad.to_string(),
+            }) as Arc<dyn ListItemData>)
             .collect()
     }
 
@@ -14926,21 +15465,77 @@ mod repeater_incremental_tests {
         assert!(plan(&c).is_none(), "①：本锚点嵌在别的 Repeater 模板里，不是顶层");
     }
 
-    /// **M106·F（判据⑧）**：锚点落在「内容子件不进主注册表」那批宿主容器内层 ⇒ 显式拒。
+    /// **M106·F（判据⑧）→ M106·X1 收窄后的一半**：锚点落在「内容子件不进主注册表」那批宿主内层时，
+    /// 除单层 `ScrollView` 外一律显式拒。
     ///
     /// 这条不是泛泛的保守，是把 M106·E 真机复采量到的两头不讨好一次堵住：宿主内层的 survivor
     /// 恒过不了 C 的前置复核（五轮全白付一遍差分与对账，落空于 `survivor-unbuilt`），而侥幸只剩
     /// created 时又会把新行建进渲染器不看的那张表（新行不上屏）。拒在闸门里 = 一条可读拒因。
+    ///
+    /// X1 只把 `ScrollView` 那一类接上了落地腿（C 的 2c 腿通知宿主重建内层账），其余宿主各自还缺
+    /// 一条「换子树但留住宿主实例」的入口 ⇒ 必须继续拒。名单与 [`WidgetFactory::inner_host_tag`] 逐条对齐。
     #[test]
     fn gate_rejects_when_the_repeater_lives_inside_an_inner_host() {
         for host in [
-            "ScrollView", "Badge", "Dialog", "Drawer", "FloatLayout", "Splitter", "MenuBar", "ToolBar",
+            "Badge", "Dialog", "Drawer", "FloatLayout", "Splitter", "MenuBar", "ToolBar",
             "SpeedDial", "Dropdown", "Tab",
         ] {
             let mut c = gate_case();
             c.components = wrapped(host, tree(&NEW_ROWS, master()));
-            assert!(plan(&c).is_none(), "⑧：{host} 的内容子件由宿主自持，增量档建的行件不进主注册表");
+            assert!(plan(&c).is_none(), "⑧：{host} 的内容子件由宿主自持，而它还没有 X1 那条落地腿");
         }
+    }
+
+    /// **M106·X1 的正面**：单层 `ScrollView` 宿主不再构成拒因，且 delta 必须把**宿主节点 id** 交下去
+    ///（C 的 2c 腿靠它定位实例）。「能不能增量」与「怎么落地」必须是同一个判定，否则 C 拿到一个
+    /// 不知道宿主的 delta 就等于拿到一个必落空的账。
+    #[test]
+    fn gate_admits_a_scrollview_host_and_hands_its_id_down() {
+        let mut c = gate_case();
+        c.components = wrapped("ScrollView", tree(&NEW_ROWS, master()));
+        let d = plan(&c).expect("⑧ 已放宽：单层 ScrollView 宿主必须放行");
+        assert_eq!(d.host, Some(FID + 500), "宿主 id 没随 delta 交下去 ⇒ C 的 2c 腿无从定位实例");
+        assert_eq!(d.created.len(), 2, "行差分本身不该因宿主而变");
+        assert_eq!(d.survivor.len(), 6);
+        assert!(d.removed.is_empty());
+    }
+
+    /// ⑧ 放宽的**上限**：链上两层宿主仍拒。只同步最内层会把外层那份旧 `content_template` 留在账上
+    ///（外层宿主照旧画上一轮的行），两档不等价。
+    #[test]
+    fn gate_rejects_a_double_inner_host_chain() {
+        let mut c = gate_case();
+        c.components = wrapped("ScrollView", wrapped("ScrollView", tree(&NEW_ROWS, master())));
+        assert!(plan(&c).is_none(), "⑧：两层宿主链上只接了最内层那条腿，外层会停在旧模板");
+        // 混排同形：外层换成另一个宿主也照样拒（与两层 ScrollView 是同一个拒因，不是名单遗漏）。
+        let mut mixed = gate_case();
+        mixed.components = wrapped("Splitter", wrapped("ScrollView", tree(&NEW_ROWS, master())));
+        assert!(plan(&mixed).is_none(), "⑧：外层 Splitter + 内层 ScrollView 仍是一条没接上的腿");
+    }
+
+    /// **判据⑧b**（M106·X1 新增）：宿主轮次里行子树再嵌一个内层宿主 ⇒ 拒。
+    ///
+    /// 成因不在锚点的宿主链（那条已由 ⑧ 看过），而在宿主的复用账：`reuse_or_build` 命中旧实例时只
+    /// 刷矩形 + 补推烘值，**不换那个嵌套宿主的 `content_template` 快照** ⇒ 那一行永远画上一轮。
+    /// 同形态在非宿主轮次是合法的（行里自己嵌一个 ScrollView 照常建件），故本例同时钉住两面。
+    ///
+    /// ⚠ 靶子必须落在**反查账上已有**的节点（把行内那个 Label 换成宿主 tag）：闸门对注入子树的扫描是按
+    /// `repeater_item_index` 的 id 逐个送的（`collect_scope_nodes`），凭空白一个账外节点它看不见——
+    /// 而真机的行子树后代全在账上，那种写法才是本判据要拦的。
+    #[test]
+    fn gate_rejects_a_host_nested_inside_a_hosted_row() {
+        let nest = |host: &str, wrapped_in_scrollview: bool| {
+            let mut c = gate_case();
+            let rows = tree(&NEW_ROWS, master());
+            c.components = if wrapped_in_scrollview { wrapped("ScrollView", rows) } else { rows };
+            node_mut(&mut c.components, FID + 101).unwrap().tag = host.to_string();
+            c
+        };
+        assert!(plan(&nest("Badge", true)).is_none(), "⑧b：行里嵌 Badge，宿主复用账不会换它的模板");
+        assert!(plan(&nest("ScrollView", true)).is_none(), "⑧b：行里再嵌 ScrollView 同形");
+        assert!(plan(&nest("Tab", true)).is_none(), "⑧b：行里嵌 Tab 同形");
+        // 反面：同样的嵌套只在宿主轮次才拦 —— 非宿主轮次里那是普通子树，不得误杀。
+        assert!(plan(&nest("ScrollView", false)).is_some(), "⑧b 只该在宿主轮次累加，普通页面的行内 ScrollView 不该挡路");
     }
 
     /// ⑧ 的边界：只拦 [`WidgetFactory::inner_host_tag`] 那份名单，普通容器里照常放行。
@@ -14992,31 +15587,80 @@ mod repeater_incremental_tests {
         assert!(plan(&c).is_none(), "⑤：增量档省掉的正是 RE-SYNC 那条腿，残留绑定必须回落");
     }
 
-    /// ⑤b 的分界线：`padding` 既进 locate 又进控件字段，而 `baked_attrs_of` 把它排除在属性通道外；
-    /// `height` 则只经 locate 解算、再由 `apply_widget_rect` 无条件落件 ⇒ 放行。
-    /// 不放行后者就会把真机最常见的 `height: {{text_h}}`（见 `grid_delegate_e2e_tests::CARD`）整页挡在门外。
+    /// **M106·X2b**：⑤b 整体撤销 —— 布局族（含几何轴）上的行绑定一律不再构成拒因。
+    ///
+    /// 拦下集清空后，这条测只能正证「放行」（改造前它钉的是「只放几何轴」那条分界线）。逐个属性名
+    /// 钉而不是只钉一位，是为了防「某一位被重新加回拦下集」——那种返工的症状是相关页面静默回落
+    /// 整页重建（perf 行里只多一条可读拒因），比画错好查但仍会抵消 M106 的全部收益。
+    /// 属性名的取值口径见 [`WidgetFactory::is_layout_attr`] 那张 23 键表（经 kebab→snake 归一）。
     #[test]
-    fn gate_rejects_row_bound_padding_on_master_but_admits_row_bound_height() {
-        let mut bound_padding = master();
-        bound_padding.attributes.insert("padding".to_string(), AttrValue::Interpolation("pad".to_string()));
-        let mut c = gate_case();
-        c.components = tree(&NEW_ROWS, bound_padding);
-        assert!(plan(&c).is_none(), "⑤b：行数据驱动的 padding 会被增量成旧值（不报错，只是不动）");
-
-        let mut bound_height = master();
-        bound_height.attributes.insert("height".to_string(), AttrValue::Interpolation("pad".to_string()));
-        let mut ok = gate_case();
-        ok.components = tree(&NEW_ROWS, bound_height);
-        assert!(plan(&ok).is_some(), "⑤b 例外：几何轴（width/height/x/y）该放行");
+    fn gate_admits_row_bound_layout_family_now_that_style_churn_recuts_those_rows() {
+        for name in [
+            "padding",
+            "padding-left",
+            "margin-top",
+            "space",
+            "gap",
+            "weight",
+            "min-width",
+            "opacity",
+            "width",
+            "height",
+            "x",
+        ] {
+            let mut m = master();
+            m.attributes.insert(name.to_string(), AttrValue::Interpolation("pad".to_string()));
+            let mut c = gate_case();
+            c.components = tree(&NEW_ROWS, m);
+            assert!(plan(&c).is_some(), "⑤b 已撤销：母版上 {name} 带行绑定不该再回落整页（它归 C 的样式重切腿）");
+        }
     }
 
+    /// **M106·X2a**：⑤b 的第三条界线 —— `hidden` 既不是「只经 locate 解算再由 `apply_widget_rect` 落件」
+    /// 的几何轴，也不是靠指纹补推的普通布局族，它**决定件存不存在**（主递归命中即整棵子树不建件、
+    /// 不注册绑定）。这类行绑定拦得住却无从补推，正解是 C 的 [`WidgetFactory::reconcile_visibility`]
+    /// 把它重切回 created/removed 两列去建/摘，故母版上的 `hidden: {{…}}` 必须放行 —— 否则「Repeater
+    /// 行内条件显隐」这条真机最常见的写法整页白回落（Roadmap M106·X2 立项要还的那笔欠债）。
     #[test]
-    fn gate_rejects_pseudo_class_binding_on_master() {
+    fn gate_admits_row_bound_hidden_on_master_because_visibility_is_reconciled_in_c() {
+        // 表达式形态（`if`/`else` 折叠出的正是这种）。X2a 当时还带一条 `opacity` 反证来钉住「本例外≠整体
+        // 放宽」；M106·X2b 撤销⑤b/⑤c 后那半边反证作废（改由上面两条 admit 测正证），而「闸门仍然拦得
+        // 住东西」那条通用反证继续由 `gate_rejects_residual_binding_on_baked_node` 承担。
         let mut m = master();
-        m.hover_attributes.insert("background-color".to_string(), AttrValue::Interpolation("c".to_string()));
+        m.attributes.insert("hidden".to_string(), AttrValue::Expression("off".to_string()));
         let mut c = gate_case();
         c.components = tree(&NEW_ROWS, m);
-        assert!(plan(&c).is_none(), "⑤c：四张伪类表只在建件期折进控件字段，指纹账看不到它们");
+        assert!(plan(&c).is_some(), "⑤b 例外：`hidden` 带的行绑定由 C 的可见性重切腿接住，不该回落");
+    }
+
+    /// **M106·X2b**：⑤c 同⑤b 一起撤销 —— 四张伪类表上的行绑定不再是拒因。
+    ///
+    /// 四位各钉一遍且刻意用**非布局族**的属性名（`background-color` / `color` 一类）：伪类表在样式
+    /// 指纹里是**整表**计入的，不受根表那条 `is_style_axis_attr` 筛选影响——那正是本腿与⑤b 旧判据
+    /// 口径不同的地方（`baked_attrs_of` 只读根表，而本腿读得着伪类）。
+    #[test]
+    fn gate_admits_row_bound_pseudo_class_table_now_that_style_churn_recuts_those_rows() {
+        let mut by_hover = master();
+        by_hover
+            .hover_attributes
+            .insert("background-color".to_string(), AttrValue::Interpolation("c".to_string()));
+        let mut by_clicked = master();
+        by_clicked
+            .clicked_attributes
+            .insert("color".to_string(), AttrValue::Interpolation("c".to_string()));
+        let mut by_pressed = master();
+        by_pressed
+            .pressed_attributes
+            .insert("border-color".to_string(), AttrValue::Interpolation("c".to_string()));
+        let mut by_active = master();
+        by_active
+            .active_attributes
+            .insert("font-size".to_string(), AttrValue::Interpolation("c".to_string()));
+        for (tag, m) in [("hover", by_hover), ("clicked", by_clicked), ("pressed", by_pressed), ("active", by_active)] {
+            let mut c = gate_case();
+            c.components = tree(&NEW_ROWS, m);
+            assert!(plan(&c).is_some(), "⑤c 已撤销：:{tag} 表上的行绑定改由样式指纹接住，不该回落整页");
+        }
     }
 
     #[test]
@@ -15025,6 +15669,89 @@ mod repeater_incremental_tests {
         // 同一批变化，但整页只有 3 件：2/3 超过 3/5 ⇒ 增量对账本身不比整树重建便宜。
         c.page_size = 3;
         assert!(plan(&c).is_none(), "⑦：分母取整页件数（与 Roadmap 字面的口径差写在函数文档里）");
+    }
+
+    /// **M106·X2b 的定集**：样式面 = 根表里的布局族成员（去掉几何轴与 `hidden`）+ 四张伪类表**整表**。
+    ///
+    /// 钉到**键名单逐字相等**而不是只钉「改了就不等」，是因为这份名单漂了的症状是「某类属性静默
+    /// 停在旧值」——与改造前一模一样，而闸门已不再拦、端到端例也不覆盖每一位，因而再也看不出来。
+    /// 前缀序号同时钉住排序稳定性（五张 `HashMap` 迭代序不保证一致，不排序就会把一字未改比成不等）。
+    #[test]
+    fn style_face_covers_layout_family_and_pseudo_classes_only() {
+        let mut n = Component::new("VLayout".to_string());
+        n.id = FID + 900;
+        for (k, v) in [
+            ("padding-left", AttrValue::Number(4.0, Some("px".to_string()))),
+            ("opacity", AttrValue::String("0.5".to_string())),
+            ("weight", AttrValue::Weight(1)),
+            ("width", AttrValue::MatchParent),
+            ("height", AttrValue::Number(40.0, Some("px".to_string()))),
+            ("hidden", AttrValue::Bool(true)),
+            ("text", AttrValue::String("标题".to_string())),
+            ("background-color", AttrValue::String("#eeeeee".to_string())),
+        ] {
+            n.attributes.insert(k.to_string(), v);
+        }
+        n.hover_attributes.insert("background-color".to_string(), AttrValue::String("#ffffff".to_string()));
+        n.active_attributes.insert("color".to_string(), AttrValue::String("#000000".to_string()));
+
+        let keys: Vec<String> = WidgetFactory::style_fingerprint_of(&n).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "0:opacity".to_string(),
+                "0:padding_left".to_string(),
+                "0:weight".to_string(),
+                "1:background_color".to_string(),
+                "4:color".to_string(),
+            ],
+            "样式面名单漂了：根表只该留布局族（去几何轴、去 hidden），伪类表按表序号前缀整表计入且须有序"
+        );
+
+        // 值参与比较（不是只看键）：改 padding 的值 ⇒ 指纹不等 ⇒ 那一行会被重造。
+        let mut bumped = n.clone();
+        bumped.attributes.insert("padding-left".to_string(), AttrValue::Number(24.0, Some("px".to_string())));
+        assert_ne!(
+            WidgetFactory::style_fingerprint_of(&n),
+            WidgetFactory::style_fingerprint_of(&bumped),
+            "只改样式值而键名未变 ⇒ 指纹看不见，重造腿恒不触发（X2b 就白做了）"
+        );
+
+        // 三种「不该被看见」各钉一遍：它们分别由可见性重切腿与 `apply_widget_rect` 负责，
+        // 算进样式面会把同一行摘建两遍（与 `hidden` 那条「同进退」的约定直接冲突）。
+        let mut unhidden = n.clone();
+        unhidden.attributes.insert("hidden".to_string(), AttrValue::Bool(false));
+        assert_eq!(
+            WidgetFactory::style_fingerprint_of(&n),
+            WidgetFactory::style_fingerprint_of(&unhidden),
+            "`hidden` 混进了样式面 ⇒ 同一行被可见性腿与样式腿各摘建一遍"
+        );
+        let mut taller = n.clone();
+        taller.attributes.insert("height".to_string(), AttrValue::Number(80.0, Some("px".to_string())));
+        assert_eq!(
+            WidgetFactory::style_fingerprint_of(&n),
+            WidgetFactory::style_fingerprint_of(&taller),
+            "几何轴混进了样式面 ⇒ 动画页每帧重建，反噬增量收益"
+        );
+        let mut retitled = n.clone();
+        retitled.attributes.insert("text".to_string(), AttrValue::String("新标题".to_string()));
+        assert_eq!(
+            WidgetFactory::style_fingerprint_of(&n),
+            WidgetFactory::style_fingerprint_of(&retitled),
+            "文本混进了样式面 ⇒ 最常见的改文案也去重建，而 survivor 腿本来推得动它"
+        );
+
+        // 同名不串表：同一个属性名同时出现在根表与伪类表时必须是两个条目——五张 HashMap 完全可以
+        // 写同一个名字而值不同，不带表序号前缀就会把它们比成同一个条目（伪类那一次变化就漏了）。
+        let mut also_hover = n.clone();
+        also_hover
+            .hover_attributes
+            .insert("padding-left".to_string(), AttrValue::Number(8.0, Some("px".to_string())));
+        let hk: Vec<String> = WidgetFactory::style_fingerprint_of(&also_hover).into_iter().map(|(k, _)| k).collect();
+        assert!(
+            hk.contains(&"0:padding_left".to_string()) && hk.contains(&"1:padding_left".to_string()),
+            "伪类表序号前缀丢了（根表与 :hover 的同名条目串成一个）：{hk:?}"
+        );
     }
 
     // ==================== 二）端到端档：两档必须画出同一页 ====================
@@ -15138,7 +15865,8 @@ mod repeater_incremental_tests {
             .map(|root| root.children.iter().filter(|c| c.tag == "VLayout").map(|c| c.id).collect())
             .unwrap_or_default()
     }
-    /// 每行注入件的第一个 Label（模板里唯一那张）的 id —— 文本轴的读数对象。
+    /// 每行注入件的第一个子件（模板里唯一那张）的 id —— 文本轴与样式轴的读数对象。
+    /// `PAGE`/`HIDDEN_PAGE` 里那是 Label，`STYLE_PAGE` 里那是 Button（形状相同，故共用本助手）。
     fn row_label_ids(view_id: ViewId) -> Vec<u64> {
         tree_of(view_id)
             .first()
@@ -15308,6 +16036,7 @@ mod repeater_incremental_tests {
             removed: Vec::new(),
             slot_of: HashMap::new(),
             index_aligned: true,
+            host: None,
         };
         assert!(
             WidgetFactory::build_widgets_incremental_for_view_sync(view_id, &comps, &layouts, &delta).is_err(),
@@ -15365,9 +16094,9 @@ mod repeater_incremental_tests {
         v
     }
 
-    /// 宿主 `ScrollView` 自己那批内容件的 id 集（`inner_widget_entries` 会顺带触发一次
+    /// 宿主 `ScrollView` 自己那批内容件的账（`inner_widget_entries` 会顺带触发一次
     /// `ensure_content_widgets`，口径与渲染腿一致）。每次重新取 `ptr_of`：全量档会换掉宿主实例。
-    fn host_ids(view_id: ViewId, sv: u64) -> std::collections::HashSet<u64> {
+    fn host_entries(view_id: ViewId, sv: u64) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         use crate::component::widget::scrollview::ScrollView;
         let ptr = ptr_of(view_id, sv).expect("ScrollView 宿主件应在主注册表");
         let g = ptr.lock().unwrap();
@@ -15375,7 +16104,72 @@ mod repeater_incremental_tests {
             .as_any()
             .downcast_ref::<ScrollView>()
             .expect("该件应为 ScrollView");
-        scroll.inner_widget_entries().into_iter().map(|(id, _)| id).collect()
+        scroll.inner_widget_entries()
+    }
+    fn host_ids(view_id: ViewId, sv: u64) -> std::collections::HashSet<u64> {
+        host_entries(view_id, sv).into_iter().map(|(id, _)| id).collect()
+    }
+    /// 宿主账上某个 id 的实例（拿不到 = 那一行没被宿主建出来，屏幕上它就不存在）。
+    fn host_ptr(view_id: ViewId, sv: u64, id: u64) -> Option<crate::component::widget::widget_trait::WidgetPtr> {
+        host_entries(view_id, sv).into_iter().find(|(k, _)| *k == id).map(|(_, w)| w)
+    }
+
+    /// 宿主内层那批注入行的 `(行根, 行内件)`，按行序。
+    ///
+    /// `row_ids` / `row_label_ids` 只看「页面根的直接子」，而 `SCROLL_PAGE` 的行藏在 `ScrollView` 的
+    /// 内层容器里；本助手按「锚点的后继兄弟」取行（那正是 `expand_repeaters_in` 的注入位置），再拿
+    /// 反查账过滤掉 foot 那类非注入兄弟 ⇒ 不依赖行 id 的大小关系。
+    fn hosted_row_pairs(view_id: ViewId, rid: u64) -> Vec<(u64, u64)> {
+        fn walk(nodes: &[Component], rid: u64, idx: &HashMap<u64, (u64, usize)>, out: &mut Vec<(u64, u64)>) -> bool {
+            for (i, n) in nodes.iter().enumerate() {
+                if n.id == rid {
+                    for row in &nodes[i + 1..] {
+                        if let Some(leaf) = row.children.iter().find(|c| idx.contains_key(&c.id)) {
+                            out.push((row.id, leaf.id));
+                        }
+                    }
+                    return true;
+                }
+                if walk(&n.children, rid, idx, out) {
+                    return true;
+                }
+            }
+            false
+        }
+        let idx = item_index(view_id);
+        let mut out = Vec::new();
+        walk(&tree_of(view_id), rid, &idx, &mut out);
+        out.sort_by_key(|(root, _)| idx.get(root).map(|(_, slot)| *slot).unwrap_or(usize::MAX));
+        out
+    }
+
+    /// 宿主内层账的**画面读数**：`(件 id, x, y, 宽, 高, 文本)`。这六项就是本帧要往屏上贴的东西
+    /// （判据 3 的等价口径），而 `inner_widget_entries` 的序随哈希走 ⇒ 必须按 id 排好再比。
+    /// 坐标取整到 0.1px：两档走的是同一套浮点算式，真出现亚像素差才是该红的时候。
+    fn host_readings(view_id: ViewId, sv: u64) -> Vec<(u64, i32, i32, i32, i32, String)> {
+        let mut v: Vec<(u64, i32, i32, i32, i32, String)> = host_entries(view_id, sv)
+            .into_iter()
+            .map(|(id, w)| {
+                let g = w.lock().unwrap();
+                let (x, y) = g.get_position();
+                let (ww, hh) = g.get_size();
+                let text = g
+                    .as_any()
+                    .downcast_ref::<Label>()
+                    .map(|l| l.get_text().to_string())
+                    .unwrap_or_default();
+                (
+                    id,
+                    (x * 10.0).round() as i32,
+                    (y * 10.0).round() as i32,
+                    (ww * 10.0).round() as i32,
+                    (hh * 10.0).round() as i32,
+                    text,
+                )
+            })
+            .collect();
+        v.sort_by_key(|r| r.0);
+        v
     }
 
     /// **M106·E 真机复采抓出的第一个范围缺陷**（钉成回归，不必等 release 重建 + 真机再采一轮）：
@@ -15388,9 +16182,11 @@ mod repeater_incremental_tests {
     /// ScrollView / TabControl / Splitter「都持有不进主注册表的内部子件」）⇒ 嵌在宿主里的注入件
     /// 恒被判「没建过件」，增量档在第一道复核就回落整树重建。
     ///
-    /// ⚠ 本例直调 C 的入口（不经闸门），钉的是 C 自身那道前置复核的口径。接线后真机已不会走到这里：
-    /// 判据⑧ 会在闸门先把这类锚点拒掉（见 `scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight`），
-    /// 本例继续留着是为了「万一有人单独复用 C」时仍能暴露这张表的盲区。
+    /// ⚠ **M106·X1 之后本例钉的是另一半**：C 只信 `delta.host` 这一个信号。真机路径上单层 ScrollView
+    /// 已由 ⑧ 放行并带上宿主 id（见 `scrollview_hosted_rows_are_reconciled_inside_the_host`），宿主账
+    /// 由此并入「有没有实例」那道判定；而本例送的是 `host: None`——即「有人绕过闸门直调 C、把宿主
+    /// 内层的行当成普通件塞进来」。那种账必须照旧落空于 `survivor-unbuilt`，绝不能悄悄把行建进
+    /// 主表（那正是真机第二缺陷的成因：建进渲染器不看的那张表 = 新行不上屏）。
     #[tokio::test]
     async fn scrollview_hosted_survivors_are_invisible_to_the_incremental_entry() {
         let (view_id, rid1) = stage(SCROLL_PAGE2);
@@ -15418,6 +16214,7 @@ mod repeater_incremental_tests {
             removed: Vec::new(),
             slot_of: HashMap::new(),
             index_aligned: true,
+            host: None,
         };
         assert_eq!(
             WidgetFactory::build_widgets_incremental_for_view_sync(view_id, &comps, &layouts, &delta).err(),
@@ -15434,31 +16231,293 @@ mod repeater_incremental_tests {
     /// 行件靠宿主自持的 `cached_widget_map` 画；增量档既不重建宿主也不换它的模板 ⇒ 新行既不上屏也不
     /// 参与命中。判据 3「优化只改速度不改画面」在这类页面上直接红。
     ///
-    /// 现在 ⑧ 在闸门就拒掉这类锚点 ⇒ 两轮都走全量档，行件**始终**只在宿主缓存里。本例钉的是修复后
-    /// 的不变量（此前它钉的是分叉本身）：若哪天放宽 ⑧ 或让 C 学会通知宿主，本例会失败，届时须连同
-    /// ReadMe / Roadmap 的边界登记一起改。
+    /// **M106·X1 把它从「整类拒掉」换成「接上落地腿」**：⑧ 现在放行单层 ScrollView，C 的 2c 腿把新
+    /// 内容子树送回宿主，由宿主自己重建内层账。本例因此改钉 X1 后的三条不变量（名字也改了）：
+    /// 1. 行件**始终不进主表**（那张表渲染器不看，进去 = 双份画 / 漏画的源头）；
+    /// 2. 新行进宿主账（= 屏幕上真有第 4 行，且烘的是新值）；
+    /// 3. 老行的实例原地守恒（判据 1：滚动偏移 / 输入焦点 / 展开态都挂在实例上）。
     #[tokio::test]
-    async fn scrollview_hosted_rows_stay_in_the_host_cache_after_gate_eight() {
+    async fn scrollview_hosted_rows_are_reconciled_inside_the_host() {
         let (view_id, rid) = stage(SCROLL_PAGE);
         let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
 
-        // 首轮：锚点在宿主内层 ⇒ ⑧ 拒 ⇒ 整树重建，行件只进宿主缓存。
+        // 首轮：3 行。不管走的哪档，行件都只能存在于宿主账上。
         expand(view_id, rid, &["A", "B", "C"]);
-        let first = injected_ids(view_id, rid);
+        let pairs = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs.len(), 3, "首轮该注入 3 行");
+        let first: Vec<u64> = pairs.iter().flat_map(|(r, l)| [*r, *l]).collect();
         assert_eq!(first.len(), 6, "3 行 × 2 件");
-        assert_eq!(alive(view_id, &first), 0, "全量档的行件漏进主表 ⇒ 宿主止步臂的前提变了，本例结论要重写");
-        assert!(first.iter().all(|id| host_ids(view_id, sv).contains(id)), "首轮行件应全在宿主缓存里");
-
-        // 增长轮：3→4 行仍被 ⑧ 拒 ⇒ 仍走全量，新行同样只落在宿主缓存（= 屏幕上真能看到第 4 行）。
-        expand(view_id, rid, &["A", "B", "C", "D"]);
-        let ids = injected_ids(view_id, rid);
-        assert_eq!(ids.len(), 8, "4 行 × 2 件");
-        assert_eq!(alive(view_id, &ids), 0, "⑧ 失守：增量档又把行件塞进了主注册表 ⇒ 屏幕停在旧行集");
+        assert_eq!(alive(view_id, &first), 0, "行件漏进主注册表 ⇒ 宿主止步臂的前提变了，本例结论要重写");
         let host = host_ids(view_id, sv);
+        assert!(first.iter().all(|id| host.contains(id)), "首轮行件没全在宿主缓存里");
+        let roots: Vec<_> = pairs
+            .iter()
+            .map(|(r, _)| host_ptr(view_id, sv, *r).expect("行根件应在宿主账上"))
+            .collect();
+        let leaves: Vec<_> = pairs
+            .iter()
+            .map(|(_, l)| host_ptr(view_id, sv, *l).expect("行内件应在宿主账上"))
+            .collect();
+
+        // 增长轮 3→4：⑧ 放行 + 2c 落地 ⇒ 前 3 行原地存活，第 4 行由宿主新建。
+        expand(view_id, rid, &["A", "B", "C", "D"]);
+        let pairs2 = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs2.len(), 4, "第 4 行没注入");
+        assert_eq!(&pairs2[..3], &pairs[..3], "宿主轮次把行 id 翻新了 ⇒ 这一轮走成了整树重建");
+        let ids2 = injected_ids(view_id, rid);
+        assert_eq!(ids2.len(), 8, "4 行 × 2 件");
+        assert_eq!(alive(view_id, &ids2), 0, "增量档把行件塞进了主注册表 ⇒ 屏幕停在旧行集（真机第二缺陷）");
+        let host2 = host_ids(view_id, sv);
+        for (i, p) in roots.iter().enumerate() {
+            let now = host_ptr(view_id, sv, pairs2[i].0).expect("第 3 行行根不在宿主账上");
+            assert!(Arc::ptr_eq(p, &now), "第 {i} 行行根被重造 ⇒ 宿主的复用账没生效（滚动/焦点态会一起丢）");
+        }
+        for (i, p) in leaves.iter().enumerate() {
+            let now = host_ptr(view_id, sv, pairs2[i].1).expect("第 3 行行内件不在宿主账上");
+            assert!(Arc::ptr_eq(p, &now), "第 {i} 行的行内件被重造 ⇒ 复用表没送到建件臂");
+        }
+        let (new_root, new_leaf) = pairs2[3];
+        assert!(host2.contains(&new_root) && host2.contains(&new_leaf), "第 4 行没进宿主缓存 ⇒ 屏幕上看不见它（判据 3 红灯）");
+        let text = {
+            let w = host_ptr(view_id, sv, new_leaf).expect("第 4 行行内件应在");
+            let g = w.lock().unwrap();
+            g.as_any().downcast_ref::<Label>().expect("该行内件应为 Label").get_text().to_string()
+        };
+        assert_eq!(text, "D", "宿主新建的第 4 行烘值不对");
+        // 几何：新行排在第 3 行之下 ⇒ 宿主确实按新内容重算了内层布局（而不是停在旧缓存上）。
+        let y_at = |id: u64| host_ptr(view_id, sv, id).unwrap().lock().unwrap().get_position().1;
+        assert!(y_at(new_leaf) > y_at(pairs2[2].1), "第 4 行没排在第 3 行之下 ⇒ 内层布局没跟着行集重算");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **M106·X1 的等价性档（判据 3 的非真机口径）**：同一棵「4 行」的新树，先用增量档落地（2c 让
+    /// 宿主自己重建内层账），再立刻走一遍整树重建——两档在宿主账上的逐件读数（矩形 + 文本）必须相同。
+    ///
+    /// 为什么只能这么比：行件不在主表，拿不到「两档各自的位图」；而宿主账就是渲染器读的那份权威，
+    /// 它的 (id, x, y, w, h, text) 就是这一帧要贴的东西。真机那一步的逐帧像素 A/B 仍在 Roadmap 验收里。
+    #[tokio::test]
+    async fn a_hosted_incremental_round_reads_the_same_as_a_full_rebuild() {
+        let (view_id, rid) = stage(SCROLL_PAGE);
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        expand(view_id, rid, &["A", "B", "C"]);
+        expand(view_id, rid, &["A", "B", "C", "D"]);
+        let incremental = host_readings(view_id, sv);
+        assert_eq!(incremental.len(), 8, "宿主账读数：{incremental:?}");
+
+        // 同一份树再走一遍全量档：它会把宿主实例连同内层账一起重造。
+        let comps = tree_of(view_id);
+        let layouts = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().layout_results.clone();
+        WidgetFactory::build_widgets_for_view_sync(view_id, &comps, &layouts);
+        let full = host_readings(view_id, sv);
+        assert_eq!(incremental, full, "两档的宿主内层账不一致 ⇒ 增量档少画或多画了一件");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    // ==================== 三）M106·X2a：行作用域显隐的重切腿 ====================
+
+    /// 与 `PAGE` 同形，只在行根上多一个行作用域显隐位 `hidden: {{off}}` —— 这正是框架把
+    /// `if` / `else-if` / `else` 折叠后的产物（见 `conditional_branch.ui` 首行说明与
+    /// `transform_conditional_branches`），也是 Roadmap M106·X2 那条「整体落在收益面之外」的写法。
+    const HIDDEN_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    Label { text: "头部" width: match_parent height: 40px }
+    Repeater { model: {{words}}
+        VLayout { width: match_parent height: 40px background-color: #eeeeee hidden: {{off}}
+            Label { text: {{title}} width: match_parent height: 20px }
+        }
+    }
+    Label { text: "尾部" width: match_parent height: 40px }
+}"#;
+
+    /// 同 `expand`，但每行带一个显隐位。
+    fn expand_flagged(view_id: ViewId, rid: u64, pairs: &[(&str, bool)]) {
+        WidgetFactory::expand_repeater_content(view_id, &[(rid, rows_flagged(pairs))]);
+    }
+
+    /// **X2a 的正面**：行数一字不变、只翻某几行的 `hidden` ⇒ 增量档必须**自己完成建/摘**：既不能
+    /// 落空回落（改造前这类页面只能整页重建），也不能把转隐的行留在件表里空转（屏幕上它已看不见了）。
+    /// 顺带钉住三条「与全量档同形」：行 id 保号、hidden 行仍留在反查账、其余行的实例原地存活。
+    #[tokio::test]
+    async fn turning_rows_off_and_on_reconciles_widgets_instead_of_bailing() {
+        let (view_id, rid) = stage(HIDDEN_PAGE);
+        expand_flagged(view_id, rid, &[("A", false), ("B", false), ("C", false)]);
+        let rows_all = row_ids(view_id);
+        assert_eq!(rows_all.len(), 3, "首轮树上该注入 3 行");
+        assert_eq!(alive(view_id, &rows_all), 3, "首轮全可见 ⇒ 3 个行根都该建出来");
+        let labels = row_label_ids(view_id);
+        let head = find_text(&tree_of(view_id), "头部").unwrap();
+        let head_ptr = ptr_of(view_id, head).unwrap();
+        let ptrs: Vec<_> = rows_all.iter().map(|id| ptr_of(view_id, *id).unwrap()).collect();
+
+        // 第 2 行转隐：闸门① 看得到它（签名覆盖 `off`），C 的重切腿把这一行的两个 id 并进 removed。
+        expand_flagged(view_id, rid, &[("A", false), ("B", true), ("C", false)]);
+        assert_eq!(row_ids(view_id), rows_all, "转隐不该换行 id（换号 ⇒ 退化成整树重建）");
+        assert_eq!(alive(view_id, &rows_all), 2, "转隐行的件没摘掉 ⇒ 屏幕上它已消失而件表还挂着它");
+        assert_eq!(alive(view_id, &labels), 2, "行内后代件须同批摘除（hidden 截断整棵子树）");
+        assert!(ptr_of(view_id, rows_all[1]).is_none(), "转隐行根实例仍存活");
+        assert!(
+            Arc::ptr_eq(&ptrs[0], &ptr_of(view_id, rows_all[0]).unwrap()),
+            "可见行被换掉了 ⇒ 本轮走的是整树重建（X2a 的回落护栏生效）"
+        );
+        assert!(Arc::ptr_eq(&head_ptr, &ptr_of(view_id, head).unwrap()), "作用域外的 head 也换了实例 ⇒ 同上");
+        // 反查账与全量档同形：hidden 行**仍**在册（全量档也保留它，只是不为它建件）。
+        let idx = item_index(view_id);
+        assert!(idx.contains_key(&rows_all[1]), "hidden 行被摘出了反查账 ⇒ 与全量档不同形");
+
+        // 再翻回来：重切腿把它并进 created 原地补建，其余行的实例继续守恒（判据 1）。
+        expand_flagged(view_id, rid, &[("A", false), ("B", false), ("C", false)]);
+        assert_eq!(alive(view_id, &rows_all), 3, "转显行没补建出来 ⇒ 屏幕上第 2 行永远缺一块");
+        assert_eq!(alive(view_id, &labels), 3, "行内后代件没跟着补建");
+        assert!(
+            !Arc::ptr_eq(&ptrs[1], &ptr_of(view_id, rows_all[1]).unwrap()),
+            "该行的件上一轮已被摘掉，这一轮只能新建（拿回旧实例 ⇒ 重切腿读错了账）"
+        );
+        assert!(
+            Arc::ptr_eq(&ptrs[0], &ptr_of(view_id, rows_all[0]).unwrap()),
+            "转显那轮动到了别的行 ⇒ 又走成了整树重建"
+        );
+        let texts: Vec<String> = labels
+            .iter()
+            .map(|id| {
+                let w = ptr_of(view_id, *id).expect("行内 Label 件应在");
+                let g = w.lock().unwrap();
+                g.as_any().downcast_ref::<Label>().expect("应为 Label 件").get_text().to_string()
+            })
+            .collect();
+        assert_eq!(texts, vec!["A".to_string(), "B".to_string(), "C".to_string()], "补建行的文本不对");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **X2a 的静态档位**：首轮就带着 `hidden` 展开时，那批「生而为 hidden」的节点根本不该进
+    /// created 腿（全量档也不会为它们建件）。改造前 `collect_ids_into` 无条件递归会把它们记进账里，
+    /// 于是 C 的前置复核恒落空于 `survivor-unbuilt` ⇒ 这类页面白付一遍差分与对账再整树重建。
+    #[tokio::test]
+    async fn rows_born_hidden_never_reach_the_created_leg() {
+        let (view_id, rid) = stage(HIDDEN_PAGE);
+        expand_flagged(view_id, rid, &[("A", true), ("B", false), ("C", true)]);
+        let rows_all = row_ids(view_id);
+        assert_eq!(rows_all.len(), 3, "注入与反查不看可见性，3 行都该在树上");
+        assert_eq!(alive(view_id, &rows_all), 1, "只有第 2 行该有件");
+        assert_eq!(item_index(view_id).len(), 6, "hidden 行的 id 仍须进反查账（与全量档同形）");
+
+        // 第二轮把两端翻回来：三个行根都该有件，且中间那行原地存活（没被上一轮的 hidden 带累）。
+        let mid = ptr_of(view_id, rows_all[1]).unwrap();
+        expand_flagged(view_id, rid, &[("A", false), ("B", false), ("C", false)]);
+        assert_eq!(alive(view_id, &rows_all), 3, "转显的两侧行没补建出来");
+        assert!(Arc::ptr_eq(&mid, &ptr_of(view_id, rows_all[1]).unwrap()), "一直可见的那行被换掉了");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    // ==================== 四）M106·X2b：样式面的原地重造 ====================
+
+    /// 与 `PAGE` 同形，行根多一个 `opacity: {{alpha}}`、行内换成带 `padding-left: {{pad}}` 的 Button ——
+    /// 两位都是「只在建件期折进控件字段 / 全局表、survivor 腿没有运行期下发口」的样式面成员
+    /// （依据见 [`StyleFingerprint`] 里登记的那条口径缺口）。
+    ///
+    /// ⚠ 靶子为什么必须落在**控件自有字段**上：`VLayout`/`HLayout` 的建件臂**不读** padding（那四位
+    /// 只是 `set_attr` 上去的一张运行期镜像，画面上看不出差别），拿容器 padding 当读数会钉出一条
+    /// 永真的正证。而 `Button.padding_left` 由 `locate::get_padding` 在建件期灌入、`Button::render`
+    /// 真的按它折算内缘；`opacity` 落全局表 `ALPHA_OWN`（`create_widget` 无条件 `set_widget_alpha_own`）
+    /// —— 两位都能从活件上直接读出，且都不在 `baked_attrs_of` 的补推覆盖面里。
+    const STYLE_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    Label { text: "头部" width: match_parent height: 40px }
+    Repeater { model: {{words}}
+        VLayout { width: match_parent height: 40px background-color: #eeeeee opacity: {{alpha}}
+            Button { text: {{title}} width: match_parent height: 30px padding-left: {{pad}} }
+        }
+    }
+    Label { text: "尾部" width: match_parent height: 40px }
+}"#;
+
+    /// 同 `expand`，但每行带样式面两个字段（`alpha` → 行根 opacity，`pad` → 行内 Button 的 padding-left）。
+    fn expand_style(view_id: ViewId, rid: u64, triples: &[(&str, &str, &str)]) {
+        WidgetFactory::expand_repeater_content(view_id, &[(rid, rows_styled(triples))]);
+    }
+
+    /// 行内 Button 的 `padding-left` 读数。⚠ 每次都重新 `ptr_of`：重造会换实例，拿着旧 `Arc` 读等于没读。
+    fn button_pad_of(view_id: ViewId, id: u64) -> f32 {
+        let ptr = ptr_of(view_id, id).expect("行内 Button 件应在");
+        let g = ptr.lock().unwrap();
+        g.as_any().downcast_ref::<Button>().expect("该行内件应为 Button").padding_left
+    }
+
+    /// 节点自身登记的生效透明度（全局表 `ALPHA_OWN` 的唯一读取口；未登记 = 255 = 不透明）。
+    fn alpha_own(id: u64) -> u8 {
+        crate::component::widget::widget_trait::widget_alpha_own(id)
+    }
+
+    /// **X2b 的正面**：行数、行序、行文本全部一字不动，只改中间那一行的两个样式值 ⇒
+    /// 1. 闸门不再拦（⑤b/⑤c 已撤销，改造前这一轮整页回落）；
+    /// 2. C 的样式重切腿把**那一行**（行根 + 行内件）并进 removed+created 原地重造，其余两行与作用域
+    ///    外的 head 逐位守恒（判据 1）；
+    /// 3. 重造出来的件确实带着新样式值，没重造的行没被串改（判据 3：与整树重建那一帧同值）；
+    /// 4. 重造行**回账正确**——下一轮只改文本时它继续原地存活，不再被误判成脏行。
+    #[tokio::test]
+    async fn a_styled_row_is_rebuilt_in_place_instead_of_bailing_the_page() {
+        let (view_id, rid) = stage(STYLE_PAGE);
+        expand_style(view_id, rid, &[("A", "1", "4px"), ("B", "1", "4px"), ("C", "1", "4px")]);
+        let rows_all = row_ids(view_id);
+        let inner = row_label_ids(view_id);
+        assert_eq!(rows_all.len(), 3, "首轮该注入 3 行");
+        assert_eq!(alive(view_id, &rows_all), 3, "首轮行根没建齐");
+        assert_eq!(alive(view_id, &inner), 3, "首轮行内 Button 没建齐");
+        let roots: Vec<_> = rows_all.iter().map(|id| ptr_of(view_id, *id).unwrap()).collect();
+        let btns: Vec<_> = inner.iter().map(|id| ptr_of(view_id, *id).unwrap()).collect();
+        let head = find_text(&tree_of(view_id), "头部").unwrap();
+        let head_ptr = ptr_of(view_id, head).unwrap();
+        let row_b_y = y_of(view_id, rows_all[1]);
+        assert_eq!(alpha_own(rows_all[1]), 255, "首轮 `opacity: 1` 该折成不透明");
+        assert_eq!(button_pad_of(view_id, inner[1]), 4.0, "首轮 `padding-left: 4px` 没灌进 Button");
+
+        // ---- 第二轮：只改第 2 行的样式值（文本、行数、行序全不动）----
+        expand_style(view_id, rid, &[("A", "1", "4px"), ("B", "0.5", "24px"), ("C", "1", "4px")]);
+        assert_eq!(row_ids(view_id), rows_all, "重造不该换行 id（换号 ⇒ 这一轮走成了整树重建）");
+        assert!(
+            Arc::ptr_eq(&roots[0], &ptr_of(view_id, rows_all[0]).unwrap())
+                && Arc::ptr_eq(&roots[2], &ptr_of(view_id, rows_all[2]).unwrap()),
+            "样式没变的行被换掉了 ⇒ 脏行判多了，或整轮回落全量"
+        );
+        assert!(
+            Arc::ptr_eq(&btns[0], &ptr_of(view_id, inner[0]).unwrap())
+                && Arc::ptr_eq(&btns[2], &ptr_of(view_id, inner[2]).unwrap()),
+            "没脏那两行的行内件被换掉了 ⇒ 重切不是按行做的"
+        );
+        assert!(
+            !Arc::ptr_eq(&roots[1], &ptr_of(view_id, rows_all[1]).unwrap()),
+            "第 2 行行根没重造 ⇒ 样式值推不过去，正是改造前那条静默失效"
+        );
+        assert!(
+            !Arc::ptr_eq(&btns[1], &ptr_of(view_id, inner[1]).unwrap()),
+            "第 2 行行内件没重造 ⇒ 「以行为单位」那条规矩失守（行根新、行内旧 = 与全量档不等价）"
+        );
+        assert!(Arc::ptr_eq(&head_ptr, &ptr_of(view_id, head).unwrap()), "作用域外的 head 也换了实例 ⇒ 整树重建");
+        assert_eq!(alpha_own(rows_all[1]), 128, "重造出来的行根没带上新 opacity（`0.5` 该折成 128）");
+        assert_eq!(button_pad_of(view_id, inner[1]), 24.0, "重造出来的 Button 没带上新 padding-left");
+        assert_eq!(alpha_own(rows_all[0]), 255, "没重造的行的透明度被串改");
+        assert_eq!(button_pad_of(view_id, inner[0]), 4.0, "没重造的行的 padding 被串改");
+        assert!((y_of(view_id, rows_all[1]) - row_b_y).abs() < 0.01, "行数未变，重造行却丢了原位");
+
+        // ---- 第三轮：只改第 3 行的文本（样式面之外）----
+        let roots2: Vec<_> = rows_all.iter().map(|id| ptr_of(view_id, *id).unwrap()).collect();
+        expand_style(view_id, rid, &[("A", "1", "4px"), ("B", "0.5", "24px"), ("C2", "1", "4px")]);
+        for (i, p) in roots2.iter().enumerate() {
+            assert!(
+                Arc::ptr_eq(p, &ptr_of(view_id, rows_all[i]).unwrap()),
+                "第 {i} 行在「只改文本」那轮被重造了 ⇒ 文本被算进了样式面，或上一轮重造的行没正确回账"
+            );
+        }
+        assert_eq!(alpha_own(rows_all[1]), 128, "只改文本那轮把重造行的样式抹回了缺省");
+        let texts: Vec<String> = inner
+            .iter()
+            .map(|id| {
+                let ptr = ptr_of(view_id, *id).expect("行内 Button 件应在");
+                let g = ptr.lock().unwrap();
+                g.as_any().downcast_ref::<Button>().expect("该行内件应为 Button").label.clone()
+            })
+            .collect();
         assert_eq!(
-            ids.iter().filter(|id| host.contains(id)).count(),
-            ids.len(),
-            "新行没进宿主缓存 ⇒ 第 4 行不会上屏（Roadmap 判据 3 红灯）"
+            texts,
+            vec!["A".to_string(), "B".to_string(), "C2".to_string()],
+            "只换文本的那轮没推到活件上（判据 4）"
         );
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }

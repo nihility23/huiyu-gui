@@ -16114,10 +16114,13 @@ fn baked_attr_text(value: &AttrValue) -> Option<String> {
 /// - `GRID_CELL_MARKER` / `GRID_ITEM_INDEX_ATTR`（`huiyu_gui_ui::tree::tokenizer`）：GridView 注入单元
 ///   的几何/下标旁路标记，只有 locate 读它，任何控件都不认得这两个属性名。
 ///
-/// ⚠ 一个已登记的口径缺口：`is_layout_attr` 把 `padding` / `padding-*` / `margin` / `space` / `gap`
-/// 全归为布局族，但 `Button.padding_*`、`Layout.padding` / `Layout.space` 这些**控件字段**也在建件臂
-/// 里消费它们。于是模板里按行变化的 `padding-left: {{pad}}` 会被本表排除、重推得不到——它靠
-/// locate 重解 + 重建覆盖。增量批次须把「布局族属性发生行间变化」归入不增量条件（见 Roadmap M106·D）。
+/// ✅ 曾登记的那条口径缺口已由 M106·X2b 结清（不再是「整页不增量」的条件）：`is_layout_attr` 把
+/// `padding` / `padding-*` / `margin` / `space` / `gap` / `opacity` 归为布局族，而 `Button.padding_*`、
+/// `Layout.padding` / `Layout.space` 这些**控件字段**也在建件臂里消费前几家、`opacity` 更是 `ALPHA_OWN`
+/// 全局表的私有账 ⇒ 模板里按行变化的 `padding-left: {{pad}}` 经本表排除后重推不到，只能靠 locate
+/// 重解 + **重建**覆盖。增量档现在的处置是把这批属性划成「样式面」，由 `widget_factory.rs` 的
+/// `reconcile_style_churn` 按行比对指纹、只把发生变化的那一行原地重造（其余行照走增量），取代原先
+/// 「布局族属性行间变化即整页回落」的登记口径（见 Roadmap M106·X2b）。
 fn is_non_attr_channel_key(name: &str) -> bool {
     crate::ui::widget_factory::WidgetFactory::is_layout_attr(name)
         || name.starts_with('@')
@@ -16167,7 +16170,12 @@ pub fn apply_widget_rect(widget: &mut dyn Widget, layout: &LayoutResult) {
 /// - 标脏 / 整帧请求、`attr_value_memo` 同值短路、隐式动画起补、`visible` 触发的 Overlay 开合、
 ///   DnD 能力位与 `draggable` 之类的注册表拦截 —— 本函数只管把值写进控件实例；
 /// - `width` 一类的布局族属性（含 `wrap_content` 派生位，如 `Label::auto_width`）：它们要 locate
-///   重解才有正确尺寸，只刷矩形改不掉派生位。survivor 的这类属性若发生变化，须按**重建**处理。
+///   重解才有正确尺寸，只刷矩形改不掉派生位。survivor 的这类属性若发生变化，须按**重建**处理 ——
+///   Repeater 增量档已按此实现（M106·X2b）：`widget_factory.rs` 的 `is_style_axis_attr` 把布局族切成
+///   三条互斥的轴，样式面（`padding*`/`margin*`/`space`/`gap`/`weight`/`min_*`/`max_*`/`opacity` 外加四张
+///   伪类表）交 `reconcile_style_churn` 整行重造，几何轴（`width`/`height`/`x`/`y`）由 survivor 的矩形
+///   重刷承担，可见性轴（`hidden`）归 `reconcile_visibility` 的建 / 摘。⚠ 本函数**不**覆盖几何轴，故行值
+///   在 `wrap_content` 与具体数值之间切换时建件期折出的派生位不会跟着改 —— 该残留登记在 Roadmap。
 /// - 建件期副作用（如 `Button::apply_size()` 按 `size` 预设反改 `height`）只在建件臂跑一次，
 ///   `set_attr("size", …)` 那一臂是各控件自己覆写的，覆盖度不等 ⇒ 含这类属性的模板不在首版范围。
 pub fn apply_baked_attrs(widget: &mut dyn Widget, component: &Component) -> BakedFingerprint {
@@ -20619,7 +20627,6 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             Some(Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)))
         }
         "ScrollView" => {
-            use huiyu_gui_ui::tree::tokenizer::Component as Cmp;
             let mut scroll = crate::component::widget::scrollview::ScrollView::new(
                 layout.x, layout.y, layout.width, layout.height
             );
@@ -20664,15 +20671,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
 
             // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），
-            // 复用 ScrollView 内部的 VLayout 布局机制进行垂直堆叠
+            // 复用 ScrollView 内部的 VLayout 布局机制进行垂直堆叠。
+            // （M106·X1）拼装与 `space` 取值都收到 `ScrollView::wrap_content_template` 唯一出口：增量
+            // 落地腿送进去的模板必须与本腿建出来的逐字同形，否则两腿各修一处就会在「滚动列表 +
+            // Repeater」页面上分叉。
             if !component.children.is_empty() {
-                let space = get_attr_float(component, "space").unwrap_or(0.0);
-                let mut vlayout = Cmp::new("VLayout".to_string());
-                vlayout.children = component.children.clone();
-                if space > 0.0 {
-                    vlayout.attributes.insert("space".to_string(), AttrValue::Number(space, None));
-                }
-                scroll.set_content_template(Some(vlayout));
+                scroll.set_content_template(Some(crate::component::widget::scrollview::ScrollView::wrap_content_template(component)));
             }
 
             tracing::debug!("Created ScrollView at ({}, {}) size ({}, {})",
@@ -21640,7 +21644,13 @@ fn attr_to_text(v: Option<&AttrValue>) -> Option<String> {
     }
 }
 
-fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
+/// 读一条布局/样式数属性并折算到逻辑像素（`dp`/`pt`/`px`/`%` 各有口径）。
+///
+/// `pub(crate)` 是给 [`ScrollView::wrap_content_template`] 用的（M106·X1）：内容模板的 `space` 必须
+/// 在建件腿与增量落地腿拿到**同一个数**，而 `WidgetFactory::get_attr_float` 不看单位，两者不等价。
+///
+/// [`ScrollView::wrap_content_template`]: crate::component::widget::scrollview::ScrollView::wrap_content_template
+pub(crate) fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     match component.attributes.get(key) {
         Some(AttrValue::Number(v, unit)) => {
             match unit {
