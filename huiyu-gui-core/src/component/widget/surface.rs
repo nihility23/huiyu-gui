@@ -29,7 +29,7 @@
 //!   实际帧率受屏 vsync 封顶（60Hz 屏 → 60 FPS，120Hz 屏 → 120 FPS）。
 
 use crate::component::widget::widget_trait::Widget;
-use huiyu_gui_graphics::render::{Render, StreamHandle};
+use huiyu_gui_graphics::render::{Render, StreamHandle, StreamSurface};
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -137,6 +137,15 @@ pub struct Surface {
     /// 挂接入口：DSL 声明 `stream: "true"`，或运行时 `global_api::attach_surface_stream(id)`。
     #[bind(skip)]
     stream_layer: Option<Arc<dyn StreamHandle>>,
+    /// 挂接时从呈现面取回的 **流注册表句柄**（`advice §10.12` 在册自愈的正确拿法）：
+    /// `render` 打洞前须复核本 id 是否仍在册，但 `render` 跑在 `Window::draw()` 内、同线程已持
+    /// 本窗口的 `Arc<Mutex<Window>>`；若此刻再走 `Application::peek_stream_surface()`→
+    /// `stream_surface_of_window()`→`window.lock()`（阻塞 std Mutex）即同线程重入自死锁（§10.10
+    /// 家族）。故在 `attach_stream`（非窗口锁上下文）存下这份 Arc，`render` 直接经它调 `is_registered`
+    /// ——只走呈现面自持的 `layers` 短锁、绝不触窗口锁，锁序 window→hub.layers 与 present 同序。
+    /// 生命周期与 `stream_layer` 严格同步：挂接时存、解挂时清。
+    #[bind(skip)]
+    stream_hub: Option<Arc<dyn StreamSurface>>,
     /// DSL 声明的流层意图（`stream: "true"`）；实际挂接需等 id 就绪且窗口已呈现，
     /// `set_size` 首次拿到有效尺寸时会自动重试。
     #[bind(skip)]
@@ -183,6 +192,7 @@ impl Surface {
             below_ui: false,
             fit: SurfaceFit::default(),
             stream_layer: None,
+            stream_hub: None,
             stream_wanted: false,
             // 构造即视为曲面已创建（对应 SurfaceView 被添加到窗口时触发 surfaceCreated）
             state: SurfaceState::Created,
@@ -574,6 +584,10 @@ impl Surface {
         // 矩形（于是每个使用方各算一遍、各自出错）。这条差异现在由框架抹平。
         layer.set_fit(self.fit.as_str());
         self.stream_layer = Some(layer);
+        // 存一份呈现面句柄，供 `render` 无锁复核在册（详见 `stream_hub` 字段注释）：此刻不在窗口锁
+        // 上下文（`peek_stream_surface` 能取到锁即为证），故可安全握有 hub Arc，后续 `render` 经它查
+        // `is_registered` 而不必再跳窗口锁。
+        self.stream_hub = Some(hub);
         self.stream_wanted = true;
         // 挂接后清空 CPU 前台缓冲，避免与流层双份显示；背景/边框仍由 render 走 UI 通路。
         self.front_buffer.clear();
@@ -584,12 +598,17 @@ impl Surface {
     /// 解挂 GPU 流层；后续 `set_frame*` 回到 CPU 双缓冲通路。幂等：未挂接时无害 no-op。
     pub fn detach_stream(&mut self) {
         if self.stream_layer.is_some() {
-            if let Some(hub) = crate::app::app::Application::peek_stream_surface() {
+            // 优先用挂接时存下的 hub（与 stream_layer 同生命周期），省一次窗口锁跳转；万一 hub 未存
+            // （历史/异常态）再回落 `peek_stream_surface`，行为不劣于改动前。
+            let hub = self.stream_hub.clone()
+                .or_else(crate::app::app::Application::peek_stream_surface);
+            if let Some(hub) = hub {
                 if !self.id.is_empty() {
                     hub.drop_layer(&self.id);
                 }
             }
             self.stream_layer = None;
+            self.stream_hub = None;
             self.dirty = true;
         }
         self.stream_wanted = false;
@@ -675,7 +694,15 @@ impl Widget for Surface {
         // 的曲面（视频专属、热路径低频）追加一次 `is_registered` 只读探测：层已不在册即视为未挂流、
         // 不打洞（回落到画背景/前台缓冲），待下一次挂接恢复。后端不覆写 `is_registered` 时恒 `true`，
         // 等价旧行为，CPU 通路零回归。判据本体抽成 `Self::should_punch`（可脱离运行期 hub 单测）。
-        let layer_registered = crate::app::app::Application::peek_stream_surface()
+        //
+        // **锁安全（本函数的关键）**：探测必须走 `attach_stream` 存下的 `self.stream_hub`，**绝不可**改调
+        // `Application::peek_stream_surface()`——`render` 跑在 `Window::draw()` 内、同线程已持本窗口的
+        // `Arc<Mutex<Window>>`，而 `peek_stream_surface`→`stream_surface_of_window`→`window.lock()` 是
+        // 阻塞 std Mutex，对同一窗口同线程重入即自死锁（§10.10 家族，advice 10.12 commit B 实测把主线程
+        // 钉死 18s+、泵在 sync_view_data 排队、视频永不提交致黑屏）。存下的 hub Arc 与 widget 同生命周期，
+        // 调其 `is_registered` 只过呈现面自持的 `layers` 短锁、不触窗口锁，锁序 window→hub.layers 与
+        // present 完全一致、无 ABBA。无运行期 hub（headless）时本字段为 `None` → `true`。
+        let layer_registered = self.stream_hub.as_ref()
             .map(|hub| hub.is_registered(&self.id))
             .unwrap_or(true);
         let punch = Self::should_punch(self.below_ui, self.stream_layer.is_some(), layer_registered);
