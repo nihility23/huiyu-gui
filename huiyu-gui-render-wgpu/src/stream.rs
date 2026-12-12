@@ -854,6 +854,15 @@ impl StreamSurface for StreamHub {
         }
     }
 
+    /// `id` 是否仍在册（`advice §10.12`：供 core 侧 `Surface::render` 打洞前复核句柄有效性）。
+    ///
+    /// 与 [`layer_ids`](Self::layer_ids) 同源——`live_layers` 已剔掉宿主消失的死项，故这里只看
+    /// 登记名即可，无需升级句柄；一次短锁遍历、无分配，可安全地每帧调用（层数被
+    /// [`max_layers`](Self::max_layers) 钉在小档位）。
+    fn is_registered(&self, id: &str) -> bool {
+        self.live_layers().iter().any(|e| e.id == id)
+    }
+
     /// 本帧是否有「只因为层里有新数据」而必须提交的理由。既服务 present 的无脏区跳过判定，
     /// 也服务 core **渲染门**（`app.rs::render_dirty_window`）——后者据此在「UI 零脏组件」时
     /// 依然放行一次提交，否则静止页面上的层帧永远送不到屏（trait 侧语义见
@@ -1284,6 +1293,25 @@ mod stream_tests {
         assert_eq!(hub.layer_ids(), vec!["cell3".to_string()], "layer_ids 只报在册的活层");
         hub.drop_layer("cell3");
         assert_eq!(hub.layer_ids(), Vec::<String>::new());
+    }
+
+    /// `advice §10.12` 在册复核出口：`is_registered` 必须如实跟随活注册表——申请到即在册、
+    /// `drop_layer` 后即不在册、对未知 id 幂等且不 panic。core 侧 `Surface::render` 据此在
+    /// 句柄残留（层已被摘走而 widget 未同步清）时停止打洞，让黑洞自愈；与 `layer_ids` 同口径。
+    #[test]
+    fn is_registered_tracks_the_live_registry() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::new(&ctx);
+        assert!(!hub.is_registered("v"), "尚未申请的 id 不该被判在册");
+        let layer = hub.acquire_layer("v", false).unwrap();
+        assert!(hub.is_registered("v"), "申请成功后须在册（供 punch 判据放行打洞）");
+        assert!(!hub.is_registered("nope"), "未登记的其它 id 须判不在册");
+        hub.drop_layer("v");
+        assert!(!hub.is_registered("v"), "drop_layer 后须判为不在册（残留句柄据此停止打洞）");
+        hub.drop_layer("v"); // 再摘一次：幂等，不得 panic
+        assert!(!hub.is_registered("v"), "重复 drop_layer 后仍不在册");
+        assert!(!hub.layer_ids().contains(&"v".to_string()), "与 layer_ids 口径一致");
+        drop(layer);
     }
 
     /// 同 id 复用与「宿主已消失」的交界：句柄全 drop 后用同 id 重申请，拿到的应是**新的一层**

@@ -972,6 +972,21 @@ pub trait StreamSurface: Send + Sync {
     /// 释放一个流层（其 GPU 纹理随最后一个句柄 drop 而回收）。幂等：`id` 不存在时静默返回。
     fn drop_layer(&self, id: &str);
 
+    /// `id` 当前是否仍**在册**（注册表里有对应的存活层）。
+    ///
+    /// 存在的理由（`advice §10.12`）：`drop_layer` 只摘呈现面侧的登记，够不到 core 的
+    /// `Surface` widget——若某条释放路径（应用直接调本 trait、或呈现面自身回收）在 widget 仍
+    /// 握着 `stream_layer` 句柄时就把层摘走，widget 侧会残留一个已 `release()` 的失效句柄：
+    /// `is_stream_attached()` 恒真、`below_ui` 的打洞判据恒真，而呈现面早已不再合成 → 屏幕上
+    /// 留下一块永不自愈的黑洞。core 侧 `Surface::render` 据此在打洞前复核「句柄对应的层是否还在册」，
+    /// 让残留句柄自动降级为不打洞（黑洞自愈），无需依赖 widget 句柄一定被同步清掉。
+    ///
+    /// 默认 `true`：**不认识「层」概念的后端保持既有行为**（tiny-skia / vello_cpu / wasm 的
+    /// dummy 注册表从不返回句柄，本方法也不参与判定），只有真正持有层注册表的后端（wgpu）才覆写。
+    fn is_registered(&self, _id: &str) -> bool {
+        true
+    }
+
     /// 是否有任何一层存在「本帧必须提交」的理由：收到过尚未写进纹理的新帧，或显示矩形变过。
     ///
     /// 语义边界（与 `stream` 模块的计数口径一致，别与「有内容的层数」混为一谈）：
@@ -1463,5 +1478,17 @@ mod stream_capability_tests {
         assert_eq!(StreamReject::Conflict.as_str(), "conflict");
         let conflict = StreamReject::Conflict.to_string();
         assert!(conflict.contains("below_ui"), "Display 要能自解释：{conflict}");
+    }
+
+    /// `advice §10.12` 在册默认钉子：不认识「层」的后端（未覆写 `is_registered`）必须**恒报在册**。
+    /// 默认若误写成 `false`，core 侧 `Surface::render` 的打洞复核会把它们的正常挂接一律判成「不在册」
+    /// 而停止打洞——**五个后端同时**改行为却无编译错误。故必须钉住默认 `true`。
+    #[test]
+    fn is_registered_defaults_true_without_layers() {
+        assert!(BareHub.is_registered("x"), "未覆写的注册表默认须在册（零回归前提）");
+        assert!(
+            FakeHub(AtomicBool::new(false)).is_registered("x"),
+            "即便层从申请不到，未覆写 `is_registered` 仍须报在册（该默认不参与判定）"
+        );
     }
 }
