@@ -1152,6 +1152,8 @@ mod tests {
 
     /// 工厂源码（create_widget 所在文件）——权威 tag/attr 源。
     const FACTORY_SRC: &str = include_str!("component/widget/widget_trait.rs");
+    /// 滚动容器源码——M106·X1 后它兼任 ScrollView 部分属性的**唯一消费点**（见门禁③ 的委托表）。
+    const SCROLLVIEW_SRC: &str = include_str!("component/widget/scrollview.rs");
 
     fn factory_arm_tags() -> Vec<String> {
         // 抽取 create_widget_inner 的 8 空格缩进 match 臂首 tag（`"Tag" =>` / `"Tag" | ...`）。
@@ -1310,6 +1312,7 @@ mod tests {
         let locate = consumer_literals(LOCATE_SRC);
         let build = consumer_literals(BUILD_SRC);
         let loader = consumer_literals(include_str!("component/widget/loader.rs"));
+        let scrollview = consumer_literals(SCROLLVIEW_SRC);
         let locate_non_test = strip_test_modules(LOCATE_SRC);
         for (tag, attrs) in ATTRS {
             for a in *attrs {
@@ -1322,6 +1325,9 @@ mod tests {
                     ("AnimalDialog" | "Dialog" | "FileDialog" | "FloatLayout" | "MessageBox" | "Popup" | "ProgressDialog" | "SpeedDial", "offset-x" | "offset-y") => Some((&locate, "floating_offset")),
                     ("Loader", "active") => Some((&loader, "decl_of")),
                     ("StackLayout", "current") => Some((&build, "fold_stack_layouts")),
+                    // M106·X1：内容子树的拼装与 `space` 取值都收进了宿主那个唯一出口（两处各取一次会
+                    // 拿不同版本的单位折算，详见 `wrap_content_template` 的文档）⇒ 工厂臂不再出现该字面量。
+                    ("ScrollView", "space") => Some((&scrollview, "wrap_content_template")),
                     _ => None,
                 };
                 if let Some((functions, name)) = delegated {

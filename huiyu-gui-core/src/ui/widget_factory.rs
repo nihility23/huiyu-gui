@@ -16124,9 +16124,19 @@ mod repeater_incremental_tests {
             for (i, n) in nodes.iter().enumerate() {
                 if n.id == rid {
                     for row in &nodes[i + 1..] {
-                        if let Some(leaf) = row.children.iter().find(|c| idx.contains_key(&c.id)) {
-                            out.push((row.id, leaf.id));
+                        // 只认「锚点属于本 rid」的行：一个宿主里挂两个 Repeater（真机夹具 `ui/ac/repeater` 就这么写）
+                        // 时，后一组同样躺在前一组锚点的后继兄弟里，不按 rid 过滤会把它们误当本组行收下。
+                        if !matches!(idx.get(&row.id), Some((r, _)) if *r == rid) {
+                            continue;
                         }
+                        let Some(leaf) = row
+                            .children
+                            .iter()
+                            .find(|c| matches!(idx.get(&c.id), Some((r, _)) if *r == rid))
+                        else {
+                            continue;
+                        };
+                        out.push((row.id, leaf.id));
                     }
                     return true;
                 }
@@ -16294,15 +16304,28 @@ mod repeater_incremental_tests {
     /// 宿主自己重建内层账），再立刻走一遍整树重建——两档在宿主账上的逐件读数（矩形 + 文本）必须相同。
     ///
     /// 为什么只能这么比：行件不在主表，拿不到「两档各自的位图」；而宿主账就是渲染器读的那份权威，
-    /// 它的 (id, x, y, w, h, text) 就是这一帧要贴的东西。真机那一步的逐帧像素 A/B 仍在 Roadmap 验收里。
+    /// 它的 (id, x, y, w, h, text) 就是这一帧要贴的东西——而这本账里除了行件还有锚点的静态件（下面
+    /// 基线那段），故只钉「净增两件 + 两档逐项相等」。真机那一步的逐帧像素 A/B 仍在 Roadmap 验收里。
     #[tokio::test]
     async fn a_hosted_incremental_round_reads_the_same_as_a_full_rebuild() {
         let (view_id, rid) = stage(SCROLL_PAGE);
         let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
         expand(view_id, rid, &["A", "B", "C"]);
+        // 先记下「3 行」时宿主账的基线读数。⚠ 那本账不只装行件：`Repeater` 锚点自己也被宿主建出一件、
+        // 以 0 尺寸停在内容区原点（见 `scrollview.rs` 的「锚点落位」腿，目的是保活实例），故件数不能
+        // 按「行数 × 每行件数」硬算——只能钉「这一轮净增了几件」。
+        let three = host_readings(view_id, sv);
         expand(view_id, rid, &["A", "B", "C", "D"]);
         let incremental = host_readings(view_id, sv);
-        assert_eq!(incremental.len(), 8, "宿主账读数：{incremental:?}");
+        assert_eq!(incremental.len(), three.len() + 2, "增量档一轮只该为第 4 行净增两件（行根 + 行内 Label），多出的就是旧账残留：{incremental:?}");
+        let three_ids: std::collections::HashSet<u64> = three.iter().map(|r| r.0).collect();
+        let fresh: Vec<u64> = incremental.iter().map(|r| r.0).filter(|id| !three_ids.contains(id)).collect();
+        assert_eq!(fresh.len(), 2, "新行的两个 id 之外还多出了实例 ⇒ 宿主复用表没接住旧账：{fresh:?}");
+        assert_eq!(
+            incremental.iter().filter(|r| three_ids.contains(&r.0)).count(),
+            three.len(),
+            "老行在增量档后少了一件 ⇒ 那一轮把本应复用的实例弄丢了"
+        );
 
         // 同一份树再走一遍全量档：它会把宿主实例连同内层账一起重造。
         let comps = tree_of(view_id);
@@ -16310,6 +16333,76 @@ mod repeater_incremental_tests {
         WidgetFactory::build_widgets_for_view_sync(view_id, &comps, &layouts);
         let full = host_readings(view_id, sv);
         assert_eq!(incremental, full, "两档的宿主内层账不一致 ⇒ 增量档少画或多画了一件");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 真机夹具的形状：`ui/ac/repeater` 就是一个 `ScrollView` 里挂两个 Repeater 分组。本轮只有一组变化
+    /// ⇒ ① 放行、⑧ 把宿主 id 交下来，而 2c 送回宿主的是**整个内容子树**（宿主的账本来就是整棵）。
+    /// 于是「无辜的那一组」既不在本批三列里、又必须在新账里活得完好——它只能靠复用表兜住。本例钉的
+    /// 就是那张表的覆盖面：**未参与本轮差分的内层件不许被重造、不许被摘掉、也不许被错烘**。
+    #[tokio::test]
+    async fn a_hosted_round_leaves_the_untouched_group_alone() {
+        let (view_id, rid1) = stage(SCROLL_PAGE2);
+        let rid2 = {
+            let both = find_all_tag(&tree_of(view_id), "Repeater");
+            assert_eq!(both.len(), 2, "夹具页该有两个 Repeater（真机同形）");
+            both[1]
+        };
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        // 首轮两组同扩 ⇒ ① 拒 ⇒ 整树重建，两批行件全落宿主账、一个也不进主表。
+        WidgetFactory::expand_repeater_content(
+            view_id,
+            &[(rid1, rows(&["A", "B", "C"])), (rid2, rows(&["X", "Y"]))],
+        );
+        let g1 = hosted_row_pairs(view_id, rid1);
+        let g2 = hosted_row_pairs(view_id, rid2);
+        assert_eq!((g1.len(), g2.len()), (3, 2), "首轮两组该各注入 3 / 2 行");
+        let inner_text = |id: u64| -> String {
+            let w = host_ptr(view_id, sv, id).expect("行内件应在宿主账上");
+            let g = w.lock().unwrap();
+            g.as_any()
+                .downcast_ref::<Label>()
+                .expect("该行内件应为 Label")
+                .get_text()
+                .to_string()
+        };
+        let keep: Vec<_> = g2
+            .iter()
+            .map(|(r, l)| {
+                (
+                    host_ptr(view_id, sv, *r).expect("另一组的行根应在宿主账上"),
+                    host_ptr(view_id, sv, *l).expect("另一组的行内件应在宿主账上"),
+                )
+            })
+            .collect();
+
+        // 次轮只动第一组 3→4：第二组的模型数据逐字不变 ⇒ 它的 id、实例、烘值三者都得原封不动。
+        WidgetFactory::expand_repeater_content(
+            view_id,
+            &[(rid1, rows(&["A", "B", "C", "D"])), (rid2, rows(&["X", "Y"]))],
+        );
+        let g2b = hosted_row_pairs(view_id, rid2);
+        assert_eq!(g2b, g2, "未参与本轮差分的那一组被翻了行 id ⇒ 2c 送回去的模板不是它上一轮那份");
+        for (i, (root, leaf)) in keep.iter().enumerate() {
+            let now_root = host_ptr(view_id, sv, g2b[i].0).expect("另一组的行根不在宿主账上 ⇒ 它被那轮摘掉了");
+            let now_leaf = host_ptr(view_id, sv, g2b[i].1).expect("另一组的行内件不在宿主账上");
+            assert!(Arc::ptr_eq(root, &now_root), "第 {i} 行的行根被重造 ⇒ 复用表没覆盖本批之外的内层件");
+            assert!(Arc::ptr_eq(leaf, &now_leaf), "第 {i} 行的行内件被重造 ⇒ 同上");
+        }
+        let kept_texts: Vec<String> = g2b.iter().map(|(_, l)| inner_text(*l)).collect();
+        assert_eq!(
+            kept_texts,
+            vec!["X".to_string(), "Y".to_string()],
+            "另一组的文本被本轮改动 ⇒ 复用臂按槽位配对时拿错了新树节点"
+        );
+
+        // 被改那一组照旧走增量：老行保号、新行带新烘值落进宿主账。
+        let g1b = hosted_row_pairs(view_id, rid1);
+        assert_eq!(g1b.len(), 4, "被改的那一组没长出新行");
+        assert_eq!(&g1b[..3], &g1[..3], "被改那组的老行 id 翻了 ⇒ 这一轮走成了整树重建");
+        assert_eq!(inner_text(g1b[3].1), "D", "宿主新建行的烘值不对");
+        let all: Vec<u64> = g1b.iter().chain(g2b.iter()).flat_map(|(r, l)| [*r, *l]).collect();
+        assert_eq!(alive(view_id, &all), 0, "两组行件只要有一个漏进主注册表，渲染器就看不见它（真机第二缺陷）");
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 
