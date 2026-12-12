@@ -600,6 +600,16 @@ impl Surface {
         self.stream_layer.is_some()
     }
 
+    /// `render` 打洞判据的**纯逻辑**（`advice §10.12` 的可测出口）：三条件全真才在 UI 帧上打透明洞——
+    /// 声明了 `below_ui`、widget 侧仍握流层句柄、且该层**当前仍在呈现面在册**。
+    ///
+    /// 抽成无副作用的关联函数，是为了让「层已不在册 ⇒ 不 punch」这条自愈语义能在无运行期 hub 的
+    /// 单测里被直接钉住：`render` 里 `Application::peek_stream_surface()` 无头会返 `None` →
+    /// `registered=true`，命不到「不在册」分支，故不能只靠端到端 `render` 测试覆盖这一档。
+    fn should_punch(below_ui: bool, has_stream_handle: bool, layer_registered: bool) -> bool {
+        below_ui && has_stream_handle && layer_registered
+    }
+
     /// 取出流层句柄的**独立拷贝**：视频生产者线程 clone 一份即可**长期持有、脱离 UI 锁**
     /// 交帧——直接调 `layer.push_frame(&pixels, w, h)` +
     /// `Application::get_instance().request_redraw_dirty()`，后续帧不再触碰
@@ -658,7 +668,18 @@ impl Widget for Surface {
         // 否则不透明的 UI 底色会把下面的视频整块盖住（表现为「挂接成功却看不见」）。
         // 与 Scene3D 的 z-order=below 同一套机制；不支持打洞的后端 punch_transparent 为 no-op，
         // 下方流层自然退回「被 UI 遮盖」的旧表现，不会崩。
-        let punch = self.below_ui && self.stream_layer.is_some();
+        //
+        // `advice §10.12` 在册复核：句柄在（`stream_layer.is_some()`）不代表层还在呈现面登记——
+        // 若某条释放路径已 `drop_layer` 摘走本 id 而 widget 侧句柄未被同步清（内嵌宿主等 GC 命中不到
+        // 的形态），继续打洞就会留下「洞开着、底下没视频」的永不自愈黑洞。故仅对 below_ui 且已持句柄
+        // 的曲面（视频专属、热路径低频）追加一次 `is_registered` 只读探测：层已不在册即视为未挂流、
+        // 不打洞（回落到画背景/前台缓冲），待下一次挂接恢复。后端不覆写 `is_registered` 时恒 `true`，
+        // 等价旧行为，CPU 通路零回归。判据本体抽成 `Self::should_punch`（可脱离运行期 hub 单测）。
+        let layer_registered = crate::app::app::Application::peek_stream_surface()
+            .map(|hub| hub.is_registered(&self.id))
+            .unwrap_or(true);
+        let punch = Self::should_punch(self.below_ui, self.stream_layer.is_some(), layer_registered);
+
         if punch {
             render.punch_transparent(
                 self.x as i32,
@@ -1012,5 +1033,27 @@ mod tests {
         Widget::render(&s, &mut probe);
         assert!(probe.punches.is_empty(), "未挂流层不得打洞");
         assert_eq!(probe.shapes, 1, "未挂流层应照常画背景");
+    }
+
+    /// `advice §10.12` punch 回归钉（判据内核，脱离运行期 hub）：句柄残留但层已从呈现面摘走时，
+    /// **绝不再打洞**——这正是「洞开着、底下没视频」永不自愈黑洞的自愈点。三档真值 + 缺档一并钉死。
+    #[test]
+    fn stale_stream_handle_must_not_punch() {
+        assert!(Surface::should_punch(true, true, true), "正常挂流的 below_ui 曲面必须打洞");
+        assert!(!Surface::should_punch(true, true, false), "层不在册时残留句柄不得打洞（§10.12 自愈）");
+        assert!(!Surface::should_punch(true, false, true), "未挂流层不得打洞");
+        assert!(!Surface::should_punch(false, true, true), "above-ui 不得打洞");
+    }
+
+    /// `advice §10.12` 两头清里的 **widget 半边**：`detach_stream` 必须清掉自持句柄，
+    /// 让 `is_stream_attached()` 转假。无运行期 hub（headless）时 `peek_stream_surface()` 返 `None`，
+    /// 内部跳过 `hub.drop_layer` 但仍清自身句柄、不得 panic——残留句柄正是黑洞根因。
+    #[test]
+    fn detach_stream_clears_widget_side_handle() {
+        let mut s = attached_surface(true);
+        assert!(s.is_stream_attached(), "前置：句柄已挂");
+        s.detach_stream();
+        assert!(!s.is_stream_attached(), "detach_stream 必须清掉 widget 侧残留句柄");
+        assert!(!s.stream_wanted, "并撤掉挂接意图，避免 set_size 首帧自动重挂");
     }
 }

@@ -3150,10 +3150,22 @@ impl WidgetFactory {
     /// 但「哪些名字会被送到那里」才是本改动的行为面（后端侧 `drop_layer` 同时摘项并对
     /// 仍可升级的层调 `release()`，故生产者还握着句柄时也不会继续参与合成）。
     ///
+    /// **`advice §10.12`：摘层必须两头清**。`drop_layer` 只动呈现面侧的登记，够不到 core 的
+    /// `Surface` widget；若宿主 widget 仍在（典型是被应用直接 `hub.drop_layer` 摘走，而非随树一起
+    /// 消失的孤儿），widget 侧会残留一个已 `release()` 的失效句柄——`is_stream_attached()` 恒真、
+    /// `below_ui` 打洞判据恒真，屏幕留一块永不自愈的黑洞。故这里在 `drop_layer` 之后补一次
+    /// [`detach_surface_stream`](Self::detach_surface_stream) 清掉 widget 侧句柄：
+    /// - 宿主已离树（§10.6 孤儿）时它命中不到 widget、是 no-op，`hub.drop_layer` 主干仍负责释放名额；
+    /// - 宿主仍在时它把 `stream_layer` 置 `None`（其内部再次 `drop_layer` 幂等无害）。
+    /// 两道防线互不替代：本条覆盖 `update_surface` 可达的主注册表宿主，punch 侧在册复核
+    /// （见 `Surface::render`）兜住内嵌宿主等本条命中不到的路径。
+    ///
     /// [`StreamSurface::drop_layer`]: huiyu_gui_graphics::render::StreamSurface::drop_layer
     fn release_stream_layers(hub: &dyn huiyu_gui_graphics::render::StreamSurface, ids: &[String]) -> usize {
         for id in ids {
             hub.drop_layer(id);
+            // 同步清 widget 侧残留句柄（§10.12）：detach_stream 会置 None 并再次幂等 drop_layer。
+            Self::detach_surface_stream(id);
         }
         ids.len()
     }
@@ -20417,6 +20429,26 @@ mod advice10_6_stream_gc_tests {
         let plan = WidgetFactory::plan_stream_layer_release(&hub.layer_ids(), Some(&names(&["live"])));
         assert_eq!(WidgetFactory::release_stream_layers(&hub, &plan), 1);
         assert_eq!(hub.dropped.lock().unwrap().as_slice(), ["orphan".to_string()]);
+        assert_eq!(hub.layer_ids(), strs(&["live"]), "在册层不得被顺带摘掉");
+    }
+
+    /// `advice §10.12` 两头清的呈现面半边不得回退：`release_stream_layers` 对计划里的**每一个** id
+    /// 都仍走一次 `hub.drop_layer`（§10.6 名额释放主干保留），同时新增的 widget 侧
+    /// `detach_surface_stream` 在 headless（无登记表命中）下必须安全 no-op、不 panic、不改归还计数。
+    #[test]
+    fn release_routes_every_id_to_drop_layer_without_regressing_10_6() {
+        let hub = FakeHub::default();
+        hub.acquire_layer("live", false);
+        hub.acquire_layer("o1", false);
+        hub.acquire_layer("o2", false);
+        let plan = WidgetFactory::plan_stream_layer_release(&hub.layer_ids(), Some(&names(&["live"])));
+        assert_eq!(plan, strs(&["o1", "o2"]), "计划只含无宿主的孤儿");
+        assert_eq!(WidgetFactory::release_stream_layers(&hub, &plan), 2, "返回值仍是归还计数");
+        assert_eq!(
+            hub.dropped.lock().unwrap().as_slice(),
+            ["o1".to_string(), "o2".to_string()],
+            "每个孤儿都必须送到 drop_layer（§10.6 主干）"
+        );
         assert_eq!(hub.layer_ids(), strs(&["live"]), "在册层不得被顺带摘掉");
     }
 
