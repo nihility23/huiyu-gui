@@ -365,7 +365,7 @@ The same fallback chain and vocabulary apply to **self-drawn containers**: row t
 > with on-device adjacent-gap readings `100 / 100 / 100 / 150 / 133.333 / 125` and leading gaps `0 / 100 / 50 / 0 / 16.667 / 25`;
 > the lower half demonstrates each shorthand form and the per-axis fallback chain with six 200×40 `BoxLayout` hosts. Reading scripts:
 > `scripts/m29_g1c_log.ps1` (takes `Label::render`'s layout box, precise decimals) and `scripts/m29_g1c_census.ps1`
-> (pixel census, covering host absolute boxes absent from logs).
+> (pixel census, covering host absolute boxes absent from logs); both are historical scripts not present in the repo.
 
 
 ### BoxLayout (Stacking Layout)
@@ -825,7 +825,7 @@ VLayout {
 
 Put into a `Tab` page template, a `Dialog` / `Drawer` / `FloatLayout` content area, a `Splitter` panel, or a `ScrollView` content template, the children's x / y / sizes come out identical (`ScrollView`'s content width additionally subtracts the scrollbar — see the table below).
 
-> 🧪 **On-site verification**: Showcase center → "Layout Parity →" (`huiyu-gui-example/assets/ui/ac/layout_parity.ui`) instantiates the same `ParityPane` declaration into a Tab page template, Dialog content area, Drawer content area, and Splitter panel; `scripts/verify_layout_parity.ps1` automatically builds, enters the page, and screenshots three views (Tab+Splitter / Drawer / Dialog) to `target/layout-parity-shots/`, checking A/B row gap 12px, left/right padding 16 / 4, and the green `weight` row flush against the 8px bottom margin.
+> 🧪 **On-site verification**: Showcase center → "Layout Parity →" (`huiyu-gui-example/assets/ui/ac/layout_parity.ui`) instantiates the same `ParityPane` declaration into a Tab page template, Dialog content area, Drawer content area, and Splitter panel; `scripts/verify_layout_parity.ps1` (historical script, not present in the repo) automatically builds, enters the page, and screenshots three views (Tab+Splitter / Drawer / Dialog) to `target/layout-parity-shots/`, checking A/B row gap 12px, left/right padding 16 / 4, and the green `weight` row flush against the 8px bottom margin.
 
 ### Per-Container Landing Points
 

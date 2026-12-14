@@ -91,8 +91,8 @@
 | 产物 | `target/release/huiyu-gui-example.exe`（无 3d = CPU softbuffer 链路） |
 | 渲染/提交 | tiny-skia 软渲 + SoftbufferSurface（常驻后备 DIB + GDI BitBlt） |
 | 夹具 | `ui/ac/m93_perf_probe`，客户区 **2800×1960** 物理（sf=2.0） |
-| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度）〔2026-12-09 已恢复并纳入 scripts 白名单〕 |
-| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95〔脚本已恢复〕 |
+| 驱动 | `scripts/huiyu_ab_driver_v4.py`（PostMessage 注入，8 角度）〔历史脚本，当前仓未含，需从历史取回〕 |
+| 采集 | `HYGUI_PERF=1`，`scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95〔历史脚本，当前仓未含〕 |
 
 - **优化前基线**：提交 `11d48a7`（链路已切 CPU，但光栅/事件优化尚未含本轮 T1.1.3），默认档 vs knobsoff 两组。
 - **优化后**：提交 `f8ce11e`（基线全部内容 + T1.1.3 CursorEntered 去重），同机同夹具默认档复测。
@@ -216,7 +216,7 @@ C4 `text_shape_cache`（同文异色页）、C5 `blit_clip_hoist`——开/关�
 `parallel_matches_sequential_bytes`。
 
 > 今后要复测微基准：从 git 记录取回工装源码
-> `git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（mod m101_ab / fn diag_par_diff），或使用 §2.1–§2.3 真机 A/B。驱动和解析脚本已于 2026-12-09 恢复并纳入 scripts 白名单，命令见 §6。
+> `git show 8cff507:huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（mod m101_ab / fn diag_par_diff），或使用 §2.1–§2.3 真机 A/B。驱动和解析脚本为历史取证脚本（被 `.gitignore` 忽略，当前仓 `scripts/` 下只有 README.md），命令见 §6，需先从历史提交取回脚本。
 > 无论哪条路，**放大夹具的百分比都不得写成产品帧率结论**（口径红线）。
 
 ---
@@ -422,7 +422,7 @@ T3 无需回退动作——`HYGUI_METAL_RESIDENT` **缺省即关**（保持缺�
 cargo build --release -p huiyu-gui-example
 
 # 真机 A/B（消息注入驱动，8 角度，~100s/组；必须后台跑，前台超时会连带杀进程）
-# 两支脚本已于 2026-12-09 恢复；坐标读运行时日志，点击前前台化。
+# 两支脚本为历史取证脚本，当前仓未含（.gitignore 忽略 *.py），需先从历史提交取回；坐标读运行时日志，点击前前台化。
 python scripts/huiyu_ab_driver_v4.py target/release/huiyu-gui-example.exe <stdout.log> <TAG> [knobsoff]
 python scripts/parse_perf_v4.py <stdout.log>
 
@@ -510,7 +510,7 @@ $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 f
 
 后端矩阵：render-wgpu --features 3d 的 DX12 / Vulkan 各 109 passed、2 ignored；GL 为 97 passed、12 failed、2 ignored。失败集中于原有 pbr-pipeline 的 WGSL depth textureLoad→GLSL 转换（本轮 render3d 文件未修改）；新增 2D 像素夹具在 GL 通过，完整 3D GL 兼容仍在 Roadmap。
 
-工装：scripts/verify_rail_overlay.ps1 以 GPU framebuffer 自动像素断言验证 overlay/rail 和多窗 renderer 隔离；verify_floating_position.ps1 解析真实 Dropdown 演示几何。无头 framebuffer 不是 OS 窗口截图。tiny-skia 新增 perf|cpu.burden 单行；HYGUI_PERF 门控不变，负担计数沿现有 snapshot 语义解释，不能当 GPU 计时。
+工装（历史脚本，当前仓未含，已被 `.gitignore` 忽略）：scripts/verify_rail_overlay.ps1 以 GPU framebuffer 自动像素断言验证 overlay/rail 和多窗 renderer 隔离；verify_floating_position.ps1 解析真实 Dropdown 演示几何。无头 framebuffer 不是 OS 窗口截图。tiny-skia 新增 perf|cpu.burden 单行；HYGUI_PERF 门控不变，负担计数沿现有 snapshot 语义解释，不能当 GPU 计时。
 
 ## 8. M106 建件侧（Repeater 增量）真机读数（2026-12-11，E 复验）
 

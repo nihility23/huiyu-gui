@@ -41,6 +41,29 @@ Image { src: "assets/image/a.jpg" fit: fit-width }
 Image { src: "assets/image/a.jpg" fit: none }   # original size, centred, cropped outside the container
 ```
 
+## Icon
+
+`Icon` is the semantic tag for a "monochrome icon slot" and renders from the **same source** as
+`Image` — at build time it reuses the very same `Image` instance and the whole decode / scale /
+cache / render pipeline, without duplicating a second drawing path for icons. The only difference
+is the default `fit`:
+
+| Item | Image | Icon |
+|------|-------|------|
+| Default `fit` | `fill` | `contain` (`Icon { src, tint }` works out of the box) |
+| Everything else | — | Exactly the same semantics as `Image` |
+
+```qml
+Icon { src: "assets/image/icons/star.svg" tint: "#FF7A29" width: 20px height: 20px }
+Icon { src: "assets/image/add-2.png" tint: "#409EFF" rotate: 90 }
+```
+
+Supported attributes: `src`, `fit` (contain / cover / fill / fit-width / fit-height / scale-down /
+none, unknown values fall back to `contain`), `tint`, `rotate` (degrees), `border-radius`,
+`background-color`, `border-color`, `box-shadow`; background painting, remote sources, caching and
+invalidation exits are shared with [Image](#image-attributes) (see below). Direct SVG rendering
+(resvg) and `tint` recolouring apply here as well.
+
 ## Image attributes
 
 | Attribute | Description | Type | Accepted values | Default |

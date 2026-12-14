@@ -4,7 +4,8 @@
 >
 > This is the **condensed English edition**. The full reference — every attribute, default value and
 > event, verified against the source — lives in [`ReadMe.md`](ReadMe.md) (Chinese) and in the
-> per-component docs under [`huiyu-gui/documents/`](huiyu-gui/documents) (Chinese). This file covers
+> per-component docs under [`huiyu-gui/documents/zh/`](huiyu-gui/documents/zh) (Chinese) and
+> [`huiyu-gui/documents/en/`](huiyu-gui/documents/en) (English). This file covers
 > the framework overview, component index, quick start, `.ui` syntax, data binding, events, layout,
 > custom components and packaging; anything not spelled out here is resolved by the links at the end.
 
@@ -45,7 +46,7 @@ Authoritative sources used throughout this manual:
 
 - DSL tag construction: `huiyu-gui-core/src/component/widget/widget_trait.rs` (`create_widget`)
 - Event vocabulary: `huiyu-gui-core/src/event/event.rs` (`EventType` / `EventType::from_str`)
-- Component metadata: `huiyu-gui-core/src/catalog.rs` (71 registered built-in tags + consistency gates)
+- Component metadata: `huiyu-gui-core/src/catalog.rs` (79 registered built-in tags + consistency gates)
 
 Every tag, attribute, default and event documented here was read out of the source — not copied from
 third-party UI toolkit documentation.
@@ -66,15 +67,21 @@ Two kinds of components:
 
 | Category | Tags | Notes | Doc |
 |----------|------|-------|-----|
-| Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/en/button.md), [label](huiyu-gui/documents/en/label.md), [badge](huiyu-gui/documents/en/badge.md), [menu_bar](huiyu-gui/documents/en/menu_bar.md) |
-| Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/en/container.md), [scrollview](huiyu-gui/documents/en/scrollview.md), [splitter](huiyu-gui/documents/en/splitter.md), [tab](huiyu-gui/documents/en/tab.md) |
+| Basic | `Button`, `Link`, `Label`, `Image`, `Icon`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Icon` reuses the Image instance and pipeline with `fit: contain` by default (`src` / `fit` / `tint` / rounded corners / background / border / `box-shadow` / `rotate`); `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/en/button.md), [label](huiyu-gui/documents/en/label.md), [image](huiyu-gui/documents/en/image.md), [badge](huiyu-gui/documents/en/badge.md), [menu_bar](huiyu-gui/documents/en/menu_bar.md) |
+| Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `FrameLayout`, `StackLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `FrameLayout` stacks like `BoxLayout`; `StackLayout` stacks and renders only the current page (`current`); `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/en/container.md), [scrollview](huiyu-gui/documents/en/scrollview.md), [splitter](huiyu-gui/documents/en/splitter.md), [tab](huiyu-gui/documents/en/tab.md) |
 | Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/en/input.md), [select](huiyu-gui/documents/en/select.md), [upload](huiyu-gui/documents/en/upload.md) |
-| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `Preview`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, ) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature; `Preview` renders `pdf`/`word`/`excel`/`markdown` into page bitmaps and needs the `preview` feature (desktop only) | [table](huiyu-gui/documents/en/table.md), [grid_view](huiyu-gui/documents/en/grid_view.md), [chart](huiyu-gui/documents/en/chart.md), [canvas](huiyu-gui/documents/en/canvas.md) |
-| Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/en/dialog.md), [float_layout](huiyu-gui/documents/en/float_layout.md), [context_menu](huiyu-gui/documents/en/context_menu.md) |
-| Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/en/property_animation.md) |
+| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Repeater`, `Loader`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Surface`, `Video`, `Audio`, `Html`, `Preview`, `Scene3D`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate) — not the static `GridLayout` container; `Repeater` repeats a child template over the `data` row set (`$field` / `index` row scope, incremental row-set widget build); `Loader` mounts/unmounts a child fragment at runtime (container-style mount, not a layout); `Surface` is the self-drawn surface (command double buffer, distinct from `PresentSurface`); `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the facade feature `webview` (off by default; forwarded to the enabled platform backend's `sys-webview`); `Preview` renders `pdf`/`word`/`excel`/`markdown` into page bitmaps and needs the `preview` feature (desktop only); `Scene3D` needs the `3d` feature (pulls in `render-wgpu`; ray picking and entity-level `@click`; skipped as an unknown widget when off) | [table](huiyu-gui/documents/en/table.md), [grid_view](huiyu-gui/documents/en/grid_view.md), [repeater](huiyu-gui/documents/en/repeater.md), [loader](huiyu-gui/documents/en/loader.md), [surface](huiyu-gui/documents/en/surface.md), [chart](huiyu-gui/documents/en/chart.md), [canvas](huiyu-gui/documents/en/canvas.md), [scene3d](huiyu-gui/documents/en/scene3d.md) |
+| Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Dropdown`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them; `Dropdown` takes `DropdownItem` children (item `command`, panel visibility via `@command` / `@visible-change`) | [dialog](huiyu-gui/documents/en/dialog.md), [float_layout](huiyu-gui/documents/en/float_layout.md), [context_menu](huiyu-gui/documents/en/context_menu.md), [dropdown](huiyu-gui/documents/en/dropdown.md) |
+| Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation`, `Timer` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread; `Timer` is non-visual (fixed interval / `cron`), fires `@triggered` with `value` = cumulative fire count | [property_animation](huiyu-gui/documents/en/property_animation.md), [timer](huiyu-gui/documents/en/timer.md) |
 
-Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label`, `ProgressBar` →
-`Progress`, `TabControl` → `Tab`, `QRCode` → `QrCode`).
+Alias normalisation is centralised in `catalog::ALIASES`: `Text` → `Label`, `TextInput` / `InputNumber` →
+`Input`, `Textarea` → `TextArea`, `RichText` → `RichEditor`, `QRCode` / `Qrcode` → `QrCode`,
+`BarCode` / `BARCODE` → `Barcode`, `SpriteAnim` → `SpriteAnimation`, `PropAnim` →
+`PropertyAnimation`, `ProgressBar` → `Progress`, `RadioGroup` → `Radio`, `TabControl` → `Tab`.
+Structural sub-tags are consumed in place by the parent container and build no widget of their
+own: `TabItem` (`TabPage` alias), `TabItemLayout`, `TabLabelTemplate`, `TabTemplate` /
+`PageTemplate` / `TabContentTemplate`, `DropdownItem`, `GridItemLayout`, … (full reserved list:
+`catalog::RESERVED_TAGS`).
 
 ### 2.2 API-only components (no `.ui` tag)
 
@@ -88,14 +95,15 @@ Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label
 | USB devices | `global_api::usb_*` (desktop only, `nusb`: enumerate, handles, bulk/interrupt I/O, 2 s hot-plug poll) | [usb.md](huiyu-gui/documents/en/usb.md) |
 | Runtime permissions | `global_api::permission_*` (Android only; manifest declarations come from `--permissions`) | [permissions.md](huiyu-gui/documents/en/permissions.md) |
 | View / widget facade | `WidgetFactory::*` (view registration, binding sync, overlay show/hide, Canvas/Surface/Tree/Video/RichEditor commands) | [widget_factory.md](huiyu-gui/documents/en/widget_factory.md) |
+| UI automation / in-process event injection | `global_api::{widget_id_by_dsl_id, trigger_widget_event, trigger_widget_event_by_id}` + `WidgetFactory::dispatch_event` (injects a wired callback by `(widget_id, EventType)`; no coordinate hit-testing, state toggling or bubbling; returns `bool` meaning only whether a callback accepted it) | [ui_automation.md](huiyu-gui/documents/en/ui_automation.md) |
 | Internationalisation (i18n) | `tr` / `tr_fmt` expression functions + `global_api::{tr, load_locale, set_locale}` facades (Qt-style "source string is the key" + fallback chain; language switch replays bindings across all views without rebuilding; desktop reads `locales/*.toml`, Web/Android need a baked catalog). Demo page `ac/i18n` | [i18n.md](huiyu-gui/documents/en/i18n.md) |
 | Settings persistence | `global_api::settings_*` facades (typed key/value store + atomic `.tmp`→`rename` write + throttling; desktop writes a config file, Web/Android/iOS degrade to non-persistent memory). Demo page `ac/settings` | [settings.md](huiyu-gui/documents/en/settings.md) |
 | CLI args & single instance | `argv::pre_parse` (`--hy-*` framework-reserved / everything after `--` passed through) + `global_api::app_args` + a loopback-TCP single-instance lock (secondary instance forwards its argv then exits; primary best-effort shows its window). Desktop-only, not applicable on Web/Android/iOS | [app-args.md](huiyu-gui/documents/en/app-args.md) |
-| Text measurement `measure_text` | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle` (reuses the same `content_size_with_context` layout-side estimate exit, no second estimator; for `wrap_content` debugging and self-drawn pre-layout, **not pixel-exact device metrics**); pairs with the generic `elide` / `max-lines` (). Demo page: component gallery (all-components `ac/all_components`) → "文本溢出 elide/测量" category | [label.md](huiyu-gui/documents/en/label.md) |
-| Keyboard focus navigation | generic `focusable` / `tab-index` + Tab/Shift-Tab focus traversal + `global_api::focus_next()/focus_prev()/focused_widget_id()` facades (hard-coded focusable whitelist, text editors keep Tab for indent, modal focus confinement and restore incl. nesting, `focus_ring_color` follows the theme). Demo page `ac/focus_accessibility` () | [focus_navigation.md](huiyu-gui/documents/en/focus_navigation.md) |
-| Declarative Action | in-view reserved tag `Action { id / text / shortcut / on-trigger }` + consumer `action: "save"` (Button/MenuItem/ToolButton three references collapse to the **same handler + same shortcut**, shortcuts reuse the existing global table); `Action` goes through the `RESERVED_TAGS` non-widget channel. Demo page `ac/focus_accessibility` () | [action.md](huiyu-gui/documents/en/action.md) |
-| State machine / declarative transitions / implicit animations | in-view reserved tags `VisualState { name / when / <overrides> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }` (the host **self-switches by named state**, **declaratively tweens** numeric/color properties on a transition, and **auto-transitions** host property writes via implicit animations; `when` reuses the single M25 evaluator, V5 binding-wins, zero tweens in high-frequency rounds; the three tags go through the `RESERVED_TAGS` non-widget channel and affect **only the host itself**). Demo page: component gallery (all-components `ac/all_components`) → "状态机/隐式动画" category (-V4) | [visual_state.md](huiyu-gui/documents/en/visual_state.md) |
-| Accessibility query (data plane only) | generic `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` facade (source-tree traversal projection, `accessible-hidden` subtrees pruned; **no UIA/AX/ATK platform-native bridge**). Demo page `ac/focus_accessibility` () | [accessibility.md](huiyu-gui/documents/en/accessibility.md) |
+| Text measurement `measure_text` | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle` (reuses the same `content_size_with_context` layout-side estimate exit, no second estimator; for `wrap_content` debugging and self-drawn pre-layout, **not pixel-exact device metrics**); pairs with the generic `elide` / `max-lines`. Demo page: component gallery (all-components `ac/all_components`) → "文本溢出 elide/测量" category | [label.md](huiyu-gui/documents/en/label.md) |
+| Keyboard focus navigation | generic `focusable` / `tab-index` + Tab/Shift-Tab focus traversal + `global_api::focus_next()/focus_prev()/focused_widget_id()` facades (hard-coded focusable whitelist, text editors keep Tab for indent, modal focus confinement and restore incl. nesting, `focus_ring_color` follows the theme). Demo page `ac/focus_accessibility` | [focus_navigation.md](huiyu-gui/documents/en/focus_navigation.md) |
+| Declarative Action | in-view reserved tag `Action { id / text / shortcut / on-trigger }` + consumer `action: "save"` (Button/MenuItem/ToolButton three references collapse to the **same handler + same shortcut**, shortcuts reuse the existing global table); `Action` goes through the `RESERVED_TAGS` non-widget channel. Demo page `ac/focus_accessibility` | [action.md](huiyu-gui/documents/en/action.md) |
+| State machine / declarative transitions / implicit animations | in-view reserved tags `VisualState { name / when / <overrides> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }` (the host **self-switches by named state**, **declaratively tweens** numeric/color properties on a transition, and **auto-transitions** host property writes via implicit animations; `when` reuses the single M25 evaluator, V5 binding-wins, zero tweens in high-frequency rounds; the three tags go through the `RESERVED_TAGS` non-widget channel and affect **only the host itself**). Demo page: component gallery (all-components `ac/all_components`) → "状态机/隐式动画" category | [visual_state.md](huiyu-gui/documents/en/visual_state.md) |
+| Accessibility query (data plane only) | generic `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` facade (source-tree traversal projection, `accessible-hidden` subtrees pruned; **no UIA/AX/ATK platform-native bridge**). Demo page `ac/focus_accessibility` | [accessibility.md](huiyu-gui/documents/en/accessibility.md) |
 
 ### 2.3 Self-drawn components: repaint contract
 
@@ -168,7 +176,11 @@ impl ZooModel {
 ### 3.3 The three macros
 
 - `#[view("xxx.ui")]` — links the struct to `assets/xxx.ui`, generates `ui_name` / `ui_str` /
-  `ui_path` plus `Default`, and initialises `{{field}}` bindings. Fields marked `#[state]` are pure
+  `ui_path` plus `Default`, and initialises `{{field}}` bindings. A field may carry
+  `#[default = "literal"]` to declare its initial value (`FromStr::from_str(lit).unwrap_or_default()`;
+  a parse failure falls back to `Default::default()`); when the same impl block defines a synchronous
+  `fn on_init(&mut self)` (no params, no return), the generated `new()` calls it once right after
+  `Self::default()` to override initial values. Fields marked `#[state]` are pure
   interaction state: they still exist and still take part in `Default`, but every DSL binding arm
   skips them, so their type needs neither `FromStr + Display` nor `Clone + Any` (coordinates,
   `Cell<_>`, handle caches can live on the view model instead of a keyless `thread_local!`).
@@ -185,8 +197,9 @@ lives in `huiyu-gui-render-wgpu` behind features:
 
 - Desktop defaults to **tiny-skia CPU + softbuffer presentation** (zero regression);
   `--features wgpu` switches to GPU direct output.
-- Web defaults to **wgpu/WebGPU**; `--no-default-features --features soft` falls back to CPU plus
-  `WebCanvasSurface`.
+- Web defaults to **wgpu/WebGPU**; adding the facade feature `tiny-skia` on top of `web`
+  (`default-features = false, features = ["web", "tiny-skia"]`) falls back to CPU plus
+  `WebCanvasSurface` (platform-web's `soft` path wins over wgpu).
 - `3d` adds the Scene3D PBR composite on top of GPU output and is **desktop-only** today
   (`glam`/`gltf` are declared for desktop targets).
 
@@ -214,7 +227,14 @@ camera = ["huiyu-gui/camera"]   # desktop webcam capture + H.264/MP4 recording
 audio  = ["huiyu-gui/audio"]    # playback (rodio) + microphone capture (cpal)
 video  = ["huiyu-gui/video"]    # H.264 / VP9 / MJPEG decode + playback engine
 preview = ["huiyu-gui/preview"] # Preview component: render pdf/word/excel/markdown into page bitmaps (sub-flags preview-pdf / preview-office / preview-markdown; desktop-only backends)
+webview = ["huiyu-gui/webview"] # Html component: system WebView (desktop/iOS wry, Android JNI android.webkit.WebView, Web iframe; off by default, placeholder otherwise)
 ```
+
+Renderer switches on the same facade: `tiny-skia` (CPU rasteriser, default for the three desktop
+platforms; also the Web soft fallback when enabled alongside `web`), `vello-cpu` (third, pure-CPU
+rasteriser; when enabled together with tiny-skia, core `create_render` prefers it), `wgpu` (GPU
+direct output) and `hy-par-raster` (row-band parallel rasterisation; enabled by default for the
+three desktop targets, runtime `HYGUI_PAR_RASTER=0` reverts it for A/B).
 
 With a feature off the component still parses and participates in layout, it just degrades:
 `Camera::supported()` reflects only an injected platform backend, `Audio` plays nothing, and `Video`
@@ -252,11 +272,12 @@ Percentages resolve layer by layer; mixing `%` with `weight` counts the percenta
 consumed space before weights distribute the rest. If the parent is `wrap_content`, percentage
 resolution degrades to an estimate — use a fixed value or `weight` on that axis.
 
-Floating components (`Popup`, `Dialog`, `MessageBox`, `ProgressDialog`, `FileDialog`,
-`AnimalDialog`, `ContextMenu`) do not participate in parent layout; their percentages are relative to
-the **window** and they support `position` nine-slice placement (`center`, `top-left`, …
-`bottom-right`), which overrides explicit `x`/`y`. `Drawer` is the exception: it slides in from
-`placement: left/right/top/bottom`.
+Floating components (`Popup`, `ContextMenu`, `Dialog`, `Drawer`, `FloatLayout`, `FileDialog`,
+`MessageBox`, `ProgressDialog`, `AnimalDialog`, `SpeedDial` — the authoritative 10-item list is
+`huiyu-gui-ui/src/tree/locate.rs::is_floating_component`) do not participate in parent layout; their
+percentages are relative to the **window** and (except `Drawer`) they support `position` nine-slice
+placement (`center`, `top-left`, … `bottom-right`), which overrides explicit `x`/`y`. `Drawer`
+slides in from `placement: left/right/top/bottom` instead of using the nine-slice positions.
 
 ### 4.2 Common attributes
 
@@ -272,15 +293,15 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 | `font-size`, `font-family`, `font-weight`, `line-height` | text styling |
 | `border` | shorthand `"1px solid #888888"`; also `border-width` / `border-color` / `border-radius` |
 | `h-align` / `v-align` | **cross-axis** placement and content alignment: `left/center/right` horizontally, `top/center/bottom` vertically — there is **no** `start` / `end` / `stretch` ladder, unrecognised words fall back as "axis not declared"; `gravity` / `align` is the two-axis shorthand for these. Scope and non-applicable list: [§7.6](#76-unified-layout-semantics-for-self-drawn-containers) |
-| `gravity` / `align` | **two-axis shorthand** for `h-align` + `v-align`: `center` pins both axes, `left` / `right` only the horizontal one, `top` / `bottom` only the vertical one, and composite values are equivalent **bare or quoted** — `left\|bottom` and `"left\|bottom"` both take effect (; when written bare there must be **no spaces around `\|`**, use the quoted form to include spaces). Per-axis fallback "explicit child > child shorthand > container declaration > container shorthand > left/top"; the main engine and the nine self-drawn containers share the same exit () |
+| `gravity` / `align` | **two-axis shorthand** for `h-align` + `v-align`: `center` pins both axes, `left` / `right` only the horizontal one, `top` / `bottom` only the vertical one, and composite values are equivalent **bare or quoted** — `left\|bottom` and `"left\|bottom"` both take effect (when written bare there must be **no spaces around `\|`**, use the quoted form to include spaces). Per-axis fallback "explicit child > child shorthand > container declaration > container shorthand > left/top"; the main engine and the nine self-drawn containers share the same exit |
 | `justify-content` | **main-axis** distribution of the leftover space: `start` (default) / `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`. Consumed by `HLayout` / `VLayout` and by the flowing content of self-drawn containers; mutually exclusive with `weight`, and degenerates when the container is `wrap_content` or a child is `match_parent` |
 | `visible` / `hidden` | `visible: false` keeps the instance and only switches drawing; `hidden: true` is short-circuited once, centrally, in `create_widget` — the node is not built at all, takes no room and cascades down the subtree (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
 
 `catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes. Full references:
 [Universal attributes (English)](huiyu-gui/documents/en/universal_attributes.md) and
-[通用属性（中文权威清单）](huiyu-gui/documents/en/universal_attributes.md) — all 48 entries plus the
-layout-engine's generic attributes. Every component page also embeds the same bilingual
+[通用属性（中文权威清单）](huiyu-gui/documents/zh/universal_attributes.md) — 49 entries (plus the
+layout-engine's generic attributes). Every component page also embeds the same bilingual
 (Chinese + English) quick-reference table at the end of its `Attributes` section.
 
 ### 4.3 Colours
@@ -357,8 +378,7 @@ pushes `NaN`. Failure degrades at **attribute granularity**: when any token insi
 fails, the *whole* string keeps its previous value instead of shipping a sentence with a hole in it
 (a missing bare field is not a failure — it still renders as an empty string, exactly as before).
 Scope is view fields only (`$field` row-template variables do not cross into it).
-Full grammar, function table and diagnostics: [`documents/en/binding_expression.md`](huiyu-gui/documents/en/binding_expression.md)
-(Chinese).
+Full grammar, function table and diagnostics: [`binding_expression.md`](huiyu-gui/documents/en/binding_expression.md) (English) · [`中文版`](huiyu-gui/documents/zh/binding_expression.md).
 
 Debug with tracing: `Registered binding` / `Applied attr binding` debug lines.
 
@@ -413,9 +433,13 @@ The single source of the event vocabulary is `EventType::from_str`
 (`huiyu-gui-core/src/event/event.rs`): `click`, `contextmenu`, `mousedown`, `mousedrag`, `mouseup`,
 `mousemove`, `mouseenter`/`entered`, `mouseleave`/`exited`, `doubleclick`/`dblclick`, `wheel`,
 `dragstart`, `dragover`, `drop`, `dragend`, `focus`, `blur`, `change`, `sizechange`, `input`,
-`clear`, `select`, `triggered`, `filter`, `confirm`, `cancel`, `close`, `add`, `validate`, `time`,
-`ended`, `scroll`, `image`, `link`, `keydown`, `keyup`, `globalkeydown`, `globalkeyup`, `load`,
-`message`, `navigate`, `titlechange`, `evalresult`, `historystate`.
+`cursorchange` (Code caret, `line:col`, 0-based), `clear`, `select`, `triggered`, `filter`, `confirm`,
+`cancel`, `close`, `add`, `validate`, `time`, `ended`, `scroll`, `image`, `link`, `keydown`, `keyup`,
+`globalkeydown`, `globalkeyup`, `load`, `message`, `navigate`, `titlechange`, `evalresult`,
+`historystate`, `command` (Dropdown item command), `visiblechange`/`visible-change` (`true`/`false`;
+Loader's `on-loaded`/`on-unloaded` also dispatch `VisibleChange` directly by callback name).
+`TaskDone` / `TaskCancelled` exist on the enum but register no DSL name — they are posted only
+internally by background tasks.
 
 `@xxx` in a `.ui` file must name one of these. Adding an event type means extending the enum plus
 `from_str` — no other registration site. Names like `@finished` (PropertyAnimation) or `@hover` are
@@ -519,9 +543,13 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   `HYGUI_PERF=1` turns on the detailed `perf|…` instrumentation log (unavailable on wasm, which has
   no env access); each `perf|callback` row carries `attr=/layout=/sync=` (the three tail stages,
   strictly additive) plus `replay_calls=/replay_skipped=` delivery counters — all of them read 0 and
-  cost nothing with the gate off. `HYGUI_CALLBACK_GATE=<warn|throttle|panic>` picks the
+  cost nothing with the gate off. `HYGUI_CALLBACK_GATE=<warn|throttle|panic|fail>` picks the
   slow-callback disposition (default `throttle` in debug, `warn` in release; an unrecognised value
-  falls back to that default rather than disabling the gate).
+  falls back to that default rather than disabling the gate). `fail` is the CI hard gate: a single
+  blocking slow callback logs `callback.gate.violation` and exits with code 2
+  (`perf::GATE_FAIL_EXIT_CODE`) without waiting for the L2/L3 counters; on wasm it only leaves the
+  error receipt (no process exit). Exemptions: `HYGUI_CB_GATE_WARMUP_MS`, `HYGUI_CB_GATE_EXEMPT`,
+  and `perf::exempt_once`.
 
 Interactive state (coordinates, radii, drag anchors) belongs in `#[state]` view fields
 ([§3.3](#33-the-three-macros)), not in keyless `thread_local!` blocks.
@@ -748,12 +776,12 @@ Custom component support ships as **two channels** (roadmap M22): an application
 |---------|-----|------------|---------------|
 | **A · DSL template** | write `Component { name: "ScoreCard" … }` at the top level of a `.ui`, then use `ScoreCard { … }` like any tag | **composition** of built-in components with parameters and defaults | no |
 | **B · Rust source** | `impl Widget` + the marker trait `impl CustomWidget`, registered at assembly time with `register_custom_widget("Gauge", factory)` | **self-drawn** components, or component-specific state/interaction logic | no |
-| **C · Built-in** | add a `match tag` arm in `create_widget_inner` + register in `catalog` | extending the framework's own component set (77 tags today) | yes |
+| **C · Built-in** | add a `match tag` arm in `create_widget_inner` + register in `catalog` | extending the framework's own component set (79 tags today) | yes |
 
 Authoritative sources: `huiyu-gui-core/src/ui/component_registry.rs` (A),
 `huiyu-gui-core/src/ui/custom_widget.rs` (B), and the shared funnel
 `huiyu-gui-core/src/component/widget/widget_trait.rs` (`create_widget` / `create_widget_inner`).
-Full detail (Chinese): [custom_component.md](huiyu-gui/documents/en/custom_component.md).
+Full detail: [custom_component.md](huiyu-gui/documents/en/custom_component.md) (English) · [中文版](huiyu-gui/documents/zh/custom_component.md).
 Live samples: A — [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui)
 (`ScoreCard` template + two instances); B —
 [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs) (`GaugeWidget`), both on the
@@ -1135,7 +1163,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   vertices staying inside the contour, default palette, **factories applying `layout` geometry**,
   component-declared `@click` / pseudo-classes, pseudo colors self-read by the factory, mouse-hook
   state transitions).
-- On-device acceptance (`tools/drive.ps1` screenshots): the ripple ball is present, its water level
+- On-device acceptance (the historical `tools/drive.ps1` screenshot script, not present in the
+  current tree): the ripple ball is present, its water level
   follows `score`, and the shape / wave toggles take effect; after switching the wave off, forcing a
   full repaint via minimize → restore leaves the ball's pixels **byte-identical**, i.e. channel-B
   components are drawn on both the full and the incremental render paths.
@@ -1166,34 +1195,74 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 First-time toolchain installs: Web needs `rustup target add wasm32-unknown-unknown` and
 `cargo install wasm-pack --locked`; Android needs `aarch64-linux-android`, an Android SDK
 (`platform-tools`, `platforms;android-34`, `build-tools;34.0.0`, **NDK r27 installed under
-`<sdk>\ndk\<version>`**) and JDK 17+; iOS needs a Mac with Xcode (no packaging from
-Windows/Linux). Android also needs one of `ANDROID_HOME=<SDK root>` or `sdk.dir` inside the shell
+`<sdk>\ndk\<version>`**) and JDK 17+; iOS: on a non-Mac machine `cargo hygui ios` runs the
+type-check stage and produces a one-click Mac bundle under `target/ios-bundle/`, while linking,
+signing and producing `.app`/`.ipa` need a Mac with Xcode. The iOS pipeline depends on the in-repo
+`scripts/ios/` directory (absent in the current tree — restore with `git checkout 05bbec4 --
+scripts/ios`). Android also needs one of `ANDROID_HOME=<SDK root>` or `sdk.dir` inside the shell
 project.
 
 ### 9.2 Unified build entry: `cargo hygui`
 
-`huiyu-gui-build` (binary `cargo-hygui`, zero external dependencies) collapses all platforms into one
-command; the Android orchestration script, the Gradle shell template, the compile-time input
-templates (`build.rs`, `app.manifest`) and the Gradle Wrapper are embedded into the binary, so it
-works standalone outside this repository.
+`huiyu-gui-build` (binary `cargo-hygui`, zero external dependencies) collapses build, run and debug
+across all platforms into one command; the Android orchestration script, the Gradle shell template,
+the compile-time input templates (`build.rs`, `app.manifest`) and the Gradle Wrapper are embedded
+into the binary, so it works standalone outside this repository.
 
 ```text
-cargo hygui <platform> [crate] [options]
+cargo hygui <action> [platform] [crate] [options]
 
-platform: windows|win · linux · mac|macos|darwin · web|wasm · android · all · init
-options : --release (default) · --fast · --debug · --aab (android) · --orientation <dir> · --permissions <list> · -h
+action  : build (default) · run · debug
+platform: desktop|host|native (= host OS, default when the action omits a platform) ·
+          windows|win · linux · mac|macos|darwin · web|wasm · android · ios · all · init|setup
+options : --release (default) · --fast · --debug
+          --device <serial> (run/debug android) · --port <n> / --no-open (run/debug web)
+          --aab (build android only) · --no-sign (android release)
+          --orientation|--screen-orientation <v> · --permissions <list> (android|all)
+          --features <list> · --no-default-features (desktop/web/android)
+          --cargo "<args>"|--cargo-args · -- <raw cargo args> · -h
 ```
 
 ```bash
-cargo hygui windows              # native desktop executable (host OS must match)
-cargo hygui web                  # wasm-pack → target/web/<crate>/
+cargo hygui windows              # legacy form, == build windows: native desktop executable
+cargo hygui run                  # host desktop: release-profile cargo run (--debug switches to dev profile)
+cargo hygui run web --port 8081  # wasm-pack build, then built-in static server (default 127.0.0.1:8080) + browser
+cargo hygui debug android        # debug APK → adb install → launch → adb logcat (Ctrl+C stops)
 cargo hygui android              # release APK (auto dev signing when keystore.properties is absent)
-cargo hygui android --aab        # Play Store format
-cargo hygui all                  # local desktop + web + android, failures summarised at the end
+cargo hygui android --aab        # Play Store format (build only; run/debug reject --aab)
+cargo hygui ios                  # non-Mac type check + generate target/ios-bundle for a Mac one-click package
+cargo hygui all                  # local desktop + web + android, failures summarised at the end (ios excluded)
+cargo hygui build --cargo "-j 4 --offline"   # common cargo flags may also be written directly
 ```
 
-In-repo aliases (`cargo hygui-win`, `-web`, `-android`, `-all`, `-init`) pass `huiyu-gui-example`
-explicitly and rebuild on the spot, so source changes take effect immediately; a `cargo install`ed
+Semantics worth knowing:
+
+- The legacy form `cargo hygui <platform>` equals `build <platform>`; an action without a platform
+  defaults to the host desktop, and giving neither an action nor a platform (and no crate) is an
+  argument error. Common cargo flags (`-j/--jobs`, `-q/-v`, `--offline`, `--locked`, `--frozen`,
+  `--timings`, `--keep-going`, `--all-features`, `--config`, `--color`, `--message-format`, `-Z`) are
+  accepted directly; tool-managed flags (`--target`, `--profile`, `--target-dir`, `--manifest-path`,
+  `-p`, `--bin`, `--lib`) are rejected.
+- `run` / `debug` are single-platform only: `all`, `init` and `ios` are rejected (`ios` points at
+  Mac + Xcode and `target/ios-bundle`); `debug` is pinned to the debug profile and cannot be
+  combined with `--release`/`--fast`; `--device` is only for `run android` / `debug android`;
+  `--port` / `--no-open` only for `run web` / `debug web`; `--orientation` / `--permissions` only
+  for `android` (or the android leg of `all`). `run` builds desktop and runs `cargo run` in the
+  release profile (`--debug` switches to dev; the `debug` action also injects `RUST_BACKTRACE=1`
+  and `RUST_LOG=debug` when unset), builds web then serves it from the built-in static server, and
+  on Android builds the APK, installs it via `adb` and launches it.
+- `all` runs local desktop + web + android one by one and summarises failures; iOS is deliberately
+  excluded (it needs `rustup target add aarch64-apple-ios` + Mac). `init` only fills in tool-managed
+  generated files (`build.rs`, `app.manifest`, `target/android/<crate>/` shell + wrapper + signing
+  config) without overwriting existing ones; a legacy `<crate>/android/` directory is preferred
+  as-is.
+- Environment variables: `HYGUI_ROOT` (explicit project root), `HYGUI_NO_PRECOMPRESS=1` (skip web
+  brotli/gzip sidecars), `HYGUI_KEYSTORE_DIR` (release signing identity directory, default
+  `~/.huiyu-android`), `ANDROID_NDK_HOME` / `JAVA_HOME`, `RUST_LOG` / `RUST_BACKTRACE`.
+
+In-repo aliases (`cargo hygui-win`, `-linux`, `-mac`, `-web`, `-android`, `-ios`, `-init`, `-all`,
+`-run`, `-run-web`, `-run-android`, `-debug`, `-debug-android`) pass `huiyu-gui-example` explicitly
+and rebuild on the spot, so source changes take effect immediately; a `cargo install`ed
 `cargo-hygui` must be reinstalled with `--force` after source changes. Exit codes: `0` success,
 `1` build failure, `2` argument error.
 
@@ -1201,17 +1270,22 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
 
 - **Desktop**: `cargo build --release -p <crate> --bin <crate>` produces a single executable.
   `#![cfg_attr(windows, windows_subsystem = "windows")]` suppresses the console; `build.rs` embeds a
-  Per-Monitor V2 DPI manifest for windows-msvc. Linux/macOS artifacts are bare binaries — use
-  `cargo-bundle` etc. for package formats.
-- **Web**: `cargo hygui web` runs `wasm-pack build <crate> --target web --out-dir
-  target/web/<crate>/assets/js`, writes the host page from the embedded template, externalises fonts
-  (`assets/hygui-assets.json` + `assets/fonts/`) and drops the video player libraries into
-  `assets/js/vendor/`. Serve over **HTTP(S)** (`file://` cannot load wasm), e.g.
-  `npx --yes http-server target/web/<crate> -p 8080 -c-1`. Three levers cut the wasm size (release
-  profile, `-C target-feature=+simd128` in `.cargo/config.toml`, `wasm-opt` flags in
-  `[package.metadata.wasm-pack.profile.release]`); SIMD raises the browser floor to
+  Per-Monitor V2 DPI manifest for windows-msvc. On macOS `cargo hygui mac` additionally assembles
+  `<profile>/<app_name>.app` (`Contents/MacOS/<pkg>` chmod 0755, `Info.plist`, `PkgInfo`, plus a
+  best-effort ad-hoc `codesign --force --sign -` that never blocks the build); the app name / bundle
+  id come from `[package.metadata.hygui]` `mac-app-name` / `mac-bundle-id` (defaults: crate name /
+  `android-package`). Other platforms produce bare binaries — use `cargo-bundle` etc. for package
+  formats.
+- **Web**: `cargo hygui web` (or `run`/`debug web`) runs `wasm-pack build <crate> --target web
+  --out-dir target/web/<crate>/assets/js`, writes the host page from the embedded template,
+  externalises fonts (`assets/hygui-assets.json` + `assets/fonts/`) and drops the video player
+  libraries into `assets/js/vendor/`. Serve over **HTTP(S)** (`file://` cannot load wasm), e.g.
+  `npx --yes http-server target/web/<crate> -p 8080 -c-1` or `cargo hygui run web`. Three levers cut
+  the wasm size (release profile, `-C target-feature=+simd128` in `.cargo/config.toml`, `wasm-opt`
+  flags in `[package.metadata.wasm-pack.profile.release]`); SIMD raises the browser floor to
   Chrome 91+ / Firefox 89+ / Safari 16.4+. Serve precompressed brotli/gzip sidecars when possible —
-  fonts and wasm compress well (first paint roughly 26.7 MB → 14.1 MB).
+  fonts and wasm compress well (first paint roughly 26.7 MB → 14.1 MB). `--features` and
+  `--no-default-features` are forwarded through on desktop/web/android.
 - **Android**: the entry is `android_main` (android-activity **native-activity**), the artifact is a
   `.so`; the Gradle shell project is generated into `target/android/<crate>/` (a legacy
   `<crate>/android/` directory is preferred and never overwritten). The tool auto-discovers NDK and
@@ -1219,9 +1293,15 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
   NativeActivity subclass carrying dex for SAF result delivery — the JNI symbol name is hardcoded, so
   the class FQN is fixed), `android.app.lib_name` = crate name with `-` → `_`, `abiFilters
   'arm64-v8a'`. `--orientation` and `--permissions` are driven by packaging parameters through
-  placeholders and marker comments.
-- **iOS**: two-stage pipeline under `scripts/ios/` (build the static artifacts on any machine, link
-  and sign in Xcode on a Mac). See the Chinese manual §10.4.
+  placeholders and marker comments; `--no-sign` skips auto dev signing on release; `--device <serial>`
+  targets a specific device for `run`/`debug`; `--features` / `--no-default-features` / `--cargo` /
+  `-- ...` are forwarded to cargo.
+- **iOS**: `cargo hygui ios` (or the `cargo hygui-ios` alias) runs the non-Mac type-check stage and
+  generates a one-click Mac package under `target/ios-bundle/` by calling the in-repo
+  `scripts/ios/build_ios_windows.ps1 -Crate <pkg> -LibName <underscore> [-Dev]`; linking, signing and
+  producing `.app`/`.ipa` happen in Xcode on a Mac (see the Chinese manual §10.4). `run`/`debug` reject
+  `ios` with a pointer to this flow; `all` deliberately excludes iOS. The current tree has no
+  `scripts/ios/` directory — restore it with `git checkout 05bbec4 -- scripts/ios`.
 
 ---
 
@@ -1229,8 +1309,9 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
 
 - Full manual (all attributes, defaults, events, every chapter): [ReadMe.md](ReadMe.md) (Chinese)
 - Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
-  overview / demo / Attributes / Events / related components (Chinese; site index
-  [SUMMARY.md](huiyu-gui/documents/en/SUMMARY.md))
+  overview / demo / Attributes / Events / related components, available in both Chinese
+  (`documents/zh/`, index [SUMMARY.md](huiyu-gui/documents/zh/SUMMARY.md)) and English
+  (`documents/en/`, index [SUMMARY.md](huiyu-gui/documents/en/SUMMARY.md))
 - Custom components: [documents/en/custom_component.md](huiyu-gui/documents/en/custom_component.md) ·
   sample page [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui) +
   [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)
@@ -1242,6 +1323,7 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
   `catalog.rs` (component metadata + gates), `ui/component_registry.rs` (channel A),
   `ui/custom_widget.rs` (channel B)
 
-Baseline already measured on real targets: desktop / Web / Android all run (iOS code and packaging
-pipeline ready, device not yet verified), 71 registered built-in DSL tags, per-platform backend
-members, and the four-platform entry macro `app_main!`.
+Baseline already measured on real targets: desktop / Web / Android all run (the iOS platform member
+and the `cargo hygui ios` stage are ready once `scripts/ios/` is restored; device and packaging not
+verified yet), 79 registered built-in DSL tags, per-platform backend members, and the four-platform
+entry macro `app_main!`.

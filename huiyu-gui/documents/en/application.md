@@ -242,7 +242,7 @@ Contracts and boundaries (fixed here so each project does not have to rediscover
 > `synthetic_id_avoids_shortcut_band`, `link_lifecycle_set_result_then_take`,
 > `window::window::tests::window_modal_decl_reads_root_only`.
 >
-> On-device end-to-end walkthrough (Windows desktop · 200% DPI): `scripts/verify_window_modal.ps1` + demo pages
+> On-device end-to-end walkthrough (Windows desktop · 200% DPI): `scripts/verify_window_modal.ps1` (historical script, not present in the repo; recover from git history) + demo pages
 > `ac/modal_window` (parent) / `ac/modal_child`, `ac/modal_child_wait`, `ac/modal_plain` (children),
 > **31/31 green**; readings and coverage gaps see
 > [RoadmapFinished: On-Device Walkthrough Readings](../../roadmap/RoadmapFinished.md).
@@ -403,7 +403,7 @@ After a single caught panic the UI is usually still fine (that one interaction i
 :::
 
 Business-side contract: **do not treat this boundary as a license to leave panics unfixed**. Degradation only guarantees "the scene is visible and the UI won't freeze"; it does not guarantee post-state consistency for the interaction that was caught. Empty-state / out-of-range panics inside components must be handled by the components themselves
-(e.g. [Pagination: Empty Data and Out-of-Range Pages](pagination.md#空数据与越界页码m52h12)).
+(e.g. [Pagination: Empty Data and Out-of-Range Pages](pagination.md#empty-data-and-out-of-range-pages)).
 
 ## Related Components
 

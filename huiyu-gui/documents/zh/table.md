@@ -499,7 +499,7 @@ global_api::with_widget_by_id::<Table, _>("ac_table", |t| {
 - **越界下标不画任何底色、也不丢意图**：绑定常抢在数据到达之前下发（构建期 `data` 还是空的），
   此时夹取或清空都会丢掉真实意图；行集到位后该下标自动命中。命令式入口因调用方已知行数，反之按越界忽略处理。
 - 选中态在整树重建（resize / DPI 变化 / 热重载）后按行 `#[key]` 找回，见
-  [命令式行集跨整树重建存活](#命令式行集跨整树重建存活m69h29)；`selected-row` 有 `{{}}` 绑定时归模型所有、不参与找回。
+  [命令式行集跨整树重建存活](#命令式行集跨整树重建存活)；`selected-row` 有 `{{}}` 绑定时归模型所有、不参与找回。
 - 只想让当前行**滚动**进视口，另调 `scroll_row_into_view(row)`；`set_selected_row` 不改滚动位置。
 
 ### 横向滚动与锁定列
@@ -916,8 +916,8 @@ DSL 没写 `data:`、模型里也没这份集合。而整树重建（resize / DP
 `tree_rows_carry_top_level_nodes_not_flattened`；既有 `sort_checked_and_selected_survive_roundtrip`
 的「无交互态不交载荷」断言已按新契约改为「有行即交载荷、空表才不交」。
 
-分页条的同类补齐见 [Pagination 命令式分页态](pagination.md#命令式分页态跨整树重建存活m69h29)，
-列表见 [List 命令式行集](list.md#命令式行集跨整树重建存活m69h29)。
+分页条的同类补齐见 [Pagination 命令式分页态](pagination.md#命令式分页态跨整树重建存活)，
+列表见 [List 命令式行集](list.md#命令式行集跨整树重建存活)。
 
 ## 文本划选与复制
 

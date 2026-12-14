@@ -135,7 +135,7 @@ Tree {
 ```
 
 - Tags beyond the three kinds (`Input` / `Checkbox` / nested `VLayout` …) are **not parsed recursively**: `HLayout` (equivalent to `BoxLayout`) only sees its direct children;
-  horizontal arrangement, `v-align` and hit widths are given by that `HLayout` (child width / share follows the [unified container rules](container.md#unified-layout-rules-for-self-drawn-containers) for `width` / `weight`).
+  horizontal arrangement, `v-align` and hit widths are given by that `HLayout` (child width / share follows the [unified container rules](container.md#unified-layout-contract-of-self-drawn-containers) for `width` / `weight`).
 - `@click` hit-testing walks the template child rectangles (`get_clicked_child`), **not limited to `Button`** — any tag with `@click` is clickable.
 - When the data carries a **non-empty `icon` field**, the framework already draws a 16px node icon at the content start and shifts the template right;
   writing `Image { src: "{{icon}}" }` inside the template then renders **two identical icons**, so use a different field name in the template (e.g. `badge` above).
@@ -151,7 +151,7 @@ Tree {
 
 `searchable: true` enables filtering; hit nodes and their ancestor chains stay visible, misses are hidden. Pair with `id` so `global_api::with_tree_by_id` can locate the tree.
 
-The keyword has **two** entry points with identical semantics (both land in [`set_search_keyword`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)):
+The keyword has **two** entry points with identical semantics (both land in [`set_search_keyword`](../../../huiyu-gui-core/src/component/widget/tree.rs)):
 
 | Approach | Usage | When to use |
 |------|------|--------|
@@ -387,7 +387,7 @@ Tree's built-in vertical scrolling (mouse wheel / touch-drag synthesized wheel d
 
 ## Aligning a custom header row with content columns
 
-When building the header row outside the `Tree` (HLayout + Label), aligning column headers with the first data column used to require the business to derive the baseline itself (`x + 20 + if checkable { 20 } else { 0 }`). It is now available from [`Tree::content_start_x()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs) (headerless, `&self`):
+When building the header row outside the `Tree` (HLayout + Label), aligning column headers with the first data column used to require the business to derive the baseline itself (`x + 20 + if checkable { 20 } else { 0 }`). It is now available from [`Tree::content_start_x()`](../../../huiyu-gui-core/src/component/widget/tree.rs) (headerless, `&self`):
 
 ```rust
 let header_left = tree_guard.content_start_x();
@@ -432,7 +432,7 @@ Visible effects for consumers (registered as-is):
 
 ### Structural read-out: `virtual_stats()`
 
-Shares the same return struct `virtual_view::VirtualStats` as [List's same-named exit](list.md#structural-read-out-virtual_stats), answering "with 5000 leaves fully expanded, how many rows did this frame actually walk" = `walked`
+Shares the same return struct `virtual_view::VirtualStats` as [List's same-named exit](list.md#the-structural-reading-outlet-virtual_stats), answering "with 5000 leaves fully expanded, how many rows did this frame actually walk" = `walked`
 (`total` takes `visible_count()`, the **view row count** excluding collapsed subtrees and filtered-out nodes).
 
 | Field | Tree-side value |
@@ -490,7 +490,7 @@ Dragging a **non-root node** (path length ≥ 2), the parent-child relationship 
 
 ## Related components
 
-- [Unified container layout rules: padding-* / space / hidden / weight](container.md#unified-layout-rules-for-self-drawn-containers)
+- [Unified container layout rules: padding-* / space / hidden / weight](container.md#unified-layout-contract-of-self-drawn-containers)
 - [List](list.md)
 - [Collapse](collapse.md)
 - [Checkbox](checkbox.md)

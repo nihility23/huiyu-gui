@@ -3,7 +3,7 @@
 > **一套 QML 风格的界面语言，一套 Rust 视图模型，编译出桌面 / Web / Android / iOS 四个平台的原生应用。**
 >
 > 不依赖继承、不依赖运行时解释器、不依赖第三方 UI 绑定——界面是 `.ui` 文本，逻辑是 Rust `struct`，
-> 由编译期宏把两者焊在一起。32 类声明式组件、206 份组件文档、95 个可运行演示页，全部来自同一套源码。
+> 由编译期宏把两者焊在一起。79 个内置声明式组件、中文 + 英文各 103 份文档、100+ 个可运行演示页，全部来自同一套源码。
 
 ![演示：启动中心滚动 → 组件库滚动 → 逐个组件演示](huiyu-gui-demo.mp4)
 
@@ -82,16 +82,16 @@ Label { text: `共 {{total}} 项 · 已用 {{round(used / total * 100)}}%` }
 `min max abs clamp round floor ceil sgn len upper lower trim fmt` 开箱即用；
 `hidden: {{count == 0}}` 整棵子树不建件、不占位。
 
-### 4. 32 类组件，覆盖完整交互面
+### 4. 79 个内置组件，覆盖完整交互面
 
-- **基础**：Button / Label / Link / Image / Divider / Tooltip / Badge
+- **基础**：Button / Label / Link / Image / Icon / Divider / Tooltip / Badge
 - **布局**：HLayout / VLayout / BoxLayout / GridLayout / ScrollView / Tab / Splitter / Form / PathLayout / SwipeLayout …
 - **表单**：Input / TextArea / CheckBox / Radio / Select / Cascader / TreeSelect / Switch / Slider / ColorPicker / DatePicker …
 - **数据展示**：List / Tree / Table / GridView / Repeater / Carousel / Chart（19 种图表）
 - **反馈与浮层**：Dialog / Drawer / Notification / Menu / ContextMenu / Progress / Mask …
 - **高级**：RichEditor / Code 编辑器 / Scene3D（PBR + 着色 + 射线拾取）/ Html（内嵌 WebView）/ Video / Camera …
 
-每个组件有独立分文档（`huiyu-gui/documents/`，中文 + 英文），属性、默认值、事件逐一核实自源码。
+组件文档在 `huiyu-gui/documents/`（中文 + 英文各 103 份），属性、默认值、事件逐一核实自源码。
 
 ### 5. 四端同源，一个代码库
 
@@ -102,10 +102,10 @@ huiyu_gui::app_main! {
 }
 ```
 
-- **桌面**（Windows / macOS / Linux）：tiny-skia CPU 软渲 + softbuffer 呈现，零回归；可选 `wgpu` GPU 直出、`3d` feature
+- **桌面**（Windows / macOS / Linux）：tiny-skia CPU 软渲 + softbuffer 呈现（macOS 默认 `MacSurface` Metal），零回归；可选 `wgpu` GPU 直出、`3d` feature
 - **Web**：wasm-pack 产出 WASM，默认 WebGPU 直出，可回退 CPU 软渲
 - **Android**：NDK 产出 `.so`，`android_main` 入口，真嵌 WebView、相机/音频权限
-- **iOS**：交叉编译 `.a`，Xcode 壳工程静态链接 `huiyu_ios_main`
+- **iOS**：`cargo hygui ios` 生成 `target/ios-bundle/` 一键包（交叉编译 `.a`），链接/签名与出 `.app`/`.ipa` 需 Mac + Xcode
 
 资源（图片 / 字体 / 视频）由 `build.rs` 扫描 `assets/` 自动内嵌，应用侧零声明。
 
@@ -132,7 +132,7 @@ List / Tree / Table / GridView 共用同一套可视区间计算；GridView 真�
 ### 环境
 
 - Rust 稳定版工具链（`rustup`），Windows / macOS / Linux 均可
-- Web 端：`wasm-pack`；Android：`cargo-ndk` + NDK；iOS：Xcode（交叉编译目标）
+- Web 端：`wasm-pack` + `wasm32-unknown-unknown` 目标；Android：`rustup target add aarch64-linux-android` + Android SDK（含 NDK）/ JDK 17+（`cargo-ndk` 仅可选手动链接验证）；iOS：非 Mac 侧只需 Rust 工具链即可类型检查与生成 `target/ios-bundle/`，链接/签名/出 `.app`/`.ipa` 需 Mac + Xcode
 
 ### 三步跑起来
 
@@ -170,7 +170,7 @@ cargo run -p huiyu-gui-example --features 3d
 | `huiyu-gui-platform-*` | 桌面 / Web / Android / iOS 平台入口 |
 | `huiyu-gui-designer` | `.ui` 所见即所得设计器 |
 | `huiyu-gui-build` | `cargo hygui` 打包脚手架 |
-| `huiyu-gui-example` | 四端共享的示例应用（95 个演示页） |
+| `huiyu-gui-example` | 四端共享的示例应用（`assets/ui/` 下 117 个 `.ui` 演示页） |
 | `huiyu-gui/documents/` | 组件分文档（zh + en） |
 | `ReadMe.md` / `ReadMe-en.md` | 完整使用手册 |
 
@@ -189,4 +189,4 @@ cargo run -p huiyu-gui-example --features 3d
 **Huiyu GUI 把「声明式界面 + 强类型业务逻辑 + 编译期内嵌 + 四端同源」装进一个纯 Rust 框架里——
 写一次 `.ui` 和 `struct`，桌面、Web、Android、iOS 一起跑。**
 
-> 详见完整手册 [`ReadMe.md`](../../../ReadMe.md) · 组件文档 [`huiyu-gui/documents/`](../../huiyu-gui/documents/) · 示例 [`huiyu-gui-example/`](../../huiyu-gui-example/)
+> 详见完整手册 [`ReadMe.md`](../../../ReadMe.md) · 组件文档 [`huiyu-gui/documents/`](../../documents/) · 示例 [`huiyu-gui-example/`](../../../huiyu-gui-example/)

@@ -373,8 +373,8 @@ TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨
 门禁测试（`pagination::tests`）：`imperative_paging_state_survives_rebuild`、
 `bound_paging_attrs_are_left_to_the_model`、`restored_current_is_clamped_to_restored_total`。
 
-同一批补齐的还有 [Table 行集](table.md#命令式行集跨整树重建存活m69h29) 与
-[List 行集](list.md#命令式行集跨整树重建存活m69h29)。
+同一批补齐的还有 [Table 行集](table.md#命令式行集跨整树重建存活) 与
+[List 行集](list.md#命令式行集跨整树重建存活)。
 
 ## 相关组件
 

@@ -152,7 +152,7 @@ Tree {
 
 `searchable: true` 开启过滤能力；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `global_api::with_tree_by_id` 定位。
 
-关键词有**两条**入口，语义完全等价（都落到 [`set_search_keyword`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)）：
+关键词有**两条**入口，语义完全等价（都落到 [`set_search_keyword`](../../../huiyu-gui-core/src/component/widget/tree.rs)）：
 
 | 接法 | 写法 | 何时用 |
 |------|------|--------|
@@ -397,7 +397,7 @@ Tree 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 
 ## 自建表头如何与内容列对齐
 
-在 `Tree` 之外自建表头行（HLayout + Label）时，列头想跟第一列数据对齐，旧写法只能业务自己采基线（`x + 20 + if checkable { 20 } else { 0 }`）。现成可取自 [`Tree::content_start_x()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)（无头、`&self`）：
+在 `Tree` 之外自建表头行（HLayout + Label）时，列头想跟第一列数据对齐，旧写法只能业务自己采基线（`x + 20 + if checkable { 20 } else { 0 }`）。现成可取自 [`Tree::content_start_x()`](../../../huiyu-gui-core/src/component/widget/tree.rs)（无头、`&self`）：
 
 ```rust
 let header_left = tree_guard.content_start_x();
@@ -417,7 +417,7 @@ let header_left = tree_guard.content_start_x();
 ## 虚拟可视区间
 
 Tree 的可见行本来就是**深度优先展平后的一维序列**（折叠节点及其子树、[过滤](#可搜索过滤searchable)掉的节点
-都不进序列），因此「滚动偏移 → 该渲染哪几行」与 [List](list.md#虚拟可视区间m31d2) 完全同形 ⇒ 两者共用全仓
+都不进序列），因此「滚动偏移 → 该渲染哪几行」与 [List](list.md#虚拟可视区间) 完全同形 ⇒ 两者共用全仓
 唯一的虚拟化算式（`huiyu-gui-core/src/component/virtual_view.rs` 的 `visible_range`），Tree 侧**不存在**
 第二套「按深度裁剪」的判据。
 
@@ -446,7 +446,7 @@ Tree 的可见行本来就是**深度优先展平后的一维序列**（折叠�
 
 ### 结构读数出口 `virtual_stats()`
 
-与 [List 的同名出口](list.md#结构读数出口-virtual_statsm93h54) 共用同一个返回结构
+与 [List 的同名出口](list.md#结构读数出口-virtual_stats) 共用同一个返回结构
 `virtual_view::VirtualStats`，说的是「**五千叶全展开、本帧真正下钻了几行**」= `walked`
 （`total` 取 `visible_count()`，即折叠子树与过滤隐藏节点都不计入的**视图行数**）。
 

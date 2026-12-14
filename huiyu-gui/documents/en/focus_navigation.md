@@ -135,7 +135,7 @@ return to the opener when it closes.
   2026-11-20. The criterion is therefore **closed as a registered non-goal**, no longer "postponed
   to a later phase". Evidence this milestone actually has: headless unit tests covering traversal
   skeleton, modal stack and focus-ring decisions (`focus_chain_tests` / `focus_modal_tests`), plus
-  real key readings on desktop via `scripts/hy_gui_probe.ps1` with `pkey enter` (a control group
+  real key readings on desktop via `scripts/hy_gui_probe.ps1` (historical script, not present in the repo) with `pkey enter` (a control group
   where synthetic `@click` works and the same key produces no log during modal confinement).
   **Explicitly not done**: scripted key sequences + headless assertion baselines for all example
   pages; real-device screen-reader evidence (Windows development machine, VoiceOver / Narrator

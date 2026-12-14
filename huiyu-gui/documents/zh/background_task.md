@@ -230,7 +230,7 @@ impl MyView {
 ### 同一份 3s 活儿的两种写法（真机读数）
 
 桌面 release、未设 `HYGUI_PERF`、`HYGUI_CB_DEADLOCK_MS=600000`（看门狗整轮沉默），夹具页同一份
-3000 件 × 1ms 忙等只换写法（门禁：`scripts/verify_cb_stall_scale.ps1`）：
+3000 件 × 1ms 忙等只换写法（门禁：`scripts/verify_cb_stall_scale.ps1`，历史脚本，当前仓未含）：
 
 | 写法 | 读数 |
 |---|---|

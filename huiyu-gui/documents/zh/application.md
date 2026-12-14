@@ -284,7 +284,7 @@ async fn on_ok(&mut self) {
 > `synthetic_id_avoids_shortcut_band`、`link_lifecycle_set_result_then_take`、
 > `window::window::tests::window_modal_decl_reads_root_only`。
 >
-> 真机端到端走查（Windows 桌面 · 200% DPI）：`scripts/verify_window_modal.ps1` + 演示页
+> 真机端到端走查（Windows 桌面 · 200% DPI）：`scripts/verify_window_modal.ps1`（历史脚本，当前仓未含，需从历史提交取回）+ 演示页
 > `ac/modal_window`（父）/ `ac/modal_child`、`ac/modal_child_wait`、`ac/modal_plain`（子），
 > **31 项全绿**；读数与未覆盖面见
 > [RoadmapFinished · 真机走查读数](../../roadmap/RoadmapFinished.md)。
@@ -469,7 +469,7 @@ warning: unexpected `cfg` condition name: `hygui_embedded_assets`
 
 业务侧口径：**不要把本边界当成「可以不修 panic」的理由**。降级只保证「现场可见 + 不会僵死」，
 不保证被拦住那一条交互的后续状态一致。组件内的空态 / 越界类 panic 必须在组件自己里兜住
-（例：[Pagination 空数据与越界页码](pagination.md#空数据与越界页码m52h12)）。
+（例：[Pagination 空数据与越界页码](pagination.md#空数据与越界页码)）。
 
 ## 相关组件
 

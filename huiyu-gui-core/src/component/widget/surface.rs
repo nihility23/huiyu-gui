@@ -674,6 +674,33 @@ impl Surface {
     }
 }
 
+/// 曲面运行期态快照（整树重建搬运）：GPU 流层挂接/层序、CPU 双缓冲与生命周期态。
+///
+/// 为什么必须搬：整树重建走 `WidgetRegistry::clear()` + 全新实例，旧实例的 `stream_layer`
+/// 句柄、`below_ui`、前台缓冲全归零。视频格的流层靠 producer 线程长期持有仍在呈现面在册，
+/// 新实例却「不知已挂接、不声明 below_ui」⇒ 重建首帧不再打洞、不透明背景把视频整格盖掉，
+/// 直到下一拍业务侧 `sync_layers` 重挂才恢复——这就是全量更新时视频「抖一下/闪一帧」的
+/// 框架侧根因。CPU 通路的 Surface（如共享屏）同理：前台缓冲空了首帧就是空白。
+/// 不搬 `id/x/y/width/height`（新实例已按最新布局与 DSL 重建），回注时把流层矩形/fit
+/// 对齐到新几何即可。
+struct SurfaceRuntimeState {
+    stream_layer: Option<Arc<dyn StreamHandle>>,
+    stream_hub: Option<Arc<dyn StreamSurface>>,
+    stream_wanted: bool,
+    /// `None` = DSL 用 `{{}}` 绑定声明，归模型所有（不认领，避免旧值盖新值）。
+    below_ui: Option<bool>,
+    fit: Option<SurfaceFit>,
+    state: SurfaceState,
+    locked: bool,
+    back_buffer: Vec<Shape>,
+    front_buffer: Vec<Shape>,
+    painted_x: f32,
+    painted_y: f32,
+    created_count: u32,
+    changed_count: u32,
+    destroyed_count: u32,
+}
+
 impl Widget for Surface {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
@@ -796,6 +823,81 @@ impl Widget for Surface {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    // ===== 运行期态自述：整树重建后流层/双缓冲原地接续 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let bound = |name: &str| bound_attrs.iter().any(|a| a == name);
+        let below_ui = (!bound("below-ui")).then_some(self.below_ui);
+        let fit = (!bound("fit")).then_some(self.fit);
+        // 全新即默认的曲面无需搬运（绝大多数非视频 Surface / 无内容 Surface 走早退）。
+        let idle = self.stream_layer.is_none()
+            && self.stream_hub.is_none()
+            && !self.stream_wanted
+            && below_ui != Some(true)
+            && fit.map_or(true, |f| f == SurfaceFit::Contain)
+            && self.state == SurfaceState::Created
+            && !self.locked
+            && self.front_buffer.is_empty()
+            && self.back_buffer.is_empty()
+            && self.created_count <= 1
+            && self.changed_count == 0
+            && self.destroyed_count == 0;
+        if idle {
+            return None;
+        }
+        Some(Box::new(SurfaceRuntimeState {
+            stream_layer: self.stream_layer.clone(),
+            stream_hub: self.stream_hub.clone(),
+            stream_wanted: self.stream_wanted,
+            below_ui,
+            fit,
+            state: self.state,
+            locked: self.locked,
+            back_buffer: self.back_buffer.clone(),
+            front_buffer: self.front_buffer.clone(),
+            painted_x: self.painted_x,
+            painted_y: self.painted_y,
+            created_count: self.created_count,
+            changed_count: self.changed_count,
+            destroyed_count: self.destroyed_count,
+        }))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<SurfaceRuntimeState>() else { return };
+        self.stream_layer = st.stream_layer;
+        self.stream_hub = st.stream_hub;
+        self.stream_wanted = st.stream_wanted;
+        if let Some(below_ui) = st.below_ui {
+            self.below_ui = below_ui;
+        }
+        if let Some(fit) = st.fit {
+            self.fit = fit;
+        }
+        self.state = st.state;
+        self.locked = st.locked;
+        self.back_buffer = st.back_buffer;
+        self.front_buffer = st.front_buffer;
+        self.painted_x = st.painted_x;
+        self.painted_y = st.painted_y;
+        self.created_count = st.created_count;
+        self.changed_count = st.changed_count;
+        self.destroyed_count = st.destroyed_count;
+        // 流层句柄随实例接续后，显示矩形与适配档位须跟新布局/新 fit 对齐，
+        // 否则重建首帧层还停在旧位置或旧档位（与 CPU 通路表现分叉）。
+        if let Some(layer) = self.stream_layer.as_ref() {
+            layer.set_rect(self.x, self.y, self.width, self.height);
+            layer.set_fit(self.fit.as_str());
+        }
+        self.dirty = true;
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1082,5 +1184,128 @@ mod tests {
         s.detach_stream();
         assert!(!s.is_stream_attached(), "detach_stream 必须清掉 widget 侧残留句柄");
         assert!(!s.stream_wanted, "并撤掉挂接意图，避免 set_size 首帧自动重挂");
+    }
+
+    // ---- 运行期态搬运：全量重建后流层/双缓冲原地接续（视频不闪帧）----
+
+    /// 记录 `set_rect`/`set_fit` 调用的流层句柄，用于验证回注后几何同步。
+    struct RecordingLayer {
+        rects: std::sync::Mutex<Vec<(f32, f32, f32, f32)>>,
+        fits: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl RecordingLayer {
+        fn new() -> Self {
+            Self { rects: std::sync::Mutex::new(Vec::new()), fits: std::sync::Mutex::new(Vec::new()) }
+        }
+    }
+
+    impl StreamHandle for RecordingLayer {
+        fn push_frame(&self, _rgba: &[u8], _w: u32, _h: u32) -> bool { false }
+        fn set_rect(&self, x: f32, y: f32, w: f32, h: f32) {
+            self.rects.lock().unwrap().push((x, y, w, h));
+        }
+        fn seq(&self) -> u64 { 0 }
+        fn set_fit(&self, fit: &str) {
+            self.fits.lock().unwrap().push(fit.to_string());
+        }
+    }
+
+    /// 全量重建会造一个全新 `Surface` 实例：运行期态须把已挂流层、`below_ui`、
+    /// `fit` 原样搬过去，回注后的首帧就要能打洞，而不是等下一拍业务侧重挂。
+    #[test]
+    fn runtime_state_restores_stream_layer_and_punch_after_rebuild() {
+        let rec = Arc::new(RecordingLayer::new());
+        let mut old = Surface::new(10.0, 20.0, 320.0, 180.0);
+        old.set_dsl_id("rebuild_video");
+        old.background_color = Some(ColorStyle::Color(Color::rgba(0, 0, 0, 255)));
+        old.below_ui = true;
+        old.fit = SurfaceFit::Cover;
+        old.stream_layer = Some(rec.clone() as Arc<dyn StreamHandle>);
+        old.stream_wanted = true;
+        old.front_buffer.push(Shape::Image(ImageData::new_premultiplied(
+            Arc::new(vec![0u8; 4]), 1, 1, 10.0, 20.0, 320.0, 180.0,
+        )));
+
+        let state = Widget::runtime_state_snapshot(&old, &[])
+            .expect("挂流/自定义层序的曲面必须产出运行期态");
+
+        // 模拟重建：新实例只有 DSL 的缺省值（未声明 stream/below-ui，fit 回默认）。
+        let mut fresh = Surface::new(40.0, 50.0, 400.0, 200.0);
+        fresh.set_dsl_id("rebuild_video");
+        fresh.background_color = Some(ColorStyle::Color(Color::rgba(0, 0, 0, 255)));
+        fresh.front_buffer.push(Shape::Image(ImageData::new_premultiplied(
+            Arc::new(vec![0u8; 4]), 1, 1, 40.0, 50.0, 400.0, 200.0,
+        )));
+        Widget::restore_runtime_state(&mut fresh, state);
+
+        assert!(fresh.is_stream_attached(), "重建后必须接续同一流层句柄");
+        assert!(fresh.below_ui, "below_ui 属运行期声明（DSL 未写），重建后不得回退");
+        assert_eq!(fresh.fit, SurfaceFit::Cover, "fit 运行期档位须保留");
+        assert!(fresh.stream_wanted);
+        assert!(fresh.has_content(), "CPU 前台缓冲应随运行期态搬运（原缓冲被替换为旧内容）");
+
+        // 回注时已把新几何同步给流层（矩形 + fit），不另等业务 tick。
+        let rects = rec.rects.lock().unwrap().clone();
+        assert_eq!(rects.last().copied(), Some((40.0, 50.0, 400.0, 200.0)), "流层矩形须对齐新几何");
+        let fits = rec.fits.lock().unwrap().clone();
+        assert_eq!(fits.last().map(|s| s.as_str()), Some("cover"), "流层 fit 须对齐回注后的档位");
+
+        // 首帧即可打洞（重建前的老毛病：不打洞 + 铺不透明背景 → 视频整格闪黑）。
+        let mut probe = PunchProbe::new();
+        Widget::render(&fresh, &mut probe);
+        assert_eq!(probe.punches, vec![(40, 50, 400, 200)], "重建后首帧必须继续打洞");
+        assert_eq!(probe.shapes, 0, "打洞态不得再画背景/前台缓冲");
+    }
+
+    /// CPU 通路（如共享屏）：前台帧与烘焙原点须跨重建存活，且平移按「新位置 − 旧原点」对齐。
+    #[test]
+    fn runtime_state_restores_cpu_front_buffer_and_origin() {
+        let mut old = Surface::new(10.0, 20.0, 320.0, 180.0);
+        old.set_dsl_id("rebuild_cpu");
+        old.set_frame_premultiplied(Arc::new(vec![0u8; 4]), 1, 1);
+        assert!(old.has_content(), "前置：CPU 通路已提交一帧");
+        let state = Widget::runtime_state_snapshot(&old, &[])
+            .expect("已有前台帧的曲面必须产出运行期态");
+
+        let mut fresh = Surface::new(15.0, 20.0, 320.0, 180.0);
+        fresh.set_dsl_id("rebuild_cpu");
+        Widget::restore_runtime_state(&mut fresh, state);
+        assert!(fresh.has_content(), "重建后前台缓冲不得清空（否则首帧空白）");
+        assert_eq!(fresh.painted_x, 10.0, "烘焙原点按旧位置保留，render 才能平移对齐");
+        assert_eq!(fresh.painted_y, 20.0);
+        assert!(!fresh.is_stream_attached());
+        let mut probe = PunchProbe::new();
+        Widget::render(&fresh, &mut probe);
+        assert_eq!(probe.shapes, 1, "前台帧应照常绘出");
+        assert!(probe.punches.is_empty());
+    }
+
+    /// 全新默认曲面无运行期态可搬，返回 `None`（不给整树重建增加无谓的搬运）。
+    #[test]
+    fn runtime_state_is_none_for_pristine_surface() {
+        let s = Surface::new(0.0, 0.0, 100.0, 50.0);
+        assert!(Widget::runtime_state_snapshot(&s, &[]).is_none());
+    }
+
+    /// 绑定属性（`{{}}`）归模型所有：回注不得拿旧值盖掉绑定重放刚推下来的新值。
+    #[test]
+    fn runtime_state_skips_bound_fit_and_below_ui() {
+        let mut old = Surface::new(0.0, 0.0, 100.0, 50.0);
+        old.fit = SurfaceFit::Fill;
+        old.below_ui = true;
+        // 带一帧前台内容，确保快照不为空（否则运行期态与全新实例等价，本就返回 None）。
+        old.set_frame_premultiplied(Arc::new(vec![0u8; 4]), 1, 1);
+        let bound = vec!["fit".to_string(), "below-ui".to_string()];
+        let state = Widget::runtime_state_snapshot(&old, &bound)
+            .expect("有前台帧的曲面仍应出快照（仅不认领绑定字段）");
+
+        let mut fresh = Surface::new(0.0, 0.0, 100.0, 50.0);
+        fresh.fit = SurfaceFit::Cover;
+        fresh.below_ui = false;
+        Widget::restore_runtime_state(&mut fresh, state);
+        assert_eq!(fresh.fit, SurfaceFit::Cover, "绑定字段保留重放后的新值");
+        assert!(!fresh.below_ui, "绑定字段保留重放后的新值");
+        assert!(fresh.has_content(), "非绑定字段照常搬运");
     }
 }

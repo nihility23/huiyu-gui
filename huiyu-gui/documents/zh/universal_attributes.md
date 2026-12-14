@@ -1,7 +1,7 @@
 # 通用属性（所有组件适用）
 
 > 本文是框架通用属性的**权威清单**，并收录历轮新增属性与定案用法；每条都有可直接抄改的 `.ui` 片段。
-> 源码定义见 [`huiyu-gui-core/src/catalog.rs`](../../../huiyu-gui-core/src/catalog.rs) 的 `UNIVERSAL_ATTRS`（48 项）。
+> 源码定义见 [`huiyu-gui-core/src/catalog.rs`](../../../huiyu-gui-core/src/catalog.rs) 的 `UNIVERSAL_ATTRS`（49 项）。
 >
 > **布局属性已单独成页** → [layout.md](layout.md)（尺寸、间距、对齐、主轴分配、换行、流内偏移、浮层定位）。
 > 通用属性**对任意组件均可书写**，由布局引擎 / 样式解析 / 构建期指令统一消费；同名属性若组件自身也声明（如 `Button.text`、`List.color`），**组件专有口径优先**。登记了却没人读的值「写了不报错也完全不生效」（catalog 门禁 ⑭）。

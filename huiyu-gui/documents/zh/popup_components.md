@@ -53,7 +53,7 @@ Dialog {
 | `center-left` / `center-right` | 垂直居中、左右贴边 |
 | `bottom-left` / `bottom-center` / `bottom-right` | 底部三档 |
 
-> 未设置 `position` 时，浮层沿用显式 `x` / `y` 属性定位；设置 `position` 则覆盖 `x` / `y` 自动计算。坐标公式 `x = x_frac × (窗口宽 − 自身宽)`（见 [`compute_floating_pos`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/locate.rs)）。
+> 未设置 `position` 时，浮层沿用显式 `x` / `y` 属性定位；设置 `position` 则覆盖 `x` / `y` 自动计算。坐标公式 `x = x_frac × (窗口宽 − 自身宽)`（见 [`compute_floating_pos`](../../../huiyu-gui-ui/src/tree/locate.rs)）。
 
 ## 5. 两个相关但不在此列的浮层机制
 

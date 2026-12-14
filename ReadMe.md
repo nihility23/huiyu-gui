@@ -62,6 +62,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 基础 | `Link` | — | 文字形式的超链接 | [link.md](huiyu-gui/documents/zh/link.md)                             |
 | 基础 | `Label` | — | 显示一段文本 | [label.md](huiyu-gui/documents/zh/label.md)                           |
 | 基础 | `Image` | — | 图片容器，多种填充模式；`src` 支持本地/内嵌路径与远程 `http://` URL（原生端走内置零依赖 HTTP 取图，无 TLS） | [image.md](huiyu-gui/documents/zh/image.md)                           |
+| 基础 | `Icon` | — | 单色图标位（复用 Image 实例与渲染管线，默认 `fit: contain`；支持 `src` / `fit` / `tint` / 圆角 / 背景 / 边框 / `box-shadow` / `rotate`） | [image.md](huiyu-gui/documents/zh/image.md)                           |
 | 基础 | `Divider` | — | 区隔内容的分割线 | [divider.md](huiyu-gui/documents/zh/divider.md)                       |
 | 基础 | `Tooltip` | — | 悬停提示 | [tooltip.md](huiyu-gui/documents/zh/tooltip.md)                       |
 | 基础 | `Badge` | 内容子组件 | 内容右上角数字 / 圆点标记 | [badge.md](huiyu-gui/documents/zh/badge.md)                           |
@@ -69,6 +70,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 基础 | `ToolBar` | `ToolButton` | 工具按钮条 | [tool_bar.md](huiyu-gui/documents/zh/tool_bar.md)                     |
 | 布局 | `Window`（根） | 任意 | 应用窗口根节点 | [container.md](huiyu-gui/documents/zh/container.md)                   |
 | 布局 | `HLayout` / `VLayout` / `BoxLayout` / `GridLayout` | 任意 | 布局容器（横 / 纵 / 盒 / 网格） | [container.md](huiyu-gui/documents/zh/container.md)                   |
+| 布局 | `FrameLayout` / `StackLayout` | 任意 | 叠放布局：`FrameLayout` 等价 `BoxLayout` 叠放；`StackLayout` 叠放且仅渲染当前页 | [container.md](huiyu-gui/documents/zh/container.md)                   |
 | 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/zh/scrollview.md)                 |
 | 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/zh/path_layout.md)                 |
 | 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/zh/swipe_layout.md)               |
@@ -94,6 +96,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `Table` | `Column` / `TableColumnLayout` / `TableRowLayout` | 结构化表格 | [table.md](huiyu-gui/documents/zh/table.md)                           |
 | 数据 | `Pagination` | — | 分页（总条数 / 页码 / 每页条数） | [pagination.md](huiyu-gui/documents/zh/pagination.md)                 |
 | 数据 | `Tree` | `TreeItemLayout` | 层级展示与勾选 | [tree.md](huiyu-gui/documents/zh/tree.md)                             |
+| 数据 | `Repeater` | 任意（行模板） | 按 `data` 行集重复展开子模板（`$field` / `index` 行作用域，支持行集增量建件） | [repeater.md](huiyu-gui/documents/zh/repeater.md)                     |
+| 数据 | `Loader` | 任意 | 运行期按条件装卸子片段（容器式挂载、非布局） | [loader.md](huiyu-gui/documents/zh/loader.md)                         |
 | 数据 | `Collapse` | `CollapseItem` / `Item` | 折叠展开内容区 | [collapse.md](huiyu-gui/documents/zh/collapse.md)                     |
 | 数据 | `Progress` | — | 进度展示 | [progress.md](huiyu-gui/documents/zh/progress.md)                     |
 | 数据 | `Loading` | — | 加载占位指示器 | [loading.md](huiyu-gui/documents/zh/loading.md)                       |
@@ -105,8 +109,9 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `Surface` | — | 自绘曲面（仿 Android `SurfaceView` 的**命令**双缓冲，承接高频 / 自绘帧；⚠ 与呈现层 `PresentSurface` 无关，见 [§3.5](#35-分端渲染路径总览光栅--呈现层)） | [surface.md](huiyu-gui/documents/zh/surface.md)                         |
 | 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/zh/video.md)                           |
 | 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/zh/audio.md)                           |
-| 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/zh/html.md)） | [html.md](huiyu-gui/documents/zh/html.md)                       |
+| 数据 | `Html` | — | 系统 WebView 叠加网页（门面 feature `webview`，默认关闭；内部转发已启用平台 backend 的 `sys-webview`，说明见 [html.md](huiyu-gui/documents/zh/html.md)） | [html.md](huiyu-gui/documents/zh/html.md)                       |
 | 数据 | `Preview` | — | 文档预览（把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图上屏，与 Image/Video 同源软件渲染；feature `preview`，默认关闭，仅桌面真出图、其余端占位） | [preview.md](huiyu-gui/documents/zh/preview.md)                     |
+| 数据 | `Scene3D` | — | 3D 场景（feature `3d`，连带 `render-wgpu`；射线拾取与实体级 `@click`；关闭时按未知控件跳过） | [scene3d.md](huiyu-gui/documents/zh/scene3d.md)                       |
 | 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/zh/mouse_area.md)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/zh/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/zh/barcode.md)                       |
@@ -119,6 +124,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 浮层 | `FloatLayout` | 内容子组件 | 非模态悬浮窗（拖拽/缩放/吸边/悬浮球） | [float_layout.md](huiyu-gui/documents/zh/float_layout.md)             |
 | 浮层 | `SpeedDial` | `SpeedDialItem` | 悬浮按钮 FAB + 快捷动作子项 | [speed_dial.md](huiyu-gui/documents/zh/speed_dial.md)                 |
 | 浮层 | `ContextMenu` | `ContextMenuItem` / `ContextMenuSeparator` | 右键菜单（支持级联），经 `@contextmenu` 弹出 | [context_menu.md](huiyu-gui/documents/zh/context_menu.md)             |
+| 浮层 | `Dropdown` | `DropdownItem` | 下拉菜单面板（项 `command` / 面板显隐走 `@command` / `@visible-change`） | [dropdown.md](huiyu-gui/documents/zh/dropdown.md)                     |
 | 浮层 | `Notification` | — | 窗口四角常驻通知 | [notification.md](huiyu-gui/documents/zh/notification.md)             |
 | 浮层 | `FileDialog` | — | 文件选择（`mode` / `filters`） | [file_dialog.md](huiyu-gui/documents/zh/file_dialog.md)               |
 | 浮层 | `MessageBox` | — | 模态消息（`type`） | [message_dialog.md](huiyu-gui/documents/zh/message_dialog.md)         |
@@ -129,6 +135,9 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 动画 | `PropertyAnimation` | — | 目标属性 from→to 插值 | [property_animation.md](huiyu-gui/documents/zh/property_animation.md) |
 | 动画 | `PathAnimation` | — | 目标控件沿路径运动 | [path_animation.md](huiyu-gui/documents/zh/path_animation.md)         |
 | 动画 | `BehaviorAnimation` | — | 行为联动动画（滚动 / 手势驱动目标属性） | [behavior_animation.md](huiyu-gui/documents/zh/behavior_animation.md) |
+| 动画 | `Timer` | — | 定时器（非可视；固定频率 / crontab，到点发 `@triggered`，`value` = 累计触发次数） | [timer.md](huiyu-gui/documents/zh/timer.md)                           |
+
+> **标签别名**（源码 `catalog::ALIASES`，别名与主 tag 等价归一）：`Text`→`Label`、`TextInput` / `InputNumber`→`Input`、`Textarea`→`TextArea`、`RichText`→`RichEditor`、`QRCode` / `Qrcode`→`QrCode`、`BarCode` / `BARCODE`→`Barcode`、`SpriteAnim`→`SpriteAnimation`、`PropAnim`→`PropertyAnimation`、`ProgressBar`→`Progress`、`RadioGroup`→`Radio`、`TabControl`→`Tab`。另有结构子标签（不独立建件，由父容器就地消费）：`TabItem`（`TabPage` 别名）、`TabItemLayout`、`TabLabelTemplate`、`TabTemplate` / `PageTemplate` / `TabContentTemplate`、`DropdownItem`、`GridItemLayout` 等（保留标签清单见 `catalog::RESERVED_TAGS`）。
 
 ### 2.2 非 DSL 组件（无 `.ui` 标签，Rust 侧 / 通用属性）
 
@@ -142,6 +151,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | USB 设备 | [usb.md](huiyu-gui/documents/zh/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
 | 运行期权限 | [permissions.md](huiyu-gui/documents/zh/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/zh/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
+| 界面自动化 / 进程内事件注入 | [ui_automation.md](huiyu-gui/documents/zh/ui_automation.md) | `global_api::{widget_id_by_dsl_id, trigger_widget_event, trigger_widget_event_by_id}` + `WidgetFactory::dispatch_event`（按 `(widget_id, EventType)` 注入已接线回调，不做坐标命中 / 状态切换 / 冒泡，返回 `bool` 仅表示回调是否已受理） |
 | 表达式绑定 | [binding_expression.md](huiyu-gui/documents/zh/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
 | 条件分支指令 | [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
 | 国际化 i18n | [i18n.md](huiyu-gui/documents/zh/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
@@ -150,7 +160,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 文本测量 measure_text | [label.md](huiyu-gui/documents/zh/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`；示例页：组件示例库（全部组件 `ac/all_components`）→「文本溢出 elide/测量」分类 |
 | 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/zh/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility` |
 | 声明式 Action | [action.md](huiyu-gui/documents/zh/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility` |
-| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/zh/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页：组件示例库（全部组件 `ac/all_components`）→「状态机/隐式动画」分类（-V4） |
+| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/zh/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页：组件示例库（全部组件 `ac/all_components`）→「状态机/隐式动画」分类 |
 | 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/zh/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility` |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
@@ -232,7 +242,7 @@ impl ZooModel {
 
 ### 3.3 三个宏
 
-- `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。字段可加 `#[default = "字面量"]` 声明初值（走 `FromStr::from_str(lit).unwrap_or_default()`；解析失败回落 `Default::default()`）；同 impl 块若定义同步 `fn on_init(&mut self)`（无参、无返回），宏生成的 `new()` 会在 `Self::default()` 之后调用一次覆盖初值。详见 [§3.9](#39-字段初值-与-on_init-钩子)。
+- `#[view("xxx.ui")]`：声明结构体与 `assets/xxx.ui` 关联，生成 `ui_name` / `ui_str` / `ui_path` 字段与 `Default`，并处理 `{{字段}}` 绑定初始化。字段可加 `#[default = "字面量"]` 声明初值（走 `FromStr::from_str(lit).unwrap_or_default()`；解析失败回落 `Default::default()`）；同 impl 块若定义同步 `fn on_init(&mut self)`（无参、无返回），宏生成的 `new()` 会在 `Self::default()` 之后调用一次覆盖初值。详见 [§3.9](#39-字段初值-default-与-on_init-钩子)。
 - `#[view_impl]`：用 `ctor` 以视图名（不含 `.ui`）注册视图工厂；为 `#[callback]` 方法生成 `CallbackHandler::handle_callback` 分发；支持生命周期方法 `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`（各自的触发时机与调用点见 [§3.7](#37-视图生命周期回调)）。
 - `#[callback]`：标注的异步方法可被 UI 的 `@事件` 绑定按方法名引用。
 
@@ -243,8 +253,9 @@ GPU 直出的**全套实现**（`WgpuRender` GPU 光栅 + `GpuPresent` swapchain
 子系统 + `window_parts` 建窗工厂）收敛在 `huiyu-gui-render-wgpu` crate，feature 门控：
 
 - **桌面默认 tiny-skia CPU 软渲 + softbuffer 呈现（零回归）**；`--features wgpu` 切 GPU 直出；
-- **Web 默认 wgpu 直出**（WebGPU）；可显式 `--no-default-features --features soft` 回退
-  CPU 软渲 + `WebCanvasSurface`；
+- **Web 默认 wgpu 直出**（WebGPU）；可显式在 `web` 之上叠加门面 `tiny-skia`（应用 crate
+  `default-features = false, features = ["web", "tiny-skia"]`）回退 CPU 软渲 + `WebCanvasSurface`
+  （门面无独立 `soft` feature，platform-web 的 soft 通路在开启 `tiny-skia` 时优先于 wgpu）；
 - `3d` 在 GPU 直出之上加 Scene3D PBR 合成，当前仅桌面（`glam`/`gltf` 为桌面专属依赖）。
 
 ```powershell
@@ -294,7 +305,7 @@ flowchart TD
 | 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
 | Android | tiny-skia CPU | `AndroidSurface`（platform-android） | 锁 `ANativeWindow` 缓冲后整幅 memcpy 写像素，guard 析构即 `unlockAndPost` | 无 GPU 路径；`present_rgba` 零拷贝取帧，省掉 softbuffer android 后端每帧的整幅转换 + 全幅分配 + 逐字节重排 |
 | Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
-| Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
+| Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需在 `web` 上叠加门面 `tiny-skia`（应用 crate features = ["web","tiny-skia"]） |
 | iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传（同上，`HYGUI_METAL_RESIDENT=1` 走驻留通路） | softbuffer 无 iOS 后端；drawable 池化 ⇒ **直写通路**拿不到脏区收益 |
 
 **命名易混：`Surface`（组件）≠ `PresentSurface`（呈现层）**——两个名字只差一个词，却分处**视图层**与**提交层**、机制毫无关系，
@@ -732,7 +743,7 @@ impl ZooModel {
 > （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
 > 而来源视图同样不被 leave/销毁。
 > **Android 单窗口**：winit 的 Android 后端只有一个由 Activity 提供的窗口，core 依
-> [`platform::supports_multi_window()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/platform.rs)
+> [`platform::supports_multi_window()`](huiyu-gui-core/src/platform.rs)
 > 把该分支降为**原地替换**——根是否为 `Window` 没有区别，目标界面直接在当前界面显示（来源视图照常
 > leave/注销）。
 
@@ -1176,7 +1187,7 @@ VLayout {
 }
 ```
 
-**换算与边界规则**（实现见 `huiyu-gui-ui::tree::locate` 的 [`resolve_number_px`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/locate.rs)）：
+**换算与边界规则**（实现见 `huiyu-gui-ui::tree::locate` 的 [`resolve_number_px`](huiyu-gui-ui/src/tree/locate.rs)）：
 
 | 场景 | 行为 |
 |------|------|
@@ -1193,7 +1204,7 @@ VLayout {
 
 ### 4.2 通用属性（由 `Widget` trait 统一解析）
 
-> **完整清单**：[通用属性权威清单](huiyu-gui/documents/zh/universal_attributes.md)以 `catalog::UNIVERSAL_ATTRS` 为准，逐项列出全部 48 项通用属性、历轮新增属性与定案用法；[布局属性 layout](huiyu-gui/documents/zh/layout.md) 单独成页（尺寸 / 间距 / 两轴对齐 / 主轴分配 / 偏移 / 浮层定位，附简短代码）；[English reference](huiyu-gui/documents/en/universal_attributes.md) 为同一清单的英文版。每份组件文档末尾的 `XXX Attributes` 章节也内嵌了同一份**中英双语**速查表，选中组件查阅时无需跨文档翻找。
+> **完整清单**：[通用属性权威清单](huiyu-gui/documents/zh/universal_attributes.md)以 `catalog::UNIVERSAL_ATTRS` 为准，逐项列出全部 49 项通用属性、历轮新增属性与定案用法；[布局属性 layout](huiyu-gui/documents/zh/layout.md) 单独成页（尺寸 / 间距 / 两轴对齐 / 主轴分配 / 偏移 / 浮层定位，附简短代码）；[English reference](huiyu-gui/documents/en/universal_attributes.md) 为同一清单的英文版。每份组件文档末尾的 `XXX Attributes` 章节也内嵌了同一份**中英双语**速查表，选中组件查阅时无需跨文档翻找。
 
 | 属性 | 说明 |
 |------|------|
@@ -1298,7 +1309,7 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 > 配合要点：既然默认页已编译期内联，`on_render` 就**不应**再对同一插槽异步 `update_region` 该页（否则会二次重建闪烁），
 > 只需高亮侧栏选中项。改 `.ui` 资源后 cargo 不自动重编（依赖不跟踪 `.ui`），需 `cargo clean -p <crate>` 强制重烤。
 
-> 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-ui/src/tree/include.rs)），
+> 实现位置：展开逻辑为纯文本替换，落在 `huiyu-gui-ui` 的 `tree::include`（[`expand_includes`](huiyu-gui-ui/src/tree/include.rs)），
 > 由编译期宏（`huiyu-gui-macros::read_ui_file`）与运行期 `reload_ui` 共用。
 >
 > 分文档：[include.md](huiyu-gui/documents/zh/include.md)。
@@ -1536,7 +1547,25 @@ pub struct ZooTreeData {
 | `keyup` | `KeyUp` | 同上，松键时触发 |
 | `globalkeydown` | `GlobalKeyDown` | **应用内全局**按键（与焦点无关，见 §6.10） |
 | `globalkeyup` | `GlobalKeyUp` | 同上，全局松键 |
+| `sizechange` | `SizeChange` | Pagination 每页条数变化，`value` = 新 page_size |
+| `cursorchange` | `CursorChange` | Code 光标移动，`value="line:col"`（均 0 基；纯移动不进撤销栈） |
+| `add` | `Add` | Tab（addable）点击 `+` 新增页；ScrollView / Splitter 子项新增 |
+| `time` | `Time` | Audio / Video 播放进度（当前位置秒数） |
+| `ended` | `Ended` | Audio / Video 播放结束 |
+| `scroll` | `Scroll` | ScrollView 滚动偏移变化，`value` = 新 scroll_offset（高频事件，回调收尾不做数据回灌） |
+| `image` | `Image` | RichEditor 图片按钮（交由 View 调原生文件选择器） |
+| `link` | `Link` | RichEditor 链接按钮 |
+| `load` | `HtmlLoad` | Html 加载状态，`value="started"` / `"finished"`（Preview 首次取到页面也冲刷一次 `@load`） |
+| `message` | `HtmlMessage` | Html 网页 → Rust 消息（JS `window.ipc.postMessage` 载荷） |
+| `navigate` | `HtmlNavigate` | Html 即将导航的 URL |
+| `titlechange` | `HtmlTitleChange` | Html 文档标题变化 |
+| `evalresult` | `HtmlEvalResult` | Html `evaluate_script_with_callback` 回传的 JSON 字符串 |
+| `historystate` | `HtmlHistoryState` | Html 历史状态，如 `"can_back=true,can_forward=false"` |
+| `command` | `Command` | Dropdown 菜单项命令，`value` = 被点击项的 `command` |
+| `visiblechange` / `visible-change` | `VisibleChange` | Dropdown 面板显隐，`value="true"` / `"false"` |
 
+> `EventType::TaskDone` / `TaskCancelled` 虽在枚举中，但**不注册 DSL 名**（仅框架内部后台任务回投，见 `event.rs` 注释）。
+>
 > `@finished`（PropertyAnimation）、`@hover` 等**不在** `EventType` 中，不会经通用回调分发触发——`PropertyAnimation::@finished` 由动画组件内部按方法名直接调用（见 [§8 动画驱动模型](#8-动画驱动模型)）。
 
 ### 6.2 事件绑定语法
@@ -2588,7 +2617,7 @@ pub struct MouseAreaDemo {
 回归读数：`cargo test -p huiyu-gui-core --features tiny-skia` ⇒ `938 passed / 0 failed / 3 ignored`；
 `cargo check --workspace --all-targets` 与 `--target wasm32-unknown-unknown` 均零告警。
 
-**真机读数**（2026-11-17 Windows 桌面，常驻夹具 `scripts/verify_callback_stall.ps1`，示例页
+**真机读数**（2026-11-17 Windows 桌面，常驻夹具 `scripts/verify_callback_stall.ps1`（历史脚本，当前不在仓内，见 [scripts/README.md](scripts/README.md)），示例页
 `ac/callback_stress` 的 ①②⑫ 三颗按钮；点击坐标按 DSL 静态推算，再用日志里的 `handler=` 反证确实落点）：
 
 - 阈值降到 `HYGUI_PERF_STALL_CB=1` 后，「① await 300ms」与「⑫ 回调内 panic」各留下一行
@@ -3057,7 +3086,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
 | | `preview` | 文档预览（`Preview` 组件：把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图，与 Image/Video 同源软件渲染）；下辖子开关 `preview-pdf`（zpdf）/ `preview-office`（docboss+betteroffice-xlsx）/ `preview-markdown`（pulldown-cmark）；重型排版/字体依赖仅桌面引入，Web/Android/iOS 或未开时退化为占位 | 否 |
-| | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
+| | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照。⚠ 门面 feature 本项默认否，但三个桌面 target 的专属依赖（`huiyu-gui/Cargo.toml` 尾部）默认给 core 开启同名 feature，故桌面默认实际启用；纯 wgpu 构建下为无副作用空转发 | 否（桌面 target 专属依赖默认开） |
 | **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 
 > 使用方式见本节末 [§10.5 库发布](#105-库发布cratesio)：桌面直接用 `default`，其余平台
@@ -3083,7 +3112,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | 桌面 win/linux/mac | 无额外（Rust 工具链即可） | GUI 依赖主机系统库，跨系统构建自动拦截 |
 | web | `rustup target add wasm32-unknown-unknown`；`cargo install wasm-pack --locked` | wasm-pack 自带 binaryen（wasm-opt 后段） |
 | android | ① `rustup target add aarch64-linux-android`；② Android SDK（Android Studio 或 cmdline-tools 均可），再用 `sdkmanager` 装 `platform-tools`、`platforms;android-34`、`build-tools;34.0.0` 与 **`ndk;27.2.12479018`（r27 系，实测可用）**；③ JDK 17+（Temurin / Microsoft OpenJDK 17 等） | **NDK 必须落在 `<sdk>\ndk\<版本>` 下**（sdkmanager 默认即此布局），装到别处脚本发现不到（`ANDROID_NDK_HOME` 可显式指路）；Gradle 8.7 **无需安装**（工具内嵌 wrapper 钉定版本首跑联网拉取）；也无需 NDK clang 挂 PATH（链接走 rustup 自带 rust-lld，配置见仓根 `.cargo/config.toml`；**含 C/汇编的依赖**如 ring/openssl/zstd 由脚本自动导出 `CC/CXX/AR/RANLIB_aarch64[-_]linux[-_]android` 指向 NDK 的 `<triple><api>-clang`，并把 `ANDROID_NDK_HOME` 补进子进程，无需你自己写包装脚本） |
-| ios | Mac 主机 + Xcode | Windows/Linux 主机不能出包，两阶段流程见 §10.4 |
+| ios | Mac 主机 + Xcode（真出包）；非 Mac 侧仅需 Rust 工具链 | 非 Mac 侧 `cargo hygui ios` 只做类型检查 + 生成 Mac 一键包到 `target/ios-bundle/`；链接/签名必须 Mac + Xcode；两段式流程见 §10.4（当前仓内缺 `scripts/ios/`，需从历史恢复） |
 
 **Android 还要二选一**（脚本靠它定位 SDK 根，两者都没有必报 `NDK not found`）：
 
@@ -3139,6 +3168,7 @@ crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[
 | `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows/linux/mac huiyu-gui-example` | 桌面档（需对应主机） |
 | `cargo hygui-web` | `… -- web huiyu-gui-example` | wasm 出包 |
 | `cargo hygui-android` | `… -- android huiyu-gui-example` | APK/AAB |
+| `cargo hygui-ios` | `… -- ios huiyu-gui-example` | 非 Mac 侧类型检查 + 生成 Mac 一键包到 `target/ios-bundle/`（不并入 `all`；本项与通用入口均依赖仓内 `scripts/ios/`，见 §10.4） |
 | `cargo hygui-init` | `… -- init huiyu-gui-example` | 只补齐工具托管生成物（build.rs / app.manifest / android 壳工程 / 签名配置），不打包 |
 | `cargo hygui-all` | `… -- all huiyu-gui-example` | 本机桌面 + web + android，失败不中断、末尾汇总 |
 | `cargo hygui-run` / `hygui-debug` | `… -- run/debug huiyu-gui-example` | 本机桌面运行 / 调试档运行（带回溯与日志） |
@@ -3152,6 +3182,7 @@ crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[
 | windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release [--features <list>] [<cargo 透传参数>]`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
 | web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`；`--features <list>` 与 `--cargo`/`--` 参数作 wasm-pack 的 extra options 转给 `cargo build`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
 | android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>][-Features <列表>][-NoDefaultFeatures][-ExtraCargoArgs "<args>"]`（壳工程缺失时先用内嵌模板脚手架生成到 **`target/android/<crate>/`**（与 web/iOS 同处 target，不污染源码 crate；遗留的 `<crate>/android/` 若存在则**原样优先沿用**、不迁移不覆盖；NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `target/android/huiyu-gui-example/app/build/outputs/`（apk / bundle） |
+| ios | 调用仓内 `scripts/ios/build_ios_windows.ps1`：`-Crate <crate> -LibName <crate 下划线名> [-Dev]`（非 Mac 侧做 `cargo check --target aarch64-apple-ios` 并生成 Mac 一键包；`--cargo`/`--` 透传不生效并打印提示；当前仓缺该脚本会直接报错，见 §10.4） | `target/ios-bundle/`（`ios-shell/` + `package_ios_mac.sh` + 可选 `.a`；Mac 侧出包产物 `.app` / `.ipa`） |
 
 示例矩阵：
 
@@ -3162,6 +3193,7 @@ cargo hygui web                    # wasm-pack → target/web/<crate>/（本仓�
 cargo hygui web --debug            # wasm-pack --dev（调试档，未经 -z/lto 体积优化）
 cargo hygui android                # release APK（缺 keystore.properties 时自动生成开发用签名身份并签名；本仓示例目标用 cargo hygui-android 别名或显式传 huiyu-gui-example）
 cargo hygui android --debug        # debug APK（自动签名，可直接 adb install）
+cargo hygui ios                    # 非 Mac 侧类型检查 + 生成 target/ios-bundle/（需仓内 scripts/ios/，见 §10.4；真出包需 Mac + Xcode）
 cargo hygui android --aab          # release AAB（Play 上架格式）
 cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
 cargo hygui android --permissions camera,microphone   # 仅声明摄像头+麦克风权限（不声明网络）
@@ -3278,7 +3310,7 @@ cargo hygui debug android --device emulator-5554   # 指定模拟器 + 持续拉
   仅重工具链（NDK/JDK）与 gradle 发行包本身无法内嵌——前者靠自动发现、后者由 wrapper 钉定版本联网拉取；
 - **退出码**：`0` 成功 / `1` 打包失败（含平台步骤失败）/ `2` 参数错误（自动附 usage）；
 - `cargo hygui all` 在非 Windows 主机用 `pwsh`（PowerShell 7+）调脚本；
-- iOS 不在工具的平台档里（链接/签名必须 Xcode），打包走 `scripts/ios/` 两段式流水线，见 §10.4；
+- **iOS 平台档**（`cargo hygui ios` / 仓内别名 `cargo hygui-ios`）：`huiyu-gui-build` 的 `Platform::Ios` 只做非 Mac 侧类型检查并生成 Mac 一键包到 `target/ios-bundle/`（不并入 `all`；`run`/`debug` 在参数阶段拒绝并提示需 Mac + Xcode），实际调用仓内 `scripts/ios/build_ios_windows.ps1`（当前仓库缺该目录，见 §10.4）；链接/签名/出 `.app`/`.ipa` 走 Mac 上 `package_ios_mac.sh` 两段式流水线；
 - 本工具为仓内开发/发布辅助（`publish = false`），不参与库发布与依赖树。
 - **被打包 crate（位置参数）**：工具内无硬编码包名。位置参数 `[crate]` 指定被打包
   的 Cargo package 名（驱动 `cargo build -p`/`--bin`、`wasm-pack build`、android 的 `-Crate` 与 `.so` 名）；
@@ -3310,7 +3342,7 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 | 方式 | 前提与行为 |
 | --- | --- |
 | `cargo hygui <动作> [平台] [crate]`（**任意目录，含本仓**） | 命中 PATH 上的 `cargo-hygui.exe` 外部子命令（需先 `cargo install` 一次；改源码后需重装才生效） |
-| `cargo hygui-win` / `-web` / `-android` / `-all` / `-run` / `-run-android` / `-debug` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <动作> [<平台>] huiyu-gui-example`，免安装、改源码即时生效 |
+| `cargo hygui-win` / `-web` / `-android` / `-ios` / `-all` / `-run` / `-run-android` / `-debug` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <动作> [<平台>] huiyu-gui-example`，免安装、改源码即时生效 |
 
 > ⚠ 本仓**故意不再定义 `hygui` 别名**：若同时存在 `hygui` 别名与已安装的 `cargo-hygui`，cargo 会报「别名遮蔽外部子命令」（将来变硬错误，rust-lang/cargo#10049）。仓内统一靠子命令，仓外也一样。cargo 外部子命令会把子命令名 `hygui` 作为首参传入，工具内部已自动吞掉。
 >
@@ -3336,6 +3368,7 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 | 桌面 win/linux/mac | 仅需 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`，workspace 成员与独立 crate 均适用）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
 | web | `rustup target add wasm32-unknown-unknown` + `cargo install wasm-pack`（或 `avif`/`binaryen` 依赖由 wasm-pack 自拉） | crate 为 `crate-type=["cdylib"]` + `#[wasm_bindgen(start)]` web 入口（与本仓 example 同构）；宿主页 `index.html` 每次从内嵌模板生成到 `target/web/<crate>/`（源码 crate 目录不留 web 产物） |
 | android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：SDK 目录一律先取壳工程 `local.properties` 的 `sdk.dir`（由脚手架按环境变量自动生成）、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，NDK 由 `<sdk>/ndk/<最新>` 定位（`ANDROID_NDK_HOME`/`-NdkHome` 显式指定优先；版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK **按版本感知挑选**：`HYGUI_JAVA_HOME` → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio / JetBrains JBR → 厂商 JDK 安装目录 → PATH 上 `<JAVA_HOME>\bin` 形状，取第一个 ≥17（仅有 JDK 8 的 `JAVA_HOME` 会被自动改用） | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；壳工程缺失时在 **`target/android/<crate>/`** 自动生成完整壳工程（遗留的 `<crate>/android/` 若存在则优先沿用、不迁移）（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
+| ios | 非 Mac 侧仅需 Rust 工具链（+ 可选自备 `iPhoneOS.sdk` 与 clang 真交叉编 `.a`）；真出包需 Mac + Xcode + `xcodegen`（`brew install xcodegen`） | crate 打 `staticlib`（产物 `.a`，区别于 Android `.so`）；入口为宏生成的 `huiyu_ios_main`；非 Mac 侧包在 `target/ios-bundle/`，壳工程模板取自仓内 `scripts/ios/ios-shell/`（当前仓库未含该目录，需从历史恢复） |
 
 **Gradle / JDK 版本要点**（已实测）：
 
@@ -3376,7 +3409,7 @@ cargo hygui android --debug      # 壳工程生成到 my_app/target/android/<包
 - **包名 / 应用身份仍按清单走**：独立 crate 下 `[package.metadata.hygui] android-package`、`mac-bundle-id`
   同样在 crate 根清单里读（实测：目录名 `solo-android`、包名 `solo-app`、壳工程 `package=com.huiyu.solo` 三者各自生效）。
 
-**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 为 workspace 成员子目录**或独立 crate 根**、ASCII）；结构不同需改工具或手敲底层命令。只支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 需 Xcode 工具链，不在此工具内（走 `scripts/ios/`，见 §10.4）。
+**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 为 workspace 成员子目录**或独立 crate 根**、ASCII）；结构不同需改工具或手敲底层命令。支持 win/linux/mac 桌面（按 host 拦截）+ web + android；另有 **ios 平台档**（`cargo hygui ios`）只做非 Mac 侧类型检查 + 生成 Mac 一键包，真出包仍需 Mac + Xcode 且依赖仓内 `scripts/ios/`（当前仓库未含，见 §10.4）。
 
 ### 10.1 桌面（Windows / Linux / macOS）
 
@@ -3468,7 +3501,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
 7. `wasm-opt` 依赖 wasm-pack 自带的新版 binaryen（本机实测 0.13.1 / binaryen 117，默认已认 bulk-memory）。
    旧版校验器不认 bulk-memory 时曾只能设 `wasm-opt = false`，现已无需回退；若 web 打包报 wasm-opt 校验
    失败，先 `cargo install -f wasm-pack` 升级工具链，实在不行才把该项临时改回 `false`。
-8. **性能基线探针**（`scripts/web-probe/`，给路线图里需真实运行时数据的项用，如已关闭的 M12）：
+8. **性能基线探针**（`scripts/web-probe/`，给路线图里需真实运行时数据的项用，如已关闭的 M12；**历史脚本，当前仓未含**——`.gitignore` 忽略脚本目录，需从历史提交取回，口径见 [scripts/README.md](scripts/README.md)）：
 
    ```bash
    node scripts/web-probe/serve.js                 # 不压缩：现状基线（默认 8090）
@@ -3508,7 +3541,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
       `HYGUI_NO_PRECOMPRESS=1` 可跳过预压缩。
     - **次选：运行期压缩**——未预压缩（debug 构建）时开服务器 gzip/brotli（nginx `gzip on` +
       `gzip_types` 含 `application/wasm` 与字体 MIME），浏览器同样透明解压；
-      `scripts/web-probe/serve.js --compress` 即这种对照。
+      历史探针 `scripts/web-probe/serve.js --compress`（当前仓未含，需从历史提交取回）即这种对照。
     - 验证（与不带 `Accept-Encoding` 的数字对比即为实际降幅）：
       ```bash
       curl -sI -H 'Accept-Encoding: br' http://localhost:8080/assets/fonts/msyh.ttc | grep -i content-encoding
@@ -3636,8 +3669,11 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
 
 `huiyu-gui-platform-ios` 已是真实的 workspace 成员（门面 `ios = ["dep:huiyu-gui-platform-ios"]`），
 后端与 desktop/android 成员同构、代码**已落地**；`cargo check --target aarch64-apple-ios` 在本机
-（Windows，无需 Apple SDK）可通过。但 **iOS 不在 `cargo hygui` 的平台档里**（链接/签名必须 Xcode），
-打包走 `scripts/ios/` 的两段式流水线；**真机/模拟器运行从未实测**（无 Apple 设备与签名），
+（Windows，无需 Apple SDK）可通过。`huiyu-gui-build` 已有独立 **`ios` 平台档**（`cargo hygui ios` /
+仓内别名 `cargo hygui-ios`）：非 Mac 侧做类型检查并把 Mac 一键包生成到 `target/ios-bundle/`
+（`ios-shell/` + `package_ios_mac.sh`，可选 `.a`），**不并入 `all`**；`run` / `debug` 在参数阶段直接拒绝并提示
+需 Mac + Xcode；真正的链接/签名/出 `.app`/`.ipa` 仍在 Mac 上用 Xcode 完成（两段式流水线）。
+**真机/模拟器运行从未实测**（无 Apple 设备与签名），
 下述「已实现」均只到「编译通路与接线就绪」这一层。
 
 **代码接线（已完成）**
@@ -3656,13 +3692,21 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
 工程的 `AppDelegate` 在 `didFinishLaunching` 后调用（符号名固定，壳工程模板按此声明 `extern`）。
 产物是 `staticlib`（`.a`），区别于 Android 的 `.so`——iOS 不能动态加载 Rust 代码。
 
-**打包（两段式，详表见 [scripts/ios/README.md](scripts/ios/README.md)）**
+**打包（两段式：非 Mac 侧类型检查 + 生成 Mac 一键包 → Mac 侧 Xcode 出包）**
 
 `rustc` 为 `aarch64-apple-ios` 生成机器码时强制依赖 Apple 的 `iPhoneOS.sdk`（经 `xcrun` 取得），
-SDK 不随 Xcode 之外分发，故分两段：
+SDK 不随 Xcode 之外分发，故分两段。
+
+> ⚠ **当前仓库未包含 `scripts/ios/`**：该目录（`README.md` / `build_ios_windows.ps1` / `ios-shell/` /
+> `package_ios_mac.sh`）已在提交 `0f073b0` 中删除，且根 `.gitignore` 忽略 `*.ps1`。此时直接跑
+> `cargo hygui ios` 会报「未找到 iOS 打包脚本 …/scripts/ios/build_ios_windows.ps1（iOS 流水线依赖仓内
+> scripts/ios/，请在仓内运行）」。需先 `git checkout 05bbec4 -- scripts/ios` 从历史恢复（`05bbec4` 是
+> 删除前最后一个含 `scripts/ios/` 的提交），恢复后的命令如下。
 
 ```powershell
-# Windows：类型检查 + 生成 Mac 包（不含 .a）
+# 非 Mac（如 Windows）：类型检查 + 生成 Mac 一键包到 target/ios-bundle/（不含 .a）
+cargo hygui ios huiyu-gui-example    # 等价：cargo hygui-ios / cargo hygui build ios huiyu-gui-example
+# 或直接执行脚本：
 powershell -ExecutionPolicy Bypass -File scripts\ios\build_ios_windows.ps1
 # 进阶：自备抽出的 iPhoneOS.sdk + 支持 arm64-apple-ios 的 clang 时，可在 Windows 真交叉编出 .a
 #   $env:IOS_SDK_PATH="D:\ios_sdk\iPhoneOS.sdk"; $env:IOS_CLANG="D:\llvm\bin\clang.exe"
@@ -3673,10 +3717,11 @@ powershell -ExecutionPolicy Bypass -File scripts\ios\build_ios_windows.ps1
 brew install xcodegen && rustup target add aarch64-apple-ios
 TEAM_ID=<你的AppleTeamID> bash scripts/ios/package_ios_mac.sh
 # 产物：scripts/ios/export/HuiyuApp.app；设了 TEAM_ID 时另有 HuiyuApp.ipa
-# 场景 B：把 Windows 生成的 target/ios-bundle/ 拷到 Mac，在该目录内跑同一个脚本
+# 场景 B：把非 Mac 侧生成的 target/ios-bundle/ 拷到 Mac，在该目录内跑同一个脚本
 ```
 
 壳工程在 `scripts/ios/ios-shell/`（XcodeGen：`project.yml` + `main.m`/`AppDelegate` + `Info.plist` + entitlements）。
+`cargo hygui ios` 的参数边界：`--cargo` / `--` 透传参数由仓内脚本自驱 `cargo check`、**本次不生效**（工具会打印提示，见 §10.0.1）；`--target` / `-p` 等由工具决定的参数照常解析拦截。
 
 要点与**已知缺口**：
 
@@ -3718,7 +3763,7 @@ cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-ex
 
 ### 10.5 库发布（crates.io）
 
-对外发布以门面 crate `huiyu-gui` 为唯一入口，全部 11 个 members 版本同源
+对外发布以门面 crate `huiyu-gui` 为唯一入口，全部 16 个 members 版本同源
 （`[workspace.package] version = "0.1.0"`，升版只改这一处）：
 
 ```bash
@@ -3764,7 +3809,7 @@ huiyu-gui = { version = "0.1", features = ["ios", "audio", "video"] }   # 叠加
 |------|--------|------|--------------|
 | **A · DSL 声明式模板** | `.ui` 顶层写 `Component { name: "ScoreCard" ... }`，使用处当普通标签写 | 内置组件的**组合复用**（带形参与默认值，多实例） | 否 |
 | **B · Rust 源码组件** | `impl Widget` + `impl CustomWidget` 标记 trait，装配期 `register_custom_widget("Gauge", factory)` | 需要**自绘**、或组件独有的状态与交互逻辑 | 否 |
-| **C · 内置组件** | 在 `create_widget_inner` 的 `match tag` 加臂 + 补 `catalog` 登记 | 框架自带组件（现状 77 个，`catalog::registered_count()`）的扩充 | 是 |
+| **C · 内置组件** | 在 `create_widget_inner` 的 `match tag` 加臂 + 补 `catalog` 登记 | 框架自带组件（现状 79 个，`catalog::registered_count()`）的扩充 | 是 |
 
 > 权威源码：A 通道 `huiyu-gui-core/src/ui/component_registry.rs`、B 通道 `huiyu-gui-core/src/ui/custom_widget.rs`、
 > 三通道共同收口 `huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `create_widget` / `create_widget_inner`。
@@ -4197,7 +4242,7 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   catalog 第二来源 3 测（⑥–⑧）、示例页 13 测（双通道 DSL 齐备 / 工厂与 catalog 可见 / 工厂自读静态初值 /
   `set_attr` 重放三类值 / `tick` 相位推进与归一 / 水面顶点不溢出轮廓 / 默认色对齐参考面板 /
   **工厂必须应用 layout 几何** / 组件自身 `@click` 与伪类声明 / 伪类色工厂自读 / 鼠标三钩子态跃变）。
-- 实机验收（`tools/drive.ps1` 截图取证）：水波纹球在位、随 `score` 联动升降、形状与波动开关按钮生效；
+- 实机验收（`tools/drive.ps1` 截图取证，历史脚本当前不在仓内）：水波纹球在位、随 `score` 联动升降、形状与波动开关按钮生效；
   波动关闭后经「最小化→还原」强制全量重绘帧，球体区域**像素级不变**（证明 B 通道组件在全量与增量
   两条渲染路径下都被正常绘制）。
 - **余项状态（2026-11-09 路线图全量关闭后，写代码前先看这里）**：
@@ -4277,6 +4322,8 @@ fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回�
 | `TextArea` | 全文 / 光标 / 选区 / 焦点 / 滚动 / IME / 编辑闩 | 全文仅在未绑 `text`/`value` 时认领（含清空态）；索引按新文本字符数钳制 |
 | `Code` | 全文 / 行列光标 / 选区 / 焦点 / 滚动 / 折叠行 | 全文仅在未绑 `text`/`value`/`code` 时认领；行列按新内容钳制 |
 | `RichEditor` | 富文档 / 光标 / 选区 / 焦点 / 滚动 / IME / 输入样式 / 撤销重做 | 全文与历史仅在未绑 `text`/`value` 时认领；不恢复工具栏弹层与拖拽瞬态 |
+| `Surface` | 流层句柄 / StreamHub / `stream_wanted` / `below_ui` / `fit` / 曲面状态 / 锁 / 前后台命令缓冲 / 已绘坐标 / 创建·变更·销毁计数 | 仅当未绑 `below-ui` / `fit` 时认领这两项（`None` = 绑定归模型）；内部空闲（无流层、未 wanted、状态初值、未锁、缓冲空、`created_count <= 1`、无变更/销毁）返 `None`；回注后对新几何同步 `stream_layer.set_rect` / `set_fit` 并标脏，重建首帧不丢已挂流层与前台画面 |
+| `Timer` | `running` / `repeat` / `fire_count` / 下一次触发时刻 / 锚点 | 仅在 `interval` / `cron` / `running` 均未绑定时搬锚点（`keep_anchor`），否则以绑定重放后的配置重新定位；`running` / `repeat` 仅未绑对应属性时认领；`fire_count` 恒搬；`!anchored && fire_count == 0` 返 `None` |
 | `SpeedDial` 等浮层宿主 | 展开态与宿主位置 | 已由 `OverlayHostState` 通用钩子接管；M41·R3 复核不再列为手写例外 |
 | 容器 `child_widget_entries` | —— | `Splitter` / `TabControl` / `ScrollView` / `Dialog` / `Drawer` / `FloatLayout` 已覆写 |
 
@@ -4305,10 +4352,10 @@ fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回�
    整树重建末尾另有 `request_full_render()` 兜底。
 
 **验证**：`widget_trait.rs` 的 `mod tests` 用 `StateProbe` 钉死三条递归契约（子件不进主注册表也必须被抓到
-且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略）；十个组件各有
+且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略）；十二个组件各有
 roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」「同 key 塌到首行」等负例）；端到端不挂工厂级测
 （`build_widgets_for_view_sync` 需全局 view registry 夹具），由 `scripts/verify_rail_overlay.ps1` 实机闸门承担
-（截图像素基线，见 §3.8 常驻导航层）。
+（截图像素基线，见 §3.8 常驻导航层；历史脚本，当前不在仓内）。
 
 ---
 
@@ -4351,7 +4398,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
   G4 分数缩放真机回归随 2026-11-09 关闭结清，E3 glTF 骨架动画维持不做
 - **M9 · DSL 可视化设计器（P2，已关闭）**：`.ui` 所见即所得编辑器——反解与元数据基座、
   编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
-  无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，71 组件 + 5 一致性门禁）/
+  无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，79 组件 + 5 一致性门禁）/
   A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
   编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
   B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
@@ -4547,7 +4594,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
   「登记不做」（见上条）；M29 判据 1 已于 2026-11-13 以脚本 + 四宿主等值图证交付，不依赖 W4 ⇒ 不受影响。
   替代面：长连业务走应用层（`network.rs` 只给连通性探测、`common/http_fetch.rs` 只给远程图源取字节，均不扩）；
   进度/取消走已交付的 `Upload` 组件 + `background_task::Task`（M85 可取消后台任务）；组件库版本化走 crate
-  版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；UI 自动化走 `scripts/hy_gui_probe.ps1` 的
+  版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；UI 自动化走 `scripts/hy_gui_probe.ps1`（历史脚本，当前不在仓内）的
   「真实光标 + 真实按键 + 日志读数」取证配方，不公开 `test_driver` 门面。
   作废存档见 [RoadmapFinished · M37 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m37)
 - **M38 · 渲染合成收尾（P2，已关闭）**：常驻层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口。
@@ -4555,7 +4602,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
   （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到 `save_background`/`render_overlays`
   之前（与全量/draw/RenderRequest/导航四路一致，背景快照恒含 rail、顺带修掉 overlay 关闭 `restore_background` 抹 rail
   条带的潜在残影），门控隐藏 rail 时逐帧零回归；**实机对照截图已验**（example 门控演示页 `ui/ac/rail_overlay_demo` +
-  `scripts/verify_rail_overlay.ps1`，rail 采样点在全量 / overlay_just_changed / overlay_dirty 三帧路径恒在 overlay 之下 → `[PASS]`）。
+  `scripts/verify_rail_overlay.ps1`（历史脚本，当前不在仓内），rail 采样点在全量 / overlay_just_changed / overlay_dirty 三帧路径恒在 overlay 之下 → `[PASS]`）。
   **R2（子件 `overflow_rect()` 裁剪钩子）经源码核实**：全仓仅 ScrollView 按脏子件矩形裁剪且已处理，
   Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。整章归档见
   [RoadmapFinished · M38](huiyu-gui/roadmap/RoadmapFinished.md#m38)（Roadmap.md 仅留标题 + 指针）。
@@ -4700,8 +4747,13 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 | `HYGUI_GPU_COMPOSITE_SCISSOR` | composite 趟增量帧的脏区 scissor 收窄（评审清单 §二′ 口径的「G1」，= Roadmap M101 **§5·G3** 的第三子项；⚠ 与 M101 §4 瓶颈表编号**错位一格**，引用前先看 CpuPerfReport §5.4 头部的编号对照） | **开**；`0` 一键回退全屏合成；wasm 恒启用 |
 | `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 缺省**关**（即照常尝试 4x）；⚠ 旧口径「非空且 ≠ `0`」⇒ `false`/`off` 也算禁用，见 A.1；非 `TriKnob` |
 | `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（`advice §6.3`，M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
+| `HYGUI_GPU_BATCH` | 连续同状态图元合批（保持 z-order） | **开**；`=0` 关闭合批（回退逐图元提交） |
+| `HYGUI_GPU_TEXT_CACHE` | 文本布局缓存（`text_layout_cache`，静态文本不重复 shape） | **开**；`=0` 关闭布局缓存 |
+| `HYGUI_GPU_PREMULTIPLY` | shader 预乘（上传 RGBA 由 GPU shader 做 alpha 预乘） | **开**；`=0` 回 CPU 预乘 |
+| `HYGUI_GPU_MSAA_1X` | 选 1× 采样管线（像素对齐 UI） | **关**（默认 4×）；`=1` 选 1×（建窗时读一次，等价 `set_sample_count(1)`） |
+| `HYGUI_GPU_PRESENT_SAMPLE` | 呈现采样实验：采样 framebuffer 直出单 pass（缺省仍走原 copy 呈现） | **关**；`=1` 开启 |
 
-本轮新增 GPU 开关：HYGUI_GPU_BATCH=0 关闭合批，HYGUI_GPU_TEXT_CACHE=0 关闭布局缓存，HYGUI_GPU_PREMULTIPLY=0 回 CPU 预乘；HYGUI_GPU_MSAA_1X=1 选择 1×，HYGUI_GPU_PRESENT_SAMPLE=1 开启呈现采样实验。默认 4× 和原 copy 呈现保留，完整口径见 [性能报告 §7](huiyu-gui/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
+完整口径见 [性能报告 §7](huiyu-gui/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
 
 **GPU 分相日志的两个节点（M101·G0，2026-12-08 落码、2026-12-09 取证销项，受 `HYGUI_PERF` 总门）**——实现集中在
 [`huiyu-gui-render-wgpu/src/gpu_perf.rs`](huiyu-gui-render-wgpu/src/gpu_perf.rs)。取数夹具为 example 侧压力页
@@ -4769,7 +4821,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/roadmap/CpuPerfReport.md`](huiyu-gui/roadmap/CpuPerfReport.md)
 （CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95
-（两支脚本已于 2026-12-09 恢复到 scripts 并纳入白名单，命令见报告 §6）。
+（⚠ 当前仓库 `scripts/` 只含 `README.md`：根 `.gitignore` 忽略 `*.py`/`*.ps1`/`*.mjs`，两支脚本已在提交 `ff9267d` 删除（删除前最后含它的提交为 `709abef`）；需从历史恢复或本地保存，恢复指引见 [scripts/README.md](scripts/README.md)，原命令见报告 §6）。
 仓内的隔离微基准工装（`#[ignore]` 的 `ab_m101_bench` / `diag_par_diff`）已于 2026-12-05 结清删除，
 读数与取回路径记在该报告 §2.4；新增同类基准前先看该节，避免再造第二份夹具。
 

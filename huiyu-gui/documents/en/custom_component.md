@@ -308,7 +308,7 @@ total_registered_count();  // built-in static + registry; registered_count() kee
   including `tick` hooks driven by the registry), `catalog` (3 tests); `view::custom_component` in
   `huiyu-gui-example` (13 tests, including "factory must apply layout geometry" and default colour
   alignment with the reference panel).
-- Real-device evidence (`tools/drive.ps1` screenshots): the ripple ball is in place, rises / falls
+- Real-device evidence (`tools/drive.ps1` screenshots; historical script, not present in the repo): the ripple ball is in place, rises / falls
   with `score`, and shape / wave toggle buttons work; after turning waves off, a forced full redraw
   (minimise → restore) leaves the ball area pixel-identical (channel B draws correctly under both
   full and dirty render paths).

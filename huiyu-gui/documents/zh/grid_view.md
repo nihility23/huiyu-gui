@@ -203,7 +203,7 @@ GridView {
 
 ### 结构读数出口 `virtual_stats()`
 
-与 [List](list.md#结构读数出口-virtual_statsm93h54) / [Tree](tree.md#结构读数出口-virtual_statsm93h54)
+与 [List](list.md#结构读数出口-virtual_stats) / [Tree](tree.md#结构读数出口-virtual_stats)
 共用同一个返回结构 `virtual_view::VirtualStats`；本件的 `total` 是**单元数**（不是逻辑行数）：
 
 | 字段 | GridView 侧取值 |

@@ -263,6 +263,6 @@ total_registered_count();  // 内置静态 + 注册表；registered_count() 保�
   透传两条）/ `ui::custom_widget`（6 测，含 `tick` 钩子
   由注册表驱动）/ `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（13 测，含「工厂必须
   应用 layout 几何」与默认色对齐参考面板）。
-- 实机取证（`tools/drive.ps1` 截图）：水波纹球在位、随 `score` 联动升降、形状/波动开关按钮生效；
+- 实机取证（`tools/drive.ps1` 截图，历史脚本当前不在仓内）：水波纹球在位、随 `score` 联动升降、形状/波动开关按钮生效；
   波动关闭后经「最小化→还原」强制全量重绘帧，球体区域像素级不变（B 通道在全量与增量两条渲染
   路径下均正常绘制）。

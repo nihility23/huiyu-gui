@@ -168,7 +168,7 @@ Dialog {
 门禁测试（`huiyu-gui-ui` · `tree::locate`）：`floating_percent_size_and_center_position`、
 `floating_position_vocabulary_single_axis_and_custom`、`floating_offset_shifts_origin_only`。
 
-> 真机走查（Windows 桌面 · 200% DPI）：`scripts/verify_floating_position.ps1` + 演示页 `ac/floating_position`，
+> 真机走查（Windows 桌面 · 200% DPI）：`scripts/verify_floating_position.ps1`（历史脚本，当前仓未含）+ 演示页 `ac/floating_position`，
 > **28 项全绿**：八个浮层（单轴词 / custom / offset / 非法词 / SpeedDial 缺省）在 1080×720 与 967×604
 > 两档内容区下逐像素符合上表算式（位置容差 1.5px / 尺寸 0.5px）；custom 两档坐标不动、offset 只移原点、
 > 非法词告警全程 1 条、`hide()` 后落位保持。**尚未实测**：常驻导航层 +50 内缩与 DSL 显式坐标的叠合观感

@@ -166,7 +166,7 @@ Dialog {
 Gate tests (`huiyu-gui-ui` · `tree::locate`): `floating_percent_size_and_center_position`,
 `floating_position_vocabulary_single_axis_and_custom`, `floating_offset_shifts_origin_only`.
 
-> On-device walkthrough (Windows desktop · 200% DPI): `scripts/verify_floating_position.ps1` + demo page `ac/floating_position`,
+> On-device walkthrough (Windows desktop · 200% DPI): `scripts/verify_floating_position.ps1` (historical script, not present in the repo) + demo page `ac/floating_position`,
 > **28/28 green**: eight overlays (single-axis words / custom / offset / illegal word / SpeedDial default) match the formulas above pixel-by-pixel at both
 > 1080×720 and 967×604 content areas (position tolerance 1.5px / size 0.5px); custom keeps coordinates fixed at both tiers, offset moves only the origin,
 > the illegal word warns exactly once throughout, and placement holds after `hide()`. **Not yet measured**: the visual stacking of the persistent nav layer's +50 inset with DSL explicit coordinates
@@ -500,7 +500,7 @@ on close (including `Esc`) focus is **returned** to the item focused before open
 
 ## Related Components
 
-- [Unified layout contract: padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
+- [Unified layout contract: padding-* / space / hidden / weight](container.md#unified-layout-contract-of-self-drawn-containers)
 - [Popup](popup.md)
 - [Notification](notification.md)
 - [Button](button.md)

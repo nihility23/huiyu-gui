@@ -221,7 +221,7 @@ The chain's trigger is always the **watchdog**. For business-side proactive awar
 ### Two ways to write the same 3s workload (real-device readings)
 
 Desktop release, no `HYGUI_PERF`, `HYGUI_CB_DEADLOCK_MS=600000` (watchdog silent all round), same fixture workload of
-3000 items × 1ms busy-wait with only the writing style changed (gate: `scripts/verify_cb_stall_scale.ps1`):
+3000 items × 1ms busy-wait with only the writing style changed (gate: `scripts/verify_cb_stall_scale.ps1`, historical script not present in the repo):
 
 | Style | Reading |
 |---|---|

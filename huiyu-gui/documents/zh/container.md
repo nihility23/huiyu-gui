@@ -392,7 +392,7 @@ HLayout {
 > 实机相邻间距读数 `100 / 100 / 100 / 150 / 133.333 / 125`、前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`；
 > 下半区六个 200×40 的 `BoxLayout` 宿主逐个演示简写取值形态与逐轴回落链。读数脚本
 > `scripts/m29_g1c_log.ps1`（取 `Label::render` 的布局盒，小数精确）与 `scripts/m29_g1c_census.ps1`
-> （像素普查，负责日志里根本没有的宿主绝对框）。
+> （像素普查，负责日志里根本没有的宿主绝对框；两脚本均为历史脚本，当前仓未含）。
 
 
 ### BoxLayout（堆叠布局）
@@ -882,7 +882,7 @@ VLayout {
 
 这段放进 `Tab` 的页面模板、`Dialog` / `Drawer` / `FloatLayout` 的内容区、`Splitter` 的面板，或 `ScrollView` 的内容模板，子件的 x / y / 宽高结果一致（`ScrollView` 的内容宽另扣滚动条，见下表）。
 
-> 🧪 **现场验证**：示例中心 → 「布局口径对比 →」（`huiyu-gui-example/assets/ui/ac/layout_parity.ui`）把同一份 `ParityPane` 声明实例化到 Tab 页模板、Dialog 内容区、Drawer 内容区、Splitter 面板四处；`scripts/verify_layout_parity.ps1` 会自动构建、进入该页并截三张图（Tab+Splitter / Drawer / Dialog）到 `target/layout-parity-shots/`，逐张核对 A/B 行间距 12px、左右留白 16 / 4、绿色 `weight` 行贴到 8px 下边距。
+> 🧪 **现场验证**：示例中心 → 「布局口径对比 →」（`huiyu-gui-example/assets/ui/ac/layout_parity.ui`）把同一份 `ParityPane` 声明实例化到 Tab 页模板、Dialog 内容区、Drawer 内容区、Splitter 面板四处；`scripts/verify_layout_parity.ps1`（历史脚本，当前仓未含）会自动构建、进入该页并截三张图（Tab+Splitter / Drawer / Dialog）到 `target/layout-parity-shots/`，逐张核对 A/B 行间距 12px、左右留白 16 / 4、绿色 `weight` 行贴到 8px 下边距。
 
 ### 各容器的落点
 

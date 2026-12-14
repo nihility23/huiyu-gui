@@ -307,6 +307,21 @@ impl Timer {
     }
 }
 
+/// 定时器运行期态快照（整树重建搬运）：锚点、触发计数与运行开关。
+///
+/// 整树重建会造全新 Timer：不搬则 `anchored`/`next_due_ms` 归零、`fire_count` 清零，
+/// 下个 tick 重新以 `now + interval` 建锚，刷新节拍被重建打乱（全量更新时 UI 节拍“跳一下”）。
+struct TimerRuntimeState {
+    /// `None` = DSL 用 `{{}}` 绑定声明，归模型所有（不认领）。
+    running: Option<bool>,
+    repeat: Option<bool>,
+    fire_count: u64,
+    /// 旧锚点是否仍适用（周期/表达式/运行开关被绑定时不搬，以绑定重放后的配置为准）。
+    keep_anchor: bool,
+    next_due_ms: u64,
+    anchored: bool,
+}
+
 impl Widget for Timer {
     fn render(&self, _render: &mut dyn huiyu_gui_graphics::render::Render) {
         // Timer 是非可视组件，不渲染任何内容
@@ -377,6 +392,48 @@ impl Widget for Timer {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    // ===== 运行期态自述：整树重建后定时节拍原地接续 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 未锚定且从未触发过 = 与全新实例等价，下个 tick 自然重新建锚，无需搬运。
+        if !self.anchored && self.fire_count == 0 {
+            return None;
+        }
+        let bound = |name: &str| bound_attrs.iter().any(|a| a == name);
+        // 周期/表达式/运行态在 DSL 里是 `{{}}` 绑定时归模型所有：新锚点以绑定重放后的配置为准，
+        // 不拿旧锚（旧 interval/cron 算出来的 next_due）。
+        let keep_anchor = !bound("interval") && !bound("cron") && !bound("running");
+        Some(Box::new(TimerRuntimeState {
+            running: (!bound("running")).then_some(self.running),
+            repeat: (!bound("repeat")).then_some(self.repeat),
+            fire_count: self.fire_count,
+            keep_anchor,
+            next_due_ms: self.next_due_ms,
+            anchored: self.anchored,
+        }))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<TimerRuntimeState>() else { return };
+        if let Some(running) = st.running {
+            self.running = running;
+        }
+        if let Some(repeat) = st.repeat {
+            self.repeat = repeat;
+        }
+        self.fire_count = st.fire_count;
+        if st.keep_anchor {
+            self.next_due_ms = st.next_due_ms;
+            self.anchored = st.anchored;
+        }
     }
 }
 
@@ -512,5 +569,56 @@ mod tests {
         t.set_cron("*/10 * * * * *");
         assert!(t.timezone_offset_minutes.is_none());
         assert!(t.next_cron_ms(1_700_000_000_000).is_some());
+    }
+
+    /// 整树重建后旧锚点/触发计数原地接续：新实例不再以 `now + interval` 重新建锚，
+    /// 刷新节拍不因全量更新被打乱。
+    #[test]
+    fn runtime_state_keeps_anchor_across_rebuild() {
+        let base = 1_700_000_000_000u64;
+        let mut old = Timer::new(0.0, 0.0, 0.0, 0.0);
+        old.interval_ms = 1000;
+        old.running = true;
+        old.tick(base); // 建锚：next_due = base + 1000
+        old.tick(base + 1000); // 触发一次，锚点推进到 base + 2000
+        assert_eq!(old.fire_count(), 1);
+        let state = Widget::runtime_state_snapshot(&old, &[]).expect("已锚定的定时器应出快照");
+
+        // 模拟重建后的全新实例（DSL 声明 running: true / interval: 1000）。
+        let mut fresh = Timer::new(0.0, 0.0, 0.0, 0.0);
+        fresh.set_interval(1000);
+        fresh.start();
+        Widget::restore_runtime_state(&mut fresh, state);
+        assert_eq!(fresh.fire_count(), 1);
+        assert_eq!(fresh.next_due(), base + 2000, "旧锚点应原样接续");
+        assert!(!fresh.tick(base + 1999));
+        assert!(fresh.tick(base + 2000), "在新实例上仍按旧锚点准时触发");
+    }
+
+    /// 未锚定的新定时器无运行期态可搬。
+    #[test]
+    fn runtime_state_is_none_for_unanchored_timer() {
+        let t = Timer::new(0.0, 0.0, 0.0, 0.0);
+        assert!(Widget::runtime_state_snapshot(&t, &[]).is_none());
+    }
+
+    /// `interval` 用 `{{}}` 绑定：旧锚点按旧周期算出，不得盖掉绑定重放后的新配置。
+    #[test]
+    fn runtime_state_drops_anchor_when_interval_is_bound() {
+        let base = 1_700_000_000_000u64;
+        let mut old = Timer::new(0.0, 0.0, 0.0, 0.0);
+        old.interval_ms = 1000;
+        old.running = true;
+        old.tick(base);
+        let state = Widget::runtime_state_snapshot(&old, &["interval".to_string()])
+            .expect("仍应搬运 fire_count");
+
+        let mut fresh = Timer::new(0.0, 0.0, 0.0, 0.0);
+        fresh.set_interval(500);
+        fresh.start();
+        Widget::restore_runtime_state(&mut fresh, state);
+        assert_eq!(fresh.next_due(), 0, "旧锚点不适用于新周期，应等下一 tick 重锚");
+        assert!(!fresh.tick(base));
+        assert_eq!(fresh.next_due(), base + 500, "按新周期建锚");
     }
 }

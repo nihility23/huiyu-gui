@@ -3,7 +3,7 @@
 > This page is the **authoritative list** of framework-wide attributes. It also collects every
 > attribute added in previous rounds and the settled usage rules; each entry has a copy-ready
 > `.ui` snippet.
-> Source definition: `UNIVERSAL_ATTRS` (48 entries) in
+> Source definition: `UNIVERSAL_ATTRS` (49 entries) in
 > [`huiyu-gui-core/src/catalog.rs`](../../../huiyu-gui-core/src/catalog.rs).
 >
 > **Layout attributes now have their own page** → [layout.md](layout.md) (sizes, spacing,

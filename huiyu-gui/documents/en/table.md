@@ -261,7 +261,7 @@ register_table_row_style("acRowStyle", ac_row_style);
 - The callback is called per **visible row index** and recomputed every frame while scrolling; no manual dirty-marking needed.
 - Only background and text colors are supported; selected/hovered states still win with interaction colors (selected rows force the theme foreground).
 - Coexists with `span-method` merges: merged areas take the anchor row's style.
-- Just want a few rows colored without writing a callback? See the next section [Per-Row Direct Colors](#单行颜色直写row-bg-color--row-text-color).
+- Just want a few rows colored without writing a callback? See the next section [Per-Row Direct Colors](#per-row-direct-colors-row-bg-color--row-text-color).
 :::
 
 ### Per-Row Direct Colors (row-bg-color / row-text-color)
@@ -499,7 +499,7 @@ global_api::with_widget_by_id::<Table, _>("ac_table", |t| {
 - **Out-of-bounds indices paint no background and do not lose intent**: bindings often arrive before data (at build time `data` is still empty),
   where clamping or clearing would lose the real intent; once the row set lands, the index auto-hits. Imperative entries, whose callers know the row count, conversely ignore out-of-bounds values.
 - Selection state is recovered by row `#[key]` after whole-tree rebuilds (resize / DPI change / hot reload), see
-  [Imperative Row Sets Survive Whole-Tree Rebuilds](#命令式行集跨整树重建存活m69h29); a `{{}}`-bound `selected-row` belongs to the model and does not participate in recovery.
+  [Imperative Row Sets Survive Whole-Tree Rebuilds](#imperative-row-sets-survive-whole-tree-rebuilds); a `{{}}`-bound `selected-row` belongs to the model and does not participate in recovery.
 - To only **scroll** the current row into the viewport, call `scroll_row_into_view(row)`; `set_selected_row` does not change scroll position.
 
 ### Horizontal Scrolling and Locked Columns
@@ -616,7 +616,7 @@ or the whole page gets dragged too tall by the table (outer scrolling takes fore
 | scroll-easing | Smooth-scroll (easing) curve switch: wheel/touch step inputs tween to catch up (shared by both axes) | string | `on` / `off` | `on` |
 | scroll-inertia | Inertia (fling) switch: after continuous scrolling and release, glides with exponential decay of the final velocity (shared by both axes) | string | `on` / `off` | `on` |
 | elide | Ellipsis direction for **cell text** exceeding column width (same source as Label; `start`/`middle` use the unified implementation, `end`/unset keep the existing per-char fallback with `…`); applies per line for multi-line cells (`max-lines > 0`) | string | start / middle / end / none | none |
-| max-lines | Maximum painted lines per cell: `0` = single-line rendering (legacy contract; `\n` data paints the first segment only, the rest into the overlay); `> 0` = segments by `\n`, at most this many lines, with row height raised to fit (see [Multi-Line Cells](#多行单元格max-lines)) | number | ≥ 0 | 0 |
+| max-lines | Maximum painted lines per cell: `0` = single-line rendering (legacy contract; `\n` data paints the first segment only, the rest into the overlay); `> 0` = segments by `\n`, at most this many lines, with row height raised to fit (see [Multi-Line Cells](#multi-line-cells-max-lines)) | number | ≥ 0 | 0 |
 
 ::: tip Border and Divider Consistency
 - The six line families (outer frame / body row / body column / header row / header column / fixed-band boundary) have **independent switches and colors**, but the default look remains the old contract: nothing configured paints nothing; configuring `border-color` yields "a frame ring + grid" — never "lines without a frame" or "light frame with dark inner lines" (fixed-band boundaries need an explicit `fixed-column-line: true`).
@@ -905,8 +905,8 @@ Gate tests (`table::tests`): `imperative_rows_survive_rebuild`,
 `tree_rows_carry_top_level_nodes_not_flattened`; the existing `sort_checked_and_selected_survive_roundtrip`
 assertion "no interaction states ⇒ no payload" has changed to the new contract "rows present ⇒ payload; empty table ⇒ none".
 
-For the pagination bar's similar completion see [Pagination's imperative paging state](pagination.md#命令式分页态跨整树重建存活m69h29),
-and the list at [List's imperative row sets](list.md#命令式行集跨整树重建存活m69h29).
+For the pagination bar's similar completion see [Pagination's imperative paging state](pagination.md#imperative-paging-state-survives-full-tree-rebuilds),
+and the list at [List's imperative row sets](list.md#imperative-row-sets-survive-whole-tree-rebuilds).
 
 ## Text Drag-Selection and Copy
 
@@ -941,7 +941,7 @@ so dragging in either direction never jitters.
 
 **Single source of geometric truth**: cell text's font size / padding / ellipsis truncation / alignment placement / vertical centering used to be scattered across render branches;
 now they converge into `cell_text_geometry_of`, called by both rendering and drag-selection (the old implementation estimated alignment with `len()×font×0.6`, inevitably wrong for CJK).
-The selection side's placement x goes via locked bands + horizontal scroll, y via slots + vertical scroll — the same outlets as [`cell_rect`](#单元格几何查询外部定位--调试取证)
+The selection side's placement x goes via locked bands + horizontal scroll, y via slots + vertical scroll — the same outlets as [`cell_rect`](#cell-geometry-queries-external-positioning--debug-forensics)
 ⇒ **selection still hugs glyphs after scrolling, grouping, or collapsing**, with no position caching needed.
 
 **Host wiring** (three paths, one behavior): the top-level registry's press / drag fast path / drag slow path / release / key five arms,
@@ -981,7 +981,7 @@ Still unverified on device: the **look** of dragging past column right edges and
 
 ## Related Components
 
-- [Unified layout contract: padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
+- [Unified layout contract: padding-* / space / hidden / weight](container.md#unified-layout-contract-of-self-drawn-containers)
 - [List](list.md)
 - [Tree](tree.md)
 

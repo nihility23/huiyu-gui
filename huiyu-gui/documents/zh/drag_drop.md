@@ -172,7 +172,7 @@
 该形态需落点 Tab **拥有内容区**。设计器编辑区容器化后，`editor_tabs` 不再是零高标签带，
 `drag_split_intent` 命中四缘分屏真实生效。**附带框架修复**：分屏态此前不随整树重建存活
 （`data_pages_snapshot`/`restore_data_pages` 只往返 pages+selected、`set_pages_from_data` 清空 `split_pages`），
-现新增 `TabSplitState` 随快照携带、回注时按副栏标题重放 `move_tab_to_split`（详见 [标签页 tab](tab.md#拆出为独立窗口与分屏态持久化m15b1--c2)）。
+现新增 `TabSplitState` 随快照携带、回注时按副栏标题重放 `move_tab_to_split`（详见 [标签页 tab](tab.md#拆出为独立窗口与分屏态持久化)）。
 :::
 
 ## 拖出为独立顶层窗口（2026-10-31）

@@ -40,6 +40,25 @@ Image { src: "assets/image/a.jpg" fit: fit-width }
 Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器部分裁剪
 ```
 
+## Icon 图标
+
+`Icon` 是「单色图标位」的语义标签，与 `Image` **同源渲染**——建件期直接复用同一个 `Image` 实例与整条
+解码 / 缩放 / 缓存 / 渲染管线，不强行为图标复制第二套绘制代码。与 `Image` 的差别只在缺省 `fit`：
+
+| 项 | Image | Icon |
+|----|-------|------|
+| 缺省 `fit` | `fill` | `contain`（`Icon { src, tint }` 开箱即用） |
+| 其余属性 | — | 与 `Image` 完全同口径 |
+
+```qml
+Icon { src: "assets/image/icons/star.svg" tint: "#FF7A29" width: 20px height: 20px }
+Icon { src: "assets/image/add-2.png" tint: "#409EFF" rotate: 90 }
+```
+
+支持属性：`src`、`fit`（contain / cover / fill / fit-width / fit-height / scale-down / none，未知值回落 `contain`）、
+`tint`、`rotate`（度）、`border-radius`、`background-color`、`border-color`、`box-shadow`；背景铺底、远程图、
+缓存与失效出口与 [Image](#image-attributes) 共用同一套（见下文）。SVG 源图直出（resvg）与 `tint` 换色同样适用。
+
 ## Image Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |

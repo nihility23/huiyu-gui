@@ -43,7 +43,7 @@ anchor: `huiyu-gui-core/src/component/widget/surface.rs`).
    threads alternating framebuffer access); here it is a **command** double buffer (`Vec<Shape>`
    front / back swap). Both avoid half-frame tearing, but only Android's version lets “UI repaints
    without touching the video frame”. In this framework that capability lives on
-   `PresentSurface::stream_hub` ([ReadMe §3.5](../../../ReadMe-en.md)), **not** in the `Surface`
+   `PresentSurface::stream_hub` ([ReadMe §3.4](../../../ReadMe-en.md#34-render-backends)), **not** in the `Surface`
    widget's buffering model — yet a `Surface` can still attach that channel to itself with
    `stream: "true"`; see [GPU stream layer](#gpu-stream-layer).
 2. **`z-order-on-top` is currently inert**: the field is reserved for a future independent
@@ -246,6 +246,7 @@ for the full checklist; the shared parts and Surface-specific differences follow
 | `z-order-on-top` | Z-order hint, see notes below | bool | true / false | false |
 | `fit` | Frame fit mode (shared by `set_frame*` and the GPU stream layer), same semantics as CSS `object-fit` | string | contain / cover / fill / none | contain |
 | `stream` | Declares the intent to attach a GPU stream layer; falls back silently to the CPU double buffer on unsupported backends | string / bool | "true" / true | false |
+| `below-ui` | Composition order of the GPU stream layer; `true` draws the layer below the UI and makes the UI punch a transparent hole over this rectangle (only participates once `stream: "true"` attaches; meaningless on the CPU double-buffer path) | bool | true / false | false |
 
 > Universal attributes are listed in [universal_attributes.md](universal_attributes.md) and
 > [layout.md](layout.md). Component-specific attributes win on name collisions.
@@ -308,6 +309,7 @@ Surface {
     id: cam_preview
     stream: "true"        // intent; falls back to the CPU double buffer with a reason-carrying warn
     fit: "contain"        // contain / cover / fill / none (default: contain)
+    below-ui: false       // true: the layer draws below the UI and the UI punches a transparent hole here (default false: above the UI)
 }
 ```
 
@@ -368,6 +370,61 @@ All three ways of changing the mode register onto the attached layer: the static
 delivery entries `set_frame_contain` / `set_frame_cover` / `set_frame_fill` (synced before the commit,
 restored afterwards, so later frames are unaffected).
 
+### `below-ui`: drawing the layer below the UI and punching a hole
+
+`below-ui` only decides the composition order between the **GPU stream layer** and the UI picture
+(default `false` = layer above the UI, the historical zero-regression behaviour):
+
+- With `below-ui: true` the layer draws **below** the UI, and `Surface::render` calls
+  `Render::punch_transparent` over this rectangle to erase the UI frame to fully transparent
+  (premultiplied alpha 0) so the video below shows through — cooperatively drawn UI such as a
+  full-window Passthrough overlay cursor is not wiped by the video frame. While punching, `render`
+  **also skips the background and the front buffer** (painting them back equals no hole). On
+  backends without hole punching `punch_transparent` is a no-op, so the old "covered by the UI"
+  behaviour returns naturally.
+- **All three conditions must hold**: `below_ui == true`, a stream handle is held, and the id is
+  still **registered** on the present surface (`Surface::should_punch`). When the handle is still
+  around but the layer was already removed by `drop_layer`, no hole is punched (otherwise an
+  ever-unhealed black hole with nothing beneath would stay), falling back to background / front
+  buffer until the next attach restores it.
+- It only participates once `stream` is attached and is **meaningless on the CPU double-buffer
+  path**; without a stream layer even `below-ui: true` punches nothing (otherwise it would only
+  erase the parent background into a transparent black block).
+- `below-ui` is applied at DSL build time before `stream`, deciding the layer order passed to
+  `try_acquire_layer(&id, below_ui)`; changing `below-ui` at runtime updates the field and warns
+  once, but the layer order of an attached layer cannot be switched hot (detach then attach first).
+- Gate tests: `below_ui_punches_hole_and_skips_background`,
+  `below_ui_without_stream_does_not_punch`, `stale_stream_handle_must_not_punch`,
+  `below_ui_attr_parses_and_flips_back`, `runtime_state_restores_stream_layer_and_punch_after_rebuild`
+  (`surface.rs`).
+
+## Runtime state (surviving whole-tree rebuilds)
+
+A whole-tree rebuild (window resize, page switch, data-driven full rebuild) creates fresh `Surface`
+instances. Without carrying state over, the attached stream layer handle, `below-ui` and the front
+buffer all reset to zero — the video cell's layer is kept alive and registered by the producer
+thread, yet the new instance "does not know it is attached and does not declare below_ui" ⇒ the
+first rebuilt frame no longer punches a hole and the opaque background covers the whole video cell,
+until the next `sync_layers` pass re-attaches it (the framework-side root cause of video "jittering
+/ flashing one frame" on full updates); on the CPU path (e.g. screen sharing) an empty front buffer
+means a blank first frame. `Surface` therefore implements runtime state snapshot / restore
+(`runtime_state_snapshot` / `restore_runtime_state`):
+
+| Item | Carry-over rule |
+|------|-----------------|
+| Early exit | A pristine surface returns `None`: no stream layer / hub, `!stream_wanted`, `below_ui != Some(true)`, `fit == Contain`, `Created` state, not locked, both buffers empty, `created_count <= 1` and `changed_count == destroyed_count == 0` |
+| Stream fields | `stream_layer` / `stream_hub` / `stream_wanted` carry over as-is, so the first rebuilt frame composites with the UI again |
+| `below-ui` / `fit` | Claimed only when the attribute is **not** declared via `{{}}` binding; when bound it belongs to the model and the replayed binding value wins |
+| Lifecycle and content | `state` / `locked` / `back_buffer` / `front_buffer` / `painted_x,y` / `created_count` / `changed_count` / `destroyed_count` all carry over; the CPU front buffer survives rebuilds and is translated by "new position − old painted origin" |
+| Geometry | `id/x/y/width/height` are **not** carried (the new instance already follows the latest layout and DSL) |
+
+After restoring, a held stream layer is immediately aligned to the **new geometry and latest `fit`**:
+`layer.set_rect(self.x, self.y, self.width, self.height)` + `layer.set_fit(self.fit.as_str())`,
+and `dirty = true` is set (otherwise the first rebuilt frame still sits at the old position or mode,
+diverging from the CPU path). Gate tests: `runtime_state_restores_stream_layer_and_punch_after_rebuild`,
+`runtime_state_restores_cpu_front_buffer_and_origin`, `runtime_state_is_none_for_pristine_surface`,
+`runtime_state_skips_bound_fit_and_below_ui` (`surface.rs`).
+
 ## Runtime attributes (`set_attr`)
 
 Attribute pushes / data bindings through `set_attr` / `set_widget_attr` can update:
@@ -378,6 +435,7 @@ Attribute pushes / data bindings through `set_attr` / `set_widget_attr` can upda
 | `background-color` / `border-color` | update colour and mark dirty |
 | `z-order-on-top` | `true` / `1` treated as true |
 | `fit` | updates the frame-fit mode; **propagates to the attached GPU stream layer** (an unknown value warns once and keeps the last valid mode) |
+| `below-ui` | updates the field and marks dirty; **with an attached stream layer it only warns and the layer order is not switched hot** (detach then attach first) |
 | `stream` | `true` attaches a GPU stream layer (equivalent to `global_api::attach_surface_stream(id)`) |
 | `create` | `true` triggers `create()` (rebuild surface) |
 | `destroy` | `true` triggers `destroy()` (destroy surface) |

@@ -183,6 +183,24 @@ global_api::with_widget_by_id::<Timer>("tick1s", |t| t.stop());
 - 该组件不可见，`width/height/x/y` 仅为满足 `Widget` trait，不影响显示；触发时它**绝不把自己标脏**，视觉变化全部来自回调去修改可见控件。
 :::
 
+## 运行期态（整树重建接续）
+
+整树重建（窗口 resize、切页、数据变更触发的全量重建）会造出全新的 `Timer` 实例。若不接续，
+`anchored` / `next_due_ms` 归零、`fire_count` 清零，下个 tick 会以 `now + interval` 重新建锚——
+刷新节拍被重建打乱，观感就是全量更新时 UI 节拍「跳一下」。因此 `Timer` 实现运行期态快照/恢复
+（`runtime_state_snapshot` / `restore_runtime_state`）：
+
+| 项 | 搬运口径 |
+|----|----------|
+| 早退 | 未锚定且 `fire_count == 0` 时返回 `None`：与全新实例等价，下个 tick 自然重新建锚 |
+| `fire_count` | 总是搬运，累计次数跨重建连续（`event.value` 不回跳） |
+| `running` / `repeat` | 仅对应属性**未用 `{{}}` 绑定**时才认领；被绑定时归模型所有，以绑定重放后的新值为准 |
+| 锚点 `next_due_ms` / `anchored` | `interval` / `cron` / `running` 均**未绑定**时搬运（`keep_anchor = true`）；三者任一被绑定，旧锚点按旧配置算出、已失效，丢弃后由绑定重放后的新配置重新建锚 |
+
+不搬几何（`x/y/width/height`，新实例已按最新布局重建）；`@triggered` 处理函数名在建树时烤入，
+不支持运行期改写。门禁测试：`runtime_state_keeps_anchor_across_rebuild`、
+`runtime_state_skips_bound_interval_props`（`timer.rs` 单测）。
+
 ## 同拍多个 Timer 与泵尾让出配额（`advice §6.1`）
 
 一个视图里放**多条** `Timer`（例如 `interval: 10` 的视频上屏 + `interval: 1000` 的数据刷新）是

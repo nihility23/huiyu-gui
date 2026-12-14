@@ -283,10 +283,10 @@ Each frame, List walks only **the rows that should be drawn**: the row loop's up
 
 | Input | List-side value | Notes |
 |------|-------------|------|
-| Total rows | `effective_row_count()` | Includes the [demo-when-empty](#空数据empty-text--demo-when-empty) fallback preview rows, same contract as drawing/hit testing |
-| Row step | `item-height` (or row template `height`) + `row-gap` | **Not the row height** — passing only the row height makes lists with `row-gap` miss one row at the last visible slot, see [Row Gap](#行间距row-gap) |
+| Total rows | `effective_row_count()` | Includes the [demo-when-empty](#empty-data-empty-text--demo-when-empty) fallback preview rows, same contract as drawing/hit testing |
+| Row step | `item-height` (or row template `height`) + `row-gap` | **Not the row height** — passing only the row height makes lists with `row-gap` miss one row at the last visible slot, see [Row Gap](#row-gap-row-gap) |
 | Viewport height | Component `height` | Scrollbar thumb length and scrollable max share the same `content_extent()`, so the three never fork |
-| Scroll offset | `scroll_offset` | What the [easing / inertia](#滚动渐进与惯性) animation advances each frame; the range translates with it |
+| Scroll offset | `scroll_offset` | What the [easing / inertia](#scroll-easing-and-inertia) animation advances each frame; the range translates with it |
 | Buffer | 1 row top and bottom | Covers the half row at the viewport top and inertia overshoot; extra rows fall outside the clip region, pixel-invisible |
 
 ::: warning Do Not Write a Second Clipping Rule
@@ -307,7 +307,7 @@ Other behavioral differences (registered honestly):
 
 "How many rows did this frame actually walk" also needs to be readable **outside the component** (performance comparison pages, telemetry, business-side
 "N items total · M rows rendered this frame" echo). Estimating via `height / item-height` means copying the formula a second time — it would not track
-`row-gap`, the buffers, or the [D5 proxy tier](#排序与过滤代理m31d5), and would eventually fork from drawing. Hence the three (`List` / [Tree](tree.md) / [GridView](grid_view.md)) share **one read-only echo outlet**:
+`row-gap`, the buffers, or the [D5 proxy tier](#sort-and-filter-proxy), and would eventually fork from drawing. Hence the three (`List` / [Tree](tree.md) / [GridView](grid_view.md)) share **one read-only echo outlet**:
 
 ```rust
 let s = global_api::with_widget_by_id::<List, _>("ac_list", |l| l.virtual_stats());
@@ -350,7 +350,7 @@ List {
 | Comparison tier | Field values that fully parse as numbers compare numerically, otherwise as text; **the numeric tier always sorts before the text tier** (mixed columns never interleave) |
 | Turning it off | Empty `sort-by` = cancel sorting, empty `filter-text` = cancel filtering; both return to full original order (not an empty list) |
 | Nothing written | The mapping lands in the `identity` tier and **allocates no** `Vec` ⇒ existing lists run not one extra line of code |
-| Interaction with virtualization | Filtered row count, total content height, and scrollable max are all computed by **view row count** via [D2's same outlet](#虚拟可视区间m31d2) ⇒ "filtered to 3 rows yet a screen of blank can still be dragged out" cannot happen |
+| Interaction with virtualization | Filtered row count, total content height, and scrollable max are all computed by **view row count** via [D2's same outlet](#virtual-visible-range) ⇒ "filtered to 3 rows yet a screen of blank can still be dragged out" cannot happen |
 
 ### Index Contract (Important)
 
@@ -424,7 +424,7 @@ Cross-component drag-and-drop (dragging List rows to other `drop-target` compone
 Rows pushed via `with_widget_by_id::<List, _>(id, |l| l.set_data(rows))` (or `set_data_boxed`) live only in the component instance:
 the DSL has no `data:` binding and the model holds no such collection. After a whole-tree rebuild (resize / DPI / hot reload, and **the second build after dynamic window creation and in-place navigation following `on_create`**), the new instance's `data` is empty ⇒ **the whole list goes blank** (only the `empty-text` hint remains).
 
-List now moves this row set via the runtime-state handover hook, with the same contract as [Table](table.md#命令式行集跨整树重建存活m69h29):
+List now moves this row set via the runtime-state handover hook, with the same contract as [Table](table.md#imperative-row-sets-survive-whole-tree-rebuilds):
 
 - **Only the row set moves, not selection / hover / pending click**: they are stored by row index, and the previous section's "row count change invalidates" is the existing contract — moving them would cross-wire the highlight onto other rows (re-injection goes through `set_data_boxed`, which naturally clears these states when the row count changes).
 - **Claim criterion**: `data` has no `{{}}` binding and is non-empty; bound lists belong to the model, and the rebuild path re-reads them from `view_ref`.
@@ -467,7 +467,7 @@ custom probe widgets benefit immediately ⇒ future new hosts auto-connect by ov
 
 ## Related Components
 
-- [Unified layout contract: padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
+- [Unified layout contract: padding-* / space / hidden / weight](container.md#unified-layout-contract-of-self-drawn-containers)
 - [Table](table.md)
 - [Tree](tree.md)
 - [ScrollView](scrollview.md)

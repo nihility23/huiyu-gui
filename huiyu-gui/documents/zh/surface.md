@@ -207,6 +207,7 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 | z-order-on-top | 层级提示，见下方注意事项 | bool | true / false | false |
 | fit | 图像帧适配模式（`set_frame*` 与 GPU 流层共用），语义同 CSS `object-fit` | string | contain / cover / fill / none | contain |
 | stream | 挂接 GPU 流层的意图声明；后端不支持时静默回落 CPU 双缓冲 | string / bool | "true" / true | false |
+| below-ui | GPU 流层的合成次序；true 时流层画在 UI 之下，并让 UI 在本矩形打透明洞（仅 `stream: "true"` 挂接后参与合成，CPU 双缓冲通路无意义） | bool | true / false | false |
 
 <!-- UNIVERSAL_ATTRS_BEGIN -->
 
@@ -317,6 +318,7 @@ Surface {
     id: cam_preview
     stream: "true"        // 挂接意图；后端不支持 / 名额已满 ⇒ 带原因 warn 一条后回落 CPU 双缓冲
     fit: "contain"        // contain / cover / fill / none（默认 contain）
+    below-ui: false       // true 时流层画在 UI 之下，UI 在本矩形打透明洞（默认 false = 画在 UI 之上）
 }
 ```
 
@@ -371,6 +373,40 @@ println!("流层 {alive:?} / 上限 {cap}");
 （含数据绑定）、以及 `set_frame_contain` / `set_frame_cover` / `set_frame_fill` 这类**一次性**交帧入口
 （交帧前同步、交完还原，不影响后续帧）。
 
+### `below-ui`：流层画在 UI 之下与打洞
+
+`below-ui` 只决定 **GPU 流层**与 UI 画面的合成次序（默认 `false` = 流层画在 UI 之上，历史行为零回归）：
+
+- `below-ui: true` 时，流层画在 UI **之下**，同时 `Surface::render` 在本矩形调 `Render::punch_transparent`
+  把 UI 帧擦成全透明（预乘 alpha=0），让下层视频透出——全窗 Passthrough overlay 上的协作光标等 UI 内容便不会被视频帧抹掉；
+  打洞态下 `render` **同时跳过背景与前台缓冲**（铺回去等于没打洞）。不支持打洞的后端 `punch_transparent` 为 no-op，自然退回「被 UI 遮盖」的旧表现。
+- **三条件全真才打洞**：`below_ui == true`、已持流层句柄、且该 id 仍在呈现面**在册**（`Surface::should_punch`）。
+  句柄在但层已被 `drop_layer` 摘走时不打洞（否则留下「洞开着、底下没视频」的永不自愈黑洞），回落到画背景/前台缓冲，待下一次挂接恢复。
+- 仅在 `stream` 挂接后参与合成，**CPU 双缓冲通路下无意义**；未挂流层时即使 `below-ui: true` 也不打洞（否则只会把父背景擦成透明黑块）。
+- `below-ui` 在 DSL 建件期先于 `stream` 落地，决定 `try_acquire_layer(&id, below_ui)` 的层序；运行期改 `below-ui` 会更新字段并 warn 一条，但已挂接的层序不可热切换（需先 detach 再 attach 才生效）。
+- 门禁测试：`below_ui_punches_hole_and_skips_background`、`below_ui_without_stream_does_not_punch`、
+  `stale_stream_handle_must_not_punch`、`below_ui_attr_parses_and_flips_back`、`runtime_state_restores_stream_layer_and_punch_after_rebuild`（`surface.rs`）。
+
+## 运行期态（整树重建接续）
+
+整树重建（窗口 resize、切页、数据变更触发的全量重建）会造出全新的 `Surface` 实例。若不接续：已挂接的流层句柄、
+`below-ui`、前台缓冲全归零——视频格的流层靠生产者线程长期持有仍在呈现面在册，新实例却「不知已挂接、不声明 below_ui」
+⇒ 重建首帧不再打洞，不透明背景把视频整格盖掉，直到下一拍业务侧 `sync_layers` 重挂才恢复（全量更新时视频「抖一下 / 闪一帧」的框架侧根因）；
+CPU 通路（如共享屏）则前台缓冲空了首帧就是空白。为此 `Surface` 实现运行期态快照/恢复（`runtime_state_snapshot` / `restore_runtime_state`）：
+
+| 项 | 搬运口径 |
+|----|----------|
+| 早退 | 全新即默认的曲面返回 `None`：无流层 / hub、`!stream_wanted`、`below_ui != Some(true)`、`fit == Contain`、`Created` 态、未锁定、前后缓冲皆空、`created_count <= 1` 且 `changed_count == destroyed_count == 0` |
+| 流层相关 | `stream_layer` / `stream_hub` / `stream_wanted` 原样接续，重建首帧即能继续与 UI 合成 |
+| `below-ui` / `fit` | 对应属性**未用 `{{}}` 绑定**时才认领；被绑定时归模型所有，保留绑定重放后的新值 |
+| 生命周期与内容 | `state` / `locked` / `back_buffer` / `front_buffer` / `painted_x,y` / `created_count` / `changed_count` / `destroyed_count` 全搬；CPU 前台缓冲跨重建存活，按「新位置 − 旧烘焙原点」平移继续显示 |
+| 几何 | **不搬** `id/x/y/width/height`（新实例已按最新布局与 DSL 重建） |
+
+回注后若持有流层，立即用**新几何与最新 `fit`** 对齐：`layer.set_rect(self.x, self.y, self.width, self.height)` +
+`layer.set_fit(self.fit.as_str())`，并标 `dirty = true`（否则重建首帧层还停在旧位置或旧档位，与 CPU 通路表现分叉）。
+门禁测试：`runtime_state_restores_stream_layer_and_punch_after_rebuild`、`runtime_state_restores_cpu_front_buffer_and_origin`、
+`runtime_state_is_none_for_pristine_surface`、`runtime_state_skips_bound_fit_and_below_ui`（`surface.rs`）。
+
 ## 运行时属性（set_attr）
 
 通过 `set_attr` / `set_widget_attr` 的属性推送或数据绑定可在运行时更新以下属性：
@@ -381,6 +417,7 @@ println!("流层 {alive:?} / 上限 {cap}");
 | `background-color` / `border-color` | 更新颜色并标脏 |
 | `z-order-on-top` | `true` / `1` 视为真 |
 | `fit` | 更新帧适配档；**已挂接 GPU 流层时同步登记到层上**（未知取值 warn 一次并保持上一有效档） |
+| `below-ui` | 更新字段并标脏；**已挂接流层时只 warn，层序不热切换**（需先 detach 再 attach） |
 | `stream` | `true` 时挂接 GPU 流层（等价于 `global_api::attach_surface_stream(id)`） |
 | `create` | 值为 `true` 时触发 `create()`（重建曲面） |
 | `destroy` | 值为 `true` 时触发 `destroy()`（销毁曲面） |
