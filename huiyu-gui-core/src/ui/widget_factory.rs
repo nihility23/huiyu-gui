@@ -4956,12 +4956,37 @@ impl WidgetFactory {
                     }
                 };
 
+            // ---- 前置·补充）宿主内容子树的**节点账**（M106·X3）----
+            // 与 `inner_live`（旧实例账）不同，这是一份节点账：ScrollView 内容区里的透明布局容器 /
+            // 无底色行根**不建 widget**（`collect_all_widgets` 只在容器有视觉时才建件），它们进不了
+            // `cached_widget_map`，却是 Repeater 注入子树里合法的 survivor id。缺了这份账，
+            // `reconcile_visibility` 会把它们一律误判成 `survivor-unbuilt`，增量腿整轮落空。
+            // 新旧两棵树都收：旧树那份兜「上一轮就有的结构节点」，新树那份兜「本轮新增的结构节点」。
+            let host_inner_ids: HashSet<u64> = match delta.host {
+                Some(hid) if host_widget.is_some() => {
+                    let mut ids = HashSet::new();
+                    for tree in [old_components.as_slice(), components] {
+                        if let Some(host_node) = Self::find_component_ref(tree, hid) {
+                            Self::collect_subtree_ids(&host_node.children, &mut ids);
+                        }
+                    }
+                    ids
+                }
+                _ => HashSet::new(),
+            };
+
             // ---- 0) 可见性重切三列，顺带做完前置复核（M106·X2a）----
             // 闸门给的是「按槽位差分」的初稿：转隐的 survivor 并进 `removed`、转显的并入 `created`、
             // 两轮都隐着的整条摘出。重切后仍留在 `survivor` 的那些要么件表本就有实例，要么落
             // `survivor-unbuilt`——宁多付一次重建，也不拿一个「id 在但件不在」的错账去增量登记。
-            let (mut survivor, mut created, mut removed) =
-                Self::reconcile_visibility(&old_components, components, delta, &reg, &inner_live)?;
+            let (mut survivor, mut created, mut removed) = Self::reconcile_visibility(
+                &old_components,
+                components,
+                delta,
+                &reg,
+                &inner_live,
+                &host_inner_ids,
+            )?;
             // ---- 0b) 样式面重切（M106·X2b）----
             // 布局族与四张伪类表上没有运行期下发口 ⇒ 谁的样式值变了就把谁**整行**并进 removed+created
             // 原地重造（判据与成本口径见 [`Self::reconcile_style_churn`]）。放在可见性重切之后是必须的：
@@ -4996,11 +5021,15 @@ impl WidgetFactory {
             // ---- 2) survivor：刷几何 + 按指纹重烘值 ----
             // 几何一律刷（收起/展开会让整列位移，且 `set_position`/`set_size` 幂等）；烘值只在
             // 指纹变了时推（同值重推会踩方法型 setter 的非幂等，见 A 阶段偏差 4）。标脏不逐件补：
-            // 末尾 `request_full_render()` 整帧刷接管（Roadmap「不拆全量请求」那条边界）。
+            // 单层 ScrollView 宿主轮次（默认，`HYGUI_REPEATER_LOCAL=0` 可关）由收尾局部刷新接管
+            //（见 4) 收尾）；非宿主轮次 / strict 档仍由 `request_full_render()` 整帧刷接管
+            //（Roadmap「不拆全量请求」那条边界）。
             for &id in &survivor {
                 // 宿主内层的那批 survivor 交给 2c 腿：它们不在主表（`reg.get` 恒 None），而宿主的
                 // 复用臂做的正是同两件事——刷矩形 + 按指纹补推烘值（几何由宿主自算的内层布局权威）。
-                if inner_live.contains(&id) {
+                // `host_inner_ids` 是同一批内容的**节点账**：透明布局容器 / 无底色行根不建 widget
+                //（`collect_all_widgets` 只在容器有视觉时建件），进不了 `inner_live`，但同样由 2c 腿重建。
+                if inner_live.contains(&id) || host_inner_ids.contains(&id) {
                     continue;
                 }
                 let (Some(node), Some(layout)) = (
@@ -5148,15 +5177,29 @@ impl WidgetFactory {
 
             // ---- 4) 收尾（清单与全量档逐条对齐）----
             reg.set_focus_source(components);
-            reg.request_full_render();
+            // M106·X3：单层 ScrollView 宿主轮次改走局部刷新——只标脏宿主件，由宿主 render() 的
+            // needs_full_redraw 分支（sync_content_children_incremental 已在 2c 腿置起）自铺并裁剪
+            // 重绘其视口矩形，视频/成员列表等兄弟不进脏集不重绘。仅 host=Some 且未显式关闭
+            //（`HYGUI_REPEATER_LOCAL=0`）/ non-strict 时生效；非宿主轮次 / strict 档保持原全量语义。
+            let local = delta.host.is_some()
+                && !crate::common::perf::repeater_strict()
+                && crate::common::perf::repeater_local();
+            if local {
+                if let Some(hid) = delta.host {
+                    reg.mark_dirty(hid);
+                }
+            } else {
+                reg.request_full_render();
+            }
             let overlays_after = Self::collect_overlay_handles(&reg);
             view_info.invalidate_attr_index();
             tracing::debug!(
-                "repeater.incremental: view={} 新建 {} / 摘除 {} / 复用 {}",
+                "repeater.incremental: view={} 新建 {} / 摘除 {} / 复用 {} / 收尾 {}",
                 view_id,
                 created.len(),
                 removed.len(),
-                survivor.len()
+                survivor.len(),
+                if local { "local" } else { "full" }
             );
             Ok::<_, &'static str>((overlays_before, overlays_after))
         }?;
@@ -5187,7 +5230,7 @@ impl WidgetFactory {
     /// |---|---|---|---|
     /// | 可见 | 有实例 | — | 留在 `survivor`（原腿不变；属宿主内层的那批交给落地腿 2c） |
     /// | 可见 | 无实例 | 隐着 | 并入 `created` —— 由隐转显，**补建** |
-    /// | 可见 | 无实例 | 也可见 | `Err("survivor-unbuilt")` —— 该建却没建 = 未接落地腿的那类宿主盲区 |
+    /// | 可见 | 无实例 | 也可见 | `Err("survivor-unbuilt")` —— 该建却没建 = 未接落地腿的那类宿主盲区；宿主内容子树内节点除外（交 2c 腿重建） |
     /// | 隐 | 有实例 | — | 并入 `removed` —— 由显转隐，**摘件** |
     /// | 隐 | 无实例 | — | 三列全摘 —— 两轮都隐着、本来就没建（原先在此恒落 `survivor-unbuilt` 白回落） |
     /// | 新树上查无此节点 | — | — | `Err("survivor-unbuilt")` —— 账与树对不上，保留原 bail 语义 |
@@ -5199,6 +5242,12 @@ impl WidgetFactory {
     /// 这一列必须并上宿主账本一起判。判据不变的部分：由显转隐仍要摘件，只是摘的那笔落在宿主侧
     ///（`sync_content_children_incremental` 按新模板重切 `cached_widget_map`，见落地腿 2c）。
     ///
+    /// `host_inner_ids` 是宿主内容子树内的**全部节点 id**（新旧两棵树并集，M106·X3）：`ScrollView` 里
+    /// 那批透明布局容器 / 无底色行根**不建 widget**（`collect_all_widgets` 只在容器有视觉时才建件），
+    /// 因而进不了 `inner_live`，却是 Repeater 注入子树里合法的 survivor id。它们在旧轮本就「无实例」，
+    /// 落地腿 2c 会按新模板整树重建宿主内层账 ⇒ 可见分支必须把它们也认作「有落地归属」；隐藏分支
+    /// 仍只认 `has_instance`（两轮皆隐、从未建件的结构节点不得被计进 `removed` 放大样式 churn）。
+    ///
     /// 成本：两趟带早退的树走（各 O(整页节点数)），换掉的是「行作用域 `if/else` 整页回落全量」；重切
     /// 规模不会超过注入子树本身，且摘件腿比建件腿便宜，故不必另设占比护栏（⑦ 已按结构变化面把关）。
     fn reconcile_visibility(
@@ -5207,9 +5256,14 @@ impl WidgetFactory {
         delta: &RepeaterDelta,
         reg: &crate::component::widget::widget_trait::WidgetRegistry,
         inner_live: &HashSet<u64>,
+        host_inner_ids: &HashSet<u64>,
     ) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>), &'static str> {
         // 「上一轮有没有实例」的权威口径：主注册表 ∪ 宿主内层账本（X1 之前只有前者）。
-        let built = |id: u64| reg.contains(id) || inner_live.contains(&id);
+        let has_instance = |id: u64| reg.contains(id) || inner_live.contains(&id);
+        // 「可见 survivor 有没有落地归属」：宿主内容子树内的结构节点（透明布局容器 / 无底色行根）
+        // 本就不建 widget，进不了实例账；2c 腿会按新模板整树重建宿主内层账 ⇒ 它们也算有着落。
+        // 隐藏分支仍只认 `has_instance`：两轮皆隐、从未建件的结构节点不得计进 `removed` 放大 churn。
+        let built_visible = |id: u64| has_instance(id) || host_inner_ids.contains(&id);
         let mut wanted: HashSet<u64> = HashSet::new();
         wanted.extend(delta.survivor.iter().copied());
         wanted.extend(delta.created.iter().copied());
@@ -5232,20 +5286,20 @@ impl WidgetFactory {
             match vis_new.get(&id) {
                 None => return Err("survivor-unbuilt"),
                 Some(true) => {
-                    if built(id) {
+                    if built_visible(id) {
                         survivor.push(id);
                     } else if vis_old.get(&id) == Some(&false) {
                         created.push(id);
                         turned_on += 1;
                     } else {
                         // 上一轮可见、主表和宿主账本里却都没有件：只剩两种来源——绕过闸门直调 C 的调用方，
-                        // 以及 `Badge` / `Tab` 那类**已进闸门⑧ 拒因、落地腿却没接**的宿主（⑧ 只放 ScrollView）。
+                        // 以及 `Badge` / `Tab` 那类**已进闸门⑧ 拒因、落地腿却没接**的宿主（⑧ 只放行 ScrollView）。
                         // 这条 bail 必须留着——它是「C 被绕过闸门单独复用」时唯一的盲区探针。
                         return Err("survivor-unbuilt");
                     }
                 }
                 Some(false) => {
-                    if built(id) {
+                    if has_instance(id) {
                         removed.push(id);
                         turned_off += 1;
                     } else {
@@ -5260,6 +5314,16 @@ impl WidgetFactory {
             );
         }
         Ok((survivor, created, removed))
+    }
+
+    /// 把一批组件节点及其全部后代 id 收进 `out`（M106·X3 宿主内容子树的节点账）。
+    fn collect_subtree_ids(nodes: &[Component], out: &mut HashSet<u64>) {
+        for node in nodes {
+            out.insert(node.id);
+            if !node.children.is_empty() {
+                Self::collect_subtree_ids(&node.children, out);
+            }
+        }
     }
 
     /// 给 `wanted` 里的 id 打「本轮会不会真被建出来」的标记（`true` = 可见），口径逐字照抄

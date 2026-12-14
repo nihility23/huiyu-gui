@@ -72,11 +72,16 @@ impl RadioGroup {
         }
     }
 
-    pub fn set_options(&mut self, options: Vec<SelectOption>) {
+    /// 设置选项列表，返回选项是否真的发生了变化（同值重灌不标脏）。
+    pub fn set_options(&mut self, options: Vec<SelectOption>) -> bool {
+        if self.options == options {
+            return false;
+        }
         self.options = options;
         if self.selected_index >= self.options.len() {
             self.selected_index = 0;
         }
+        true
     }
 
     pub fn add_option(&mut self, label: &str, value: &str) {

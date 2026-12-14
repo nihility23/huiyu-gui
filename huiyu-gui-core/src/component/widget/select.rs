@@ -7,7 +7,7 @@ use crate::operation::hoverable::Hoverable;
 
 /// 选择选项结构体
 /// 表示下拉列表中的一个可选项
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SelectOption {
     /// 选项显示的标签文本
     pub label: String,
@@ -599,13 +599,21 @@ impl Select {
         self.is_expanded = false;
     }
 
-    pub fn set_options(&mut self, options: Vec<SelectOption>) {
+    /// 设置选项列表，返回选项是否真的发生了变化。
+    ///
+    /// 选项逐项相等的重灌（未 opt-in 脏集的视图每轮全量回灌）直接跳过，
+    /// 既避免无谓重算 `filtered_indices`，也让下游能据此不标脏。
+    pub fn set_options(&mut self, options: Vec<SelectOption>) -> bool {
+        if self.options == options {
+            return false;
+        }
         self.options = options;
         if self.selected_index >= self.options.len() {
             self.selected_index = 0;
         }
         self.selected_set.retain(|&i| i < self.options.len());
         self.update_filtered_indices();
+        true
     }
 
     pub fn set_options_from_pairs(&mut self, options: Vec<(String, String)>) {

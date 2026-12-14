@@ -12404,19 +12404,27 @@ impl WidgetRegistry {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                    select.set_options(options.clone());
-                    self.dirty_widgets.insert(widget_id);
+                    // 同值重灌（未 opt-in 脏集的视图每轮全量回灌）不标脏，保持脏集可空。
+                    let changed = select.set_options(options.clone());
+                    if changed {
+                        self.dirty_widgets.insert(widget_id);
+                    }
                     return true;
                 }
                 if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                    radio.set_options(options.clone());
-                    self.dirty_widgets.insert(widget_id);
+                    let changed = radio.set_options(options.clone());
+                    if changed {
+                        self.dirty_widgets.insert(widget_id);
+                    }
                     return true;
                 }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     tracing::debug!("set_select_options called for List with {} options", options.len());
+                    let changed = list.item_count != options.len();
                     list.set_item_count(options.len());
-                    self.dirty_widgets.insert(widget_id);
+                    if changed {
+                        self.dirty_widgets.insert(widget_id);
+                    }
                     return true;
                 }
             }
@@ -12434,16 +12442,15 @@ impl WidgetRegistry {
     fn set_select_options_inners(&mut self, widget_id: u64, options: Vec<crate::component::widget::select::SelectOption>) -> bool {
         self.with_inner_widget_mut(widget_id, |w| {
             if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                select.set_options(options.clone());
-                true
+                Some(select.set_options(options.clone()))
             } else if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                radio.set_options(options.clone());
-                true
+                Some(radio.set_options(options.clone()))
             } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                let changed = list.item_count != options.len();
                 list.set_item_count(options.len());
-                true
+                Some(changed)
             } else {
-                false
+                None
             }
         })
     }
@@ -12503,12 +12510,12 @@ impl WidgetRegistry {
         self.with_inner_widget_mut(widget_id, |w| {
             if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                 list.set_data_boxed(items);
-                true
+                Some(true)
             } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
                 grid.set_data_boxed(items);
-                true
+                Some(true)
             } else {
-                false
+                None
             }
         })
     }
@@ -12649,8 +12656,12 @@ impl WidgetRegistry {
                     .as_any_mut()
                     .downcast_mut::<crate::component::widget::repeater::Repeater>()
                 {
-                    repeater.set_items(items.to_vec());
-                    self.dirty_widgets.insert(widget_id);
+                    // 项数未变不标脏：未 opt-in 脏集的视图每轮全量回灌同一份数据，
+                    // 无条件 insert 会让脏集每拍非空、零脏早退形同虚设。
+                    let changed = repeater.set_items(items.to_vec());
+                    if changed {
+                        self.dirty_widgets.insert(widget_id);
+                    }
                     return true;
                 }
             }
@@ -12662,10 +12673,9 @@ impl WidgetRegistry {
                 .as_any_mut()
                 .downcast_mut::<crate::component::widget::repeater::Repeater>()
             {
-                repeater.set_items(items);
-                true
+                Some(repeater.set_items(items))
             } else {
-                false
+                None
             }
         })
     }
@@ -12690,9 +12700,9 @@ impl WidgetRegistry {
         self.with_inner_widget_mut(widget_id, |w| {
             if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                 tree.set_data_any(items);
-                true
+                Some(true)
             } else {
-                false
+                None
             }
         })
     }
@@ -12720,10 +12730,10 @@ impl WidgetRegistry {
             if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                 tree.set_data_from_items(items);
                 tracing::debug!("[TREE_DATA] Set on Tree inside container cache, root_count={}", tree.root_count());
-                true
+                Some(true)
             } else {
                 tracing::debug!("[TREE_DATA] widget_id={widget_id} 命中了内部子件但不是 Tree");
-                false
+                None
             }
         })
     }
@@ -12751,9 +12761,9 @@ impl WidgetRegistry {
         self.with_inner_widget_mut(id, move |w| {
             if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                 table.set_data_from_items(items);
-                true
+                Some(true)
             } else {
-                false
+                None
             }
         })
     }
@@ -12800,9 +12810,9 @@ impl WidgetRegistry {
                 if !confirmed.is_empty() {
                     ca.set_confirmed(confirmed);
                 }
-                true
+                Some(true)
             } else {
-                false
+                None
             }
         })
     }
@@ -12882,9 +12892,9 @@ impl WidgetRegistry {
                 if !checked.is_empty() {
                     ts.set_checked_values(checked);
                 }
-                true
+                Some(true)
             } else {
-                false
+                None
             }
         })
     }
@@ -13193,38 +13203,77 @@ impl WidgetRegistry {
     /// `set_widget_attr`，那条早已按宿主 `set_inner_widget_attr` 穿透）。改为一条通用寻址后，
     /// **新增容器只要覆写 `child_widget_entries` 就自动被回灌覆盖**，与  运行期态递归同哲学。
     fn locate_inner_widget(&self, widget_id: u64) -> Option<WidgetPtr> {
-        for widget_ptr in self.widgets.values() {
+        self.locate_inner_widget_with_host(widget_id).map(|(_, _, ptr)| ptr)
+    }
+
+    /// 定位内部子件并同时带回**宿主标脏口径**：`(顶层宿主 id, 宿主是否 ScrollView, 子件指针)`。
+    ///
+    /// 两趟寻址与 [`locate_inner_widget`](Self::locate_inner_widget) 逐条等价，差别只在于记下
+    /// 命中的顶层宿主：第 1 趟语义天然对齐（命中即本顶层宿主所持）；第 2 趟全递归兜底只知
+    /// 根节点，把根节点的「宿主 id / 是否 ScrollView」原样带给其下子件——嵌套容器里的内件
+    /// 只认顶层宿主，保守走全量。
+    fn locate_inner_widget_with_host(&self, widget_id: u64) -> Option<(u64, bool, WidgetPtr)> {
+        for (host_id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(found) = w.inner_widget_by_numeric_id(widget_id) {
-                    return Some(found);
+                    return Some((*host_id, w.is_scroll_view(), found));
                 }
             }
         }
-        self.find_widget_deep(widget_id)
+        let mut stack: Vec<(u64, bool, WidgetPtr)> = self
+            .widgets
+            .iter()
+            .map(|(id, ptr)| {
+                let is_scroll = ptr.lock().map(|w| w.is_scroll_view()).unwrap_or(false);
+                (*id, is_scroll, ptr.clone())
+            })
+            .collect();
+        while let Some((host_id, is_scroll, ptr)) = stack.pop() {
+            let Ok(w) = ptr.lock() else { continue };
+            for (cid, cwp) in w.child_widget_entries() {
+                if cid == widget_id {
+                    return Some((host_id, is_scroll, cwp));
+                }
+                stack.push((host_id, is_scroll, cwp));
+            }
+        }
+        None
     }
 
     /// 对「不进主注册表的容器内部子件」执行一次可变操作（数据/选项回灌共用出口）。
     ///
-    /// 闭包返回 `true` = 已应用到目标件；命中即置 `needs_full_render`：内部子件不在脏区体系内，
-    /// 只标 `dirty_widgets` 增量路径画不出来（与被取代的各容器手写分支同口径）。
-    /// 顶层 `widgets` 的快路径仍由各调用方先走（那条走脏区，无需整帧重绘）。类型不符（同 id 但
-    /// 不是该组件）返回 `false`，与旧白名单分支一致。锁被占/件不存在同样返回 `false`。
+    /// 闭包返回 `None` = 同 id 命中但不是目标组件（回 `false`，与旧白名单分支一致）；
+    /// `Some(changed)` = 已应用到目标件，`changed` 表示数据**是否真的发生变化**。函数返回值仍是
+    /// 「是否命中」——调用方（如 Repeater 展开记账）靠它判分支，不能与「是否变更」混为一谈。
+    ///
+    /// 标脏按宿主类型区分，与 [`Self::with_widget_by_id`] / [`Self::set_inner_attr_penetrating`]
+    /// 既有约定同口径，且**只在 `changed` 时落脏**：
+    /// - ScrollView 宿主：内容在脏区体系内，标脏宿主即可，宿主渲染路径顺带重绘内部子件；
+    /// - 其余宿主（Tab 页 / Splitter 面板 / 浮层）：内件不在脏区体系内，需整帧重绘才画得出来。
+    ///
+    /// ⚠ 旧实现命中即 `needs_full_render = true`、不看数据是否变：未 opt-in 脏集的视图每轮全量
+    /// 回灌都会把 ScrollView 内的 Repeater 重推一遍同值数据 ⇒ 每拍被迫整帧渲染（「每帧全量」风暴）。
+    /// 锁被占/件不存在返回 `false`。
     fn with_inner_widget_mut(
         &mut self,
         widget_id: u64,
-        apply: impl FnOnce(&mut dyn Widget) -> bool,
+        apply: impl FnOnce(&mut dyn Widget) -> Option<bool>,
     ) -> bool {
-        let Some(ptr) = self.locate_inner_widget(widget_id) else {
+        let Some((host_id, host_is_scroll, ptr)) = self.locate_inner_widget_with_host(widget_id) else {
             return false;
         };
         let Ok(mut w) = ptr.lock() else { return false };
         // 两层解引用：先卸 `MutexGuard`、再卸 `Box`（`&mut *w` 只会停在 `&mut Box<dyn Widget>`）
         let inner: &mut dyn Widget = &mut **w;
-        if apply(inner) {
-            self.needs_full_render = true;
-            return true;
+        let Some(changed) = apply(inner) else { return false };
+        if changed {
+            if host_is_scroll {
+                self.mark_dirty(host_id);
+            } else {
+                self.mark_dirty_full(host_id);
+            }
         }
-        false
+        true
     }
 
     /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
@@ -27052,6 +27101,65 @@ mod tab_scrollview_inner_channel_tests {
             !reg.set_inner_attr_penetrating(9999, "text", "x"),
             "不存在的 id 必须回 false（不得误报成功）"
         );
+    }
+
+    /// B 根因回归：ScrollView 内部件的集合/选项回灌「同值不标脏、命中不整帧」。
+    ///
+    /// 旧实现 `with_inner_widget_mut` 命中即 `needs_full_render = true`：未 opt-in 脏集的视图
+    /// 每轮全量回灌都会把 ScrollView 内的 Repeater/Select 重推一遍同值数据 ⇒ 每拍被迫整帧渲染。
+    /// 现约定：ScrollView 宿主只标脏宿主（增量），且仅在数据真的变化时才落脏。
+    #[test]
+    fn scrollview_inner_repeater_and_select_dirty_only_on_change() {
+        use crate::component::widget::list::ListItemData;
+        use crate::component::widget::repeater::Repeater;
+        use crate::component::widget::scrollview::ScrollView;
+        use crate::component::widget::select::SelectOption;
+        use huiyu_gui_ui::tree::tokenizer::Component;
+
+        let arc_rows = |n: usize| -> Vec<std::sync::Arc<dyn ListItemData>> {
+            (0..n)
+                .map(|i| std::sync::Arc::new(format!("第 {i} 行")) as std::sync::Arc<dyn ListItemData>)
+                .collect()
+        };
+
+        let mut rep = Component::new("Repeater".to_string());
+        rep.id = 7001;
+        let mut sel = Component::new("Select".to_string());
+        sel.id = 7003;
+        let mut root = Component::new("VLayout".to_string());
+        root.children = vec![rep, sel];
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(2, Arc::new(Mutex::new(Box::new(sv) as Box<dyn Widget>)));
+
+        // 首轮变更（0→2 项）：命中且数据真变 ⇒ 标脏 ScrollView 宿主，但不整帧。
+        assert!(reg.set_repeater_data(7001, &arc_rows(2)), "ScrollView 内 Repeater 应可达");
+        assert!(reg.dirty_widgets.contains(&2), "内部件不可直接标脏，须反查宿主 ScrollView");
+        assert!(!reg.needs_full_render, "ScrollView 内容在脏区体系内，不得整帧重绘");
+        let rep_ptr = reg.get(2).unwrap().lock().unwrap().as_any().downcast_ref::<ScrollView>()
+            .unwrap().find_widget_by_id(7001).expect("应能找到内部 Repeater");
+        {
+            let g = rep_ptr.lock().unwrap();
+            let r = g.as_any().downcast_ref::<Repeater>().expect("内部件应为 Repeater");
+            assert_eq!(r.items.len(), 2, "条目须落到内部 Repeater");
+        }
+
+        // 同值重灌（项数未变）：命中但不标脏、不整帧。
+        reg.clear_dirty();
+        assert!(reg.set_repeater_data(7001, &arc_rows(2)), "同值重灌仍应命中");
+        assert!(reg.dirty_widgets.is_empty(), "Repeater 数据未变不得标脏");
+        assert!(!reg.needs_full_render);
+
+        // Select 选项首轮变化 ⇒ 标脏宿主；同值重灌 ⇒ 命中但不标脏。
+        let opts = vec![SelectOption::new("甲", "a"), SelectOption::new("乙", "b")];
+        assert!(reg.set_select_options(7003, opts.clone()), "ScrollView 内 Select 应可达");
+        assert!(reg.dirty_widgets.contains(&2), "选项真变应标脏宿主 ScrollView");
+        assert!(!reg.needs_full_render);
+        reg.clear_dirty();
+        assert!(reg.set_select_options(7003, opts), "同值选项仍应命中");
+        assert!(reg.dirty_widgets.is_empty(), "Select 选项未变不得标脏");
+        assert!(!reg.needs_full_render);
     }
 }
 
