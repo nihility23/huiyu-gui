@@ -4967,7 +4967,7 @@ impl WidgetFactory {
                     let mut ids = HashSet::new();
                     for tree in [old_components.as_slice(), components] {
                         if let Some(host_node) = Self::find_component_ref(tree, hid) {
-                            Self::collect_subtree_ids(&host_node.children, &mut ids);
+                            Self::collect_host_subtree_ids(&host_node.children, &mut ids);
                         }
                     }
                     ids
@@ -5316,12 +5316,12 @@ impl WidgetFactory {
         Ok((survivor, created, removed))
     }
 
-    /// 把一批组件节点及其全部后代 id 收进 `out`（M106·X3 宿主内容子树的节点账）。
-    fn collect_subtree_ids(nodes: &[Component], out: &mut HashSet<u64>) {
+    /// 把一批组件节点及其全部后代 id（含节点自身）收进 `out`（M106·X3 宿主内容子树的节点账）。
+    fn collect_host_subtree_ids(nodes: &[Component], out: &mut HashSet<u64>) {
         for node in nodes {
             out.insert(node.id);
             if !node.children.is_empty() {
-                Self::collect_subtree_ids(&node.children, out);
+                Self::collect_host_subtree_ids(&node.children, out);
             }
         }
     }
@@ -16373,6 +16373,84 @@ mod repeater_incremental_tests {
         // 几何：新行排在第 3 行之下 ⇒ 宿主确实按新内容重算了内层布局（而不是停在旧缓存上）。
         let y_at = |id: u64| host_ptr(view_id, sv, id).unwrap().lock().unwrap().get_position().1;
         assert!(y_at(new_leaf) > y_at(pairs2[2].1), "第 4 行没排在第 3 行之下 ⇒ 内层布局没跟着行集重算");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 与 `SCROLL_PAGE` 同形，但行根是**透明** `VLayout`（无 background-color / border）——
+    /// 真机聊天 / 会议纪要 / 参会人 Repeater 的行根写法。
+    const TRANSPARENT_HOST_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    Label { text: "头部" width: match_parent height: 40px }
+    ScrollView { width: match_parent height: 300px background-color: #f0f2f5
+        VLayout { width: match_parent height: wrap_content space: 10px
+            Repeater { model: {{words}}
+                VLayout { width: match_parent height: 40px
+                    Label { text: {{title}} width: match_parent height: 20px }
+                }
+            }
+        }
+    }
+    Label { text: "尾部" width: match_parent height: 40px }
+}"#;
+
+    /// **M106·X3**：真机 Repeater 的透明行根（无 background-color / border）——`collect_all_widgets`
+    /// 对无视觉容器不建 widget，故它们既不在主表、也不在宿主 `cached_widget_map`（`inner_live`）。
+    /// 改造前可见性重切把它们一律判成 `survivor-unbuilt` ⇒ 增量腿整轮落空。本例钉住修复后的两条
+    /// 不变量：① 增量轮真正做成（老行实例原地复用、新行进宿主账且烘值正确）；② 收尾默认局部刷新
+    /// （只标脏宿主 `ScrollView`、不登记整帧重绘，非脏兄弟不进脏集）。
+    #[tokio::test]
+    async fn transparent_hosted_row_roots_reconcile_and_dirty_only_the_host() {
+        let (view_id, rid) = stage(TRANSPARENT_HOST_PAGE);
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        let head = find_text(&tree_of(view_id), "头部").expect("head 节点应在");
+
+        expand(view_id, rid, &["A", "B", "C"]);
+        let pairs = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs.len(), 3, "首轮该注入 3 行");
+        let host = host_ids(view_id, sv);
+        assert!(
+            pairs.iter().all(|(r, _)| !host.contains(r)),
+            "透明行根本不该建 widget（本例前提不成立）"
+        );
+        let labels: Vec<_> = pairs
+            .iter()
+            .map(|(_, l)| host_ptr(view_id, sv, *l).expect("行内 Label 应在宿主账上"))
+            .collect();
+        let head_ptr = ptr_of(view_id, head).expect("head 件应在");
+
+        // 清掉首轮遗留的脏位，才能读出本轮收尾到底标了什么。
+        reg_of(view_id).lock().unwrap().clear_dirty();
+
+        // 3→4：透明行根 survivor 不再误判 `survivor-unbuilt`，增量腿应完整做成。
+        expand(view_id, rid, &["A", "B", "C", "D"]);
+        let pairs2 = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs2.len(), 4, "第 4 行没注入");
+        assert_eq!(&pairs2[..3], &pairs[..3], "宿主轮次把行 id 翻新了 ⇒ 这一轮走成了整树重建");
+        for (i, p) in labels.iter().enumerate() {
+            let now = host_ptr(view_id, sv, pairs2[i].1).expect("老行行内件不在宿主账上");
+            assert!(Arc::ptr_eq(p, &now), "第 {i} 行的行内件被重造 ⇒ 增量落地没生效");
+        }
+        assert!(
+            Arc::ptr_eq(&head_ptr, &ptr_of(view_id, head).unwrap()),
+            "head 件被换掉 ⇒ 本轮走了整树重建"
+        );
+        let (new_root, new_leaf) = pairs2[3];
+        assert!(!host_ids(view_id, sv).contains(&new_root), "透明行根不该突然被建件");
+        let text = {
+            let w = host_ptr(view_id, sv, new_leaf).expect("第 4 行 Label 应在宿主账上");
+            let g = w.lock().unwrap();
+            g.as_any().downcast_ref::<Label>().expect("该行内件应为 Label").get_text().to_string()
+        };
+        assert_eq!(text, "D", "宿主新建的第 4 行烘值不对");
+
+        // 收尾：局部刷新（默认开）——只标脏宿主，不请求整帧重绘。
+        let (dirty, full) = {
+            let reg = reg_of(view_id);
+            let g = reg.lock().unwrap();
+            (g.get_dirty_widgets().clone(), g.needs_full_render())
+        };
+        assert!(dirty.contains(&sv), "宿主轮次没标脏宿主件 ⇒ 增量结果不会上屏");
+        assert!(!dirty.contains(&head), "非脏兄弟进了脏集 ⇒ 局部刷新退化成整帧");
+        assert!(!full, "宿主局部刷新不该登记 needs_full_render");
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 
