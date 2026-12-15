@@ -45,7 +45,9 @@ wgpu = ["huiyu-gui/wgpu"]
 vello-cpu = ["huiyu-gui/vello-cpu"]
 # 文档预览 Preview（默认关）：开启后 ac/preview 演示页真渲染 pdf/word/excel/markdown 页面。
 # 验证用 `cargo run -p huiyu-gui-example --features preview`（仅桌面真出图，其它端占位）。
-preview = ["huiyu-gui/preview"]
+# Word 后端（docboss）留在应用侧，经 core::preview_backend::register_word_renderer 注入，
+# 避免把未上架 crates.io 的 docboss 拉进 core 的发布依赖。
+preview = ["huiyu-gui/preview", "dep:docboss-core", "dep:docboss-layout", "dep:docboss-render"]
 # 桌面行带并行光栅化（默认关；见 render-tiny-skia 同名 feature 的收益边界说明）。
 # 验证用：`cargo build --release -p huiyu-gui-example --features hy-par-raster`，
 # 对照实测：`HYGUI_PAR_RASTER=0 ./target/release/huiyu-gui-example`。
@@ -77,6 +79,11 @@ tracing = { workspace = true }
 # 未开 `3d` 时 ac/scene3d 页面 Scene3D 标签按未知控件跳过（区域不创建组件，页面优雅降级）。
 huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video"] }
 tracing-subscriber = { workspace = true }
+# Word 预览后端（docboss 库 crate 尚未上架 crates.io，仅示例侧按 preview feature 引入，
+# 经 preview_backend::register_word_renderer 注入 core）。仅桌面三端有该后端。
+docboss-core = { workspace = true, optional = true }
+docboss-layout = { workspace = true, optional = true }
+docboss-render = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Web：门面关默认、仅开 web feature（$crate::platform_web）。

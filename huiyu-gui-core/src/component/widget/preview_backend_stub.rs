@@ -54,6 +54,14 @@ pub fn detect_kind(path: &str) -> PreviewKind {
     }
 }
 
+/// 外部 Word 渲染器签名（与真实现同形）。桩实现不接受注册（恒返回 false）。
+pub type WordRenderer = fn(&[u8], u32, u32, u32, f32) -> Option<RenderedPage>;
+
+/// 注册 Word 渲染器：未开启 `preview` 的构建里无真实后端，恒返回 `false`。
+pub fn register_word_renderer(_f: WordRenderer) -> bool {
+    false
+}
+
 /// 渲染指定页为 RGBA 位图。桩实现恒返回 `None`（未启用能力 → 组件画占位）。
 ///
 /// 签名与真实现严格同形：`page` 为 0 基页序号；`box_w`/`box_h` 为目标**物理像素**尺寸

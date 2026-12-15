@@ -88,15 +88,16 @@ glam = { workspace = true, optional = true }
 arboard = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
 # 文档预览（Preview 组件）桌面专属后端，`preview` 门控、默认关：
-# - zpdf（PDF 解析 + CPU tiny-skia 渲染）、docboss-core/layout/render（Word，自带抗锯齿光栅器）、
-#   betteroffice-xlsx（Excel）均纯 Rust；体积大且依赖系统字体发现/排版引擎，故仅桌面三端引入
-#   （对齐 nokhwa/nusb）。非桌面 target 不引入，`preview_backend` 由 `#[cfg]` 换成 stub（render_page 恒 None → 占位）。
+# - zpdf（PDF 解析 + CPU tiny-skia 渲染）、betteroffice-xlsx（Excel）均纯 Rust；体积大且
+#   依赖系统字体发现/排版引擎，故仅桌面三端引入（对齐 nokhwa/nusb）。非桌面 target 不引入，
+#   `preview_backend` 由 `#[cfg]` 换成 stub（render_page 恒 None → 占位）。
+# - Word 后端（docboss）不在 core 声明依赖：docboss 库 crate 尚未上架 crates.io，若写进
+#   core 的 Cargo.toml 会导致打包/发布 crates.io 直接失败。改为经 preview_backend 的
+#   `register_word_renderer` 钩子由应用侧注入（示例 huiyu-gui-example 持有 docboss 依赖），
+#   core 自身零未上架依赖，可正常发布。
 # - cosmic-text：Markdown 后端把文本 glyph 光栅化为像素（与 render-tiny-skia 同一套字体引擎），仅
 #   桌面光栅后端需，故同块声明、`preview-markdown` 门控（非桌面不引入，与 stub 降级一致）。
 zpdf = { workspace = true, optional = true }
-docboss-core = { workspace = true, optional = true }
-docboss-layout = { workspace = true, optional = true }
-docboss-render = { workspace = true, optional = true }
 betteroffice-xlsx = { workspace = true, optional = true }
 cosmic-text = { workspace = true, optional = true }
 
@@ -224,10 +225,10 @@ sys-webview = []
 # 开启后按 src 扩展名分派到对应纯 Rust 后端，渲染页面为 RGBA 位图经 draw_image 上屏。
 # 三个子开关独立可裁：
 # - `preview-pdf`     → zpdf（桌面专属 dep）
-# - `preview-office`  → docboss-core/layout/render + betteroffice-xlsx（Word/Excel，桌面专属 dep）
+# - `preview-office`  → betteroffice-xlsx（Excel，桌面专属 dep）；Word 经注册钩子注入
 # - `preview-markdown`→ pulldown-cmark（全 target）
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
 preview = ["preview-pdf", "preview-office", "preview-markdown"]
 preview-pdf = ["dep:zpdf"]
-preview-office = ["dep:docboss-core", "dep:docboss-layout", "dep:docboss-render", "dep:betteroffice-xlsx"]
+preview-office = ["dep:betteroffice-xlsx"]
 preview-markdown = ["dep:pulldown-cmark", "dep:cosmic-text"]

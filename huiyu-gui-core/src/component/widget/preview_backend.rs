@@ -9,9 +9,9 @@
 //! 每个后端的真实 API 均在依赖探针阶段核实：
 //! - PDF   → `zpdf`：`PdfDocument::open` → `interpret_page` → `cpu::CpuRenderer::render_display_list`
 //!   出预乘 RGBA（`premultiplied = true`）。
-//! - Word  → `docboss-core/layout/render`：`read(bytes)` → `layout_document(&doc)`（`Page.width/height`
-//!   单位为点、`pages.len()` 即精确总页）→ `render_page(&layout, idx, scale)` 出 `Pixmap`
-//!   （RGBA 直通、top-left 行主序，`premultiplied = false`）。
+//! - Word  → 经 [`register_word_renderer`] 注册的外部渲染器（docboss 库 crate 尚未上架
+//!   crates.io，故不进 core 依赖；示例 huiyu-gui-example 在启动装配期注入基于
+//!   `docboss-core/layout/render` 的渲染器）。未注册时 render_word 恒返回 `None`。
 //! - Excel → `betteroffice-xlsx`：`Workbook::open` → `sheet_count()`（精确页数）→ `render_sheet` 出
 //!   PNG 字节，经 `image` 解码为 RGBA（`premultiplied = false`）。
 //! - Markdown → `pulldown-cmark` 解析 + `cosmic-text` 光栅：后端按 `box_h` 把整篇切成虚拟页，只栅格
@@ -20,7 +20,7 @@
 //! 各后端彼此独立按子 feature 门控：某子开关关闭时，对应 `render_*` 退化为返回 `None` 的同名函数
 //! （组件据此画「该类型未启用渲染」占位，不影响其余类型）。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// 文档类型（按 `src` 扩展名探测，或 DSL 显式 `type` 指定）。与桩实现同形。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,7 +82,8 @@ pub fn render_page(
 }
 
 /// 目标物理像素下、把 `pt_w × pt_h` 点版面铺满 `box` 的缩放（像素/点）。
-fn fit_scale(pt_w: f32, pt_h: f32, box_w: u32, box_h: u32) -> f32 {
+/// 公开给经 [`register_word_renderer`] 注入的外部 Word 渲染器复用同一适配口径。
+pub fn fit_scale(pt_w: f32, pt_h: f32, box_w: u32, box_h: u32) -> f32 {
     let sw = box_w as f32 / pt_w.max(1.0);
     let sh = box_h as f32 / pt_h.max(1.0);
     sw.min(sh).clamp(0.1, 12.0)
@@ -128,31 +129,24 @@ fn render_pdf(_: &[u8], _: u32, _: u32, _: u32, _: f32) -> Option<RenderedPage> 
     None
 }
 
-// ---- Word：docboss --------------------------------------------------------
+// ---- Word：外部注册渲染器（docboss 由应用侧注入） -------------------------
 
-#[cfg(feature = "preview-office")]
-fn render_word(bytes: &[u8], page: u32, box_w: u32, box_h: u32, _dpi: f32) -> Option<RenderedPage> {
-    let doc = docboss_core::read(bytes).ok()?;
-    let layout = docboss_layout::layout_document(&doc);
-    let count = layout.pages.len();
-    if count == 0 {
-        return None;
-    }
-    let idx = (page as usize).min(count - 1);
-    let scale = fit_scale(layout.pages[idx].width, layout.pages[idx].height, box_w, box_h);
-    let pm = docboss_render::render_page(&layout, idx, scale).ok()?;
-    Some(RenderedPage {
-        rgba: Arc::new(pm.data),
-        w: pm.width,
-        h: pm.height,
-        total_pages: count as u32,
-        premultiplied: false,
-    })
+/// 外部 Word 渲染器签名：入参 `(文档字节, 0 基页号, 目标物理像素宽, 高, dpi)`。
+pub type WordRenderer = fn(&[u8], u32, u32, u32, f32) -> Option<RenderedPage>;
+
+static WORD_RENDERER: OnceLock<WordRenderer> = OnceLock::new();
+
+/// 注册 Word 渲染器（进程内仅首个注册生效，重复注册返回 `false`）。
+///
+/// core 自身不依赖未上架 crates.io 的 docboss；需要 Word 预览的应用（如示例）在启动装配期
+/// 调用本函数注入基于 docboss 的实现。
+pub fn register_word_renderer(f: WordRenderer) -> bool {
+    WORD_RENDERER.set(f).is_ok()
 }
 
-#[cfg(not(feature = "preview-office"))]
-fn render_word(_: &[u8], _: u32, _: u32, _: u32, _: f32) -> Option<RenderedPage> {
-    None
+fn render_word(bytes: &[u8], page: u32, box_w: u32, box_h: u32, dpi: f32) -> Option<RenderedPage> {
+    let f = *WORD_RENDERER.get()?;
+    f(bytes, page, box_w, box_h, dpi)
 }
 
 // ---- Excel：betteroffice-xlsx --------------------------------------------

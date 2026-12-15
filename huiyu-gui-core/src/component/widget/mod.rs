@@ -106,10 +106,12 @@ pub mod video_player;
 pub mod video_player;
 pub mod video;
 pub mod audio;
-// 文档预览后端（Preview 组件）：真实现随 `preview` feature + 桌面 target 编译（zpdf/docboss/
-// betteroffice-xlsx/cosmic-text 全在内）；其余情形（未开 feature / Web/Android/iOS）用同路径桩
+// 文档预览后端（Preview 组件）：真实现随 `preview` feature + 桌面 target 编译（zpdf/
+// betteroffice-xlsx/cosmic-text 在内；Word 后端经 register_word_renderer 由应用侧注入
+// docboss 实现）；其余情形（未开 feature / Web/Android/iOS）用同路径桩
 // `preview_backend_stub.rs` 顶替——两文件导出 API 完全同形（PreviewKind/RenderedPage/detect_kind/
-// render_page/PREVIEW_ENABLED），`preview.rs` 组件与工厂链路无需任何 `#[cfg]` 分叉（对齐 video_player）。
+// render_page/PREVIEW_ENABLED/WordRenderer/register_word_renderer），`preview.rs` 组件与工厂链路
+// 无需任何 `#[cfg]` 分叉（对齐 video_player）。
 #[cfg(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux")))]
 pub mod preview_backend;
 #[cfg(not(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux"))))]

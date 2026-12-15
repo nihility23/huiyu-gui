@@ -3024,9 +3024,6 @@ dependencies = [
  "cpal",
  "cron",
  "ctor",
- "docboss-core",
- "docboss-layout",
- "docboss-render",
  "glam",
  "huiyu-gui-common",
  "huiyu-gui-graphics",
@@ -3086,6 +3083,9 @@ name = "huiyu-gui-example"
 version = "0.1.0"
 dependencies = [
  "android-activity",
+ "docboss-core",
+ "docboss-layout",
+ "docboss-render",
  "huiyu-gui",
  "tracing",
  "tracing-subscriber",

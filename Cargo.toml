@@ -231,9 +231,12 @@ zpdf = { version = "0.23", default-features = true }
 # （data 为 top-left 行主序、非预乘）。纯 Rust、无 C 依赖、内置度量兼容字体替换，不依赖系统字体。
 # ⚠ docboss 的库 crate（core/layout/render）尚未发布到 crates.io（仅 CLI/部分叶子 crate 已发），
 #   故按 GitHub tag v0.3.0 以 git 依赖引入（cargo 会从该仓 workspace 解析出各成员 crate）。
-docboss-core = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
-docboss-layout = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
-docboss-render = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+#   仅 huiyu-gui-example 的 preview feature 使用（经 register_word_renderer 钩子注入 core）；
+#   core 自身不声明这组依赖，避免 crates.io 打包/发布因未上架 crate 失败。
+#   同时带 version：若未来打包引用方，cargo publish 会把 git 源剥离并按该版本号写入声明。
+docboss-core = { version = "0.3.0", git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+docboss-layout = { version = "0.3.0", git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+docboss-render = { version = "0.3.0", git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
 # Excel(XLSX)：betteroffice-xlsx 门面，default features 已含 `raster`（xlsx-raster，
 # tiny-skia 出 PNG）。与 docx 同引擎族，Word/Excel 后端一致。
 betteroffice-xlsx = "0.6"

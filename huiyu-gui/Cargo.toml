@@ -142,7 +142,8 @@ camera = ["huiyu-gui-core/camera"]
 # 关闭时 `Video` 组件仍可解析布局，但不解码，渲染「未启用」占位文案。
 video = ["huiyu-gui-core/video"]
 # preview：文档预览（Preview 组件把 pdf/word/excel/markdown 渲染成真实页面位图）。
-# 开启后透传 core 的 `preview`（zpdf + docboss + betteroffice-xlsx + pulldown-cmark）。
+# 开启后透传 core 的 `preview`（zpdf + betteroffice-xlsx + pulldown-cmark；Word 后端由应用侧经
+# register_word_renderer 注入，如示例侧 docboss）。
 # 仅桌面 target 真渲染；关闭（或非桌面）时 Preview 仍解析/布局，仅退化为占位色块。
 # 验证用：`cargo run -p huiyu-gui-example --features preview`。
 preview = ["huiyu-gui-core/preview"]

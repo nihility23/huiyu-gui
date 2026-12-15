@@ -3123,7 +3123,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | | `android-camera` | Android NDK Camera2 采集后端（另需 `camera`）；部分 ROM 缺 libcamera2ndk.so 会**启动即闪退**，故默认关 | 否 |
 | | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
-| | `preview` | 文档预览（`Preview` 组件：把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图，与 Image/Video 同源软件渲染）；下辖子开关 `preview-pdf`（zpdf）/ `preview-office`（docboss+betteroffice-xlsx）/ `preview-markdown`（pulldown-cmark）；重型排版/字体依赖仅桌面引入，Web/Android/iOS 或未开时退化为占位 | 否 |
+| | `preview` | 文档预览（`Preview` 组件：把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图，与 Image/Video 同源软件渲染）；下辖子开关 `preview-pdf`（zpdf）/ `preview-office`（betteroffice-xlsx；Word 经 `register_word_renderer` 钩子由应用侧注入 docboss 实现）/ `preview-markdown`（pulldown-cmark）；重型排版/字体依赖仅桌面引入，Web/Android/iOS 或未开时退化为占位 | 否 |
 | | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照。⚠ 门面 feature 本项默认否，但三个桌面 target 的专属依赖（`huiyu-gui/Cargo.toml` 尾部）默认给 core 开启同名 feature，故桌面默认实际启用；纯 wgpu 构建下为无副作用空转发 | 否（桌面 target 专属依赖默认开） |
 | **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 

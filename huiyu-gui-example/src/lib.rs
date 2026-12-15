@@ -9,6 +9,8 @@
 //! `#[wasm_bindgen(start)]` 入口、Android 导出 `android_main`。
 
 pub mod view;
+// Word 预览后端（docboss），仅桌面 + preview feature 参与编译（见文件内 cfg）。
+mod preview_word;
 
 use huiyu_gui::core::app::app::Application;
 use huiyu_gui::core::common::global_api;
@@ -63,7 +65,9 @@ fn configure(_app: &mut Application) {
     global_api::register_rail_active_key("ui/ac/rail_overlay_window", "demo");
     global_api::retain_persistent_on(&["ui/ac/rail_overlay_demo"]);
 
-
+    // Word 预览后端：把基于 docboss 的渲染器注入 core（仅桌面 + preview feature）。
+    #[cfg(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux")))]
+    preview_word::register();
 }
 
 /// 构建示例 "rose" 自定义主题（Rust 侧扩展通道）。
