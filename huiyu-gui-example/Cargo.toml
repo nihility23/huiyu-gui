@@ -15,6 +15,8 @@ readme = {workspace = true}
 keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
+# 示例包仅随仓库开发/演示使用（含 cb-hang 取证等专属 feature），不进 crates.io 发布版本。
+publish = false
 
 # 库 + 二进制并存：
 # - rlib：桌面 bin（src/main.rs）链接本库复用装配逻辑；

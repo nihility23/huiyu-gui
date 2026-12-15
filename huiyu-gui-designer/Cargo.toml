@@ -6,6 +6,8 @@ authors = {workspace = true}
 description = "Huiyu GUI Designer - WYSIWYG editor with device debugging workbench"
 license = {workspace = true}
 repository = {workspace = true}
+# 仅随仓库本地开发使用的桌面工具，不进 crates.io 发布版本。
+publish = false
 build = "build.rs"
 
 # 纯桌面 bin：设计器只在桌面运行（首期 Windows），不进三端发布链路，
