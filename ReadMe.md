@@ -2577,6 +2577,44 @@ pub struct MouseAreaDemo {
 ⑦–⑯ 是停摆 / 取消链的取证位：⑭ `cb_never`（永不返回的 await，验在途取消）、⑮ `cb_render_hang`（让主线程增量渲染先忙等，验「渲染停摆」措辞）、
 ⑯ `cb_task_cancel`（起 3s 后台活儿、300ms 后取消，验 `TaskCancelled` 回投），后两者见 §6.12.11。
 
+**`cb-hang` 验证 feature（`huiyu-gui-example` 专属，默认关）**：不是运行期能力开关，而是
+`ac/callback_stress` 页停摆/取消取证的**阈值压缩档**——默认看门狗判死阈值（18s）下，人手不可能在页面上
+等出「判死 → 取消」；开启后只做四件事：
+- 启动装配期（`src/lib.rs::configure`，仅非 wasm）若未显式设置 `HYGUI_CB_DEADLOCK_MS`，将其压到 **1500ms**
+  （渲染档阈值缺省沿用同值）；
+- `cb_burn` 同步忙等从 200ms 拉长到 **3000ms**，稳定跨过判死阈值，并触发 `callback.slow`；
+- `cb_never` 忙等从 1200ms 拉到 **3000ms**，且 park 从默认的 20000ms 有界占用改为 **0（真·永不返回）**，
+  只能靠看门狗判死后的取消令牌叫醒；默认档不开放 0，手点 ⑭ 最多占 20s 后自行恢复；
+- `cb_render_hang` 主线程增量渲染忙等从 600ms 拉到 **3000ms**，用于验「渲染停摆」告警。
+
+用法（仅取证时开启，正常演示与发布产物不带该 feature）：
+
+```bash
+cargo run -p huiyu-gui-example --features cb-hang
+```
+
+开启后 `HYGUI_CB_DEADLOCK_MS` 仍可由外部显式覆盖（不覆盖才写 1500ms），便于对照「不开看门狗」等场景；
+⑥ 中的真机复测读数即为该档产物。完整验证结论见 [background_task.md](huiyu-gui/documents/zh/background_task.md)。
+
+**启用示例（可直接复制验证）**：
+
+```bash
+# 1) 启用取证档启动示例，进入「回调压力」页（ac/callback_stress）
+cargo run -p huiyu-gui-example --features cb-hang
+
+# 2) 可选：对照「不判死」时先显式覆盖阈值，启动装配期不会再改写为 1500ms
+# PowerShell: $env:HYGUI_CB_DEADLOCK_MS = "600000"
+# bash:       HYGUI_CB_DEADLOCK_MS=600000 cargo run -p huiyu-gui-example --features cb-hang
+
+# 预期日志关键词（按页面操作顺序）：
+#   启动装配即见： cb-hang: HYGUI_CB_DEADLOCK_MS=Some("1500")
+#   点 ② cb_burn：  perf|callback.slow|<us>|handler=cb_burn,view=<id>,yields=0,...
+#   点 ⑭ cb_never： callback.deadlock: 回调/泵停摆：...
+#                  perf|callback.cancel|<us>|view=<id>;handler=cb_never;phase=cancelled;was=in-callback;...
+#   点 ⑮ cb_render_hang：
+#                  callback.deadlock: 渲染停摆：...;main=incremental-render;main_held=...
+```
+
 读「画面有没有被冻住」的**主证据是顶栏的 Loading 转环**——它由渲染管线逐帧自转
 （`WidgetRegistry::tick_loading_widgets`），既不取视图模型、也不排回调队列，**它转 = 帧还在提交**。
 页内那组「帧 #N / 帧间隔」读数**不是**冻结证据：帧心跳 `on_tick` 本身也是本视图的回调，

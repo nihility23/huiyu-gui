@@ -27,7 +27,7 @@ VLayout {
     Video {
         width: 480px
         height: 270px
-        src: "assets/demo.mp4"
+        src: "assets/video/oceans.mp4"
         fit: contain
         background-color: #000000
     }

@@ -3168,6 +3168,64 @@ pub fn estimate_text_width_sp(text: &str, font_size: f32, letter_spacing: f32) -
     }
 }
 
+/// Label 的 `wrap_content` 宽度（含 padding/margin；`elide` 生效且声明 `max-width` 时钳到
+/// `max-width`）。
+///
+/// 布局臂（[`calculate_content_size_with_context`] 的 Label 宽度支）与运行期
+/// [`resolved_bound_text_width`]（布局重放变更检测的几何签名）共用这一份算式，
+/// 避免「文本实际量宽」与「判是否需重排」两处口径漂移。
+fn label_wrap_content_width(
+    component: &Component,
+    text: &str,
+    font_size: f32,
+    paddings: (f32, f32, f32, f32),
+    margins: (f32, f32, f32, f32),
+) -> f32 {
+    let letter_spacing = get_attr_as_float(component, "letter-spacing", 0.0);
+    // 字距算式收在 [`estimate_text_width_sp`]：布局臂与运行期
+    // `Label::remeasure_content` 走同一处（否则盒宽与真实绘制分叉）。
+    let text_width = estimate_text_width_sp(text, font_size, letter_spacing);
+    let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
+    // 设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
+    // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧
+    // 按 elide 截断，而非把上游布局撑开。未声明 elide 时逐像素原样返回（零回归）。
+    let elide_active = match component.attributes.get("elide") {
+        Some(AttrValue::String(s)) => !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "none"
+        ),
+        _ => false,
+    };
+    if elide_active && !get_bool_attr(component, "multiline").unwrap_or(false) {
+        let mw = get_attr_as_float(component, "max-width", 0.0);
+        if mw > 0.0 {
+            return mw + paddings.0 + paddings.2 + margins.0 + margins.2;
+        }
+    }
+    natural
+}
+
+/// 绑定文本解析为 `text` 后，`Label`/`Button` 组件在 locate 中的 `wrap_content` 宽度。
+///
+/// 供布局重放（`apply_layout_bindings`）的变更检测做「几何签名」：绑定文本值变了但
+/// 估算宽度不变（如 `心跳 #1 → 心跳 #2`）时可跳过整树重建，由控件自己的增量文本路径刷新。
+/// 与 [`calculate_content_size_with_context`] 的 Label/Button 宽度臂共用同一算式。
+pub fn resolved_bound_text_width(component: &Component, text: &str) -> f32 {
+    let font_size = {
+        let fs = get_attr_as_float(component, "font-size", 0.0);
+        if fs > 0.0 { fs } else { get_attr_as_float(component, "font_size", 14.0) }
+    };
+    let margins = get_margins(component);
+    let paddings = get_padding(component);
+    match component.tag.as_str() {
+        "Label" => label_wrap_content_width(component, text, font_size, paddings, margins),
+        "Button" => {
+            estimate_text_width(text, font_size) + paddings.0 + paddings.2 + margins.0 + margins.2 + 20.0
+        }
+        _ => calculate_content_size_with_context(component, "width", 0.0, 0.0),
+    }
+}
+
 /// Label 的 `wrap_content` **高度**（不含 padding/margin，逻辑像素）。
 ///
 /// 单行就是一个字身高；多行按 [`estimate_multiline_line_count`] 折行后 `行数 × 行高`，
@@ -3281,31 +3339,8 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
     match tag {
         "Label" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
-                // 字距（advice §8）：宽度估算必须与实际绘制同源（渲染侧逐字符推进），
-                // 否则 `wrap_content` 盒宽会比真实文本短 `spacing × (n−1)`，末字被父容器裁掉。
-                let letter_spacing = get_attr_as_float(component, "letter-spacing", 0.0);
                 if dimension == "width" {
-                    // 字距算式收在 [`estimate_text_width_sp`]：布局臂与运行期
-                    // `Label::remeasure_content` 走同一处（否则盒宽与真实绘制分叉）。
-                    let text_width = estimate_text_width_sp(text, font_size, letter_spacing);
-                    let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
-                    // 设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
-                    // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧
-                    // 按 elide 截断，而非把上游布局撑开。未声明 elide 时逐像素原样返回（零回归）。
-                    let elide_active = match component.attributes.get("elide") {
-                        Some(AttrValue::String(s)) => !matches!(
-                            s.trim().to_ascii_lowercase().as_str(),
-                            "" | "none"
-                        ),
-                        _ => false,
-                    };
-                    if elide_active && !get_bool_attr(component, "multiline").unwrap_or(false) {
-                        let mw = get_attr_as_float(component, "max-width", 0.0);
-                        if mw > 0.0 {
-                            return mw + paddings.0 + paddings.2 + margins.0 + margins.2;
-                        }
-                    }
-                    natural
+                    label_wrap_content_width(component, text, font_size, paddings, margins)
                 } else {
                     // 检查 multiline 属性，计算多行高度
                     let is_multiline = get_bool_attr(component, "multiline").unwrap_or(false);

@@ -37,11 +37,16 @@ pub struct ActionDef {
 static ACTION_REGISTRY: Lazy<Mutex<HashMap<String, ActionDef>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// 登记一个 Action 定义。**重复 id ⇒ `warn` 诊断 + 保留先者**（roadmap 判据，不 panic）。
+/// 登记一个 Action 定义。**重复 id ⇒ 保留先者**（roadmap 判据，不 panic）。
+/// 完全相同的重复定义（同一视图重复建件/孤儿视图预跑）静默幂等返回 `false`；
+/// 仅当内容不同时 `warn` 诊断，避免正常重建刷屏。
 /// 返回 `true` 表示本次登记生效（新 id）；`false` 表示撞名、保留既有定义。
 pub fn register_action(def: ActionDef) -> bool {
     let mut map = ACTION_REGISTRY.lock().unwrap();
     if let Some(existing) = map.get(&def.id) {
+        if *existing == def {
+            return false;
+        }
         tracing::warn!(
             "Action id '{}' 重复登记：保留先者 (handler={:?})、忽略后来者 (handler={:?})",
             def.id,
@@ -185,6 +190,8 @@ mod tests {
         };
         assert!(!register_action(later), "重复 id 应被忽略");
         assert_eq!(get_action(id).unwrap().handler, "on_save");
+        // 完全相同的重复登记（同一定义重跑构建期 pass）静默幂等。
+        assert!(!register_action(first), "相同定义重复登记应幂等返回 false");
     }
 
     #[test]

@@ -63,7 +63,7 @@ VLayout {
                     Button { text: "tab-index 2" tab-index: 2 width: 120px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_save" }
                     Button { text: "tab-index 1" tab-index: 1 width: 120px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px @click: "on_save" }
                     Input { placeholder: "输入框" width: 140px height: 34px }
-                    Checkbox { text: "复选" width: wrap_content height: 30px }
+                    CheckBox { text: "复选" width: wrap_content height: 30px }
                 }
                 HLayout {
                     width: match_parent height: wrap_content space: 10px v-align: center
@@ -89,7 +89,7 @@ VLayout {
             VLayout {
                 width: match_parent height: wrap_content space: 8px padding: 12px
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-                Label { text: "③ 声明式 Action：下面 Button / 菜单项 / 工具按钮三处均写 action:\"save\"，引用同一份 Action（on-trigger:on_save · 快捷键 Ctrl+S）⇒ 三处触发同一 handler、同一快捷键。按 Ctrl+S 或点任一按钮都会回显。" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Label { text: "③ 声明式 Action：下面 Button / 菜单项 / 工具按钮三处均写 action:'save'，引用同一份 Action（on-trigger:on_save · 快捷键 Ctrl+S）⇒ 三处触发同一 handler、同一快捷键。按 Ctrl+S 或点任一按钮都会回显。" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
                 # Action 声明（保留结构标签，构建期折叠进进程级注册表并从源树摘除、不建可视化件）
                 Action { id: "save" text: "保存" shortcut: "Ctrl+S" on-trigger: "on_save" }
                 HLayout {

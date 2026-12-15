@@ -7545,6 +7545,85 @@ impl WidgetFactory {
             && matches!(component.attributes.get("multiline"), Some(AttrValue::Bool(true)))
     }
 
+    /// 把布局重放解析结果归一成「几何签名」，供 [`Self::apply_layout_bindings`] 做变更检测。
+    ///
+    /// 背景：`width: wrap_content` 的绑定文本被额外登记进 `layout_bindings`，只是为了让
+    /// locate 能量到具体文本宽度。但若拿解析出的**原始字符串**做变更检测键，每次文案变化
+    ///（即使估算宽完全不变，如 `心跳 #1 → 心跳 #2`）都会判成布局变化并触发整树重建。
+    /// 这里把这类 wrap 文本归一成「内容自然宽度」签名：宽度不变 ⇒ 布局几何不变 ⇒ 可跳过
+    /// 重建，由跳过分支把新文本直接推给活体控件（走 Label 的 C8 增量路径）。
+    ///
+    /// 归一化口径（保守）：
+    /// - 仅对 `layout_bindings` 里的 `text`（非布局属性，只能由 wrap 文本通道登记）且组件为
+    ///   `Label`/`Button`、`width` 为 `wrap_content`
+    /// - 排除 `Label` 且 `height: wrap_content` + `multiline: true`（高度随断行变化，
+    ///   同宽不同断行可能行数不同 ⇒ 宽度签名不够，保持原文按变化重建）
+    /// - 其余属性（`hidden`/`width`/`opacity`/…）一律保留原值，任何变化照常触发重建
+    /// - 判宽与 locate 共用 [`huiyu_gui_ui::tree::locate::resolved_bound_text_width`]；
+    ///   组件树快照里静态属性（font-size/padding/elide/...）保持不变，重建后仍可复用
+    fn layout_replay_signature(
+        resolved: &HashMap<u64, Vec<(String, String)>>,
+        components: &[Component],
+    ) -> HashMap<u64, Vec<(String, String)>> {
+        fn find_component<'a>(comps: &'a [Component], id: u64) -> Option<&'a Component> {
+            for c in comps {
+                if c.id == id {
+                    return Some(c);
+                }
+                if let Some(hit) = find_component(&c.children, id) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::with_capacity(resolved.len());
+        for (&id, attrs) in resolved {
+            let comp = find_component(components, id);
+            let mut list = Vec::with_capacity(attrs.len());
+            for (name, value) in attrs {
+                let sig_value = match comp {
+                    Some(c) if name == "text" && (c.tag == "Label" || c.tag == "Button") => {
+                        let width_wrap = matches!(c.attributes.get("width"), Some(AttrValue::WrapContent));
+                        let label_multiline_wrap = c.tag == "Label"
+                            && matches!(c.attributes.get("height"), Some(AttrValue::WrapContent))
+                            && matches!(c.attributes.get("multiline"), Some(AttrValue::Bool(true)));
+                        if width_wrap && !label_multiline_wrap {
+                            let w = huiyu_gui_ui::tree::locate::resolved_bound_text_width(c, value);
+                            format!("#tw:{w:.3}")
+                        } else {
+                            value.clone()
+                        }
+                    }
+                    _ => value.clone(),
+                };
+                list.push((name.clone(), sig_value));
+            }
+            out.insert(id, list);
+        }
+        out
+    }
+
+    /// 把解析结果中的**非布局属性**（目前即 wrap 文本）直接下发给活体控件。
+    /// 供 [`Self::apply_layout_bindings`] 在几何签名未变、跳过整树重建时使用：
+    /// 文本更新走 `set_widget_attr` → `Label::set_attr("text")` 的 C8 增量路径，
+    /// 由 `attr_value_memo` 去重，重复推同值不会多标脏。
+    ///
+    /// 锁序：调用方已释放 VIEW 读锁与异步 view 锁，此处仅持 widget 注册表锁。
+    fn push_resolved_non_layout_attrs(
+        widget_registry: &Arc<Mutex<WidgetRegistry>>,
+        resolved: &HashMap<u64, Vec<(String, String)>>,
+    ) {
+        let mut reg = widget_registry.lock().unwrap();
+        let _replay = AttrReplayScope::new();
+        for (id, attrs) in resolved {
+            for (name, value) in attrs {
+                if !Self::is_layout_attr(name) {
+                    reg.set_widget_attr(*id, name, value);
+                }
+            }
+        }
+    }
+
     /// 递归地把已解析的布局值写回组件树：按组件 id 命中，将对应属性从
     /// `Interpolation/Template` 覆盖为具体 [`AttrValue`]，供随后的 locate 消费。
     fn substitute_layout_attrs(components: &mut Vec<Component>, resolved: &HashMap<u64, Vec<(String, String)>>) {
@@ -8402,12 +8481,13 @@ impl WidgetFactory {
         // 阶段1：短读锁快照所需数据后立即释放，避免与后续写锁/异步锁嵌套。
         // 无布局绑定的视图（绝大多数）在锁内即早返回——不克隆 `components`：本函数随每个
         // 回调后执行，那份 DSL 树克隆与被本次改造移除的「派发前整表克隆」是同一类白付成本。
-        let (view_ref, layout_bindings, components, win_w, win_h, applied) = {
+        let (view_ref, widget_registry, layout_bindings, components, win_w, win_h, applied) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
                 Some(vi) if vi.layout_bindings.is_empty() => return,
                 Some(vi) => (
                     vi.view_ref.clone(),
+                    vi.widget_registry.clone(),
                     vi.layout_bindings.clone(),
                     vi.components.clone(),
                     vi.window_width,
@@ -8456,19 +8536,25 @@ impl WidgetFactory {
             return;
         }
 
-        // 变更检测：解析值与窗口尺寸均与上次应用一致时，直接跳过整树重建。
+        // 变更检测：几何签名与窗口尺寸均与上次应用一致时，跳过整树重建。
         // 关键——常驻帧 tick 等每帧回调后都会重放本函数，若无此门控则每帧全量重排/重建，
         // 造成 CPU 空转与编辑器滚动/焦点等交互态抖动。尺寸入键确保 resize 仍能触发重排。
+        //
+        // wrap_bound_text 的文本值在签名里归一成「内容自然宽度」（见
+        // [`Self::layout_replay_signature`]）：等宽文案变化（心跳/时钟）不会触发重建，
+        // 但跳过必须把新文本直接推给活体控件，否则画面停在旧值（重建被省了、更新也被省了）。
+        let signature = Self::layout_replay_signature(&resolved, &components);
         if let Some((last_vals, last_w, last_h)) = &applied {
-            if *last_w == win_w && *last_h == win_h && last_vals == &resolved {
+            if *last_w == win_w && *last_h == win_h && last_vals == &signature {
+                Self::push_resolved_non_layout_attrs(&widget_registry, &resolved);
                 return;
             }
         }
-        // 记录本次将应用的解析值与尺寸（供下次门控）；短写锁后立即释放，再进重建。
+        // 记录本次将应用的几何签名与尺寸（供下次门控）；短写锁后立即释放，再进重建。
         {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             if let Some(vi) = registry.get_mut(view_id) {
-                vi.applied_layout = Some((resolved.clone(), win_w, win_h));
+                vi.applied_layout = Some((signature, win_w, win_h));
             }
         }
 
@@ -10701,6 +10787,13 @@ impl WidgetFactory {
             // 漏入本跳过列表的后果与下面 TabTemplate 那次真机修复完全一样：主递归会对它调
             // create_widget 落未知分支，并继续递归把模板里的 Label/Image 当真实件建进主注册表
             // （拿不到数据上下文，只会画出 `$name` 字面量），渲染侧再落 registry.get 空 → 幽灵块。
+            // 宿主自渲染的结构子标签（CarouselItem/CollapseItem/BreadcrumbItem/Step/MaskCutout/
+            // Entity3D/Light）由各自父件在 create_widget 内就地解析消费，不是独立 widget；
+            // 主递归到此止步，避免对它们调 create_widget 落未知标签告警。
+            if component.tag == "CarouselItem" || component.tag == "CollapseItem" || component.tag == "BreadcrumbItem" || component.tag == "Step" || component.tag == "MaskCutout" || component.tag == "Entity3D" || component.tag == "Light" {
+                continue;
+            }
+
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
                 // 改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
@@ -12057,6 +12150,73 @@ mod wrap_bound_text_candidate_tests {
         // 非文本轴仍走旧分支（零回归）：
         let w = WidgetFactory::parse_layout_value("width", "120");
         assert!(matches!(w, AttrValue::Number(n, _) if (n - 120.0).abs() < 1e-6));
+    }
+
+    fn resolved_map(id: u64, name: &str, value: &str) -> HashMap<u64, Vec<(String, String)>> {
+        let mut m = HashMap::new();
+        m.insert(id, vec![(name.to_string(), value.to_string())]);
+        m
+    }
+
+    fn wrap_label(id: u64, text: &str) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("width".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+        c
+    }
+
+    /// 布局重放几何签名：估算宽相同的不同文案（`心跳 #1` / `心跳 #2`）归一为同一签名，
+    /// 不触发整树重建；估算宽变化（位数增一）则签名不同，照常重建。
+    #[test]
+    fn layout_replay_signature_normalizes_same_width_wrap_text() {
+        let comps = vec![wrap_label(7, "心跳 #0")];
+        let a = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "心跳 #1"), &comps);
+        let b = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "心跳 #2"), &comps);
+        assert_eq!(a, b, "等估算宽文本应归一成同一几何签名");
+        assert!(a[&7][0].1.starts_with("#tw:"), "wrap 文本应替换成宽度签名，实得 {:?}", a[&7][0].1);
+
+        let c = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "心跳 #100"), &comps);
+        assert_ne!(a, c, "估算宽变化必须改变签名以触发重排");
+    }
+
+    /// 布局属性（hidden/opacity/...）不入归一化：值变化仍改变签名。
+    #[test]
+    fn layout_replay_signature_keeps_layout_attrs_raw() {
+        let comps = vec![wrap_label(7, "x")];
+        let a = WidgetFactory::layout_replay_signature(&resolved_map(7, "hidden", "false"), &comps);
+        let b = WidgetFactory::layout_replay_signature(&resolved_map(7, "hidden", "true"), &comps);
+        assert_ne!(a, b);
+        assert_eq!(a[&7][0].1, "false");
+    }
+
+    /// 多行 + `height: wrap_content` 的 Label 高度随断行变化：保持原文比较（不归一化）。
+    #[test]
+    fn layout_replay_signature_keeps_multiline_wrap_height_text_raw() {
+        let mut c = Component::new("Label".to_string());
+        c.id = 7;
+        c.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("text".to_string(), AttrValue::String("旧".to_string()));
+        let comps = vec![c];
+        let a = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "ab\ncd"), &comps);
+        let b = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "abc\nd"), &comps);
+        assert_ne!(a, b, "多行量高文本不得归一化为宽度签名");
+    }
+
+    /// Button 的 wrap 文本同样归一化，且其宽度口径含 +20px 余量（与 locate 同源）。
+    #[test]
+    fn layout_replay_signature_button_uses_estimate_width() {
+        let mut c = Component::new("Button".to_string());
+        c.id = 7;
+        c.attributes.insert("width".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("text".to_string(), AttrValue::String("旧".to_string()));
+        let comps = vec![c];
+        let a = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "ab"), &comps);
+        let b = WidgetFactory::layout_replay_signature(&resolved_map(7, "text", "cd"), &comps);
+        assert_eq!(a, b);
+        assert!(a[&7][0].1.starts_with("#tw:"));
     }
 }
 

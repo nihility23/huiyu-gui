@@ -12,18 +12,21 @@ use crate::component::widget::widget_trait::{Widget, parse_color};
 
 /// **渲染侧实测墨迹宽的记忆**（`advice 10.11`）。
 ///
-/// 判据 [`Label::text_change_needs_full_render`] 的 ④ 段要回答「新文本画出来会不会越出盒宽」。
-/// 布局侧只有**启发式上界**（`字数 × font_size`）：`10:20:31` 会算成 8×14=112px，而真实
-/// shaping 约 62px，导致时钟每秒请一次整帧。
+/// C8 判据 [`Label::text_change_needs_full_render`] 只比「旧足迹 ⊆ 新足迹」，宽度方向
+/// 用确定性下界（盒宽 + 2，见 [`Label::clip_box`]），不再依赖实测宽；但注册表的兄弟重叠
+/// 守卫要拿 [`Label::text_change_footprint`] 的**上界足迹**（宁可估大不可估小：估小会把
+/// 本件的字压到 z-order 更后的兄弟身上）。定宽件的盒宽上界就是估算宽（ASCII 0.75em）
+/// 而真实字形常更宽，上界必须吃渲染侧实测值。
 ///
 /// 真实字形宽只有渲染侧知道，而写文本一侧没有渲染上下文（各后端 `font_system` 是实例字段，
 /// 全仓无全局渲染句柄）。故由 [`Label::render`] 回填两级缓存：
 /// - **整段宽**：完全相同的文本直接取真值；
-/// - **单字符宽**：数字时钟每秒产生新字符串，整段缓存永远命不中，但字符集会收敛。
-///   对全部字符均已预热过的 ASCII 短串，按单字符实测宽求和（kerning 只会让整段更窄，
-///   不会把总和撑大；调用方另留 2px 字形边距），从而让 `10:20:31 → 10:20:32` 也能放行增量。
+/// - **单字符宽**：数字时钟/心跳每秒产生新字符串，整段缓存永远命不中，但字符集会收敛。
+///   对全部字符均已预热过的短串（含 CJK），按单字符实测宽求和（kerning 只会让整段更窄，
+///   不会把总和撑大；另留极小绝对余量与 2px 字形边距），从而让 `心跳 #1 → 心跳 #2`、
+///   `10:20:31 → 10:20:32` 也能落在同一块预测足迹里。
 ///
-/// 含中文/未知字符的新文案仍退回保守上界，宁可多画一帧也不低估。键含字体族、字号、字距、
+/// 含未预热字符的新文案仍退回保守上界，宁可多画一帧也不低估。键含字体族、字号、字距、
 /// 字重；容量超限整表清空，避免无界增长。
 pub(crate) mod text_ink_memo {
     use once_cell::sync::Lazy;
@@ -93,7 +96,7 @@ pub(crate) mod text_ink_memo {
     }
 
     /// 取实测宽估计：优先整段真值；否则仅当全部字符均已预热时求和。
-    /// 任何未知字符/非 ASCII 都返回 `None`，由调用方退回保守上界。
+    /// 任何未预热字符/控制字符都返回 `None`，由调用方退回保守上界。
     pub fn get(
         family: &str,
         font_size: f32,
@@ -113,14 +116,56 @@ pub(crate) mod text_ink_memo {
         }
         let mut sum = 0.0f32;
         for ch in text.chars() {
-            if !ch.is_ascii() || ch.is_control() {
+            if ch.is_control() {
                 return None;
             }
             sum += entry.chars.get(&ch)?;
         }
         sum += letter_spacing.max(0.0) * text.chars().count().saturating_sub(1) as f32;
-        // 给非负 kerning/字形右侧余量留 5% 安全边；仍远小于 1.0em 的悲观上界。
-        Some(sum * 1.05)
+        // 单字符 advance 求和通常 ≥ 整段 shaping 宽（kerning 多为负）；留 0.5px 绝对余量
+        // 吸收极少数正 kerning，仍远小于 1.0em/字符的悲观上界。
+        Some(sum + 0.5)
+    }
+
+    /// 部分预热时的宽度**上界**：已预热字符取单字符实测宽，未预热字符按 1.0em 保守计
+    /// （与 `Label::pessimistic_line_width_upper` 同口径），正字距逐间隙累加。
+    ///
+    /// 与 [`get`] 的区别：整段里只要混入一个新字符，[`get`] 就整串放弃、让调用方退回
+    /// 「每个字符都按 1.0em」的整串悲观上界，长文本里已知的窄 ASCII 字符被平白放大，
+    /// 宁可多走几次全量帧。本函数只对**真正未预热**的字符保守，已测字符仍用真值，结果
+    /// 依然是上界（不会低估）。整表无该字体条目 / 含控制字符时返回 `None`。
+    pub fn upper_bound_with_partial(
+        family: &str,
+        font_size: f32,
+        letter_spacing: f32,
+        bold: bool,
+        text: &str,
+    ) -> Option<f32> {
+        if text.is_empty() {
+            return None;
+        }
+        let m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = m.get(&key(family, font_size, letter_spacing, bold))?;
+        if let Some((seen, w)) = &entry.whole {
+            if seen == text {
+                return Some(*w);
+            }
+        }
+        let mut sum = 0.0f32;
+        let mut n = 0usize;
+        for ch in text.chars() {
+            if ch.is_control() {
+                return None;
+            }
+            sum += match entry.chars.get(&ch) {
+                Some(&w) => w,
+                // 未预热字符：1.0em 为上界（ASCII 也按 1.0em，宁可高估不可低估）。
+                None => font_size.max(0.0),
+            };
+            n += 1;
+        }
+        sum += letter_spacing.max(0.0) * n.saturating_sub(1) as f32;
+        Some(sum + 0.5)
     }
 }
 
@@ -290,6 +335,12 @@ pub struct Label {
     /// 上一帧背景矩形实际绘制宽度（内部可变）：动态文本变短时用于擦除上一帧更长文字
     /// 残留在更右侧的像素，避免增量重绘后出现重影。仅缓存最近一帧宽度，不单调增长。
     prev_bg_w: Cell<f32>,
+    /// 上一帧实际绘制/擦除足迹的高度与左上角（像素整点，与 [`Label::prev_bg_w`] 配对）。
+    /// 足迹 = 本件自身盒裁剪矩形（`clip_box` 的 floor/ceil 结果），本帧足迹必须完整包含它，
+    /// 增量帧才不会在新裁剪区之外留下旧像素。
+    prev_bg_h: Cell<f32>,
+    prev_bg_x: Cell<f32>,
+    prev_bg_y: Cell<f32>,
     /// 上一帧**文字墨迹**的实际高度（内部可变，含 bold 阴影的 1px 偏移）：与 [`Label::prev_bg_w`]
     /// 配对，构成「上一帧本件到底占了多大一块」的真实记账，供 C8 判定下次文本变化能否走增量
     /// （见 [`Label::text_change_needs_full_render`]）。缺省 0 = 本件尚未渲染过。
@@ -365,6 +416,9 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            prev_bg_h: Cell::new(0.0),
+            prev_bg_x: Cell::new(0.0),
+            prev_bg_y: Cell::new(0.0),
             prev_paint_h: Cell::new(0.0),
             prev_bg_alpha: Cell::new(0),
             inherited_bg: None,
@@ -398,6 +452,9 @@ impl Label {
             hover_bg_color: None,
             hover_color: None,
             prev_bg_w: Cell::new(0.0),
+            prev_bg_h: Cell::new(0.0),
+            prev_bg_x: Cell::new(0.0),
+            prev_bg_y: Cell::new(0.0),
             prev_paint_h: Cell::new(0.0),
             prev_bg_alpha: Cell::new(0),
             inherited_bg: None,
@@ -650,93 +707,152 @@ impl Label {
         n * font_size + letter_spacing.max(0.0) * (n - 1.0).max(0.0)
     }
 
+    /// 预测文本改成 `new_text` 后本件的内容驱动盒尺寸 `(width, height)`。
+    /// 与 [`Self::remeasure_content`] 同源口径，但不改动 `self`（判据在写入前询问）。
+    fn predicted_content_size(&self, new_text: &str) -> (f32, f32) {
+        let mut w = self.width;
+        let mut h = self.height;
+        if self.width_follows_content() {
+            w = huiyu_gui_ui::tree::locate::estimate_text_width_sp(
+                new_text,
+                self.font_size,
+                self.letter_spacing,
+            );
+        }
+        if self.height_follows_content() && self.multiline {
+            h = huiyu_gui_ui::tree::locate::estimate_text_height(
+                new_text,
+                self.font_size,
+                self.effective_line_height(),
+                w,
+                self.max_lines,
+                true,
+            );
+        }
+        (w, h)
+    }
+
+    /// 预测 `new_text` 渲染时的自身盒裁剪足迹（像素整点 `(x, y, w, h)`，与 [`Self::clip_box`] 同口径）。
+    ///
+    /// - `width_upper = true`：横向按「实测宽上界」估（`max(预测盒宽, 实测上界 + 2)`），供注册表检查
+    ///   是否与 z-order 更后的兄弟相交——宁可估大（多走一次全量）不可估小（漏擦/盖住兄弟）。
+    /// - `width_upper = false`：横向取最小可能裁剪宽（= 预测盒宽；实际裁剪宽 `≥` 它），
+    ///   供 C8 检查「本帧足迹是否完整包含上一帧足迹」——取小是保守方向（漏包含 ⇒ 全量）。
+    ///
+    /// 纵向不依赖实测宽，按与 `clip_box` 相同的公式精确计算。
+    fn predicted_clip_footprint(
+        &self,
+        new_text: &str,
+        new_w: f32,
+        new_h: f32,
+        width_upper: bool,
+    ) -> Option<(f32, f32, f32, f32)> {
+        if new_w <= 0.0 || new_h <= 0.0 {
+            return None;
+        }
+        let clip_w = if !self.width_follows_content() {
+            new_w
+        } else if self.multiline {
+            new_w.max(2.0)
+        } else if !width_upper {
+            // 内容驱动单行：实际裁剪宽 = max(盒宽, 实测宽) + 2（见 `clip_box`），
+            // 其**确定性下界** = 盒宽 + 2（实测宽再多也不会低于盒宽）。
+            new_w + 2.0
+        } else {
+            let measured = if new_text.is_empty() {
+                0.0
+            } else {
+                self.measured_line_width(new_text)
+                    .or_else(|| {
+                        // 整段含未预热字符时，已预热字符仍用实测宽、只对未预热字符按 1.0em 保守，
+                        // 避免长文本里已知的窄 ASCII 字符被整串悲观上界放大成假重叠（误判全量）。
+                        let family = crate::theme::get_theme().font_family.clone();
+                        let bold = matches!(self.font_weight, FontWeight::Bold);
+                        text_ink_memo::upper_bound_with_partial(
+                            &family, self.font_size, self.letter_spacing, bold, new_text,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing)
+                    })
+            };
+            new_w.max(measured) + 2.0
+        };
+        let clip_h = if self.multiline {
+            new_h
+        } else if new_text.contains('\n') {
+            new_h.max(new_text.split('\n').count() as f32 * self.effective_line_height())
+        } else {
+            new_h.max(self.font_size + 2.0)
+        };
+        let x0 = self.x.floor();
+        let y0 = self.y.floor();
+        Some((x0, y0, (self.x + clip_w).ceil() - x0, (self.y + clip_h).ceil() - y0))
+    }
+
     /// **C8 判据（框架唯一出口）**：本件文本改成 `new_text` 后，增量帧能否自擦净上一帧像素。
     ///
-    /// `true` ⇒ 仍需 `needs_full_render`（整帧 clear + 整树重画）；`false` ⇒ 只标脏本件走增量即可，
-    /// 画面与全量帧等价。
+    /// `true` ⇒ 仍需 `needs_full_render`（整帧 clear + 整树重画）；`false` ⇒ 只标脏本件走增量
+    /// （注册表侧还要用 [`Self::text_change_footprint`] 确认新足迹不与 z-order 更后的兄弟相交）。
     ///
-    /// 改造前 `set_widget_attr` 只要 Label 的 `text` 实际变化就无条件置全量标志，而
-    /// `app.rs::render_dirty_window` 把该标志排在一切增量 / overlay 分支之前 ⇒ 实测「一帧只改一个
-    /// Label」也把 `render.incr` 打成 `render.full`（1080×720 上 p50 **5 827µs** vs **3 298µs**，
-    /// 见 CpuPerfReport.md §5.4）。而全量从来不是防残影的**充要**手段：[`Label::render`] 本来就画满
-    /// 一块不透明底色矩形，外加一条 `[本帧右缘, 上帧右缘)` 的擦除条带（`prev_bg_w`），文本变短的
-    /// 尾部残留靠的就是它。真正非整帧不可的只有一类：**本件要擦 / 要画的像素越出了自身布局盒**
-    /// ——那些像素属于兄弟件，增量帧不重画兄弟件，只有整树重画才能把它们复原。
-    ///
-    /// 于是本判据只回答「越没越出盒」，三项输入全部取自上一次**真实渲染**的记账（`prev_bg_w` /
-    /// `prev_paint_h` / `prev_bg_alpha`），不在判据里重算一份底色或行高；新文本一侧用保守上界。
+    /// 为什么只查「上一帧足迹是否被本帧足迹完整包含」：
+    /// - [`Label::render`] 把底色矩形与擦除条带都画在自身盒裁剪矩形（[`Self::clip_box`]）里，
+    ///   且覆盖**整块**裁剪足迹（含单行字形下伸的 `font_size + 2` 余量与 `wrap_content`
+    ///   宽度的实测余量）。旧足迹 ⊂ 新足迹时，本帧不透明底把旧像素整块盖掉再按新文本重画，
+    ///   与「清屏后整树重画」逐像素相同。
+    /// - 旧足迹 ⊄ 新足迹（文本变短导致 `wrap_content` 盒/裁剪收缩、多行行数减少导致盒高变矮等）
+    ///   ⇒ 新裁剪区之外会残留旧像素，只有整帧 clear 能擦掉，必须全量。
+    /// - 新增下缘/宽度余量是否压到兄弟件，不在这里判（控件拿不到兄弟几何），由注册表检查。
     pub fn text_change_needs_full_render(&self, new_text: &str) -> bool {
         // 回退档：一律全量，与改造前逐位同语义。
         if !Self::label_text_incr_knob().get() {
             return true;
         }
-        // ① 上一帧没铺过不透明的擦除底：`prev_bg_alpha` 缺省 0 = 本件尚未 render 过（足迹无从判断），
-        //   折算后 < 255 = 底色半透明 ⇒ 盖不住旧字形（与 `handle_mouse_move` 里 hover 那条同一理由：
-        //   半透明底 + 抗锯齿外缘 coverage<1 会逐次叠印）。刻意**不**拿 `prev_paint_h == 0` 当「未渲染过」
-        //   的哨兵：空文本帧就是把墨迹高记成 0 而 alpha 仍 255，那是「上一帧只铺了底」的合法状态，
-        //   混进来的话「空 ↔ 有字」来回切的动态文本就永远免不掉全量帧了。
+        // ① 上一帧没铺过不透明的擦除底 ⇒ 盖不住旧字形（半透明底 + 抗锯齿外缘会逐次叠印）。
         if self.prev_bg_alpha.get() != 255 {
             return true;
         }
-        // ② 未布局（盒宽/盒高为 0）⇒ 谈不上「越出自身盒」，保守全量。
-        if self.width <= 0.0 || self.height <= 0.0 {
+        // ② 预测的新几何未布局（宽/高为 0）⇒ 无裁剪足迹可言，保守全量。
+        let (new_w, new_h) = self.predicted_content_size(new_text);
+        if new_w <= 0.0 || new_h <= 0.0 {
             return true;
         }
-        // ③ 上一帧的实际足迹已越出自身盒：本帧那块擦除条带 / 底色矩形要涂到兄弟件的像素上。
-        if self.prev_bg_w.get() > self.width + 0.5 || self.prev_paint_h.get() > self.height + 0.5 {
-            return true;
-        }
-        // ④ 横向：本帧背景矩形宽 `draw_w = width.max(实测文本宽 + 2)`，只有它不超过盒宽才画在盒内。
-        //    多行 / 空文本 / 已受截断约束（`elide` 或 `max-lines`）三种情况 `draw_w` 恒 ≤ 盒宽。
+        // 单行未截断且含显式换行：渲染器原样折行，纵向足迹按段数扩张（可能大段伸出盒外），
+        // 与单行版式语义不一致，保守整帧。
         let constrained = {
             use crate::component::widget::text_overflow::Elide;
             Elide::from_str(&self.elide).is_active() || self.max_lines > 0
         };
-        if !self.multiline && !new_text.is_empty() && !constrained {
-            // 单行且不截断：整段原样交给渲染器，宽度与折行都不受本件约束。
-            if new_text.contains('\n') {
-                return true;
-            }
-            // 上界来源分两档：**渲染侧实测**（本段文本此前画过，`text_ink_memo` 已存真值）
-            // 优先；未渲染过才退回「字数 × font_size」的布局侧悲观上界。
-            // `advice 10.11`：时钟类 8 字符拉丁短串的悲观上界 112px 恒大于盒宽 70~90px，
-            // 只改这一档就从「每秒全量」变成「首帧全量、之后增量」。
-            let upper = self
-                .measured_line_width(new_text)
-                .unwrap_or_else(|| {
-                    Self::pessimistic_line_width_upper(new_text, self.font_size, self.letter_spacing)
-                });
-            if upper + 2.0 > self.width + 0.5 {
-                return true;
-            }
-        }
-        // ⑤ 纵向：墨迹带必须整块落在盒内。行数取估算值 **+1 行**余量——渲染侧逐字贪心软换行与
-        //    估算侧常有 ±1 行偏差（见 `render_multiline` 里那段「贴顶起排」的理由），余量换成 0
-        //    就会把「实际多出一行」放过来，那一行正落在盒外、擦不掉。
-        let lh = self.effective_line_height();
-        if lh <= 0.0 {
+        if !self.multiline && !constrained && new_text.contains('\n') {
             return true;
         }
-        let lines_ub = if new_text.is_empty() {
-            0.0
-        } else if self.multiline {
-            huiyu_gui_ui::tree::locate::estimate_multiline_line_count(
-                new_text,
-                self.font_size,
-                self.width,
-            ) + 1.0
-        } else {
-            // 单行（含截断态只渲染首行）：一行墨迹。
-            1.0
+        // ③ 上一帧足迹必须完整落在本帧（最小可能）足迹内，否则旧像素留在新裁剪区之外擦不到。
+        let Some(new_min) = self.predicted_clip_footprint(new_text, new_w, new_h, false) else {
+            return true;
         };
-        if lines_ub * lh + 1.0 > self.height + 0.5 {
-            return true;
-        }
-        // ⑥ 单行时字面高度就是 `font_size`（bold 还有一笔 +1px 阴影），盒高必须容得下。
-        if !self.multiline && self.height + 0.5 < self.font_size + 2.0 {
-            return true;
+        let prev_x = self.prev_bg_x.get();
+        let prev_y = self.prev_bg_y.get();
+        let prev_w = self.prev_bg_w.get();
+        let prev_h = self.prev_bg_h.get();
+        if prev_w > 0.0 && prev_h > 0.0 {
+            const EPS: f32 = 0.5;
+            if prev_x < new_min.0 - EPS
+                || prev_y < new_min.1 - EPS
+                || prev_x + prev_w > new_min.0 + new_min.2 + EPS
+                || prev_y + prev_h > new_min.1 + new_min.3 + EPS
+            {
+                return true;
+            }
         }
         false
+    }
+
+    /// C8 放行增量后，本帧 `Label::render` 实际会涂到的裁剪足迹（预测，横向取实测上界）。
+    /// 注册表据此检查是否与 z-order 更后的兄弟件相交：重叠 ⇒ 增量只重画本件会盖住兄弟，
+    /// 必须退回全量帧由整树按声明顺序重新合成。
+    pub(crate) fn text_change_footprint(&self, new_text: &str) -> Option<(f32, f32, f32, f32)> {
+        let (new_w, new_h) = self.predicted_content_size(new_text);
+        self.predicted_clip_footprint(new_text, new_w, new_h, true)
     }
 }
 
@@ -763,7 +879,14 @@ impl Label {
             return None;
         }
         let w = if self.width_follows_content() {
-            self.width.max(measured_w + 2.0)
+            if self.multiline {
+                self.width.max(2.0)
+            } else {
+                // 内容驱动单行：实测宽可能大于估算宽（ASCII 0.75em 估算偏窄），两者取大再留 2px
+                // 抗锯齿余量。刻意把 +2 提到 max 之外：裁剪足迹的下界因此只由布局估算宽决定
+                //（= width + 2），C8 才能对「等长文本变化」给出确定性包含判断。
+                self.width.max(measured_w) + 2.0
+            }
         } else {
             self.width
         };
@@ -875,41 +998,42 @@ impl Label {
             };
             // 擦除条带用代表纯色（渐变取其首色标），与背景色一致方可无缝擦除。
             let bg_color = bg_style.unwrap_or_color(_theme.surface_color);
-            // 本次文字实际需要的绘制宽度。
-            // - 已按自身盒裁剪（`clip` 有值）：取裁剪矩形的宽（= 盒 ∪ 实测字宽，见 `clip_box`）。
-            //   再宽也画不出去；若仍按未裁剪的实测宽记账，`prev_bg_w > width` 会让
-            //   C8 ③ 每次都要求整帧（白费一次整树重画）。
-            // - 未布局（无从裁剪）：沿用旧口径 max(盒宽, 实测字宽 + 2)，逐位零回归。
-            let draw_w = match clip {
-                Some((_, _, cw, _)) => cw,
+            // 本帧擦除/底色足迹（像素整点 `(x, y, w, h)`）：已布局时就是 `clip` 自身盒裁剪矩形——
+            // 它已含单行纵向 `font_size + 2` 与 `wrap_content` 横向实测余量，底色与擦除条带
+            // **必须画满整块足迹**：单行 `height: wrap_content` 的字形墨迹会伸到盒底以下 1~2px，
+            // 只按声明盒高铺底会在增量帧擦不净旧字形底缘（残影）；铺满后「旧足迹 ⊂ 新足迹」
+            // 即与整帧 clear+重画逐像素一致（C8 判据见 `text_change_needs_full_render`）。
+            // 未布局（无从裁剪）时退回旧口径 max(盒宽, 实测字宽 + 2)，逐位零回归。
+            let (er_x, er_y, er_w, er_h) = match clip {
+                Some((cx, cy, cw, ch)) => (cx, cy, cw, ch),
                 None => {
-                    if self.text.is_empty() || self.multiline {
+                    let draw_w = if self.text.is_empty() || self.multiline {
                         // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
-                        // 不能再走下面「max(整段文本单行实测宽)」——那会把背景撑成未换行的整行宽度而横向溢出父容器。
-                        // （该 max 逻辑仅服务于单行动态文本变短时擦除右侧残留，对多行无意义。）
                         self.width
                     } else {
                         // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
                         self.width.max(measured_w + 2.0)
-                    }
+                    };
+                    let x0 = self.x.floor();
+                    let y0 = self.y.floor();
+                    (x0, y0, (self.x + draw_w).ceil() - x0, (self.y + self.height).ceil() - y0)
                 }
             };
-            // 动态文本变短时，上一帧更长文字画在 [draw_w, prev_w] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
+            // 动态文本变短时，上一帧更长文字画在 [本帧右界, 上一帧右界] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
             // 两处关键修正：
-            //  (1) 共用同一整数右边界 bg_right：旧实现背景矩形覆盖到 `⌊self.x⌋ + ⌊draw_w⌋`、擦除条带却从
-            //      `⌊self.x + draw_w⌋` 起画，当 frac(self.x)+frac(draw_w) ≥ 1 时两者相差 1px，中间那一列
-            //      既不被背景覆盖也不被条带擦除 → 残留旧文字成一竖线“毛刺”。用 bg_x/draw_w_i 统一算出
-            //      bg_right 供两个矩形共用，保证首尾相接无缝隙。
+            //  (1) 背景矩形与擦除条带共用同一整数右边界 bg_right（均由整点足迹算出），避免两矩形之间
+            //      因小数截断差 1px 留下一竖线旧字毛刺。
             //  (2) 擦除条带用【本控件自身背景色 bg_color】而非 theme.surface_color：残留像素本就画在本控件
-            //      背景之上，同色擦除才无缝；自定义背景与 surface_color 不一致时(本例浅色主题恰好都是白色，
-            //      但通用场景下)用 surface_color 会留下色差条。
-            let bg_x = self.x as i32;
-            let bg_y = self.y as i32;
-            let bg_h = self.height as i32;
-            let draw_w_i = draw_w as i32;
+            //      背景之上，同色擦除才无缝；自定义背景与 surface_color 不一致时用 surface_color 会留下色差条。
+            let bg_x = er_x as i32;
+            let bg_y = er_y as i32;
+            let bg_h = er_h as i32;
+            let draw_w_i = er_w as i32;
             let bg_right = bg_x + draw_w_i; // 本帧背景覆盖 [bg_x, bg_right)
             let prev_w = self.prev_bg_w.get();
-            let prev_right = bg_x + prev_w as i32;
+            let prev_h = self.prev_bg_h.get();
+            let prev_x = self.prev_bg_x.get();
+            let prev_right = (prev_x + prev_w).ceil() as i32;
             // 【冗余铺底消除】父容器本帧刚把整块内容区铺成与本条目底色**同色**的不透明
             // 纯色底，且这条带（含为擦除旧文字准备的 [bg_right, prev_right) 区段）此后
             // 没被任何兄弟染指 → 下面两笔填充写入的颜色与「什么都不画」逐像素相同，
@@ -917,25 +1041,35 @@ impl Label {
             // 时这一遍正好等于又铺了一整个视口，是滚动帧光栅化的主要重复开销。
             // 判据与登记由 scrollview::child_coat_may_skip 逐帧核对：无论是否跳过都要
             // 登记本条带，因为文字仍画在这里——后续与它重叠的兄弟据此不能再省。
-            // 用 band∪strip 的并集宽度作判据：条带颜色虽与底色相同，但它今日的旧职责
-            // 是覆盖上一个兄弟画到此处的像素，跳过就会让那个兄弟露出来，必须计入范围。
-            let coat_w = draw_w.max(prev_w);
+            let area_x0 = er_x;
+            let area_y0 = er_y;
+            let mut area_x1 = bg_right as f32;
+            let area_y1 = (er_y + er_h) as f32;
+            if prev_w > 0.0 && prev_h > 0.0 && prev_right > bg_right {
+                // 只把本帧真正要擦的右侧条带并进来（与下面 strip_rect 的几何同源）。
+                // 不能把上一帧的 y 并进来：滚动帧里本件位置已变，上一帧坐标是陈旧值，
+                // 并进来会把相邻行的条带算成重叠、白白丢掉 ChildCoat 跳过。
+                area_x1 = area_x1.max(prev_right as f32);
+            }
             let skip_bg = matches!(&bg_style, ColorStyle::Color(_))
                 && crate::component::widget::scrollview::child_coat_may_skip(
-                    (self.x, self.y, self.x + coat_w, self.y + self.height),
+                    (area_x0, area_y0, area_x1, area_y1),
                     bg_color,
                 );
-            if !skip_bg && prev_right > bg_right {
+            if !skip_bg && prev_right > bg_right && prev_h > 0.0 {
                 let strip_rect = Rectangle::new(bg_right, bg_y, prev_right - bg_right, bg_h);
                 let strip_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_attr)));
             }
-            self.prev_bg_w.set(draw_w);
-            // C8 记账（与上面那笔同源）：把本帧**实际**用来擦除的底色 alpha 与「还没画字时
+            // C8 记账（与上面那笔同源）：把本帧**实际**铺底的整点足迹、底色 alpha 与「还没画字时
             // 的墨迹高（0）」落盘。之所以在此记而不是在 `text_change_needs_full_render` 里现算：
             // 底色走的是「显式 background-color > 继承祖先 > 主题 surface」三级兜底再乘 `opacity`，
             // 判据里重算一份就是第二处实现（迟早与这里漂移）。
+            self.prev_bg_w.set(er_w);
+            self.prev_bg_h.set(er_h);
+            self.prev_bg_x.set(er_x);
+            self.prev_bg_y.set(er_y);
             self.prev_bg_alpha.set(bg_color.alpha);
             self.prev_paint_h.set(0.0);
             if !skip_bg {
@@ -1552,18 +1686,24 @@ mod tests {
         assert_eq!((w, h), (false, false), "两轴都定长 ⇒ 都归布局所有");
     }
 
-    /// 造一个「已渲染过一帧、不透明底色铺满整盒」的底座（三项记账按 [`Label::render`] 的真实形态置入）。
+    /// 造一个「已渲染过一帧、不透明底色铺满整块裁剪足迹」的底座（三项记账按 [`Label::render`]
+    /// 的真实形态置入：定宽件横向=盒宽，单行纵向放宽到 `max(height, font_size + 2)`）。
     fn painted_label(width: f32, height: f32, font_size: f32, multiline: bool) -> Label {
         let mut label = Label::with_size(0.0, 0.0, width, height, "初始");
         label.multiline = multiline;
         label.set_font_size(font_size);
+        let foot_h = if multiline { height } else { height.max(font_size + 2.0) };
         label.prev_bg_w.set(width);
+        label.prev_bg_h.set(foot_h);
+        label.prev_bg_x.set(0.0);
+        label.prev_bg_y.set(0.0);
         label.prev_bg_alpha.set(255);
         label.prev_paint_h.set(font_size + 1.0);
         label
     }
 
-    /// **C8 判据真值表**：六条守卫逐条命中 + 全绿时放行增量 + 旋钮 `=0` 退回旧语义。
+    /// **C8 判据真值表**：旧足迹 ⊆ 新足迹 + 单行未截断换行保守 + 半透明/未渲染/未布局 +
+    /// `wrap_content` 伸缩方向 + 旋钮 `=0` 退回旧语义。
     ///
     /// 刻意写成**一个** `#[test]`：判据读的是进程级旋钮 `HYGUI_LABEL_TEXT_INCR`，拆成多个测试
     /// 并行跑会互相切档 ⇒ 随机红；同一函数内顺序切档没有竞争。
@@ -1572,7 +1712,7 @@ mod tests {
         let knob = Label::label_text_incr_knob();
         knob.set(true);
 
-        // 全绿基线：520×44 / 15px 多行、上帧足迹整块在盒内——G0 夹具 `gp_dyn` 那条 `dyn_text` 的形状。
+        // 全绿基线：520×44 / 15px 多行定宽、上帧足迹整块在盒内——G0 夹具 `gp_dyn` 那条 `dyn_text` 的形状。
         let ok = painted_label(520.0, 44.0, 15.0, true);
         assert!(!ok.text_change_needs_full_render("10:20:31 心率 72"), "基线：盒内变化应放行增量");
 
@@ -1593,62 +1733,152 @@ mod tests {
         unlayout.width = 0.0;
         assert!(unlayout.text_change_needs_full_render("短"), "② 零宽高 ⇒ 保守全量");
 
-        // ③ 上帧足迹越出自身盒：那块底色 / 擦除条带涂的是兄弟件的像素。
+        // ③ 上帧足迹大于本帧裁剪足迹（旧像素落在新裁剪区之外，只有整帧 clear 能擦掉）。
         let over_w = painted_label(520.0, 44.0, 15.0, true);
         over_w.prev_bg_w.set(600.0);
-        assert!(over_w.text_change_needs_full_render("短"), "③ 上帧横向足迹越盒 ⇒ 全量");
+        assert!(over_w.text_change_needs_full_render("短"), "③ 上帧横向足迹更大 ⇒ 全量");
         let over_h = painted_label(520.0, 44.0, 15.0, true);
-        over_h.prev_paint_h.set(60.0);
-        assert!(over_h.text_change_needs_full_render("短"), "③ 上帧墨迹越盒 ⇒ 全量");
+        over_h.prev_bg_h.set(60.0);
+        assert!(over_h.text_change_needs_full_render("短"), "③ 上帧纵向足迹更大 ⇒ 全量");
+        let shifted = painted_label(520.0, 44.0, 15.0, true);
+        shifted.prev_bg_x.set(30.0);
+        assert!(shifted.text_change_needs_full_render("短"), "③ 上帧足迹偏出左界 ⇒ 全量");
 
-        // ④ 单行不截断：悲观上界越出盒宽 / 含 `\n` 都只能整帧。
+        // ④ 定宽单行：裁剪锁在自身盒内 ⇒ 文本再长也不因「可能溢出」退回全量。
         let single = painted_label(200.0, 40.0, 14.0, false);
-        assert!(single.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "④ 单行可能溢出 ⇒ 全量");
+        assert!(
+            !single.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "④ 定宽单行裁在自身盒内 ⇒ 放行"
+        );
+        // 但单行未截断且含换行仍保守全量（渲染器原样折行，纵向足迹按段数扩张）。
         let newline = painted_label(200.0, 40.0, 14.0, false);
         assert!(newline.text_change_needs_full_render("两\n行"), "④ 单行含换行 ⇒ 全量");
-        // 声明了截断（`elide` / `max-lines`）⇒ 渲染侧保证画不进盒外，④ 让路。
+        // 声明了截断（`elide` / `max-lines`）⇒ 渲染侧保证画不进盒外，换行也可放行。
         let mut elided = painted_label(200.0, 40.0, 14.0, false);
         elided.elide = "end".to_string();
-        assert!(!elided.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "④ elide: end 约束在盒内 ⇒ 放行");
+        assert!(
+            !elided.text_change_needs_full_render("36 个字符aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "④ elide: end 约束在盒内 ⇒ 放行"
+        );
         let mut capped = painted_label(200.0, 40.0, 14.0, false);
         capped.max_lines = 1;
         assert!(!capped.text_change_needs_full_render("两\n行"), "④ max-lines 约束在盒内 ⇒ 放行");
 
-        // ⑤ 多行纵向：估算行数 + 1 行余量仍放得下才放行。
+        // ⑤ 多行：定高件文本再多也被裁在盒内 ⇒ 放行；`height: wrap_content` 只允许「不变矮」。
         let many: String = "中".repeat(80);
         let tall = painted_label(300.0, 40.0, 14.0, true);
-        assert!(tall.text_change_needs_full_render(&many), "⑤ 行数溢出盒高 ⇒ 全量");
+        assert!(!tall.text_change_needs_full_render(&many), "⑤ 定高多行裁在盒内 ⇒ 放行");
+        let mut growable = painted_label(300.0, 72.0, 14.0, true);
+        growable.auto_height = true;
+        assert!(!growable.text_change_needs_full_render(&many), "⑤ wrap_content 多行等高（4 行）⇒ 放行");
         let few: String = many.chars().take(4).collect();
-        let fit = painted_label(300.0, 60.0, 14.0, true);
-        assert!(!fit.text_change_needs_full_render(&few), "⑤ 放得下 ⇒ 放行");
+        assert!(growable.text_change_needs_full_render(&few), "⑤ wrap_content 多行变矮（4→1 行）⇒ 全量");
 
-        // ⑥ 单行字面高（font_size 另加 bold 阴影那 1px）容不下：显式小行高绕过 ⑤ 后由 ⑥ 兜住。
-        let mut squat = painted_label(200.0, 10.0, 14.0, false);
-        squat.set_line_height(8.0);
-        squat.prev_paint_h.set(9.0);
-        assert!(squat.text_change_needs_full_render("字"), "⑥ 盒高容不下一行字面 ⇒ 全量");
+        // ⑥ 单行 `wrap_content`：本帧足迹下界 = 盒宽 + 2；变长/等长放行、变短全量。
+        let cjk_wrap = |prev_text: &str| {
+            let mut l = Label::with_size(0.0, 0.0, 20.0, 14.0, prev_text);
+            l.set_font_size(14.0);
+            l.auto_width = true;
+            l.set_text(prev_text);
+            let w = l.width;
+            l.prev_bg_w.set(w + 2.0);
+            l.prev_bg_h.set(16.0);
+            l.prev_bg_alpha.set(255);
+            l.prev_paint_h.set(15.0);
+            l
+        };
+        let cjk_short = cjk_wrap("中文");
+        assert!(
+            !cjk_short.text_change_needs_full_render("中文中文"),
+            "⑥ 单行 wrap_content 变长 ⇒ 放行增量"
+        );
+        let cjk_same = cjk_wrap("中文");
+        assert!(
+            !cjk_same.text_change_needs_full_render("汉字"),
+            "⑥ 单行 wrap_content 等长换字 ⇒ 放行增量（足迹下界确定性）"
+        );
+        let cjk_long = cjk_wrap("中文中文");
+        assert!(
+            cjk_long.text_change_needs_full_render("中文"),
+            "⑥ 单行 wrap_content 变短 ⇒ 全量"
+        );
+        // 单行 h=font_size（布局臂给 wrap_content 单行的盒高就是一个字身）：字形下伸到 fs+2，
+        // 渲染侧底色已铺满 fs+2 足迹 ⇒ 同高足迹放行增量，不会留底缘残影。
+        let mut squat = Label::with_size(0.0, 0.0, 20.0, 14.0, "短");
+        squat.set_font_size(14.0);
+        squat.auto_width = true;
+        squat.auto_height = true;
+        squat.set_text("短");
+        squat.prev_bg_w.set(squat.width + 2.0);
+        squat.prev_bg_h.set(16.0);
+        squat.prev_bg_alpha.set(255);
+        assert!(
+            !squat.text_change_needs_full_render("短文本 gyopq"),
+            "⑥ 单行 h=fs 变长 ⇒ 放行增量（底色覆盖 fs+2 足迹）"
+        );
 
-        // ⑦ `advice 10.11`：④ 的「新文本宽上界」优先吃**渲染侧实测值**（`text_ink_memo`）。
-        //    时钟 `10:20:31` 放进 70px 盒：布局侧悲观上界 8×14=112 > 70 ⇒ 恒请整帧（这是
-        //    「数字时钟每秒一整帧」的根因）；实测约 61.6 ⇒ 61.6+2 ≤ 70 放行增量。
+        // ⑦ `advice 10.11`：实测宽记忆 `text_ink_memo` —— 整段真值、单字符组合、CJK 预热、
+        //    未知/控制字符保守拒绝；它驱动 `text_change_footprint`（兄弟重叠守卫的上界足迹）。
         text_ink_memo::clear();
         let fam = crate::theme::get_theme().font_family.clone();
-        let clock = painted_label(70.0, 24.0, 14.0, false);
-        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 未实测过 ⇒ 保守整帧");
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6, &[]);
-        assert!(!clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 61.6+2 ≤ 70 ⇒ 放行增量");
-        // 真正时钟路径：下一秒是**新字符串**，必须靠已预热的单字符实测宽组合，而不是整段缓存。
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6,
-            &[('1', 7.7), ('0', 7.7), ('2', 7.7), ('3', 7.7), (':', 3.8)]);
-        assert!(!clock.text_change_needs_full_render("10:20:32"), "⑦ 新字符串但字符已预热 ⇒ 放行增量");
-        assert!(clock.text_change_needs_full_render("10:20:3中"), "⑦ 未知字符 ⇒ 保守整帧");
-        // 真值越盒 ⇒ 仍整帧。否则「确实画到盒外」的文案会被放进增量帧、残影留在兄弟件上。
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 80.0, &[]);
-        assert!(clock.text_change_needs_full_render("10:20:31"), "⑦ 实测 80+2 > 70 ⇒ 整帧");
-        // 键含字号：换成 20px 不得复用 14px 的实测值（复用＝「小盒放大字也敢走增量」）。
-        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:31", 61.6, &[]);
-        let bigger = painted_label(70.0, 24.0, 20.0, false);
-        assert!(bigger.text_change_needs_full_render("10:20:31"), "⑦ 字号不符 ⇒ 退回悲观上界");
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "abc"), None, "未预热 ⇒ None");
+        text_ink_memo::put(
+            &fam, 14.0, 0.0, false, "10:20:31", 61.6,
+            &[('1', 7.7), ('0', 7.7), ('2', 7.7), ('3', 7.7), (':', 3.8)],
+        );
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:31"), Some(61.6), "整段真值优先");
+        let combo = text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:32").unwrap();
+        assert!((combo - (6.0 * 7.7 + 2.0 * 3.8 + 0.5)).abs() < 1e-3, "单字符组合求和 + 0.5 余量");
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:3中"), None, "未预热字符 ⇒ None");
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:3\n1"), None, "控制字符 ⇒ None");
+        // CJK 已预热单字符同样可组合（`心跳 #1 → 心跳 #2` 这类中文动态文本）。
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "中文", 28.0, &[('中', 14.0), ('文', 14.0)]);
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "中文"), Some(28.0));
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "文文"), Some(28.5), "CJK 单字符预热可组合");
+        assert_eq!(text_ink_memo::get(&fam, 14.0, 0.0, false, "汉字"), None, "未预热 CJK 字符 ⇒ None");
+        // 部分预热上界：已预热字符取实测宽、仅未预热字符按 1.0em；结果仍是真上界，但不会把
+        // 长串里已知的窄 ASCII 整串放大成悲观界（避免兄弟重叠误判成全量帧）。
+        // 此时 `put("中文", …)` 已把整段槽位覆盖为 "中文"，故 "10:20:31" 走单字符组合求和。
+        assert_eq!(
+            text_ink_memo::upper_bound_with_partial(&fam, 14.0, 0.0, false, "10:20:31"),
+            text_ink_memo::get(&fam, 14.0, 0.0, false, "10:20:31"),
+            "全部字符已预热 ⇒ 与 get 同口径（单字符求和 + 0.5）"
+        );
+        let part_hit = text_ink_memo::upper_bound_with_partial(&fam, 14.0, 0.0, false, "10:20:3中")
+            .expect("全部字符已预热应给出上界");
+        assert!((part_hit - (5.0 * 7.7 + 2.0 * 3.8 + 14.0 + 0.5)).abs() < 1e-3, "已预热字符走实测宽");
+        let part_unknown = text_ink_memo::upper_bound_with_partial(&fam, 14.0, 0.0, false, "10:20:3A")
+            .expect("含未预热字符仍给上界");
+        assert!(
+            (part_unknown - (5.0 * 7.7 + 2.0 * 3.8 + 14.0 + 0.5)).abs() < 1e-3,
+            "未预热字符按 1.0em 保守"
+        );
+        assert!(
+            part_unknown < Label::pessimistic_line_width_upper("10:20:3A", 14.0, 0.0),
+            "已预热部分不得被整串悲观上界放大"
+        );
+        assert_eq!(
+            text_ink_memo::upper_bound_with_partial(&fam, 14.0, 0.0, false, "10:20:3\n1"),
+            None,
+            "控制字符 ⇒ 拒绝"
+        );
+        assert_eq!(
+            text_ink_memo::upper_bound_with_partial("no_such_family", 14.0, 0.0, false, "ab"),
+            None,
+            "无该字体条目 ⇒ None（由调用方退回整串悲观上界）"
+        );
+        // 上界足迹：实测可用则用实测（更宽时扩上界），否则退回悲观上界（n×fs），宁可估大。
+        text_ink_memo::clear();
+        let mut wrap_l = Label::with_size(0.0, 0.0, 20.0, 24.0, "10:20:31");
+        wrap_l.set_font_size(14.0);
+        wrap_l.auto_width = true;
+        wrap_l.set_text("10:20:31");
+        let est_w = wrap_l.width; // 8 × 0.75em = 84
+        let ub_pess = wrap_l.text_change_footprint("10:20:32").unwrap();
+        assert_eq!(ub_pess.2, 112.0 + 2.0, "无实测 ⇒ 悲观上界 n×fs + 2");
+        text_ink_memo::put(&fam, 14.0, 0.0, false, "10:20:32", 61.6, &[]);
+        let ub_measured = wrap_l.text_change_footprint("10:20:32").unwrap();
+        assert_eq!(ub_measured.2, est_w.max(61.6) + 2.0, "实测可用 ⇒ 盒宽与实测取大 + 2");
         text_ink_memo::clear();
 
         // 旋钮回退档：`=0` 时上面所有「放行」都退回全量，与改造前逐位同语义。
@@ -1726,6 +1956,9 @@ mod c8_erase_equivalence_tests {
         label.render(&mut render);
         assert_eq!(label.prev_bg_alpha.get(), 255, "不透明底色必须被记成 255");
         assert_eq!(label.prev_bg_w.get(), 220.0, "多行的背景宽度恒为盒宽");
+        assert_eq!(label.prev_bg_h.get(), 64.0, "多行背景高度 = 盒高");
+        assert_eq!(label.prev_bg_x.get(), 4.0, "足迹左界 = floor(x)");
+        assert_eq!(label.prev_bg_y.get(), 6.0, "足迹上界 = floor(y)");
         assert!(label.prev_paint_h.get() > 0.0, "画过字就要记下墨迹高度");
 
         // 空文本：只铺底、无墨迹 ⇒ 记 0，但 alpha 仍 255（判据据此区分「空白一帧」与「没渲染过」）。
@@ -1769,6 +2002,89 @@ mod c8_erase_equivalence_tests {
                 assert_eq!(pix[y * CW + x], blank[y * CW + x], "越盒像素被画出：({x},{y})");
             }
         }
+    }
+
+    /// **回归**：单行 `height == font_size`（DSL `height: wrap_content` 单行的布局口径）下，
+    /// 字形墨迹会伸到盒底以下 1~2px。修复后底色铺满 `clip_box` 的 `font_size + 2` 足迹，
+    /// 增量帧（长文本→短文本，画布不 clear）必须与全量帧逐像素一致，不得留底缘/右侧残影。
+    #[test]
+    fn singleline_height_eq_font_size_incremental_equals_full() {
+        Label::label_text_incr_knob().set(true);
+        let make = |text: &str| {
+            let mut label = Label::with_size(4.0, 6.0, 220.0, 14.0, text);
+            label.set_font_size(14.0);
+            label.set_background(Color::rgb(250, 250, 252));
+            label
+        };
+        let long = "动态文本变化：这段初始文字足够长 gyopq 留下残留";
+        let short = "短文本 gyopq";
+        let reference = make(short);
+        let mut r_full = canvas();
+        r_full.clear();
+        reference.render(&mut r_full);
+        let pix_full = grab(&mut r_full);
+
+        let mut subject = make(long);
+        let mut r_incr = canvas();
+        r_incr.clear();
+        subject.render(&mut r_incr);
+        subject.text = short.to_string();
+        subject.render(&mut r_incr);
+        let pix_incr = grab(&mut r_incr);
+        let mut diffs = Vec::new();
+        for y in 0..CH {
+            for x in 0..CW {
+                if pix_incr[y * CW + x] != pix_full[y * CW + x] {
+                    diffs.push((x, y, pix_incr[y * CW + x], pix_full[y * CW + x]));
+                }
+            }
+        }
+        assert!(
+            diffs.is_empty(),
+            "单行 h=fs 增量与全量像素不一致 count={} sample={:?}",
+            diffs.len(),
+            &diffs[..diffs.len().min(20)]
+        );
+    }
+
+    /// **回归**：单行 `width/height: wrap_content` + CJK 文本变长（`callback_stress` 心跳/计数条的
+    /// 形状）必须走增量且与全量帧逐像素一致。修复前 C8 对 wrap_content 恒请整帧（旧 ④/⑤/⑥
+    /// 与 +2 余量口径冲突），该形状的动态文本把每帧都打成 full。
+    #[test]
+    fn wrap_content_cjk_incremental_frame_equals_full_frame() {
+        Label::label_text_incr_knob().set(true);
+        let make = |text: &str| {
+            let mut label = Label::with_size(4.0, 6.0, 20.0, 14.0, text);
+            label.set_font_size(14.0);
+            label.auto_width = true;
+            label.auto_height = true;
+            label.set_background(Color::rgb(250, 250, 252));
+            label.set_text(text);
+            label
+        };
+        let short = "中文";
+        let long = "中文中文";
+        let reference = make(long);
+        let mut r_full = canvas();
+        r_full.clear();
+        reference.render(&mut r_full);
+        let pix_full = grab(&mut r_full);
+
+        let mut subject = make(short);
+        let mut r_incr = canvas();
+        r_incr.clear();
+        subject.render(&mut r_incr);
+        assert!(
+            !subject.text_change_needs_full_render(long),
+            "单行 wrap_content 变长应放行增量（旧判据恒全量）"
+        );
+        subject.set_text(long);
+        subject.render(&mut r_incr);
+        assert_eq!(
+            grab(&mut r_incr),
+            pix_full,
+            "wrap_content CJK 变长增量帧与全量帧不一致 ⇒ 擦除/足迹口径有误"
+        );
     }
 
     /// **核心对照**：同一实例「先画长文本、再改短文本重画且不动画布」= 增量帧只重画本件；

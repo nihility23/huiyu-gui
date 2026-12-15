@@ -178,6 +178,74 @@ fn texture_bytes(width: u32, height: u32) -> usize {
     (width * 4).next_multiple_of(256) as usize * height as usize
 }
 
+/// 单帧脏矩形上限（与 tiny-skia / vello-cpu 同值）：达上限后不再降级全量，
+/// 而是并入并集面积增量最小的已有矩形。
+const MAX_DAMAGE_RECTS: usize = 128;
+
+/// 把 `rect` 并入脏矩形列表：被包含则丢弃；相交/共边相邻则合并并移除被并项，
+/// 重复至稳定；达上限时并入面积增量最小的已有矩形。
+fn push_damage_rect(d: &mut Vec<(i32, i32, i32, i32)>, mut rect: (i32, i32, i32, i32)) {
+    let area = |r: (i32, i32, i32, i32)| r.2 as i64 * r.3 as i64;
+    let union = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let x0 = a.0.min(b.0);
+        let y0 = a.1.min(b.1);
+        let x1 = (a.0 + a.2).max(b.0 + b.2);
+        let y1 = (a.1 + a.3).max(b.1 + b.3);
+        (x0, y0, x1 - x0, y1 - y0)
+    };
+    let contains = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        b.0 >= a.0 && b.1 >= a.1 && b.0 + b.2 <= a.0 + a.2 && b.1 + b.3 <= a.1 + a.3
+    };
+    let mergeable = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let ax1 = a.0 + a.2;
+        let ay1 = a.1 + a.3;
+        let bx1 = b.0 + b.2;
+        let by1 = b.1 + b.3;
+        let x_overlap = a.0 < bx1 && b.0 < ax1;
+        let y_overlap = a.1 < by1 && b.1 < ay1;
+        let x_touch = a.0 <= bx1 && b.0 <= ax1;
+        let y_touch = a.1 <= by1 && b.1 <= ay1;
+        (x_overlap && y_touch) || (y_overlap && x_touch)
+    };
+    loop {
+        let mut merged = false;
+        let mut i = 0;
+        while i < d.len() {
+            let a = d[i];
+            if contains(a, rect) {
+                return;
+            }
+            if mergeable(a, rect) {
+                rect = union(a, rect);
+                d.swap_remove(i);
+                merged = true;
+                break;
+            }
+            i += 1;
+        }
+        if !merged {
+            break;
+        }
+    }
+    if d.len() < MAX_DAMAGE_RECTS {
+        d.push(rect);
+        return;
+    }
+    let mut best = 0usize;
+    let mut best_growth = i64::MAX;
+    let mut best_rect = rect;
+    for (i, &a) in d.iter().enumerate() {
+        let u = union(a, rect);
+        let growth = area(u) - area(a);
+        if growth < best_growth {
+            best_growth = growth;
+            best = i;
+            best_rect = u;
+        }
+    }
+    d[best] = best_rect;
+}
+
 /// [`recycled`](WgpuRender::recycled) 空闲纹理池的**条数**上限。
 ///
 /// 与字节上限双轨：只有字节上限时，几十张小图标各占几 KB 也能堆出上百个 GPU 对象（每个都有
@@ -889,7 +957,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         self.scratch_texture = None;
     }
 
-    /// 登记一个物理像素脏区（自动 clamp 到画布、丢空矩形；超 48 个升级全量）。对齐 tiny-skia。
+    /// 登记一个物理像素脏区（自动 clamp 到画布、丢空矩形；碎矩形先合并，
+    /// 达上限时并入面积增量最小项，不再升级全量）。对齐 tiny-skia。
     fn add_damage(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let (mut x, mut y, mut w, mut h) = (x, y, w, h);
         if x < 0 {
@@ -915,11 +984,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             None => rect,
         });
-        if self.damage.len() >= 48 {
-            self.full_damage = true;
-            return;
-        }
-        self.damage.push((x, y, w, h));
+        push_damage_rect(&mut self.damage, (x, y, w, h));
     }
 
     /// 取/建指定尺寸的 copy-back 工作纹理（[`wgpu::TextureUsages::COPY_SRC`] | COPY_DST），

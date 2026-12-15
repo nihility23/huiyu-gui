@@ -1212,8 +1212,13 @@ impl Splitter {
                 continue;
             }
             if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                if scroll.advance_scroll_anim() || scroll.tick_animations() {
+                let scrolled = scroll.advance_scroll_anim();
+                let (sub_repaint, sub_keep) = scroll.tick_animations();
+                if scrolled || sub_repaint {
                     repaint = true;
+                    keep = true;
+                }
+                if sub_keep {
                     keep = true;
                 }
                 let bubbled = scroll.take_pending_events();

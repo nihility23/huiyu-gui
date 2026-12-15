@@ -56,8 +56,73 @@ use crate::render::{paint, path};
 /// 默认铺底颜色（深灰近黑），与 tiny-skia 后端的 `clear_rgba` 初值一致。
 const DEFAULT_CLEAR_RGBA: [u8; 4] = [30, 30, 35, 255];
 
-/// 单帧脏矩形上限：超过即升级为全量提交（与 tiny-skia 同值）。
-const MAX_DAMAGE_RECTS: usize = 48;
+/// 单帧脏矩形上限：达到后把新矩形并入面积增量最小的已有矩形（保持逐矩形提交，
+/// 不再降级为整帧全量）。与 tiny-skia 后端同值。
+const MAX_DAMAGE_RECTS: usize = 128;
+
+/// 把 `rect` 并入脏矩形列表：被包含则丢弃；相交或共边相邻则合并并移除被并项，
+/// 重复至稳定；达上限时并入并集面积增量最小的已有矩形。
+fn push_damage_rect(d: &mut Vec<(i32, i32, i32, i32)>, mut rect: (i32, i32, i32, i32)) {
+    let area = |r: (i32, i32, i32, i32)| r.2 as i64 * r.3 as i64;
+    let union = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let x0 = a.0.min(b.0);
+        let y0 = a.1.min(b.1);
+        let x1 = (a.0 + a.2).max(b.0 + b.2);
+        let y1 = (a.1 + a.3).max(b.1 + b.3);
+        (x0, y0, x1 - x0, y1 - y0)
+    };
+    let contains = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        b.0 >= a.0 && b.1 >= a.1 && b.0 + b.2 <= a.0 + a.2 && b.1 + b.3 <= a.1 + a.3
+    };
+    let mergeable = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let ax1 = a.0 + a.2;
+        let ay1 = a.1 + a.3;
+        let bx1 = b.0 + b.2;
+        let by1 = b.1 + b.3;
+        let x_overlap = a.0 < bx1 && b.0 < ax1;
+        let y_overlap = a.1 < by1 && b.1 < ay1;
+        let x_touch = a.0 <= bx1 && b.0 <= ax1;
+        let y_touch = a.1 <= by1 && b.1 <= ay1;
+        (x_overlap && y_touch) || (y_overlap && x_touch)
+    };
+    loop {
+        let mut merged = false;
+        let mut i = 0;
+        while i < d.len() {
+            let a = d[i];
+            if contains(a, rect) {
+                return;
+            }
+            if mergeable(a, rect) {
+                rect = union(a, rect);
+                d.swap_remove(i);
+                merged = true;
+                break;
+            }
+            i += 1;
+        }
+        if !merged {
+            break;
+        }
+    }
+    if d.len() < MAX_DAMAGE_RECTS {
+        d.push(rect);
+        return;
+    }
+    let mut best = 0usize;
+    let mut best_growth = i64::MAX;
+    let mut best_rect = rect;
+    for (i, &a) in d.iter().enumerate() {
+        let u = union(a, rect);
+        let growth = area(u) - area(a);
+        if growth < best_growth {
+            best_growth = growth;
+            best = i;
+            best_rect = u;
+        }
+    }
+    d[best] = best_rect;
+}
 
 /// 解码图像缓存容量（项）。满则整体清空——图像的像素集合通常很小且稳定，LRU 不值得。
 const IMAGE_CACHE_CAP: usize = 64;
@@ -773,17 +838,14 @@ impl VelloCpuRender {
         Some((x, y, w, h))
     }
 
-    /// 登记一个已钳位的脏矩形；超过上限改走全量提交。
+    /// 登记一个已钳位的脏矩形：与已有矩形相交/相邻/被包含时先合并，达上限时
+    /// 并入面积增量最小的一项，避免碎矩形堆积或退化整帧。
     fn register_damage(&self, rect: (i32, i32, i32, i32)) {
         let mut d = match self.damage.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if d.len() >= MAX_DAMAGE_RECTS {
-            self.full_damage.store(true, Ordering::Relaxed);
-            return;
-        }
-        d.push(rect);
+        push_damage_rect(&mut d, rect);
     }
 
     /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。

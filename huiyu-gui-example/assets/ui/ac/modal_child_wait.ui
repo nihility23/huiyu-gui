@@ -24,7 +24,7 @@ Window {
         padding: 20px
 
         Label { text: "我的 owner 写了个不存在的视图" font-size: 16px font-weight: bold color: #b88230 width: match_parent height: wrap_content }
-        Label { text: "owner: \"ui/ac/ghost_not_exist\" 反查落空 ⇒ 应有一条告警，并把父窗回落到发起导航的那个窗（模态仍然成立）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: "owner: 'ui/ac/ghost_not_exist' 反查落空 ⇒ 应有一条告警，并把父窗回落到发起导航的那个窗（模态仍然成立）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
         Label { text: "取证用法：本窗开着时改变父窗尺寸（触发父视图整体重建），再点下方「确定」——结果仍应送达父视图。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
 
         VLayout { width: match_parent height: 0 weight: 1 }

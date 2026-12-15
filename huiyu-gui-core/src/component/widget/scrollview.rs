@@ -4966,11 +4966,31 @@ impl ScrollView {
     /// 供 registry.set_widget_attr 兜底：{{}} 绑定推送到 ScrollView 内部组件时使用。
     /// 除一级缓存组件外，还穿透 Badge 查找其内部持有的子组件（二级）。
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
+        self.set_inner_widget_attr_marked(widget_id, attr_name, value, true)
+    }
+
+    /// 同 [`Self::set_inner_widget_attr`]，但由调用方指明本次属性值是否**确有变化**：
+    /// `mark_dirty == false` 时仍把值下发到子件（防与模型脱节），但不把该子件塞进
+    /// `dirty_children` 局部重绘队列。
+    ///
+    /// 为什么必须这样：布局绑定重放每帧都会把 wrap 文本等非布局绑定整体重推一遍，
+    /// 其中大量子件文本并未变化。若无条件 `mark_child_dirty`，这些未变子件会不断
+    /// 累积在 `dirty_children` 里；下一次任意子件变化触发局部重绘时，它们会一起被
+    /// 重画——多个分散矩形的包围盒轻易越过渲染器整幅 swizzle 阈值，退化成整屏刷新。
+    pub fn set_inner_widget_attr_marked(
+        &mut self,
+        widget_id: u64,
+        attr_name: &str,
+        value: &str,
+        mark_dirty: bool,
+    ) -> bool {
         if let Some(widget_ptr) = self.find_widget_by_id(widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 w.set_attr(attr_name, value);
             }
-            self.mark_child_dirty(&widget_ptr);
+            if mark_dirty {
+                self.mark_child_dirty(&widget_ptr);
+            }
             return true;
         }
         // Badge 内部子组件不进一级缓存，需经 Badge 转发查找
@@ -4992,7 +5012,9 @@ impl ScrollView {
                 false
             };
             if hit {
-                self.mark_child_dirty(&wp);
+                if mark_dirty {
+                    self.mark_child_dirty(&wp);
+                }
                 return true;
             }
         }
@@ -5689,13 +5711,24 @@ impl ScrollView {
     ///
     /// ScrollView 的子组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets
     /// 无法触达；需由本方法每帧主动推进，并把发生变化的子组件登记为脏，交由局部重绘
-    /// 路径只刷新其自身矩形，避免整页重绘。返回 true 表示有动画推进、需要重绘。
-    pub fn tick_animations(&self) -> bool {
+    /// 路径只刷新其自身矩形，避免整页重绘。
+    ///
+    /// 返回 `(needs_repaint, keep_alive)`（与 `Splitter::tick_animations` 同一口径）：
+    /// - `needs_repaint`：本帧确有子件像素变化（Loading 旋转 / Sprite 切帧 / Carousel 轮播 /
+    ///   嵌套滚动惯性推进 / 动画驱动的目标控件变化），宿主需把本 ScrollView 标脏后重渲染；
+    /// - `keep_alive`：内部仍有在跑的动画需继续被 LoadingTick 驱动（即便本帧无视觉变化，
+    ///   典型即 `running: true` 的 FrameAnimation 心跳帧），只保活、**不得标脏整个 ScrollView**。
+    ///
+    /// 二者必须分离：非可视的 FrameAnimation/Timer 仅靠 `@triggered` 回调去标脏真正变化的目标
+    /// 控件；若把其 running/triggered 当作 `needs_repaint`，整个 ScrollView 每帧被标脏重渲染，
+    /// 大片 damage 越过渲染器的全幅 swizzle 阈值，退化为整屏刷新。
+    pub fn tick_animations(&self) -> (bool, bool) {
         let now_ms = crate::common::time_compat::SystemTime::now()
             .duration_since(crate::common::time_compat::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let mut any = false;
+        let mut repaint = false;
+        let mut keep = false;
         for (wp, child_id) in self.anim_children.borrow().iter() {
             let child_id = *child_id;
             if let Ok(mut w) = wp.lock() {
@@ -5704,7 +5737,8 @@ impl ScrollView {
                     if list.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5714,7 +5748,8 @@ impl ScrollView {
                     if grid.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5722,7 +5757,8 @@ impl ScrollView {
                     if tree.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5730,7 +5766,8 @@ impl ScrollView {
                     if table.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5738,7 +5775,8 @@ impl ScrollView {
                     if ta.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5746,7 +5784,8 @@ impl ScrollView {
                     if re.advance_scroll_anim() {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5754,7 +5793,8 @@ impl ScrollView {
                     loading.tick();
                     drop(w);
                     self.mark_child_dirty(wp);
-                    any = true;
+                    repaint = true;
+                    keep = true;
                     continue;
                 }
                 // Carousel 自动播放：推进 update()，索引变化时登记脏区
@@ -5765,13 +5805,14 @@ impl ScrollView {
                         if carousel.current_index != before {
                             drop(w);
                             self.mark_child_dirty(wp);
-                            any = true;
+                            repaint = true;
+                            keep = true;
                             continue;
                         }
                     }
-                    // 即便本次未切换，仍需保持 tick 驱动（返回 true 使 LoadingTick 不关闭）
+                    // 即便本次未切换，仍需保持 tick 驱动（keep_alive 保活，不重绘宿主）
                     if carousel.autoplay && carousel.get_item_count() > 1 {
-                        any = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5780,14 +5821,17 @@ impl ScrollView {
                     if sprite.tick(now_ms) {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     } else if sprite.is_playing() {
-                        any = true;
+                        keep = true;
                     }
                     continue;
                 }
                 // FrameAnimation：每帧推进并冒泡 @triggered 事件（供 registry 在
                 // tick_loading_widgets 后 drain，进而触发 View 的 on_frame_tick 回调）。
+                // 与顶层同名臂同款：非可视（render 空实现），绝不置 repaint——视觉副作用全部来自
+                // @triggered 回调经绑定/属性更新去标脏真正的目标控件；running 只置 keep 保住节拍。
                 if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
                     let triggered = fa.tick();
                     if triggered && fa.on_triggered.is_some() {
@@ -5797,15 +5841,15 @@ impl ScrollView {
                             child_id,
                         ).with_value(frame as f64);
                         self.pending_events.borrow_mut().push(event);
-                        any = true;
-                    } else if fa.is_running() {
-                        any = true;
+                    }
+                    if fa.is_running() {
+                        keep = true;
                     }
                     continue;
                 }
                 // Timer：到点冒泡 @triggered（value = 累计触发次数）供宿主 drain。
-                // 与 FrameAnimation 不同，这里**从不置 any**：any 会让宿主把整个 ScrollView 登记成脏
-                // 区逐帧重绘，而定时器不产生任何像素；是否需要继续被驱动已由 has_animation()
+                // 与 FrameAnimation 不同，这里**从不置 repaint/keep**：repaint 会让宿主把整个 ScrollView
+                // 登记成脏区逐帧重绘，而定时器不产生任何像素；是否需要继续被驱动已由 has_animation()
                 // 按 `is_running()` 的 liveness 判定，无需靠返回值保活。
                 if let Some(tm) = w.as_any_mut().downcast_mut::<crate::component::widget::timer::Timer>() {
                     if tm.tick(now_ms) && tm.on_triggered.is_some() {
@@ -5857,11 +5901,12 @@ impl ScrollView {
                                     }
                                 }
                                 self.needs_full_redraw.set(true);
-                                any = true;
+                                repaint = true;
+                                keep = true;
                             }
                         }
                         if running {
-                            any = true;
+                            keep = true;
                         }
                         continue;
                     }
@@ -5882,11 +5927,11 @@ impl ScrollView {
                                     }
                                 }
                                 self.needs_full_redraw.set(true);
-                                any = true;
+                                repaint = true;
                             }
                         }
                         if running {
-                            any = true;
+                            keep = true;
                         }
                         continue;
                     }
@@ -5926,10 +5971,10 @@ impl ScrollView {
                             }
                         }
                         self.needs_full_redraw.set(true);
-                        any = true;
+                        repaint = true;
                     }
                     if running {
-                        any = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5958,22 +6003,23 @@ impl ScrollView {
                             }
                         }
                         self.needs_full_redraw.set(true);
-                        any = true;
+                        repaint = true;
                     }
                     if running {
-                        any = true;
+                        keep = true;
                     }
                     continue;
                 }
                 // 仅 Snapping 回弹/展开时逐帧推进行偏移（Idle 态 tick 返回 false、
-                // is_animating 亦为 false，不标脏、不置 any，避免空闲空转重绘）。
+                // is_animating 亦为 false，不标脏、不置 repaint/keep，避免空闲空转重绘）。
                 if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
                     if swipe.tick(now_ms) {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     } else if swipe.is_animating() {
-                        any = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -5996,7 +6042,8 @@ impl ScrollView {
                                 ba.last_target_value = new_val;
                                 // 应用目标（本容器命中或穿透内层）；命中即已标脏/置整容器重绘
                                 if self.apply_target_by_binding(&tgt_name, tp, new_val) {
-                                    any = true;
+                                    repaint = true;
+                                    keep = true;
                                 }
                             }
                         }
@@ -6010,7 +6057,8 @@ impl ScrollView {
                     if info.frame_changed {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -6019,7 +6067,8 @@ impl ScrollView {
                         progress.tick();
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
@@ -6029,13 +6078,23 @@ impl ScrollView {
                 // 重新收集子件视口（present 侧 REFRESH 才能收到内层 Scene3D 新姿态）。
                 if let Some(inner) = w.as_any_mut().downcast_mut::<ScrollView>() {
                     let a1 = inner.advance_scroll_anim();
-                    let a2 = inner.tick_animations();
+                    let (a2, k2) = inner.tick_animations();
+                    // 内层冒泡的 @triggered/@scroll 事件向上并入本容器，否则嵌套 SV 内的
+                    // FrameAnimation/Timer 事件沉底丢失（与点击转发腿的事件冒泡口径一致）。
+                    let inner_events = inner.take_pending_events();
+                    if !inner_events.is_empty() {
+                        self.pending_events.borrow_mut().extend(inner_events);
+                        keep = true;
+                    }
                     if a1 || a2 {
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
-                        continue;
+                        repaint = true;
+                        keep = true;
+                    } else if k2 {
+                        keep = true;
                     }
+                    continue;
                 }
                 // Scene3D：推进自旋转（仅 3d feature）。2D 层占位底色不变，但 present() 合成 3D 需要从
                 // Scene3D.render 重新推入视口收集器，故仍标脏子件让本帧重绘该区域：
@@ -6046,13 +6105,14 @@ impl ScrollView {
                         s3d.tick();
                         drop(w);
                         self.mark_child_dirty(wp);
-                        any = true;
+                        repaint = true;
+                        keep = true;
                     }
                     continue;
                 }
             }
         }
-        any
+        (repaint, keep)
     }
 
     /// 转发滚动偏移更新到内容组件
@@ -9044,5 +9104,41 @@ mod badge_mark_overflow_repaint_tests {
                  旧实现把 clip 顶边落回组件顶边，这半截会停在上一帧的 primary 蓝"
             );
         }
+    }
+}
+
+/// 绑定重放每帧重推未变值时的脏子件去重回归：`set_inner_widget_attr_marked(..., false)`
+/// 必须下发值但不登记局部重绘，否则未变子件不断累积，下一次任意局部重绘会把它们一起
+/// 重画，分散矩形的包围盒越过渲染器整幅 swizzle 阈值退化成全屏刷新。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod inner_attr_dirty_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    #[test]
+    fn unchanged_inner_attr_does_not_mark_child_dirty() {
+        let mut label = Component::new("Label".to_string());
+        label.id = 8101;
+        label.attributes.insert("text".to_string(), AttrValue::String("旧".to_string()));
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8100;
+        root.children.push(label);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+        let inner = sv.find_widget_by_id(8101).expect("内容模板里的 Label 应已建件");
+
+        // 未变化（调用方告知 mark_dirty=false）：值照常下发，但不入脏队列
+        assert!(sv.set_inner_widget_attr_marked(8101, "text", "新", false));
+        assert!(sv.dirty_children.borrow().is_empty(), "未变化的属性推送不得登记脏子件");
+        {
+            let w = inner.lock().unwrap();
+            let lb = w.as_any().downcast_ref::<crate::component::widget::label::Label>().unwrap();
+            assert_eq!(lb.text, "新", "值仍必须下发（防与模型脱节）");
+        }
+
+        // 确有变化：必须登记脏子件
+        assert!(sv.set_inner_widget_attr_marked(8101, "text", "新2", true));
+        assert!(sv.dirty_children.borrow().iter().any(|c| std::sync::Arc::ptr_eq(c, &inner)));
     }
 }

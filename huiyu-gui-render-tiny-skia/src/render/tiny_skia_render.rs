@@ -976,6 +976,79 @@ fn swizzle_rgba_to_0rgb(src: &[u8], dst: &mut [u32]) {
     }
 }
 
+/// 脏矩形列表上限。达到上限后不再降级为整帧全量，而是把新矩形并入
+/// 「包围盒面积增量最小」的已有矩形，保持逐矩形局部提交路径。
+const MAX_DAMAGE_RECTS: usize = 128;
+
+/// 把 `rect` 并入脏矩形列表：
+/// - 已被任一已有矩形包含 ⇒ 直接丢弃（无需再画/再拷贝）；
+/// - 与已有矩形相交或共边相邻 ⇒ 合并为并集包围盒并移除被并项，重复直到稳定
+///   （合并只会在共边相邻 / 真实重叠时发生，不引入额外空白像素）；
+/// - 数量达上限 ⇒ 与并集面积增量最小的已有矩形合并，避免退化整帧。
+fn push_damage_rect(d: &mut Vec<(i32, i32, i32, i32)>, mut rect: (i32, i32, i32, i32)) {
+    let area = |r: (i32, i32, i32, i32)| r.2 as i64 * r.3 as i64;
+    let union = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let x0 = a.0.min(b.0);
+        let y0 = a.1.min(b.1);
+        let x1 = (a.0 + a.2).max(b.0 + b.2);
+        let y1 = (a.1 + a.3).max(b.1 + b.3);
+        (x0, y0, x1 - x0, y1 - y0)
+    };
+    let contains = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        b.0 >= a.0 && b.1 >= a.1 && b.0 + b.2 <= a.0 + a.2 && b.1 + b.3 <= a.1 + a.3
+    };
+    // 相交或共边相邻（不含仅对角点接触，避免凭空多算空白像素）。
+    let mergeable = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        let ax1 = a.0 + a.2;
+        let ay1 = a.1 + a.3;
+        let bx1 = b.0 + b.2;
+        let by1 = b.1 + b.3;
+        let x_overlap = a.0 < bx1 && b.0 < ax1;
+        let y_overlap = a.1 < by1 && b.1 < ay1;
+        let x_touch = a.0 <= bx1 && b.0 <= ax1;
+        let y_touch = a.1 <= by1 && b.1 <= ay1;
+        (x_overlap && y_touch) || (y_overlap && x_touch)
+    };
+    loop {
+        let mut merged = false;
+        let mut i = 0;
+        while i < d.len() {
+            let a = d[i];
+            if contains(a, rect) {
+                return;
+            }
+            if mergeable(a, rect) {
+                rect = union(a, rect);
+                d.swap_remove(i);
+                merged = true;
+                // 合并扩张后可能又碰到前面的矩形，从头再扫一次。
+                break;
+            }
+            i += 1;
+        }
+        if !merged {
+            break;
+        }
+    }
+    if d.len() < MAX_DAMAGE_RECTS {
+        d.push(rect);
+        return;
+    }
+    let mut best = 0usize;
+    let mut best_growth = i64::MAX;
+    let mut best_rect = rect;
+    for (i, &a) in d.iter().enumerate() {
+        let u = union(a, rect);
+        let growth = area(u) - area(a);
+        if growth < best_growth {
+            best_growth = growth;
+            best = i;
+            best_rect = u;
+        }
+    }
+    d[best] = best_rect;
+}
+
 /// 脏矩形**并集包围盒**（渲染空间，裁剪到画布内）。返回 `(x0, y0, x1, y1)`，末端开区间；
 /// 全在画布外 / 空矩形返回 `None`。
 ///
@@ -2151,7 +2224,9 @@ impl TinySkiaRender {
 
     /// 登记一个脏区（**绝对设备坐标**，自动 clamp 到本实例画布，丢弃空矩形）。
     ///
-    /// 主实例：追加进 `damage` 列表，超过上限则改走全量提交。
+    /// 主实例：并入 `damage` 列表——与已有脏区相交/相邻/被包含时先合并，把大量
+    /// 相邻控件（滚动列表整屏重绘）的碎矩形收敛成少数大矩形，避免触及上限后退化为
+    /// 整帧全量提交。
     /// 带实例：先减 `band_y0` 平移成带内坐标再并入紧致并集（绘制代码传进来的都是绝对坐标；
     /// 唯一的例外是 [`blit_cached_text`](Self::blit_cached_text)，它拿到的已是带内值，故那里
     /// 把 `band_y0` 加回去）。带实例不建矩形列表，故不占主实例的矩形额度。
@@ -2181,12 +2256,7 @@ impl TinySkiaRender {
             return;
         }
         let mut d = self.damage.lock().unwrap();
-        // 脏矩形过多时直接升级为全量提交，避免逐矩形拷贝/提交反而慢于整幅。
-        if d.len() >= 48 {
-            self.full_damage.store(true, Ordering::Relaxed);
-            return;
-        }
-        d.push((x, y, w, h));
+        push_damage_rect(&mut d, (x, y, w, h));
     }
 
     /// 将逻辑像素矩形（可选与另一逻辑矩形求交）转为物理像素脏区并登记。
@@ -5042,9 +5112,11 @@ impl Render for TinySkiaRender {
                     }
                 }
                 // 只登记局部脏区：不再置 full_damage，present 可走局部提交（收益的另一半）。
+                // 走 `push_damage_rect` 与其余登记口同一套去重/合并/上限退化口径，避免
+                // 多块背景快照相邻时挤占脏区名额或把并集拉成大矩形。
                 if let Ok(mut d) = self.damage.lock() {
                     for (r, _) in snapshots {
-                        d.push((r.x as i32, r.y as i32, r.width as i32, r.height as i32));
+                        push_damage_rect(&mut d, (r.x as i32, r.y as i32, r.width as i32, r.height as i32));
                     }
                 }
                 return;
@@ -7116,6 +7188,44 @@ mod m101_ab {
         assert_eq!(union_area(&[], pw, ph), 0);
         // 完全覆盖 ⇒ 等于画布面积（阈值判据据此不会误放行）
         assert_eq!(union_area(&[(0, 0, pw as i32, ph as i32)], pw, ph), (pw * ph) as i64);
+    }
+
+    /// 脏矩形先合并再登记：相邻/重叠/包含都被收敛，且不改变覆盖点集；
+    /// 大量碎矩形（旧 48 上限场景）不得丢覆盖、也不得退化为全量。
+    #[test]
+    fn push_damage_rect_merges_and_never_drops_coverage() {
+        let mut d = Vec::new();
+        // 左右相邻 → 合并成一条
+        push_damage_rect(&mut d, (0, 0, 10, 10));
+        push_damage_rect(&mut d, (10, 0, 10, 10));
+        assert_eq!(d, vec![(0, 0, 20, 10)]);
+        // 重叠 → 合并
+        push_damage_rect(&mut d, (5, 5, 10, 10));
+        assert_eq!(d, vec![(0, 0, 20, 15)]);
+        // 被包含 → 丢弃
+        push_damage_rect(&mut d, (2, 2, 4, 4));
+        assert_eq!(d, vec![(0, 0, 20, 15)]);
+        // 未接触（留 1px 缝）→ 不合并
+        push_damage_rect(&mut d, (21, 0, 5, 5));
+        assert_eq!(d.len(), 2);
+
+        // 200 个互不相邻的 4×4 碎块（间隔 8px）：旧实现第 49 个就置 full_damage，
+        // 新实现限制在 MAX_DAMAGE_RECTS 以内且每个碎块中心仍被至少一个矩形覆盖。
+        let mut d = Vec::new();
+        let mut orig = Vec::new();
+        for i in 0..200i32 {
+            let (x, y) = ((i % 20) * 8, (i / 20) * 8);
+            orig.push((x, y, 4, 4));
+            push_damage_rect(&mut d, (x, y, 4, 4));
+        }
+        assert!(d.len() <= MAX_DAMAGE_RECTS, "矩形数不得超上限：{}", d.len());
+        for &(x, y, w, h) in &orig {
+            let (cx, cy) = (x + w / 2, y + h / 2);
+            assert!(
+                d.iter().any(|&(rx, ry, rw, rh)| cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh),
+                "碎块中心 ({cx},{cy}) 未被任何脏矩形覆盖"
+            );
+        }
     }
 
     /// `blit_axis_range` 必须与「逐像素判定」给出同一区间（C5 的逐位等价根据）。

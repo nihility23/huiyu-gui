@@ -2601,6 +2601,38 @@ impl WidgetRegistry {
         std::mem::take(&mut self.pending_layout_attrs)
     }
 
+    /// C8 配套守卫：Label 文本改变后的**预测绘制足迹**若与 z-order 更后的主表兄弟件正面积相交，
+    /// 增量帧只重画本件会把新增的下缘/宽度余量（单行 `font_size + 2`、`wrap_content` 实测余量）
+    /// 盖到兄弟身上，必须退回整帧由整树按声明顺序重新合成。
+    /// `id` 升序即 z-order（与 [`Self::sorted_dirty_ids`] 同口径）。
+    fn label_footprint_hits_later_sibling(&self, id: u64, rect: (f32, f32, f32, f32)) -> bool {
+        let (rx, ry, rw, rh) = rect;
+        if rw <= 0.0 || rh <= 0.0 {
+            return false;
+        }
+        for (&oid, other_ptr) in self.widgets.iter() {
+            if oid <= id {
+                continue;
+            }
+            let Ok(other) = other_ptr.lock() else { continue };
+            // 不可见的浮层宿主不占画面（隐藏态的 Dialog/Drawer/FloatLayout 等仍留在主表）。
+            if let Some(h) = other.overlay_host_state() {
+                if !h.is_visible {
+                    continue;
+                }
+            }
+            let (ox, oy) = other.get_position();
+            let (ow, oh) = other.get_size();
+            if ow <= 0.0 || oh <= 0.0 {
+                continue;
+            }
+            if ox < rx + rw && ox + ow > rx && oy < ry + rh && oy + oh > ry {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         // A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
@@ -2677,6 +2709,8 @@ impl WidgetRegistry {
                 return;
             }
             let mut overlay_visible: Option<bool> = None;
+            // C8：放行增量但需在锁外核对「新足迹是否压到 z-order 更后的兄弟」。
+            let mut label_footprint: Option<(f32, f32, f32, f32)> = None;
             if let Ok(mut w) = widget_ptr.lock() {
                 // Label 绑定文本「发生变化」→ 按【本件能否自擦净上一帧】决定是否请整帧
                 //（**C8**，2026-12-09 由「一律全量」收口到这里）。
@@ -2687,16 +2721,23 @@ impl WidgetRegistry {
                 // 同页纯视频腿增量 3 298µs，见 CpuPerfReport.md §5.4）。而「全量」从来不是防残影的
                 // 充要手段：`Label::render` 本来就画一块不透明底色矩形 + 一条
                 // `[本帧右缘, 上帧右缘)` 的擦除条带（`prev_bg_w`）——文本变短的尾部残留靠的就是它。
-                // 真正非整帧不可的只有一类：本件要擦 / 要画的像素**越出了自身布局盒**（那些像素属于
-                // 兄弟件，增量帧不重画兄弟件）。盒内盒外这件事只有控件自己量得准，故判据落在
-                // [`Label::text_change_needs_full_render`] 这**唯一出口**上（含 `HYGUI_LABEL_TEXT_INCR`
-                // 回退档）；本处不再保留第二条理由，也不再复述它的口径。
+                // 真正非整帧不可的只有两类：本件要擦 / 要画的像素**越出了自身布局盒**（旧足迹不
+                // 被新足迹包含，只有整帧 clear 能擦掉）；或新足迹**压到 z-order 更后的兄弟件**
+                // （那些像素属于兄弟，增量帧不重画兄弟件）。第一类由
+                // [`Label::text_change_needs_full_render`] 这**唯一出口**判（含
+                // `HYGUI_LABEL_TEXT_INCR` 回退档）；第二类在锁外由
+                // [`Self::label_footprint_hits_later_sibling`] 判。
                 let (text_changed, label_needs_full) = match w
                     .as_any()
                     .downcast_ref::<crate::component::widget::label::Label>()
                 {
                     Some(l) if attr_name == "text" => {
-                        (l.text != value, l.text_change_needs_full_render(value))
+                        let changed = l.text != value;
+                        let needs_full = l.text_change_needs_full_render(value);
+                        if changed && !needs_full {
+                            label_footprint = l.text_change_footprint(value);
+                        }
+                        (changed, needs_full)
                     }
                     _ => (false, false),
                 };
@@ -2736,6 +2777,11 @@ impl WidgetRegistry {
                     overlay_visible = Some(target);
                         }
                     }
+                }
+            }
+            if let Some(rect) = label_footprint {
+                if self.label_footprint_hits_later_sibling(id, rect) {
+                    self.needs_full_render = true;
                 }
             }
             if let Some(vis) = overlay_visible {
@@ -2836,7 +2882,7 @@ impl WidgetRegistry {
         for (sid, widget_ptr) in self.widgets.iter() {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                    if scroll.set_inner_widget_attr(id, attr_name, value) {
+                    if scroll.set_inner_widget_attr_marked(id, attr_name, value, inner_changed) {
                         // 内部子组件重绘由该 ScrollView 的渲染路径驱动，需把容器本身登记为脏
                         if inner_changed {
                             self.dirty_widgets.insert(*sid);
@@ -4404,28 +4450,33 @@ impl WidgetRegistry {
             }
         }
         for (sid, sptr) in scroll_entries {
-            let (advanced, inner_events, inner_overlays) = if let Ok(mut w) = sptr.lock() {
+            // 返回 (needs_repaint, keep_alive, events, overlays)：
+            // - needs_repaint：自身滚动动画推进或内部子件确有像素变化 ⇒ 把整个 ScrollView 标脏重渲染；
+            // - keep_alive：内部仅存在在跑的动画（如 running 的 FrameAnimation 心跳帧）⇒ 只保活
+            //   LoadingTick、不标脏宿主。二者混同（旧实现把 keep 也当 advanced）会让含心跳帧的
+            //   ScrollView 每帧被整块标脏，damage 越过渲染器全幅 swizzle 阈值退化成整屏刷新。
+            let (needs_repaint, keep_alive, inner_events, inner_overlays) = if let Ok(mut w) = sptr.lock() {
                 match w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     Some(scroll) => {
                         // 先推进自身滚动渐进/惯性动画（改 scroll_offset），再驱动内部动画子组件。
-                        let mut adv = scroll.advance_scroll_anim();
-                        if scroll.tick_animations() {
-                            adv = true;
-                        }
+                        let scrolled = scroll.advance_scroll_anim();
+                        let (repaint, keep) = scroll.tick_animations();
+                        let needs_repaint = scrolled || repaint;
+                        let keep_alive = keep || needs_repaint;
                         // 渐进/惯性帧推进 `scroll_offset` 时，`set_scroll_offset` 会收起
                         // 内部浮层（Select/Dropdown/Pagination…）并冒泡 Unregister 请求；本 tick
                         // 路径此前**不消费**该请求 ⇒ 滚轮已滚、面板逻辑上也已收起，Overlay 条目
                         // 却仍留在注册表里继续绘制（实测：平滑滚动后 Dropdown 面板悬在旧屏幕位置、
                         // 与触发器脱节，且点击被它吃掉）。与点击/移动/滚轮三条转发腿同构：此处一并
                         // 取走，循环后统一应用。
-                        let reqs = if adv { scroll.take_pending_overlay() } else { Vec::new() };
+                        let reqs = if needs_repaint { scroll.take_pending_overlay() } else { Vec::new() };
                         // 冒泡内部 FrameAnimation 的 @triggered 事件与滚动动画冒泡的 @scroll
-                        (adv, scroll.take_pending_events(), reqs)
+                        (needs_repaint, keep_alive, scroll.take_pending_events(), reqs)
                     }
-                    None => (false, Vec::new(), Vec::new()),
+                    None => (false, false, Vec::new(), Vec::new()),
                 }
             } else {
-                (false, Vec::new(), Vec::new())
+                (false, false, Vec::new(), Vec::new())
             };
             // 滚动帧里冒泡的 Overlay 请求：Register 需要先反查宿主内部件指针（供后续
             // Overlay 内点击折算），故在锁内取好后延到循环外应用。
@@ -4448,7 +4499,10 @@ impl WidgetRegistry {
             if !inner_events.is_empty() {
                 events.extend(inner_events);
             }
-            if advanced {
+            if keep_alive {
+                has_anim = true;
+            }
+            if needs_repaint {
                 has_anim = true;
                 self.dirty_widgets.insert(sid);
                 // 滚动动画推进后，内嵌 Html/Video 叠加层需跟随平移（与滚轮/拖拽路径一致）
@@ -21561,6 +21615,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 s3d.entities.len(), s3d.lights.len(), s3d.x, s3d.y, s3d.width, s3d.height);
             Some(Arc::new(Mutex::new(Box::new(s3d) as Box<dyn Widget>)))
         }
+        // Form 是纯布局容器（类似 Window）：仅承担 FormItem 行排布与属性下沉，自身不建 widget；
+        // 其子件由主递归继续构建。这里静默返回 None，避免落入 `_` 被误报成未知组件标签。
+        "Form" => None,
         _ => {
             // 源码通道工厂表命中 → 实例化（与内置臂同一 WidgetPtr 形态）。
             // 外壳 create_widget 已统一收口 `hidden: true` 与 `set_dsl_id` 回填，
@@ -27493,13 +27550,62 @@ mod label_text_incr_leg_tests {
         reg.set_widget_attr(790_002, "text", "新");
         assert!(reg.needs_full_render, "没渲染过 ⇒ 保守全量，不得拿空记账当「盒内」证据");
 
-        // 已渲染但新文本行数溢出盒高 ⇒ 第⑤条命中。
+        // 已渲染且为定高多行：新文本行数再多也被自身盒裁剪，新足迹 = 旧足迹 ⇒ 放行增量；
+        // （有 z-order 更后的兄弟件与足迹相交时由 `label_footprint_hits_later_sibling` 另行撤回全量，
+        // 见下方 `label_footprint_hitting_later_sibling_forces_full_frame`。）
         let (mut reg2, _) = registry_with_painted_label(790_003);
         reg2.needs_full_render = false;
         reg2.dirty_widgets.clear();
         reg2.set_widget_attr(790_003, "text", &"很".repeat(200));
-        assert!(reg2.needs_full_render, "新文本越出自身盒 ⇒ 仍须整帧（兄弟件得重画）");
+        assert!(!reg2.needs_full_render, "定高多行文本再长也裁在自身盒内 ⇒ 放行增量");
         assert!(reg2.dirty_widgets.contains(&790_003));
+    }
+
+    /// C8 兄弟守卫：新足迹与 z-order 更后的兄弟件相交 ⇒ 增量只重画本件会盖住兄弟，必须整帧；
+    /// 与更早（更低 z-order）的兄弟相交不触发（本件后画，盖住它们是全量帧本来也会做的事）。
+    #[test]
+    fn label_footprint_hitting_later_sibling_forces_full_frame() {
+        let knob = Label::label_text_incr_knob();
+        knob.set(true);
+        let id = 790_005_u64;
+        let (mut reg, _) = registry_with_painted_label(id);
+
+        // 更早的兄弟（id 更小）与足迹重叠：不触发整帧。
+        reg.insert(
+            790_004,
+            Arc::new(Mutex::new(
+                Box::new(Label::with_size(100.0, 30.0, 60.0, 20.0, "早兄弟")) as Box<dyn Widget>,
+            )),
+        );
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+        reg.set_widget_attr(id, "text", "短文本");
+        assert!(!reg.needs_full_render, "与 z-order 更早的兄弟重叠不得触发整帧");
+
+        // 更后的兄弟（id 更大）与足迹重叠：必须整帧。
+        reg.insert(
+            790_006,
+            Arc::new(Mutex::new(
+                Box::new(Label::with_size(100.0, 30.0, 60.0, 20.0, "晚兄弟")) as Box<dyn Widget>,
+            )),
+        );
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+        reg.set_widget_attr(id, "text", "又短文本");
+        assert!(reg.needs_full_render, "新足迹压到 z-order 更后的兄弟 ⇒ 必须整帧重合成");
+        assert!(reg.dirty_widgets.contains(&id));
+
+        // 与更后的兄弟分离时恢复放行增量。
+        reg.insert(
+            790_006,
+            Arc::new(Mutex::new(
+                Box::new(Label::with_size(500.0, 500.0, 60.0, 20.0, "远处兄弟")) as Box<dyn Widget>,
+            )),
+        );
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+        reg.set_widget_attr(id, "text", "再短文本");
+        assert!(!reg.needs_full_render, "与更后兄弟不相交 ⇒ 仍放行增量");
     }
 
     /// 静默失效守卫：`attr_value_memo` 已记同值（别的写入路径直改过 `l.text`）时

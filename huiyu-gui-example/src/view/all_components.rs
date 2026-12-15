@@ -2350,11 +2350,32 @@ pub struct AcTextOverflow;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcTextOverflow {}
 
-/// 片段：叠放 StackLayout（并入自独立页 stack_layout；切页回调与状态在宿主）
+/// 片段：叠放 StackLayout（并入自独立页 stack_layout；嵌在宿主时解析到宿主，
+/// 独立 `--hy-start-view=ui/ac/ac_stack_layout` 启动时用本结构体自身字段与回调）
 #[view("ui/ac/ac_stack_layout.ui")]
-pub struct AcStackLayout;
+pub struct AcStackLayout {
+    /// 绑定档 `current: {{sl_page}}` 当前页下标
+    pub sl_page: i32,
+    /// 状态回显（`{{sl_status}}`）
+    pub sl_status: String,
+}
 #[huiyu_gui::huiyu_gui_macros::view_impl]
-impl AcStackLayout {}
+impl AcStackLayout {
+    async fn on_create(&mut self) {
+        self.sl_page = 0;
+        self.sl_status = "（当前页 0：只渲染第 0 页，其余页不建控件）".to_string();
+    }
+    #[callback]
+    async fn sl_next_page(&mut self) {
+        self.sl_page = (self.sl_page + 1).rem_euclid(3);
+        self.sl_status = format!("① current = {} → 只渲染第 {} 页（其余页不进布局、不建控件）", self.sl_page, self.sl_page);
+    }
+    #[callback]
+    async fn sl_prev_page(&mut self) {
+        self.sl_page = (self.sl_page - 1).rem_euclid(3);
+        self.sl_status = format!("① current = {} → 只渲染第 {} 页（其余页不进布局、不建控件）", self.sl_page, self.sl_page);
+    }
+}
 
 /// 片段：自绘容器对齐（并入自独立页 layout_selfdraw；子件探针 selfdraw_probe 在宿主）
 #[view("ui/ac/ac_layout_selfdraw.ui")]
@@ -2633,11 +2654,32 @@ pub struct AcMedia;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcMedia {}
 
-/// 片段：动画
+/// 片段：动画（嵌在宿主时字段与回调解析到 AllComponents；
+/// 独立 `--hy-start-view=ui/ac/animation` 启动时用本结构体自身字段与回调）
 #[view("ui/ac/animation.ui")]
-pub struct AcAnimation;
+pub struct AcAnimation {
+    /// FrameAnimation 帧计数
+    pub frame_count: u64,
+    /// Timer 固定频率模式累计触发次数
+    pub timer_count: u64,
+    /// Timer crontab 模式累计触发次数
+    pub cron_count: u64,
+}
 #[huiyu_gui::huiyu_gui_macros::view_impl]
-impl AcAnimation {}
+impl AcAnimation {
+    #[callback]
+    async fn on_frame_tick(&mut self) {
+        self.frame_count = self.frame_count.wrapping_add(1);
+    }
+    #[callback]
+    async fn on_timer_tick(&mut self, event: &Event) {
+        self.timer_count = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+    }
+    #[callback]
+    async fn on_cron_fire(&mut self, event: &Event) {
+        self.cron_count = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+    }
+}
 
 /// 片段：导航与步骤 API
 #[view("ui/ac/nav_api.ui")]
