@@ -183,16 +183,10 @@ impl CheckBox {
     /// 其边界内完整重绘（含背景）」）。本组件只画小方框与文字，一旦不清底，本帧字形就会
     /// 叠在上一帧字形上：抗锯齿边缘逐次加深，看起来正是「勾选后字变粗、取消勾选也不回退」。
     fn erase_bg_color(&self) -> huiyu_gui_ui::style::color::Color {
-        use crate::component::widget::label::BgSource;
-        let theme = crate::theme::get_theme();
-        match self.inherited_bg {
-            Some(BgSource::Explicit(c)) => c,
-            Some(BgSource::ThemeBackground) => theme.background_color,
-            // 浮层宿主（Dialog/Drawer/FloatLayout）播种的面板底色：擦除色必须跟宿主本体那笔填充同源，
-            // 否则弹窗里的 CheckBox 会拿 `surface_color`（白）去擦灰底。
-            Some(BgSource::ThemeDialogBg) => theme.dialog_bg_color,
-            Some(BgSource::ThemeSurface) | None => theme.surface_color,
-        }
+        // 枚举 → 色值的映射收敛在 `BgSource::resolve`（与 Loading/Label 同源，避免分叉）。
+        self.inherited_bg
+            .map(|b| b.resolve())
+            .unwrap_or_else(|| crate::theme::get_theme().surface_color)
     }
 
     /// 字重解析：文字外观只由 `font-weight` 决定，与 `checked` 完全无关。

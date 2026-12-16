@@ -15,7 +15,7 @@
 //!   [`ensure_started`] 在 wasm 下为空实现。
 //! - 本模块只**报警**、不**自愈**：合作式取消后来已随抢占式取消链落地
 //!   （可唤醒的 `CancelToken` + 每轮 `select!`），因此判死时**默认**顺手取消各视图在途回调
-//!   （把「卡死待重启」降级成「视图恢复可点」）；`HYGUI_CB_CANCEL_ON_STALL=0` 回到旧的「只报警」。
+//!   （把「卡死待重启」降级成「视图恢复可点」）。
 //!   同步死循环仍是边界：那类停摆下泵心跳也停，取消分支压根没机会被 poll。
 //! - 只读一个原子计数 + 短暂锁 `STATE`；`STATE` 铁律「不跨 await 持锁」⇒ 无新增死锁面、无 ABBA。
 //!
@@ -80,15 +80,6 @@ mod imp {
             .unwrap_or(*DEADLOCK_MS)
     });
 
-    /// `HYGUI_CB_CANCEL_ON_STALL=0`：判死时**不**取消各视图在途回调，退回  之前的「只报警」。
-    ///
-    ///  之后的缺省是 **true**：令牌已经能唤醒 parked 的任务，取消才真正有效；旧缺省 false 是
-    /// 因为「置位但无唤醒」时那个动作形同虚设，留着徒增风险。设 `0` 仅用于对照取证（验证
-    /// 「不取消就只能重启」）。
-    static CANCEL_ON_STALL: Lazy<bool> = Lazy::new(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_CB_CANCEL_ON_STALL").unwrap_or(true)
-    });
-
     /// 惰性拉起看门狗线程（首个泵轮调用；`Once` 保证只起一次）。
     ///
     /// 必须在**泵已存活**之后调用（首个 `on_pump_round`）：线程只观察后续心跳，早起无意义。
@@ -109,7 +100,7 @@ mod imp {
             *DEADLOCK_MS,
             *RENDER_DEADLOCK_MS,
             *ABORT_MS,
-            *CANCEL_ON_STALL
+            true
         );
         let mut last_beat = callback_pump::heartbeat();
         // 心跳「最后一次推进」以来的累计静止时长（ms），按采样累加。
@@ -146,13 +137,9 @@ mod imp {
                 // poll 里退出、探针被回收，之后再也分不出「谁是真卡死的那一个」。
                 let heads = callback_pump::stalled_heads();
                 // 定点取消真停摆者（`phase=in-callback` 且 held 最长），
-                // 未命中（卡点在框架侧）才回退全量。缺省开，`HYGUI_CB_CANCEL_ON_STALL=0` 退回
-                // 「只报警」。对同步死循环仍无效——那类停摆靠 `ABORT_MS` 或外部重启。
-                let cancelled = if *CANCEL_ON_STALL || abort_now {
-                    callback_pump::cancel_stalled_best_effort(&heads)
-                } else {
-                    0
-                };
+                // 未命中（卡点在框架侧）才回退全量。对同步死循环仍无效——那类停摆靠
+                // `ABORT_MS` 或外部重启。
+                let cancelled = callback_pump::cancel_stalled_best_effort(&heads);
                 let dump = callback_pump::stalled_dump();
                 let views: Vec<StallView> = heads.into_iter().map(StallView::from_row).collect();
                 // 主线程读数一并进 dump ⇒ 日志、工件、钩子事件三处是**同一份**文本。

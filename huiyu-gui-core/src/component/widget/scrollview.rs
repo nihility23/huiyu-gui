@@ -3,7 +3,7 @@
 //! 并提供滚轮滚动、滑块拖拽、轨道点击跳转等交互。
 //! 实现复用了 TabControl 的模板布局 / 内容缓存 / 交互转发机制。
 
-use huiyu_gui_graphics::render::Render;
+use huiyu_gui_graphics::render::{Render, scroll_blit_band};
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
@@ -303,29 +303,24 @@ impl ScrollAnimator {
     }
 }
 
-/// 条带 blit 滚动复用总开关（默认关闭，可用环境变量临时开启）。
+/// 条带 blit 滚动复用总开关（**已固化恒开**，原 `HYGUI_SCROLL_BLIT` 环境变量旋钮删除）。
 ///
 /// 开启后滚动只搬运已渲染像素、仅重绘新露出的窄条，避免每格滚轮都把整页内容（文本
-/// shaping / 表格 / 图片）重新光栅化。但条带复用的正确前提（平移区与补绘条带严格互补且都
-/// 落在物理像素网格、且父/子裁剪边界完全一致）在实践中难以保证，会残留未擦除的旧帧像素，
-/// 表现为滚动时内容「虚影/重影」（同一文本在旧位置与新位置各留一份、甚至叠字）。整数 DPI
-/// （100%/200%）与分数 DPI（125%/150%/2.625/2.75）均可复现，只是分数 DPI 下更严重。
+/// shaping / 表格 / 图片）重新光栅化。历史上曾因条带边界与平移区未严格互补、分数 DPI
+/// 下未对齐物理像素网格而残留旧帧像素（滚动残影），现已修复：
+/// - 平移几何（区域与位移取整）由渲染器 `scroll_blit_geometry` 单点上报，与 `blit_scroll`
+///   共用同一份取整规则，调用方把条带边界算在物理像素网格上（分数 DPI 同样精确对齐）；
+/// - 条带向平移区一侧外扩 1 物理行作重叠保险（`scroll_blit_band`），消除 `物理整数 / sf`
+///   乘回 `sf` 的 ±1 ulp 往返导致接缝行欠覆盖残留；
+/// - 端到端回归夹具 `scroll_blit_roundtrip_tests` 在 100%/125%/150%/200% 下多帧累积滚动
+///   逐字节对照整页重绘。
 ///
-/// 该缺陷一旦发生就无法自愈：被 blit 搬走却没被补绘条带覆盖的像素，其所在行不在本帧
-/// 任何补绘/铺底范围内，之后只会跟着后续平移继续搬运，于是每帧留下一层旧画面，累积成
-/// 一条竖直拖影（Android 触屏拖动时最明显：合并后的每帧滚动量大、位移还常带小数，
-/// 条带与平移区最容易错位一行）。桌面/Web 因总开关为 false 一直是整页重绘，故从未暴露。
-///
-/// 故默认在所有平台关闭，统一走「清空内容区 + 视口裁剪内整页重绘」的正确路径
-/// （文本位图有 text_bitmap_cache、图片有位图缓存，滚动帧的重绘成本可控）。
-/// 需要做性能对比时用 `HYGUI_SCROLL_BLIT=1` 临时打开该快路径。
+/// 与 A 组固化旋钮同款：用 `TriKnob::fixed` 固定档而不读环境变量，保留进程内 `set()`
+/// 供单测/基准同页 A/B（残影类改动需同进程来回切档对照）；产品行为恒走条带 blit 路径。
 fn scroll_blit_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        // 统一布尔口径（`HYGUI_SCROLL_BLIT=1` 临时打开快路径；`0`/`false`/`off`/`no`/空 ⇒ 关）。
-        // 默认关闭：条带复用会残留旧帧像素（滚动残影），正确性优先于该快路径。
-        huiyu_gui_common::knob::env_flag("HYGUI_SCROLL_BLIT").unwrap_or(false)
-    })
+    static ENABLED: huiyu_gui_common::knob::TriKnob =
+        huiyu_gui_common::knob::TriKnob::fixed(true);
+    ENABLED.get()
 }
 
 /// 缓存的布局位置信息
@@ -496,9 +491,8 @@ pub(crate) fn child_coat_take_stats() -> (u64, u64) {
     (v & 0xFFFF_FFFF, v >> 32)
 }
 
-/// 关掉子件冗余铺底消除（`HYGUI_CHILD_COAT=0`）：留实机 A/B 对照旋钮，口径与
-/// `HYGUI_SCROLL_BLIT` / `HYGUI_PAR_RASTER` 一致——收益是否存在必须能量出来，
-/// 而不是靠读注释。
+/// 子件冗余铺底消除（**已固化恒开**，原 `HYGUI_CHILD_COAT` 环境变量旋钮删除）。
+/// 单测通道 [`CHILD_COAT_TEST_OVERRIDE`] 保留：正确性测试必须能在同一进程里逐像素对照两档。
 fn child_coat_enabled() -> bool {
     #[cfg(test)]
     {
@@ -508,10 +502,7 @@ fn child_coat_enabled() -> bool {
             _ => {}
         }
     }
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_CHILD_COAT").unwrap_or(true)
-    })
+    true
 }
 
 /// ScrollView 滚动容器组件
@@ -7247,13 +7238,13 @@ impl Widget for ScrollView {
         // 判定条件：视口尺寸未变、滚动偏移发生（物理位移非 0）、且位移量小于视口高
         // （位移过大时平移复用收益低于全量重绘，直接走全量路径）。
         // 条带边界落在物理像素网格上（geom 提供），分数 DPI（手机）同样可用；
-        // 渲染器未上报几何时退回整数 DPI 门控。
-        // 注意：该路径默认关闭（见 scroll_blit_enabled 文档），会残留未擦除的旧帧像素而
-        // 形成滚动拖影；保留实现仅供 `HYGUI_SCROLL_BLIT=1` 做性能对比。
-        if !nested && scroll_blit_enabled() && size_ok && pdy != 0 && pdx == 0 && dy.abs() < self.height
-            && (geom.is_some() || int_scale) {
-            // 持久画布原地平移：顶层与嵌套内层共用同一逻辑（嵌套时父已先把包含
-            // 本组件的像素平移到位，在当前画面上继续自我平移即可）。
+        // 渲染器未上报几何时退回整数 DPI 门控。条带 blit 已固化恒开（原 HYGUI_SCROLL_BLIT 环境变量删除）。
+        // `needs_full_redraw`（主题/网格/内容结构变化等）时必须走全量路径，不能只补绘条带。
+        if !nested && !self.needs_full_redraw.get() && scroll_blit_enabled() && size_ok && pdy != 0
+            && pdx == 0 && dy.abs() < self.height && (geom.is_some() || int_scale) {
+            // 持久画布原地平移：仅顶层 ScrollView 走本路径（`!nested`）。嵌套内层不走 blit——
+            // 父级滚动时会把包含内层组件的整块像素一起平移，内层再自我平移会二次搬动父级
+            // 已复用的像素，且内层的内容坐标裁剪由父级路径统一处理；故嵌套一律全量重绘。
             // 传入逻辑浮点 dy，由渲染层按 scale_factor 转物理像素。
             let reused = render.blit_scroll(self.x as i32, self.y as i32, inner_w as u32, blit_h as u32, 0.0, dy);
             if reused {
@@ -7269,16 +7260,15 @@ impl Widget for ScrollView {
                 //   pdy>0 内容下移（顶部露出）→ [py, py+pdy)。
                 // 两端夹紧到 blit 区内：|dy| 接近视口高时位移行数可能超出区域，越界补绘会盖到
                 // 容器外的邻居像素（无祖先裁剪时尤其明显）。
+                // 补绘条带向平移区一侧外扩 1 物理行作重叠保险（scroll_blit_band 统一实现）：
+                // 补绘坐标是物理整数反除回逻辑浮点，乘回 sf 的 ±1 ulp 往返会让接缝行的 AA 遮罩
+                // 只覆盖半个像素；重叠 1 行后接缝行必被补绘重画，消除残留旧帧像素的竖直拖影。
                 let (band_left, band_top, band_w, band_bottom) = match geom {
                     Some((px, py, pw, ph, p_dy)) => {
-                        let (t, b) = if p_dy < 0 {
-                            (py + ph + p_dy, py + ph)
-                        } else {
-                            (py, py + p_dy)
-                        };
-                        let t = t.max(py);
-                        let b = b.min(py + ph);
-                        (to_logical(px), to_logical(t), to_logical(pw), to_logical(b - t))
+                        let (t, b) = scroll_blit_band(py, ph, p_dy);
+                        // 第 4 元是条带**底边**（物理行号）不是高度：下方 band_h = band_bottom - band_top
+                        // 与 cull 区间 Some((band_top - 1.0, band_bottom + 1.0)) 都按底边口径使用。
+                        (to_logical(px), to_logical(t), to_logical(pw), to_logical(b))
                     }
                     // 渲染器未提供物理几何：仅在整数 DPI 下走到这里，整数边界本就对齐网格
                     None => {
@@ -7312,10 +7302,12 @@ impl Widget for ScrollView {
                 // 横向滚动条带被排除在 blit 之外，其内容像素是上一帧的旧画面（可能还含
                 // 条带自身），必须随本帧滚动全量补绘；滚动条本体随后由 render_decoration 盖回。
                 if hbar_h > 0.0 {
-                    // 该带的物理行区间 = 完整视口 blit 区与内容 blit 区所占行之差
+                    // 该带的物理行区间 = 完整视口 blit 区与内容 blit 区所占行之差。
+                    // 顶边向内容 blit 区侧外扩 1 物理行作重叠保险（与主条带同款）：该行既被
+                    // blit 平移改写、又被 hb 带补绘，保证接缝行必被重画、不残留旧帧混合像素。
                     let (hb_top, hb_bottom) = match (geom, geom_full) {
                         (Some((_, py, _, ph, _)), Some((_, _, _, ph_full, _))) if ph_full > ph => {
-                            (to_logical(py + ph), to_logical(py + ph_full))
+                            (to_logical((py + ph - 1).max(py)), to_logical(py + ph_full))
                         }
                         _ => (self.y + self.height - hbar_h, self.y + self.height),
                     };
@@ -8691,7 +8683,9 @@ mod child_coat_tests {
 
     /// 按 `setup` 造页、依次滚到 `offsets` 并整帧渲染，返回最后的呈现缓冲。
     /// `switch` = [`CHILD_COAT_TEST_OVERRIDE`]：1 强制开、2 强制关。
-    fn page_buf(setup: fn(&mut ScrollView), scale: f32, offsets: &[f32], switch: u8) -> Vec<u32> {
+    /// `force_full`：每帧前置 `needs_full_redraw`，排除默认的条带 blit 复用路径
+    /// （ChildCoat 记账只在全量重绘路径建立，统计口径需要它）。
+    fn page_buf(setup: fn(&mut ScrollView), scale: f32, offsets: &[f32], switch: u8, force_full: bool) -> Vec<u32> {
         CHILD_COAT_TEST_OVERRIDE.store(switch, Ordering::Relaxed);
         let mut sv = ScrollView::new(0.0, 0.0, W, H);
         setup(&mut sv);
@@ -8701,6 +8695,9 @@ mod child_coat_tests {
         let mut buf = vec![0u32; pw * ph];
         for o in offsets {
             sv.restore_scroll_offset(*o);
+            if force_full {
+                sv.needs_full_redraw.set(true);
+            }
             sv.render(&mut render);
             render.flush_shapes();
             render.render_to_buffer(&mut buf);
@@ -8712,6 +8709,9 @@ mod child_coat_tests {
     /// 关掉/打开 ChildCoat 渲染同一页，断言逐像素相同；`min_skip` / `min_paint`
     /// 规定这一页**至少**要省掉几遍、至少要照常铺几遍——没有这两个下界，逐像素相同
     /// 可能只是「两边都没省」的空转。
+    ///
+    /// 两轮校验：① 默认路径（第 2 帧起走条带 blit 复用，不建立铺底记账）逐像素相同；
+    /// ② 全量重绘路径（逐步强制 `needs_full_redraw`）再比像素并统计省掉/照常铺底的遍数。
     fn assert_identical(
         setup: fn(&mut ScrollView),
         scale: f32,
@@ -8720,11 +8720,16 @@ mod child_coat_tests {
         min_paint: u64,
     ) {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let reference = page_buf(setup, scale, offsets, 2);
+        // ① 默认路径：整数 DPI 后续帧走条带 blit，条带补绘会作废铺底记账（不计入统计）。
+        let reference = page_buf(setup, scale, offsets, 2, false);
+        let got = page_buf(setup, scale, offsets, 1, false);
+        assert_eq!(got, reference, "省掉子件同色铺底不得改变任何像素（默认条带复用路径）");
+        // ② 全量重绘路径：每一帧都建立 ChildCoat 记账，统计遍历数并再次校验逐像素相同。
+        let reference_full = page_buf(setup, scale, offsets, 2, true);
         child_coat_take_stats();
-        let got = page_buf(setup, scale, offsets, 1);
+        let got_full = page_buf(setup, scale, offsets, 1, true);
         let (skipped, painted) = child_coat_take_stats();
-        assert_eq!(got, reference, "省掉子件同色铺底不得改变任何像素");
+        assert_eq!(got_full, reference_full, "省掉子件同色铺底不得改变任何像素（全量重绘路径）");
         assert!(skipped >= min_skip, "省掉的遍数不达预期：skipped={skipped} painted={painted}");
         assert!(painted >= min_paint, "该照常铺的被省了：skipped={skipped} painted={painted}");
         if min_skip == 0 {
@@ -8785,10 +8790,11 @@ mod child_coat_tests {
         sv.render(&mut render);
         render.flush_shapes();
         render.render_to_buffer(&mut buf);
-        // 涂毒：整块画布填成纯红（模拟「上一帧的陈旧像素」）
+        // 涂毒：整块画布填成纯红（模拟「上一帧的陈旧像素」）。用 clear() 而非 clear_rect：
+        // clear 会顺带置 frame_reusable=false，下一帧 blit_scroll 不可复用 ⇒ 落回全量重绘路径。
         render.set_clear_color(255, 0, 0, 255);
-        render.clear_rect(0, 0, pw as u32, ph as u32);
-        // 逼全量重绘路径（偏移变化 → 早退/局部重绘/条带三条复用路都不成立）
+        render.clear();
+        // 偏移变化触发重绘；上一帧不可复用使条带 blit 路径被绕开，走整页重绘
         sv.restore_scroll_offset(30.0);
         sv.render(&mut render);
         render.flush_shapes();
@@ -8815,11 +8821,10 @@ mod child_coat_tests {
 /// 以及 ④ 无变化帧的早退参照。尺寸取 mac Retina 当量：逻辑 1080×720、
 /// scale 2.0 → 物理 2160×1440（与 tiny_skia_render.rs 的 copy 相探针同口径）。
 ///
-/// 运行（两次对照条带 blit 开关；文本位图缓存已在预热轮打满，读数属稳态）：
+/// 运行（条带 blit 已固化恒开，原 `HYGUI_SCROLL_BLIT` 环境变量通道已删除；文本位图缓存已在预热轮打满，
+/// 读数属稳态；对照整页重绘需临时把 `scroll_blit_enabled()` 的固定档 `set(false)`）：
 /// ```text
 /// cargo test --release -p huiyu-gui-core --features tiny-skia -- \
-/// --ignored --nocapture scroll_frame_perf_probe
-/// HYGUI_SCROLL_BLIT=1 cargo test --release -p huiyu-gui-core --features tiny-skia -- \
 /// --ignored --nocapture scroll_frame_perf_probe
 /// ```
 #[cfg(all(test, feature = "tiny-skia"))]
@@ -9140,5 +9145,124 @@ mod inner_attr_dirty_tests {
         // 确有变化：必须登记脏子件
         assert!(sv.set_inner_widget_attr_marked(8101, "text", "新2", true));
         assert!(sv.dirty_children.borrow().iter().any(|c| std::sync::Arc::ptr_eq(c, &inner)));
+    }
+}
+
+/// **ScrollView 条带 blit 端到端回归**：在 100%/125%/150%/200% DPI 下多帧累积滚动
+/// （含上下往返），逐帧检查视口内每个内容行中心像素仍是它应有的行底色——覆盖条带
+/// 物理几何（`scroll_blit_geometry` → `scroll_blit_band`）、底边/高度换算、外扩 1 行
+/// 重叠保险与裁剪边界。条带底边算错/欠覆盖时新露出区域会残留旧帧像素，行底色立即对不上。
+///
+/// 注：不与「全量重绘」逐字节比对——Label 的整数逻辑矩形在分数 DPI 下对亚像素偏移
+/// 取整不同，属既有绘制量化差异，不是残影；残影的判据是「应露出的内容是否画对」。
+/// 渲染器级 blit 原语另有 `scroll_blit_roundtrip_tests` 夹具。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod scroll_blit_roundtrip_scrollview_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    const SW: f32 = 240.0;
+    const SH: f32 = 120.0;
+    const ROW_H: f32 = 24.0;
+    const ROWS: u64 = 12;
+    /// 滚动目标（逻辑像素）：含上下往返，位移均 < 视口高，持续命中条带 blit 路径（1.25 下为 .2/.4/.6/.8 分数偏移）
+    const TARGETS: [f32; 10] = [7.0, 19.0, 31.0, 44.0, 26.0, 58.0, 73.0, 52.0, 85.0, 99.0];
+    /// 采样列（逻辑 x）：落在内容区与行宽（220）内部
+    const SAMPLE_X: f32 = 100.0;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 12 行互不相同的纯色（避开容器底色），有残影/错行立刻可辨
+    fn row_color(i: u64) -> Color {
+        Color::rgb(
+            (40 + (i * 17) % 200) as u8,
+            (50 + (i * 31) % 190) as u8,
+            (60 + (i * 47) % 180) as u8,
+        )
+    }
+
+    fn packed(c: Color) -> u32 {
+        ((c.red as u32) << 16) | ((c.green as u32) << 8) | c.blue as u32
+    }
+
+    fn page() -> ScrollView {
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 93000;
+        for i in 0..ROWS {
+            let mut c = Component::new("Label".to_string());
+            c.id = 93001 + i;
+            c.attributes.insert("width".to_string(), px(220.0));
+            c.attributes.insert("height".to_string(), px(ROW_H));
+            root.children.push(c);
+        }
+        let mut sv = ScrollView::new(0.0, 0.0, SW, SH);
+        sv.background_color = Some(ColorStyle::Color(Color::rgb(245, 247, 250)));
+        sv.set_content_template(Some(root));
+        for i in 0..ROWS {
+            let w = sv.find_widget_by_id(93001 + i).expect("行内 Label 应已建件");
+            let mut g = w.lock().unwrap();
+            if let Some(lab) = g.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
+                lab.set_background(row_color(i));
+            }
+        }
+        sv
+    }
+
+    /// 校验本帧视口内每个可见行的内部像素（离行边界 ≥2 物理行）都等于该行底色。
+    fn assert_rows_visible(buf: &[u32], scale: f32, offset: f32, tag: &str) {
+        let pw = (SW * scale) as usize;
+        let ph = (SH * scale) as usize;
+        let sx = (SAMPLE_X * scale) as usize;
+        let margin = (scale * 2.0).ceil() as i32;
+        let mut checked = 0usize;
+        for i in 0..ROWS as i32 {
+            let y0 = (i as f32 * ROW_H - offset) * scale;
+            let y1 = ((i as f32 + 1.0) * ROW_H - offset) * scale;
+            let top = y0.ceil() as i32 + margin;
+            let bottom = y1.floor() as i32 - margin;
+            let top = top.max(0);
+            let bottom = bottom.min(ph as i32 - 1);
+            if top > bottom {
+                continue;
+            }
+            let want = packed(row_color(i as u64));
+            for y in top..=bottom {
+                let got = buf[y as usize * pw + sx];
+                assert_eq!(
+                    got, want,
+                    "{tag}: scale={scale} offset={offset} 第 {i} 行 y={y} 像素 0x{got:06x} ≠ 行底色 0x{want:06x}\
+                     （条带欠覆盖 / 残留旧帧像素）"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{tag}: 本帧没有可采样的行内部像素，用例失效");
+    }
+
+    #[test]
+    fn strip_blit_leaves_no_stale_pixels_across_dpi() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut sv = page();
+            let (pw, ph) = ((SW * scale) as usize, (SH * scale) as usize);
+            let mut render = TinySkiaRender::new(pw as u32, ph as u32);
+            render.set_scale_factor(scale);
+            let mut buf = vec![0u32; pw * ph];
+            // 首帧在 offset=0 渲染：让 ScrollView 记录 render_scale，后续偏移按物理网格吸附
+            sv.render(&mut render);
+            render.flush_shapes();
+            render.render_to_buffer(&mut buf);
+            assert_rows_visible(&buf, scale, sv.scroll_offset, "首帧");
+            for t in TARGETS {
+                sv.restore_scroll_offset(t);
+                sv.render(&mut render);
+                render.flush_shapes();
+                render.render_to_buffer(&mut buf);
+                assert_rows_visible(&buf, scale, sv.scroll_offset, &format!("scroll→{t}"));
+            }
+        }
     }
 }

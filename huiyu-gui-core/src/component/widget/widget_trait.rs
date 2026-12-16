@@ -7,12 +7,9 @@ use huiyu_gui_ui::tree::locate::{effective_h_align, effective_v_align, LayoutRes
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
-/// C3 总开关：默认开；`HYGUI_C3_HOVER_CLIP=0`（统一布尔口径）可一键回退整控件 hover 重绘。
+/// C3 总开关：恒开（原 `HYGUI_C3_HOVER_CLIP` 环境变量通道已固化删除）。
 pub(crate) fn c3_hover_clip_enabled() -> bool {
-    static ENABLED: once_cell::sync::Lazy<bool> = once_cell::sync::Lazy::new(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_C3_HOVER_CLIP").unwrap_or(true)
-    });
-    *ENABLED
+    true
 }
 
 pub type ClickCallback = Box<dyn FnMut() + Send>;
@@ -4893,15 +4890,9 @@ impl WidgetRegistry {
         }
     }
 
-    /// C3 通用钩子开关（`HYGUI_WIDGET_ROW_DIRTY`，默认开；统一布尔口径回退整控件重画）。
-    ///
-    /// core 依赖 common，环境变量解析走 [`huiyu_gui_common::knob::env_flag`] 统一口径，
-    /// 经 `OnceLock` 进程内一次性缓存——只在首个脏帧读一次，测试与生产同一口径。
+    /// C3 通用钩子开关：恒开（原 `HYGUI_WIDGET_ROW_DIRTY` 环境变量通道已固化删除）。
     fn c3_row_dirty_hook_enabled() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| {
-            huiyu_gui_common::knob::env_flag("HYGUI_WIDGET_ROW_DIRTY").unwrap_or(true)
-        })
+        true
     }
 
     /// 单个脏 widget 的统一渲染：[`Self::render_dirty_widgets`] 与
@@ -4921,8 +4912,8 @@ impl WidgetRegistry {
         render.push_alpha(alpha);
         widget.set_render_incremental(true);
         // C3 通用钩子：控件自述行区间 → 整帧夹进区间并集（兜底裁剪，防控件画出去）
-        // 并登记局部脏区（后端支持脏矩形时呈现走局部提交）。`HYGUI_WIDGET_ROW_DIRTY=0`
-        // 或控件返回 None 时整控件重画，行为与引入钩子前逐位一致。
+        // 并登记局部脏区（后端支持脏矩形时呈现走局部提交）。控件返回 None 时整控件重画，
+        // 行为与引入钩子前逐位一致。
         let hint = if Self::c3_row_dirty_hook_enabled() {
             widget.dirty_region_hint().filter(|r| !r.is_empty())
         } else {
@@ -21934,6 +21925,18 @@ pub(crate) fn apply_inherited_bg(
         if let Ok(mut w) = widget.lock() {
             if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                 badge.inject_inherited_bg(bg_map);
+            }
+        }
+        return;
+    }
+    // Loading 的透明/无背景擦除色与 Label 同源：继承纯色 > 主题面兜底，
+    // 使「父级深色容器里的无背景 Loading」不压一块主题色块。
+    if component.tag == "Loading" {
+        if let Some(&bgs) = bg_map.get(&component.id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                    loading.inherited_bg = Some(bgs);
+                }
             }
         }
         return;

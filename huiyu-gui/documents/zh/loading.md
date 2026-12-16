@@ -30,6 +30,31 @@ Loading {
 }
 ```
 
+### 背景色配置
+
+```qml
+Loading {
+    width: 80px
+    height: 80px
+    size: large
+    show-text: false
+    background-color: #e8f3ff
+}
+```
+
+`background-color` 支持纯色与 `linear-gradient` 渐变（渐变值须整体加引号）。不声明或声明
+`transparent` 时，Loading 不绘制自己的背景——视觉上露出父级底色（渲染上以继承的父级纯色
+清掉上一帧旋转弧段），放入深色容器时不会压一块主题浅色方块：
+
+```qml
+VLayout {
+    width: 200px
+    height: 100px
+    background-color: #303133
+    Loading { width: 60px height: 60px size: medium show-text: false }
+}
+```
+
 ## Loading Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -38,6 +63,7 @@ Loading {
 | text | 加载文字 | string | — | — |
 | show-text | 是否显示加载文字 | boolean | true / false | — |
 | color | 指示器颜色 | string | 颜色值 | 主题色 |
+| background-color | 背景色 | string | 颜色值 / linear-gradient(须加引号) / transparent | 透出父级底色 |
 
 <!-- UNIVERSAL_ATTRS_BEGIN -->
 

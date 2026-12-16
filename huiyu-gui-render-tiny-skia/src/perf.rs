@@ -22,23 +22,27 @@ pub use huiyu_gui_common::knob::TriKnob;
 /// 剔除只减少像素写入、不改任何被保留图元的绘制参数，故与「每带全画」逐位一致；唯一
 /// 退化条件是图元行区间不可判定（文本靠已缓存的位图高算精确区间，烘焙了变换的形状靠
 /// `bounding_box()` 判不出）⇒ 该图元一律绘制，方向保守。定为默认档的依据是同页 A/B 的
-/// geo 夹具 −87% 读数（CpuPerfReport §2.4.1）；`HYGUI_BAND_CULL=0` 回到每带全画，只作
-/// 对照档。它与行带并行默认档（`HYGUI_PAR_RASTER`）是一对：没有 C1，每条带重复光栅
-/// 全部图元，并行必净损失。
-pub static K_BAND_CULL: TriKnob = TriKnob::with_default("HYGUI_BAND_CULL", true);
+/// geo 夹具 −87% 读数（CpuPerfReport §2.4.1）。它与行带并行默认档（`HYGUI_PAR_RASTER`）是一对：
+/// 没有 C1，每条带重复光栅全部图元，并行必净损失。
+///
+/// 已固化：不再读环境变量（原 `HYGUI_BAND_CULL` 旋钮删除），进程内 `set` 仍可用于同页 A/B。
+pub static K_BAND_CULL: TriKnob = TriKnob::fixed(true);
 /// **C2** 假全量拆多矩形：脏区并集包围盒越过 60% 但真实并集面积很小时，逐矩形提交。默认关。
 pub static K_DAMAGE_SPLIT: TriKnob = TriKnob::new("HYGUI_DAMAGE_SPLIT");
 /// **C4** 文本位图缓存容量闸：超限淘汰以防无界增长。默认开（不改像素，只防内存膨胀）。
-pub static K_TEXT_CACHE_CAP: TriKnob = TriKnob::with_default("HYGUI_TEXT_CACHE_CAP", true);
+/// 已固化：不再读环境变量（原 `HYGUI_TEXT_CACHE_CAP` 旋钮删除），进程内 `set` 保留 A/B。
+pub static K_TEXT_CACHE_CAP: TriKnob = TriKnob::fixed(true);
 /// **C4** 文本 shaping/布局缓存：按样式 + 宽度复用字形布局，动态文本只重排变化行。
-/// 逐位等价（布局结果只省 `set_text` + `shape_until_scroll`），默认开。
-pub static K_TEXT_SHAPE_CACHE: TriKnob = TriKnob::with_default("HYGUI_TEXT_SHAPE_CACHE", true);
+/// 逐位等价（布局结果只省 `set_text` + `shape_until_scroll`）。
+/// 已固化：不再读环境变量（原 `HYGUI_TEXT_SHAPE_CACHE` 旋钮删除），进程内 `set` 保留 A/B。
+pub static K_TEXT_SHAPE_CACHE: TriKnob = TriKnob::fixed(true);
 /// **C5** 文本 blit 的裁剪判定外提：把逐像素 `clip` 比较换成行/列区间。默认开（逐位等价）。
-pub static K_BLIT_CLIP_HOIST: TriKnob = TriKnob::with_default("HYGUI_BLIT_CLIP_HOIST", true);
+/// 已固化：不再读环境变量（原 `HYGUI_BLIT_CLIP_HOIST` 旋钮删除），进程内 `set` 保留 A/B。
+pub static K_BLIT_CLIP_HOIST: TriKnob = TriKnob::fixed(true);
 /// **C2′** 浮层背景快照局部化：只保存/恢复 overlay 覆盖区域的像素，而不是整幅 clone +
-/// 整幅回写 + `full_damage`。同页 A/B 实测 p50 −80.4%、逐位一致 OK 后默认开；
-/// `HYGUI_OVERLAY_PARTIAL_BG=0` 或旋钮强制关可一键回到整幅路径。
-pub static K_OVERLAY_PARTIAL_BG: TriKnob = TriKnob::with_default("HYGUI_OVERLAY_PARTIAL_BG", true);
+/// 整幅回写 + `full_damage`。同页 A/B 实测 p50 −80.4%、逐位一致 OK 后默认开。
+/// 已固化：不再读环境变量（原 `HYGUI_OVERLAY_PARTIAL_BG` 旋钮删除），进程内 `set` 保留 A/B。
+pub static K_OVERLAY_PARTIAL_BG: TriKnob = TriKnob::fixed(true);
 
 /// 基准/单测在进程内强制开插桩（`HYGUI_PERF` 总门的进程内旁路，见 [`perf_enabled`]）。
 pub use huiyu_gui_common::knob::force_perf;

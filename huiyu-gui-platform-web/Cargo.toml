@@ -8,7 +8,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "HuiYu GUI Web 平台 backend：winit 非阻塞事件循环接缝（spawn_app）+ tokio_with_wasm Executor + WebApp 启动窗口回投"
+description = {workspace = true}
 readme = {workspace = true}
 keywords = {workspace = true}
 license = { workspace = true }
@@ -27,7 +27,7 @@ repository = {workspace = true}
 # core 以最小特性集引入（不 bake 渲染后端）；由本成员下方 `wgpu`/`soft` feature 转接择一装配。
 # Web 默认走 wgpu GPU 直出（M8：异步 device + WebGPU canvas）；需 default-features=false，
 # 不能走 workspace 继承（继承时禁止覆盖 default-features）。
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.0", default-features = false, features = [] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.1", default-features = false, features = [] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }

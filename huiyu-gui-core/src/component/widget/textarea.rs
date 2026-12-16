@@ -2044,13 +2044,14 @@ impl Widget for TextArea {
             // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义
             "text" | "value" => {
                 let raw = value.replace("\\n", "\n");
-                // **advice §7.2**（与 [`Input::set_attr`] 同口径）：焦点内且自上次推入后又改过文本
-                // ⇒ **绑定重放**不得把模型值盖回框里。护栏只在 `{{}}` 重放作用域内生效，DSL 构建期
-                // 初值与应用侧显式 `set_widget_attr` 一律照旧落笔；`HYGUI_INPUT_EDIT_GUARD=0` 退回旧行为。
+                // 与 [`Input::set_attr`] 同口径：焦点内且自上次推入后又改过文本
+                // ⇒ **绑定重放**不得把模型值盖回框里。护栏恒开（原 `HYGUI_INPUT_EDIT_GUARD`
+                // 环境变量已固化删除），且只在 `{{}}` 重放作用域内生效，DSL 构建期
+                // 初值与应用侧显式 `set_widget_attr` 一律照旧落笔。
                 if crate::ui::widget_factory::should_guard_text_edit(self.is_editing()) {
                     tracing::debug!(
                         "TextArea#{}：跳过绑定重放对 text 的覆盖（模型值={value:?}，框内={:?}）——\
-                         焦点内且用户正在编辑（HYGUI_INPUT_EDIT_GUARD=0 可退回旧行为）",
+                         焦点内且用户正在编辑",
                         self.id,
                         self.text
                     );
@@ -2427,7 +2428,7 @@ mod edit_guard_tests {
         WidgetFactory::set_input_edit_guard(false);
         td.set_attr("text", "D");
         WidgetFactory::set_input_edit_guard(true);
-        assert_eq!(td.text, "D", "HYGUI_INPUT_EDIT_GUARD=0 必须退回旧行为");
+        assert_eq!(td.text, "D", "进程内旁路关闭护栏必须退回旧行为");
     }
 
     /// `\n` 反转义仍须生效：护栏只拦「正在编辑时的覆盖」，不该顺带改掉多行框的取值口径。

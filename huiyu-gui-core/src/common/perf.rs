@@ -234,22 +234,18 @@ pub fn repeater_strict() -> bool {
     })
 }
 
-/// `HYGUI_REPEATER_LOCAL=0`：关闭 Repeater 增量落地腿**单层 `ScrollView` 宿主轮次**的局部刷新收尾，
-/// 退回「整页 `request_full_render()`」。默认**开**：只标脏宿主件 `mark_dirty(host)`——宿主 `render()`
+/// `HYGUI_REPEATER_LOCAL` 已删除（**固化恒开**）：Repeater 增量落地腿**单层 `ScrollView`
+/// 宿主轮次**的局部刷新收尾恒生效——只标脏宿主件 `mark_dirty(host)`——宿主 `render()`
 /// 里 `sync_content_children_incremental` 已把 `needs_full_redraw` 置起，它会在自己那份视口矩形内
 /// clear + 重铺内容，视频/成员列表等非脏兄弟不进脏集、不重绘（局部刷新），像素与整帧等价。
 ///
-/// 与 [`repeater_strict`] 同族（OnceLock + env_flag、wasm 恒 false、只短路行为不改算法）。
-/// 本旋钮**改变提交区域**（从整帧缩到宿主矩形），故保留显式回退路径：真机若出现宿主矩形外的残影，
-/// 设 `HYGUI_REPEATER_LOCAL=0` 即可一行退回整帧，无须改码重发版。
+/// 与 [`repeater_strict`] 同族（只短路行为不改算法）。本路径**改变提交区域**（从整帧缩到宿主
+/// 矩形），如真机出现宿主矩形外残影，`HYGUI_REPEATER_STRICT=1` 仍可一行退回整帧重构建。
 ///
 /// ⚠ 仅在 `delta.host = Some` 且 [`repeater_strict`] 未开时生效：非宿主轮次无「宿主视口」可局部重绘，
 /// 保持原全量语义；strict 档要对照「增量 vs 全量」像素差，不能被本优化遮蔽。
 pub fn repeater_local() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_REPEATER_LOCAL").unwrap_or(true)
-    })
+    true
 }
 
 // ==================== 本线程 CPU 时间探针 ====================

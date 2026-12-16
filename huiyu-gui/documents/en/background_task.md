@@ -202,7 +202,7 @@ Switches and boundaries:
 
 - The only trigger: the watchdog judges deadlock (pump heartbeat static ≥ `HYGUI_CB_DEADLOCK_MS`, default 1500ms).
   **Never cancels without a death verdict** ⇒ normally slow callbacks (like `cb_await` 300ms) are unaffected.
-- `HYGUI_CB_CANCEL_ON_STALL=0` reverts to the old "alert only, restart required" behaviour (the reverse-control gate uses it).
+- Cancel-on-stall is permanently enabled (the old `HYGUI_CB_CANCEL_ON_STALL=0` environment variable has been removed; there is no longer a revert to "alert only").
 - **Synchronous infinite loops still can't be cancelled**: cancellation only takes effect at await points; a callback that never awaits has no yield point at all.
   That remains prohibition-list item 1's territory, and the only form on Web. The **only way out** for such stalls is
   `HYGUI_CB_WATCHDOG_ABORT` (on death verdict, first emits `Stalled{kind=Aborted}` and runs the pre-abort hook, then `process::abort()`)

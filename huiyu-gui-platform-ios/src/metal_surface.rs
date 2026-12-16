@@ -7,8 +7,9 @@
 //! 2. 每帧：`render.render_to_buffer(&mut cpu_buf)` 得到 CPU 像素（u32，内存按 BGRA、
 //!    alpha 字节为 0，见 tiny-skia `render_to_buffer`）→ `nextDrawable` 取纹理 → 上传 → 提交。
 //!
-//! 上传有两条通路，由 `HYGUI_METAL_RESIDENT`（core
-//! [`metal_resident_enabled`](huiyu_gui_core::window::window::metal_resident_enabled)，缺省**关**）定档：
+//! 上传有两条通路，由 `metal_resident_enabled()`（core
+//! [`metal_resident_enabled`](huiyu_gui_core::window::window::metal_resident_enabled)）定档；
+//! 原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除，产品档位恒为**关**（未真机验收）：
 //! - **关**：`replaceRegion` **整幅**直写 drawable → `[drawable present]`。drawable 是池化的、
 //!   内容未定义，故只能全量上传，不能像 softbuffer 那样只提交脏区；
 //! - **开**（M102 · T3）：CPU 只把本帧脏区写进自建**驻留纹理**（三重缓冲轮换），再用一条 blit
@@ -395,7 +396,7 @@ impl PresentSurface for MetalSurface {
         let dtex = drawable.texture();
         let t_draw = Instant::now();
 
-        // 驻留通路（`HYGUI_METAL_RESIDENT`，缺省关）：只把脏区搬进驻留纹理，再整幅 blit 到 drawable。
+        // 驻留通路（环境变量已删除、产品档位恒关）：只把脏区搬进驻留纹理，再整幅 blit 到 drawable。
         // 仍需整幅 blit 是因为 drawable 内容未定义；`synced` 为假时按整幅上传（新池内容未定义）。
         let mut regions = 1usize;
         let mut resident_hit = false;

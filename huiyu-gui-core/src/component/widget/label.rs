@@ -239,7 +239,7 @@ pub enum FontWeight {
 /// 构建期由框架沿祖先链解析出「最近的可继承纯色祖先」并注入到 Label，
 /// 使 Label 不再无脑铺 `theme.surface_color`（浅色主题=白）而在非白底容器上出现白框。
 /// 主题兜底用枚举变体标记（而非烘焙具体色值），以便运行时切换主题仍能跟随。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum BgSource {
     /// 继承自某个祖先的字面纯色（构建期烘焙，与主题无关）
     Explicit(Color),
@@ -255,6 +255,19 @@ pub enum BgSource {
     /// 「灰底弹窗里每条 Label 压一块白底」的来源。注入时以本变体播种（枚举而非烘死色值，
     /// 故运行期换主题仍跟得上），与 的口径一致。
     ThemeDialogBg,
+}
+
+impl BgSource {
+    /// 把兜底来源解析成当前主题下的实际色值（枚举变体标记、运行期换主题仍跟随）。
+    pub fn resolve(self) -> Color {
+        let theme = crate::theme::get_theme();
+        match self {
+            BgSource::Explicit(c) => c,
+            BgSource::ThemeSurface => theme.surface_color,
+            BgSource::ThemeBackground => theme.background_color,
+            BgSource::ThemeDialogBg => theme.dialog_bg_color,
+        }
+    }
 }
 
 /// 文本标签结构体
@@ -674,13 +687,13 @@ impl Label {
 
     // ========== C8（Roadmap M101·G0 取证暴露）：动态文本能否免掉「整帧重画」的判据 ==========
 
-    /// `HYGUI_LABEL_TEXT_INCR` 旋钮句柄（缺省**开**；`=0` 一键回到「Label 改文本一律全量」的旧语义）。
+    /// Label 文本增量渲染旋钮句柄（**已固化恒开**，原 `HYGUI_LABEL_TEXT_INCR` 环境变量删除）。
     ///
-    /// 用 [`huiyu_gui_common::knob::TriKnob`] 而不是 `OnceLock<bool>`：残影类改动必须在**同一进程**
-    /// 里来回切档做截图 / 日志对照（Roadmap §6.1 的同页 A/B 口径），常驻单测也因此不依赖环境变量。
+    /// 用 [`huiyu_gui_common::knob::TriKnob`] 的固定档而不是布尔常量：残影类改动仍需要在**同一进程**
+    /// 里来回切档做截图 / 日志对照（Roadmap §6.1 的同页 A/B 口径），常驻单测靠它不依赖环境变量。
     pub(crate) fn label_text_incr_knob() -> &'static huiyu_gui_common::knob::TriKnob {
         static KNOB: huiyu_gui_common::knob::TriKnob =
-            huiyu_gui_common::knob::TriKnob::with_default("HYGUI_LABEL_TEXT_INCR", true);
+            huiyu_gui_common::knob::TriKnob::fixed(true);
         &KNOB
     }
 

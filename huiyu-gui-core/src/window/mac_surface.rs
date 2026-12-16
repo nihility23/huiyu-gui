@@ -24,7 +24,7 @@
 //!    与 iOS `apply_size_from_superlayer` 一致。
 //!
 //! v1 只做到「整幅 `replaceRegion` 直写 drawable」；**M102 · T3** 在此之上加驻留纹理通路，由
-//! `HYGUI_METAL_RESIDENT`（[`metal_resident_enabled`](crate::window::window::metal_resident_enabled)，缺省**关**）定档：
+//! `metal_resident_enabled` 定档（原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除，未真机验收前恒关）：
 //! - **关**：整幅直写 drawable → `[drawable present]`（drawable 内容未定义，无法只更新脏区，同 iOS）；
 //! - **开**：CPU 只把本帧脏区 `replaceRegion` 进自建**驻留纹理**（三重缓冲轮换），再用一条 blit
 //!   **整幅**拷进 drawable、随命令缓冲 `presentDrawable:` 提交。脏区折算与降级判据取自
@@ -36,12 +36,11 @@
 //!
 //! ⚠ 开档的**真机验收**尚未取证：撕裂 / vsync 对齐 / 与旧同步模式的像素对照三条判据都要 mac 设备
 //! （本仓开发机为 Windows，mac 侧连编译都未做，仅由 iOS 目标的 `cargo check` 背书 objc2 调用正确性，
-//! 见 Roadmap M102）。故缺省档保持关，验收通过后再翻。
+//! 见 Roadmap M102）。故产品档位保持关，验收通过后再翻。
 //!
-//! 线程模型：`presentsWithTransaction` 默认 **false**，故 `resize`/`present` 可在任意单一线程
+//! 线程模型：`presentsWithTransaction` 恒为 **false**，故 `resize`/`present` 可在任意单一线程
 //! （主线程 draw/present，或 huiyu-ui-loop 的事件重绘路径）调用——drawable 由 CA 直接排到下一
-//! vsync 上屏，不需要主线程事务。`HYGUI_METAL_XACT=1` 可切回旧的主线程同步模式（此时
-//! `requires_main_thread_present()` 为真，core 回投主线程）。objc2 的 `CAMetalLayer` 为
+//! vsync 上屏，不需要主线程事务。objc2 的 `CAMetalLayer` 为
 //! `MainThreadOnly`（`!Send`），而 core 的 `Window.surface: Box<dyn PresentSurface>` 要求 `Send`
 //! （`Window` 跨线程存在于 `Arc<Mutex<Window>>`），故用 [`MainThreadLayer`] 做 `unsafe impl Send`
 //! 封装——见其 SAFETY 注释。
@@ -119,11 +118,6 @@ pub struct MacSurface {
     cpu_buf: Vec<u32>,
     /// 当前物理尺寸。
     size: (u32, u32),
-    /// 是否 `presentsWithTransaction(true)`：是则本表面 present **必须**主线程执行（该模式下
-    /// drawable 要等主线程 AppKit 事务提交才上屏、且 `nextDrawable` 会阻塞等上一次提交）；
-    /// 否则 `false`——CA 自带事务，任意线程 present 都能在下一 vsync 直接上屏。
-    /// 由环境变量 `HYGUI_METAL_XACT=1` 显式开启（回退旧行为），默认关闭。
-    xact: bool,
 }
 
 impl MacSurface {
@@ -159,20 +153,14 @@ impl MacSurface {
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         // 允许对 drawable 纹理做 CPU replaceRegion 上传（framebufferOnly 会禁用该路径）。
         layer.setFramebufferOnly(false);
-        // `presentsWithTransaction` 默认关闭（改前恒为 true，是 mac 点击卡顿与 ABBA 死锁的共同源头）：
+        // `presentsWithTransaction` 恒关闭（改前恒为 true，是 mac 点击卡顿与 ABBA 死锁的共同源头）：
         //   - true  → drawable 只在上一次主线程 AppKit/CATransaction 提交时才上屏；于是「事件重绘跑在
         //     huiyu-ui-loop 线程再 inline present」要等主线程被下一个 OS 事件唤醒才看得到（点击后画面
         //     不动、再动一下才刷新），且 `nextDrawable` 会阻塞等上一次提交——主线程又恰好要取本窗口
         //     Mutex 时即 ABBA 冻死（滚动/连点必现）。
         //   - false → 该 drawable 由 CA 直接排到下一 vsync 上屏（引擎托 CAMetalLayer 子层的通行做法），
         //     任意线程 present 均即时可见，主线程完全不参与，卡顿与死锁两类问题一并消失。
-        // 需要旧行为时置 `HYGUI_METAL_XACT=1`（此时 `requires_main_thread_present()` 为真，
-        // core 会把非主线程 present 回投主线程 republish）。
-        let xact = matches!(
-            std::env::var("HYGUI_METAL_XACT").unwrap_or_default().trim(),
-            "1" | "true" | "yes"
-        );
-        layer.setPresentsWithTransaction(xact);
+        layer.setPresentsWithTransaction(false);
 
         // 4. 初始尺寸：物理尺寸 + scale → drawableSize(像素) / frame(点)。
         let physical = window.inner_size();
@@ -210,7 +198,6 @@ impl MacSurface {
             },
             cpu_buf: vec![0u32; (pw as usize) * (ph as usize)],
             size: (pw, ph),
-            xact,
         })
     }
 
@@ -406,11 +393,10 @@ impl PresentSurface for MacSurface {
         Self::apply_size_from_superlayer(layer, width, height);
     }
 
-    /// 仅当 `HYGUI_METAL_XACT=1`（`presentsWithTransaction(true)`）时为真：该模式下 drawable 要等
-    /// 主线程事务提交才上屏，故非主线程 present 必须回投主线程 republish。默认 false —— CA 自带事务，
-    /// UI 线程 present 即时上屏，主线程零参与（不再有回投、也就没有「持窗口锁等主线程」的死锁面）。
+    /// 恒 false —— CA 自带事务，UI 线程 present 即时上屏，主线程零参与
+    /// （不再有回投、也就没有「持窗口锁等主线程」的死锁面）。
     fn requires_main_thread_present(&self) -> bool {
-        self.xact
+        false
     }
 
     fn present(&mut self, render: &mut dyn Render) {
@@ -459,7 +445,7 @@ impl PresentSurface for MacSurface {
         let dtex = drawable.texture();
         let t_draw = Instant::now();
 
-        // 驻留通路（`HYGUI_METAL_RESIDENT`，缺省关）：只把脏区搬进驻留纹理，再整幅 blit 到 drawable。
+        // 驻留通路（环境变量已删除、产品档位恒关）：只把脏区搬进驻留纹理，再整幅 blit 到 drawable。
         // 仍需整幅 blit 是因为 drawable 内容未定义；`synced` 为假时按整幅上传（新池内容未定义）。
         let mut regions = 1usize;
         let mut resident_hit = false;
@@ -493,8 +479,7 @@ impl PresentSurface for MacSurface {
 
         if perf_on {
             // 分相口径（Roadmap M102 判据 1 的读数来源）：buffer_mut 恒 0（自持常驻 cpu_buf）；
-            // raster_copy = render_to_buffer；alpha_fixup = C6 补 alpha；wait_drawable = nextDrawable
-            // （`HYGUI_METAL_XACT=1` 下会阻塞等上一次主线程事务，是卡顿的独立嫌疑段）；
+            // raster_copy = render_to_buffer；alpha_fixup = C6 补 alpha；wait_drawable = nextDrawable；
             // upload = CPU→纹理（驻留通路只搬脏区）；submit = blit 编码 + present + commit。
             perf::mark(
                 "present.surface",

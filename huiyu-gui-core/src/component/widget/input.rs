@@ -1942,14 +1942,15 @@ impl Widget for Input {
                 {
                     return;
                 }
-                // **advice §7.2**：焦点内且用户自上次推入后又改过文本 ⇒ **绑定重放**不得把模型值
+                // 焦点内且用户自上次推入后又改过文本 ⇒ **绑定重放**不得把模型值
                 // 盖回框里（那正是「每输入完就自动刷回原来的名字、光标跳到末尾」的末端机制）。
-                // 三个条件缺一即放行，见 `widget_factory::should_guard_text_edit`：旋钮关 ⇒ 退回
-                // 旧行为；不在重放作用域（DSL 构建期初值、应用侧显式 `set_widget_attr`）⇒ 照旧落笔。
+                // 三个条件缺一即放行，见 `widget_factory::should_guard_text_edit`：护栏恒开（原
+                // `HYGUI_INPUT_EDIT_GUARD` 环境变量已固化删除）；不在重放作用域（DSL 构建期初值、
+                // 应用侧显式 `set_widget_attr`）⇒ 照旧落笔。
                 if crate::ui::widget_factory::should_guard_text_edit(self.is_editing()) {
                     tracing::debug!(
                         "Input#{}：跳过绑定重放对 text 的覆盖（模型值={value:?}，框内={:?}）——\
-                         焦点内且用户正在编辑（HYGUI_INPUT_EDIT_GUARD=0 可退回旧行为）",
+                         焦点内且用户正在编辑",
                         self.id,
                         self.text
                     );
@@ -2399,7 +2400,8 @@ mod edit_guard_tests {
         assert_eq!(inp.text, "王五", "失焦即解除护栏");
     }
 
-    /// 放行边界④：旋钮 `HYGUI_INPUT_EDIT_GUARD=0` ⇒ 行为逐字退回改动前。
+    /// 放行边界④：进程内旁路 `set_input_edit_guard(false)` ⇒ 行为逐字退回改动前
+    /// （原 `HYGUI_INPUT_EDIT_GUARD` 环境变量已固化删除，仅保留进程内旁路）。
     /// 切档后务必立刻复位（进程级旋钮，本文件其余用例都依赖默认开档）。
     #[test]
     fn knob_off_restores_legacy_overwrite() {

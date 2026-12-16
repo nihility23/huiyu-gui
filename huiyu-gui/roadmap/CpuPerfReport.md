@@ -62,23 +62,25 @@
 
 | 环境变量 | 控制 | 默认档 |
 |---|---|---|
-| `HYGUI_BAND_CULL` | C1 带级裁剪 | 关 |
+| `HYGUI_BAND_CULL` | C1 带级裁剪 | **已固化恒开**（2026-12-12，环境变量删除；原「关」为表与源码漂移的过时结论） |
 | `HYGUI_DAMAGE_SPLIT` | C2 假全量拆分 | 关（滚动场景不放行，已标定） |
-| `HYGUI_OVERLAY_PARTIAL_BG` | C2′ 浮层背景局部化 | 开（`=0` 一键回退整幅） |
+| `HYGUI_OVERLAY_PARTIAL_BG` | C2′ 浮层背景局部化 | 开（**已固化恒开**，环境变量删除） |
 | `HYGUI_C3_HOVER_CLIP` | C3 hover 行裁剪（控件内） | 开 |
 | `HYGUI_WIDGET_ROW_DIRTY` | C3 通用钩子（注册表级） | 开 |
-| `HYGUI_TEXT_CACHE_CAP` | C4 位图缓存帧代际 LRU | 开 |
-| `HYGUI_TEXT_SHAPE_CACHE` | C4 shaping/布局缓存 | 开 |
-| `HYGUI_BLIT_CLIP_HOIST` | C5 blit 外提 | 开 |
-| `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底去重窗长 | 200（`=0` 回退旧行为） |
-| `HYGUI_LABEL_TEXT_INCR` | **C8**：Label 绑定文本变更是否按自擦除判据放行增量（不再无条件整帧） | **开**（`=0` 一键回旧语义；出口 `Label::text_change_needs_full_render`） |
-| `HYGUI_PAR_RASTER` | 带并行光栅化 | 随 feature（`=0` 强制单线程） |
+| `HYGUI_TEXT_CACHE_CAP` | C4 位图缓存帧代际 LRU | 开（**已固化恒开**，环境变量删除） |
+| `HYGUI_TEXT_SHAPE_CACHE` | C4 shaping/布局缓存 | 开（**已固化恒开**，环境变量删除） |
+| `HYGUI_BLIT_CLIP_HOIST` | C5 blit 外提 | 开（**已固化恒开**，环境变量删除） |
+| `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底去重窗长 | 200（**已固化常量 200**，环境变量删除） |
+| `HYGUI_LABEL_TEXT_INCR` | **C8**：Label 绑定文本变更是否按自擦除判据放行增量（不再无条件整帧） | **开**（**已固化恒开**，环境变量删除；进程内 `set()` 保留 A/B；出口 `Label::text_change_needs_full_render`） |
+| `HYGUI_PAR_RASTER` | 带并行光栅化 | 随 feature（`=0` 强制单线程；未设 = 按页面工作量自适应） |
 | `HYGUI_PERF` | perf 插桩日志 | 关（`=1` 开） |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数 | 默认 |
 | `HYGUI_METAL_XACT` | mac 旧同步模式（仅 mac） | 关 |
 | `HYGUI_METAL_RESIDENT` | M102·T3 Metal 驻留纹理 + 脏区局部上传通路（`TriKnob`，mac 与 iOS 共用一个出口 `window::metal_resident_enabled`） | **关**（未取真机读数，故按「改变帧时语义的新路默认关」定档；真机三场景验收后再翻默认档） |
 
 > TriKnob 三态语义：**进程内强制档 > 环境变量 > 默认档**。同进程 A/B 必须用进程内切档，跨进程 A/B 用环境变量。
+> ⚠ **2026-12-12 A 组固化批次**：上表标「已固化」的旋钮已删除环境变量读取（恒开/恒 200），`TriKnob::fixed` 保留进程内
+> `set()` 供同进程 A/B；环境变量方式只在标定历史（§2/§5.4/§6）中有效，当前版本设置它们不再改变行为。
 
 ---
 
@@ -282,7 +284,8 @@ flush/acquire/copy/submit/present_api/damage/mode 七段。2800×1960 真机读�
 
 - present_api/acquire 无 vsync 阻塞（帧率远低于 60Hz 地板）；旧 `present=13ms` 读数系合并值，废弃。
 - G1 composite 脏区 scissor（增量帧收窄到命令并集、逐位一致）真机收益在噪声内——GPU 全屏写本就廉价，
-  保留为低算力 GPU 预防档（`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退）。
+  保留为低算力 GPU 预防档（原 `HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退）。⚠ **2026-12-12 已固化恒启用**：
+  环境变量删除，该回退通道不再存在。
 - **结论**：GPU 链路无剩余每帧优化空间；「转默认链路」涉及硬件兼容回退与 Scene3D 依赖口径，属产品决策另行评审。
   （⚠ **2026-12-08 校正适用范围**：这句只在**提交段**有拆相读数支撑，当时的**光栅段无分相插桩** ⇒ 不得引用为
   「GPU 全链路已无优化空间」，见下方补记与 §5.2 第 3 条。）
@@ -412,7 +415,8 @@ wgpu instance 03:22:11.431），**不能**用作「是不是 wgpu」的判据，
    core 侧退化），「GPU 全链路无优化空间」不成立。「转默认链路」仍另行立项评审。
 
 **回退预案**：所有优化项都有独立旋钮（§1.3 表）；整体异常兜底 = 全部旋钮 `=0` ≈ 回到优化前行为。
-`HYGUI_CURSOR_ENTER_DEDUP_MS=0` 单独回退本轮去重；`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退 GPU composite 收窄。
+⚠ **2026-12-12 固化后**：A 组旋钮（§1.3 标「已固化」）的环境变量通道已删除，`=0` 回退不再可用；未固化的回退通道保留。
+（历史：`HYGUI_CURSOR_ENTER_DEDUP_MS=0` 单独回退本轮去重；`HYGUI_GPU_COMPOSITE_SCISSOR=0` 回退 GPU composite 收窄——两条均已于固化批次失效。）
 T3 无需回退动作——`HYGUI_METAL_RESIDENT` **缺省即关**（保持缺省 = 完全走旧的整幅直写通路）。
 
 ## 6. 复现命令
@@ -461,6 +465,8 @@ cargo run -p huiyu-gui-example --features wgpu --release
 cargo test -p huiyu-gui-core --lib label::
 cargo test -p huiyu-gui-core --lib label_text_incr_leg_tests
 # 真机 A/B（**同一 exe**、仅旋钮不同，两档各跑一轮；夹具 900ms 后自动开跑五段，~10s）
+# ⚠ 2026-12-12 起该旋钮已固化（环境变量删除、恒开）——以下两行命令只在 2026-12-09 标定历史中有效；
+#   现行版本做 A/B 用进程内 `TriKnob::set()`（或按需临时改代码），环境变量不再改变行为。
 $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 full）；=1 新语义（走 incr）
 #   target\release\huiyu-gui-example.exe --hy-start-view=ui/ac/m101_gpu_probe   重定向 stdout 到日志
 #   再改 $env:HYGUI_LABEL_TEXT_INCR = "1" 跑同命令→ 得新语义（incr）
@@ -482,10 +488,10 @@ $env:HYGUI_PERF = "1"; $env:HYGUI_LABEL_TEXT_INCR = "0"   # =0 旧语义（走 f
 
 | 回退/实验开关 | 默认 | 用途 |
 |---|---|---|
-| HYGUI_GPU_BATCH | 1 | 0 关闭连续同状态合批 |
-| HYGUI_GPU_TEXT_CACHE | 1 | 0 关闭文本布局缓存 |
+| HYGUI_GPU_BATCH | 1 | 0 关闭连续同状态合批（⚠ **已固化恒开**：环境变量删除，2026-12-12） |
+| HYGUI_GPU_TEXT_CACHE | 1 | 0 关闭文本布局缓存（⚠ **已固化恒开**：环境变量删除，2026-12-12） |
 | HYGUI_GPU_MSAA_1X | 0 | 1 选择 1×；默认 4× |
-| HYGUI_GPU_PREMULTIPLY | 1 | 0 回 CPU 预乘；设备能力不足也自动回退 |
+| HYGUI_GPU_PREMULTIPLY | 1 | 0 回 CPU 预乘；设备能力不足也自动回退（⚠ **已固化恒开**：环境变量删除，2026-12-12） |
 | HYGUI_GPU_PRESENT_SAMPLE | 0 | 1 实验性采样 framebuffer 直出 |
 
 固定像素夹具合批 draws 46→2（23×），输出逐字节相同；静态文本连续 60 帧 shape_calls=0。1×/4× 两档、多局部快照和双 renderer 隔离均有 readback 判据。预乘 A/B 覆盖原始/已预乘、alpha 0/1/127/173/255 与缩放采样。

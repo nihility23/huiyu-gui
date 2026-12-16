@@ -64,8 +64,8 @@
 //! - `cb_never`（⑭）：先同步忙等（`cb-hang` 档 3s）把 UI 线程按住、逼看门狗判死，
 //!   随后 park。判读：`callback.deadlock` →
 //!   `perf|callback.cancel|…;handler=cb_never;phase=cancelled;was=in-callback` → 再点 ① 1s 内返回。
-//!   反向对照：`HYGUI_CB_CANCEL_ON_STALL=0` 时只有 deadlock、没有 cancel，本视图此后再不响应
-//!   回调（正是  之前「只能报警、只能重启」的现场）。取证腿见 `scripts/verify_cb_cancel.ps1`。
+//!   判死取消恒开（原 `HYGUI_CB_CANCEL_ON_STALL=0` 反向对照开关已删除）。取证腿见
+//!   `scripts/verify_cb_cancel.ps1`。
 //!   **默认档（未开 `cb-hang`）不制造死现场**：默认判死阈值 18s 在这档永远到不了，
 //!   故 park 改成 20s 有界占用（[`NEVER_PARK_MS`]），到点自行返回——否则人手误点一下就把本页弄死。
 //!
@@ -432,8 +432,7 @@ impl CallbackStress {
     /// 能被叫醒并丢弃」。缺了 Notify，任务就永远停在 `pending()`，本轮与后续队列一起死——
     /// 这正是  之前的现场（令牌只能置位，没人叫醒它）。
     ///
-    /// ⚠ `HYGUI_CB_CANCEL_ON_STALL=0` 的反向对照：只有 `callback.deadlock`、没有
-    /// `callback.cancel`，本视图此后再不响应回调（需重启进程）。
+    /// （判死取消恒开；原 `HYGUI_CB_CANCEL_ON_STALL=0` 反向对照开关已删除。）
     ///
     /// 取证腿见 `scripts/verify_cb_cancel.ps1`。
     #[callback]

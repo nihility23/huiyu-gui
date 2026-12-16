@@ -8,7 +8,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Huiyu GUI wgpu 渲染后端（GPU 光栅化，经 core 的 feature \"render-wgpu\" / 门面 feature \"wgpu\" 门控；与 tiny-skia 完全隔离的光栅后端）"
+description = {workspace = true}
 readme = {workspace = true}
 keywords = {workspace = true}
 license = { workspace = true }

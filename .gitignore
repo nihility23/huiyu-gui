@@ -12,3 +12,4 @@ target
 *.png
 # slidep PPT 工具本地缓存
 .slidep/
+*.js

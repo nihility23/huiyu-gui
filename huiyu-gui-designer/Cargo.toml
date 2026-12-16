@@ -3,7 +3,7 @@ name = "huiyu-gui-designer"
 version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
-description = "Huiyu GUI Designer - WYSIWYG editor with device debugging workbench"
+description = {workspace = true}
 license = {workspace = true}
 repository = {workspace = true}
 # 仅随仓库本地开发使用的桌面工具，不进 crates.io 发布版本。

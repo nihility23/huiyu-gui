@@ -13,11 +13,19 @@
 //!
 //! 另有三件公共设施：
 //! - [`TriKnob`]：三态旋钮（未决 / 强制开 / 强制关），进程内 `set` 优先于环境变量——
-//!   「同页 A/B」验收口径（Roadmap §6.5）要求一次进程内能来回切两档，`OnceLock` 做不到；
+//!   「同页 A/B」验收口径（Roadmap §6.5）要求一次进程内能来回切两档，`OnceLock` 做不到。
+//!   优化**转正固化**后用 [`TriKnob::fixed`]（不读环境变量、只受进程内 `set` 影响）；
 //! - [`perf_enabled`] / [`force_perf`]：`HYGUI_PERF` 插桩总门的唯一实现（原 core /
 //!   tiny-skia / wgpu 三处复刻，wasm 无 env 能力恒关）；
 //! - [`env_present`]：判断某变量是否被**显式**设置（不含取值），供「显式设置跳过自适应门」
 //!   这类语义使用。
+//!
+//! **2026-12-12 A 组固化批次**：默认已开的性能旋钮（C1 `HYGUI_BAND_CULL`、C2′
+//! `HYGUI_OVERLAY_PARTIAL_BG`、C4 文本双缓存、C5 `HYGUI_BLIT_CLIP_HOIST`、C8
+//! `HYGUI_LABEL_TEXT_INCR` 等）已删除环境变量读取，产品行为恒开——它们的环境变量通道
+//! 自此**不再生效**，同进程 A/B 改走进程内 `set()`（⚑ 旋钮）或单测专用通道；
+//! 其后第三阶段 SCROLL_BLIT 缺陷修复转正，`HYGUI_SCROLL_BLIT` 同批固化删除环境变量通道。
+//! 详情见 ReadMe 附录 A「已固化」标记行。
 //!
 //! 复杂格式开关（如 `HYGUI_CALLBACK_GATE` 的门表、`HYGUI_TEXT_SUBPIXEL_ORDER` 的枚举、
 //! `HYGUI_SURFACE=softbuffer` 的字面量匹配）不走布尔口径，由各自模块用 [`env_raw`] 解析，
@@ -97,6 +105,14 @@ impl TriKnob {
         TriKnob { state: AtomicU64::new(0), env, default }
     }
 
+    /// **无环境变量**的固定档旋钮：未决时恒为给定档，只受进程内 [`set`](Self::set) 影响。
+    ///
+    /// 用途：优化**转正固化**后（不再读环境变量）仍保留同页 A/B 的进程内切档能力——
+    /// 测试与基准继续 `set` 来回切，产品行为不再被环境变量改变。
+    pub const fn fixed(default: bool) -> Self {
+        TriKnob { state: AtomicU64::new(0), env: "", default }
+    }
+
     /// 读取当前档位：未决时按环境变量定档（进程内 `set` 优先于环境变量）。
     pub fn get(&self) -> bool {
         match self.state.load(Ordering::Relaxed) {
@@ -104,7 +120,13 @@ impl TriKnob {
             2 => return false,
             _ => {}
         }
-        let on = env_flag(self.env).unwrap_or(self.default);
+        // 固定档（`fixed` 构造，env 为空）不碰环境变量：空名 `std::env::var("")` 恒 Err，
+        // 直接回落缺省档即可，省一次 env 查询。
+        let on = if self.env.is_empty() {
+            self.default
+        } else {
+            env_flag(self.env).unwrap_or(self.default)
+        };
         self.set(on);
         on
     }

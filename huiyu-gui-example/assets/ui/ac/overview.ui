@@ -1,4 +1,4 @@
-# 片段：总览 Overview —— 按功能分组展示全部组件，点击任意条目 = 联动左侧菜单（切右侧内容 + 高亮该项）
+﻿# 片段：总览 Overview —— 按功能分组展示全部组件，点击任意条目 = 联动左侧菜单（切右侧内容 + 高亮该项）
 VLayout {
     width: match_parent
     height: wrap_content
@@ -18,7 +18,7 @@ VLayout {
     HLayout {
         width: match_parent height: wrap_content space: 10px
         Button { text: "图片 Image" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
-        Button { text: "二维码/条码 Code" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
+        Button { text: "二维码/条码 QrCode" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
         Button { text: "徽标 Badge" width: 210px height: 38px background-color: #f0f5ff color: #303133 border-width: 1 border-color: #d3e1ff border-radius: 6px :hover { background-color: #409EFF color: #ffffff } @click: "on_overview_jump" }
     }
     HLayout {

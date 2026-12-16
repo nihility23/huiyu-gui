@@ -192,7 +192,7 @@ See [Calendar](calendar.md), [DatePicker](date_picker.md).
 :::
 
 ::: warning Notes
-- Scrolling defaults to "clear content area + full-page repaint within viewport clipping", not reusing last-frame pixels; the "strip blit reuse" once enabled for mobile performance (translating old pixels, repainting only the newly exposed narrow strip) left old-frame pixels uncovered by repainted strips, compositing into vertical ghost trails (most visible with Android touch dragging); it is now off on all platforms by default, kept only behind the `HYGUI_SCROLL_BLIT=1` env var for temporary performance comparisons.
+- Scrolling defaults to "strip blit reuse": existing rendered pixels are translated row by row on the persistent canvas, and only the newly exposed narrow strip is repainted. Early on this fast path left old-frame pixels uncovered by repainted strips at fractional DPI, accumulating into vertical ghost trails (most visible with Android touch dragging); it is now fixed and permanently enabled (the `HYGUI_SCROLL_BLIT` environment variable has been removed) — the renderer reports physical-pixel scroll geometry via `scroll_blit_geometry`, and the repaint strip is expanded by 1 physical row toward the moved region as overlap insurance.
 - State of Select / RadioGroup etc. inside a ScrollView (selected item) survives view rebuilds; their overlays (dropdown panels) render as Overlays and **do not scroll with content**.
 - Precisely because overlays anchor to screen coordinates, **any content scroll (offset change ≥1px) collapses open overlays** and unregisters their Overlays: `Select` / `DatePicker` /
   `ColorPicker` / `Cascader` / `TreeSelect` / `Pagination`'s page-size dropdown / `Dropdown` all behave this way. Such host-side collapses **do not dispatch**

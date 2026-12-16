@@ -457,8 +457,7 @@ impl PresentSurface for GpuPresent {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("gpu-present-blit"),
                 });
-            let sample_present = huiyu_gui_common::knob::env_flag("HYGUI_GPU_PRESENT_SAMPLE").unwrap_or(false);
-            if stream_layers == 0 && !sample_present {
+            if stream_layers == 0 {
                 // 整幅 copy 持久 framebuffer（格式=ctx.format、单采样，始终含完整当前帧）→ swapchain 帧纹理。
                 // 关键：WebGPU（及原生）swapchain 每次 acquire 的 backbuffer 内容**未定义**（Chrome/Dawn
                 // 常为黑），不承诺保留上一帧。故只要本帧要提交就必须整幅拷贝，**不能**只搬增量脏矩形——
@@ -500,7 +499,7 @@ impl PresentSurface for GpuPresent {
             self.needs_full_present = false;
             if perf_on {
                 tracing::info!(
-                    "perf|present.surface|{}|flush={flush_us}us,acquire={acquire_us}us,copy={copy_us}us,submit={submit_us}us,present_api={present_us}us,{},mode=wgpu-2d,layers={stream_layers},sample_present={sample_present}",
+                    "perf|present.surface|{}|flush={flush_us}us,acquire={acquire_us}us,copy={copy_us}us,submit={submit_us}us,present_api={present_us}us,{},mode=wgpu-2d,layers={stream_layers}",
                     perf_us(&t_total),
                     damage_extra(damage.as_ref(), force_full, stream_dirty),
                 );

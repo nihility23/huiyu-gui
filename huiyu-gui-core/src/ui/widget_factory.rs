@@ -1160,13 +1160,13 @@ pub fn in_attr_replay() -> bool {
     ATTR_REPLAY_DEPTH.with(|d| d.get() > 0)
 }
 
-/// 「焦点内正在编辑的框不被绑定重放盖回」护栏旋钮（`HYGUI_INPUT_EDIT_GUARD`，`advice §7.2`）。
+/// 「焦点内正在编辑的框不被绑定重放盖回」护栏旋钮（原 `HYGUI_INPUT_EDIT_GUARD` 环境变量通道已固化删除）。
 ///
-/// 默认**开**：它修的是「用户刚打的字被陈旧模型值抹掉、光标跳走」这类静默丢输入，是护栏而非新语义。
-/// 需要逐字退回旧行为（每次重放一律覆盖文本并把光标移到末尾）时设 `=0`，或用进程内旁路切档
-/// （见 [`WidgetFactory::set_input_edit_guard`]）——常驻单测正是靠后者在同一进程里跑两档对照。
+/// 恒开：它修的是「用户刚打的字被陈旧模型值抹掉、光标跳走」这类静默丢输入，是护栏而非新语义。
+/// 进程内旁路仍可切档（见 [`WidgetFactory::set_input_edit_guard`]）——常驻单测正是靠它
+/// 在同一进程里跑两档对照。
 static INPUT_EDIT_GUARD: huiyu_gui_common::knob::TriKnob =
-    huiyu_gui_common::knob::TriKnob::with_default("HYGUI_INPUT_EDIT_GUARD", true);
+    huiyu_gui_common::knob::TriKnob::fixed(true);
 
 /// 文本输入控件是否应在此刻**拒绝**一次 model→widget 的覆盖。
 ///
@@ -20758,9 +20758,34 @@ mod m103_dropdown_fixture_tests {
     use super::*;
     use crate::component::widget::dropdown::Dropdown;
 
+    /// M103 右缘夹取回归闸：触发器贴在窗口右缘（`justify-content: end` + `padding: 0`，
+    /// 不在任何 ScrollView 内层），面板右缘越过 4px 安全边距 ⇒ 必然进入横向夹取分支。
+    /// 夹具原为 example 独立页 `dropdown.ui` 的底栏；2026-12 整理 example 时该页并入
+    /// 组件库片段（片段活在 ScrollView 内层、无法保持「贴窗右缘」语义），故把夹具 DSL
+    /// 冻结在本测试内，不再依赖 example 文件。
     #[test]
     fn dropdown_demo_right_edge_fixture() {
-        let src = include_str!("../../../huiyu-gui-example/assets/ui/ac/dropdown.ui");
+        let src = r#"# M103 右缘夹取夹具：触发器须贴窗口右缘（ScrollView 外），面板越过 4px 安全边距
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    HLayout {
+        width: match_parent
+        height: 48px
+        justify-content: end
+        padding: 0
+        Dropdown {
+            label: "右缘夹取"
+            name: "dd_edge_right"
+            width: 130px
+            height: 36px
+            DropdownItem { label: "已夹回窗口" command: "align_left" }
+            DropdownItem { label: "右侧留 4px" command: "align_left2" }
+            @command: "on_dropdown_command"
+        }
+    }
+}"#;
         let components = huiyu_gui_ui::tree::tokenizer::parse_layout(src);
         let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 800, 600);
         fn find<'a>(c: &'a Component, l: &'a LayoutResult) -> Option<(&'a Component, &'a LayoutResult)> {

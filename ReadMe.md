@@ -22,8 +22,7 @@
 9. [典型模式小结](#9-典型模式小结)
 10. [打包发布](#10-打包发布)
 11. [自定义扩展组件](#11-自定义扩展组件)
-12. [Roadmap](#12-roadmap)
-13. [相关资源](#13-相关资源)
+12. [相关资源](#12-相关资源)
 附录 A · [运行期开关（环境变量）速查](#附录-a--运行期开关环境变量速查)
 
 ---
@@ -301,12 +300,12 @@ flowchart TD
 | 端 | 光栅 | 呈现表面 | 上屏方式 | 备注 |
 |------|------|----------|----------|------|
 | 桌面（默认，win / linux） | tiny-skia CPU | `SoftbufferSurface`（core） | OS 图形接口 CPU 拷贝 | 支持 `present_with_damage` 脏区局部提交 |
-| 桌面（默认，mac） | tiny-skia CPU | `MacSurface`（core，Metal） | `CAMetalLayer` 子层 drawable `replaceRegion` 整幅上传（`HYGUI_METAL_RESIDENT=1` 切到驻留纹理局部上传，见 §3.6 脏区三态的例外说明） | 绕开 softbuffer CG 后端每帧重建整幅 `CGImage` + WindowServer 整层重解码的 ~25ms 地板；构建失败或置 `HYGUI_SURFACE=softbuffer` 即回退上一行 |
+| 桌面（默认，mac） | tiny-skia CPU | `MacSurface`（core，Metal） | `CAMetalLayer` 子层 drawable `replaceRegion` 整幅上传 | 绕开 softbuffer CG 后端每帧重建整幅 `CGImage` + WindowServer 整层重解码的 ~25ms 地板；构建失败或置 `HYGUI_SURFACE=softbuffer` 即回退上一行 |
 | 桌面（`--features wgpu`） | `WgpuRender` GPU | `GpuPresent`（render-wgpu） | 逐脏矩形 `copy_texture_to_texture` | 无 CPU 回读；`3d` 改单 swapchain pass 全帧合成 |
 | Android | tiny-skia CPU | `AndroidSurface`（platform-android） | 锁 `ANativeWindow` 缓冲后整幅 memcpy 写像素，guard 析构即 `unlockAndPost` | 无 GPU 路径；`present_rgba` 零拷贝取帧，省掉 softbuffer android 后端每帧的整幅转换 + 全幅分配 + 逐字节重排 |
 | Web（默认） | `WgpuRender` GPU（WebGPU） | `GpuPresent`（render-wgpu） | canvas WebGPU swapchain | 异步建 device（`create_gpu_window_parts_wasm`） |
 | Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需在 `web` 上叠加门面 `tiny-skia`（应用 crate features = ["web","tiny-skia"]） |
-| iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传（同上，`HYGUI_METAL_RESIDENT=1` 走驻留通路） | softbuffer 无 iOS 后端；drawable 池化 ⇒ **直写通路**拿不到脏区收益 |
+| iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化 ⇒ **直写通路**拿不到脏区收益 |
 
 **命名易混：`Surface`（组件）≠ `PresentSurface`（呈现层）**——两个名字只差一个词，却分处**视图层**与**提交层**、机制毫无关系，
 是「摄像头 / 视频帧该落在哪」这类选型问题上最常踩的坑。逐维度对照：
@@ -316,7 +315,7 @@ flowchart TD
 | 定义处 | `huiyu-gui-core/src/component/widget/surface.rs`（`.ui` 里写 `Surface { id: … }`，建件点在 `widget_trait.rs` 的 `create_widget`） | `huiyu-gui-graphics/src/render.rs`（与光栅层 `Render` 同文件、互为正交两层） |
 | 架构位置 | 视图树里的**一个节点**，与 `Canvas` 同属自绘件（见 [§2.3](#23-自绘组件重绘契约canvas--surface)） | **每窗一份**：`Window.surface: Box<dyn PresentSurface>`（`huiyu-gui-core/src/window/window.rs`），即上图的右半边 |
 | 「缓冲」指什么 | **命令**双缓冲 `Vec<Shape>`：`lock_canvas()` 清后备 → 画 → `unlock_canvas_and_post()` 换到前台并标脏 | **像素**目标缓冲：softbuffer 窗口后备缓冲 / wgpu swapchain 纹理 / `CAMetalLayer` drawable / `ANativeWindow` 缓冲 |
-| 一帧怎么到屏幕 | `render` 把前台 shape 裁剪到曲面矩形后逐条 `draw_shape` 压回**同一个** `Render`，与相邻组件一起光栅、一起提交 | 只负责最后一段「渲染帧 → 屏幕」：`resize` / `present`，按脏区局部或整幅提交；另有 `requires_main_thread_present()`（mac 旧同步档） |
+| 一帧怎么到屏幕 | `render` 把前台 shape 裁剪到曲面矩形后逐条 `draw_shape` 压回**同一个** `Render`，与相邻组件一起光栅、一起提交 | 只负责最后一段「渲染帧 → 屏幕」：`resize` / `present`，按脏区局部或整幅提交；另有 `requires_main_thread_present()`（现恒 false） |
 | 谁实作 | 框架内置，**四端同一份**，应用不可替换 | 后端各一份：`SoftbufferSurface` / `MacSurface` 在 core，`GpuPresent` 在 render-wgpu，`AndroidSurface` / `MetalSurface` / `WebCanvasSurface` 在三个 platform 成员 |
 | 应用怎么选 | 高频帧与自定义绘制的**默认载体**（摄像头预览即 `Surface` + `Shape::Image`，见 [camera.md](huiyu-gui/documents/zh/camera.md)） | **不由应用挑**：换呈现方式只能换 feature（`wgpu`）或换端；应用能主动用的是它的**能力扩展** `stream_hub`（见下） |
 
@@ -438,7 +437,7 @@ tiny-skia 的渐变 shader 逐像素求值：整窗 `2160×1440` 的单条 `line
 > 外加 `slow shapes:` 明细（>800µs 图元的类型/几何/裁剪窗/圆角/渐变标记，top-8）、渐变快路命中时的
 > `grad 直填 WxH 设备 px（横向/纵向/斜向）：… us`，以及行带并行的 `par N 带 × Hpx 最慢带 … 各带合计 …`
 > （墙钟取最慢带，合计用于估并行加速比）。逐图元一次 `Instant::now()` 约 20ns（本页 166 个图元合计
-> ~3µs），故**默认开启**，`HYGUI_RASTER_PROFILE=0` 可整体关掉。调优必须看
+> ~3µs），故**默认开启**（wasm 关闭，无环境变量开关）。调优必须看
 > 「**命中时**才打」的成功日志，不能只凭「没有『未接管』日志」推断快路生效——曾经因为诊断行被
 > 采样脚本 `head` 截断，把「快路从未接管（整窗背景是 135° 斜向）」误判成「已接管」。
 
@@ -504,12 +503,14 @@ cosmic-text 的 `shape_until_scroll` 与 swash 的字形栅格化都要独占 `&
 #### 持久画布与滚动重绘
 
 `pixmap` 跨帧**不清空、无双缓冲交换**（换缓冲方案会让未重绘组件隔帧回退、且每帧多一次
-整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动走「清空内容区 +
-视口裁剪内整页重绘」，**不复用**上一帧像素。早期为移动端性能启用的 `blit_scroll()` 条带
-复用（在 pixmap 上把可视区逐行 memmove 平移，随后只补绘新露出的窄条）会残留未被补绘
-条带覆盖的旧帧像素，且这类像素之后只会跟着平移继续搬运、无法自愈，叠加后形成竖直拖影
-（Android 触屏拖动最明显），故已在所有平台**默认关闭**，仅保留环境变量
-`HYGUI_SCROLL_BLIT=1` 供性能对比时临时开启。resize 重建缓冲当帧标记
+整幅拷贝）：增量帧只在上一帧像素上覆盖重绘变化组件。ScrollView 滚动默认走**条带 blit
+复用**：在 pixmap 上把可视区逐行 memmove 平移，随后只补绘新露出的窄条。早期该快路径在
+分数 DPI 下会残留未被补绘条带覆盖的旧帧像素、累积成竖直拖影（Android 触屏拖动最明显），
+现已修复并默认开启：平移几何（区域/位移取整）由渲染器 `scroll_blit_geometry` 单点上报、
+与 `blit_scroll` 共用同一取整规则；补绘条带按 `scroll_blit_band` 向平移区一侧外扩 1 物理行
+作重叠保险，消除接缝行欠覆盖。端到端回归夹具 `scroll_blit_roundtrip_tests` 在
+100%/125%/150%/200% 下多帧累积滚动逐字节对照整页重绘。原 `HYGUI_SCROLL_BLIT` 环境变量旋钮
+已删除（**已固化恒开**，进程内 `TriKnob::fixed` 的 `set(false)` 仍可切回整页重绘做对照）。resize 重建缓冲当帧标记
 `frame_reusable = false` 强制全量提交，之后恢复增量。
 
 #### 滚动帧成本构成与两处冗余写入消除
@@ -530,7 +531,7 @@ cosmic-text 的 `shape_until_scroll` 与 swash 的字形栅格化都要独占 `&
   那一遍擦除纯属白付。前提条件 `int_scale && alpha == 255`：分数 DPI 下 `clear_rect` 的物理
   取整与填充裁剪求交可能差一列，省掉擦除就会把陈旧像素留在那列上（正是「滚动残影」那类
   **不可自愈**缺陷），故宁多付一遍铺底。
-- **子件同色铺底消除**（`ChildCoat`，`HYGUI_CHILD_COAT=0` 回退）：容器刚把整块内容区铺成
+- **子件同色铺底消除**（`ChildCoat`，**已固化恒开**，原 `HYGUI_CHILD_COAT` 旋钮已删除）：容器刚把整块内容区铺成
   不透明纯色，视口内每个 Label 再铺一遍自己的同色底等于又写了一整个视口。是否可省**逐帧
   逐件核对**：① 子件解析底色与父层底色含 alpha 全等；② 子件条带（含为擦旧文字准备的
   `prev_bg_w` 区段）与本帧此前绘制过的兄弟矩形互不相交；③ 此前只画过 Label（非 Label 的
@@ -571,13 +572,10 @@ RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致
 > `nextDrawable` 返回的 drawable 是池化的、内容未定义，无法只更新脏区，故该通路走 `render_to_buffer` +
 > **始终整幅** `replaceRegion` 上传；仅靠 `Some(空)` 跳过无变化的帧（否则空闲时白耗 GPU 并闪烁）。
 >
-> **M102·T3（2026-12-08 落码，缺省关）提供了第二条通路**：置 `HYGUI_METAL_RESIDENT=1` 后，CPU 只把本帧脏区
-> `replaceRegion` 进自建的**驻留三缓冲纹理**（`MTLStorageModeShared`），再 `nextDrawable` + 一条 blit **整幅**
-> 拷进 drawable——省掉的是「整幅 CPU→GPU 上传」那一段，blit 仍整幅（drawable 内容未定义这一点不会因为驻留纹理而改变，
-> 池化 drawable 上一轮的内容不能假设还是本 UI 的）。脏区→上传矩形的折算、damage 内 alpha 补齐两个决策都在
-> `huiyu-gui-graphics/src/render.rs`（`upload_regions` / `force_opaque_in_damage`，cfg-free + 常驻单测）。
+> **M102·T3（2026-12-08 落码）提供了第二条通路，但原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除、产品档位恒关**：
+> 通路实现为 CPU 只把本帧脏区 `replaceRegion` 进自建的**驻留三缓冲纹理**（`MTLStorageModeShared`），再 `nextDrawable` + 一条 blit **整幅**拷进 drawable——省掉的是「整幅 CPU→GPU 上传」那一段，blit 仍整幅（drawable 内容未定义这一点不会因为驻留纹理而改变，池化 drawable 上一轮的内容不能假设还是本 UI 的）。脏区→上传矩形的折算、damage 内 alpha 补齐两个决策都在 `huiyu-gui-graphics/src/render.rs`（`upload_regions` / `force_opaque_in_damage`，cfg-free + 常驻单测）。
 > ⚠ **该通路的收益与画面正确性只有 mac / iOS 真机能取证**（撕裂 / 闪烁 / vsync 对齐），四条判据在册未勾，
-> 故默认**关**；见 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)。
+> 故产品档位保持**关**；见 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)。
 >
 > **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
 > `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
@@ -1044,7 +1042,7 @@ fn configure(_app: &mut Application) {
 
 ### 3.9 字段初值 `#[default]` 与 `on_init` 钩子
 
-> 落地自 advice.md §5.2，属 `#[view]` 宏的能力扩展；`#[view_impl]` 不受影响（on_init 保持同步、不进 View trait）。
+> 属 `#[view]` 宏的能力扩展；`#[view_impl]` 不受影响（on_init 保持同步、不进 View trait）。
 
 **动机**：`#[view]` 生成的 `impl Default` 过去把所有业务字段一律塞 `Default::default()`——初值要么空串 / 0 / `None`，要么在 `on_create`（async）里手工填。空串初值会让绑定回放首帧闪空白，`on_create` 又不能覆盖「字段没绑 DSL、只想声明常量初值」这类需求。本节两条口子把这些样板从业务侧搬进宏生成。
 
@@ -1921,7 +1919,7 @@ async fn on_global_prog(&mut self, event: &Event) {
 **实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs::handle_inner_event` **入口**（模态挡板 `is_input_blocked` 之前）把 `KeyPressEvent`/`KeyReleaseEvent` 归一成组合名，交 `dispatch_global_key_app_level`：经 `WidgetFactory::global_key_views` 遍历**全部存活视图**，对登记过该键的视图逐个 `dispatch_global_key`（`widget_trait.rs`），事件再经 `dispatch_event` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
 
 **注意**：
-- 全局派发**是应用级的、不按「收到按键的窗口」归属**（`advice §8.2`）：只要按键落在本应用任一窗口，框架就问一遍**全部存活视图**，谁登记了这组键谁触发——包括登记在父窗、而当前前台是模态子窗的情形（模态挡板只拦指针/输入事件，不拦全局键）。同一个组合被多个视图登记则各自触发；没有任何视图登记 ⇒ 按未绑定处理，留一条 `debug` 日志（便于排查「按了没反应」）。
+- 全局派发**是应用级的、不按「收到按键的窗口」归属**：只要按键落在本应用任一窗口，框架就问一遍**全部存活视图**，谁登记了这组键谁触发——包括登记在父窗、而当前前台是模态子窗的情形（模态挡板只拦指针/输入事件，不拦全局键）。同一个组合被多个视图登记则各自触发；没有任何视图登记 ⇒ 按未绑定处理，留一条 `debug` 日志（便于排查「按了没反应」）。
 - 全局派发**不依赖聚焦**，与输入框自身的 `@keydown` 会**同时触发**（一次按键各走各的），互不干扰。
 - `register_global_shortcut` 只对调用时**已存在**的视图生效；且 `WidgetRegistry` 若整体重建（`register_shortcut` 存入其中）会丢失——`update_region` 局部重建不清注册表，无影响。
 - 不要将全局快捷键绑到与编辑冲突的组合（如 `Ctrl+c/v/x/a/z`）。
@@ -2350,7 +2348,7 @@ flowchart TB
 
 - **OS 主线程不只投消息**：输入类事件翻成 `UiMessage` 投给泵；但 `RedrawRequested` / `Resized` 仍在本线程 `executor.block_on` 里跑（resize 去抖整树重建、全量 `draw()` / 增量 `render_dirty_window` + present）。Phase 1 之后它**不再** `block_on` 跑任何**用户回调**，但框架自己的渲染与重建仍在这里。
 - **`huiyu-ui-loop` 是唯一的 UI 上下文**：泵、全部回调任务、定时器循环都在这条线程的 `current_thread` Runtime 上，`spawn_ui` 出去的任务**不会迁移线程**——所以视图交互态可以放心放 `thread_local` / `#[state]`，`debug_assert!(on_ui_thread())` 由运行时保证。
-- **渲染有两个入口**：泵收到 `RenderDirtyRequest` 时在 ui-loop 渲染；OS 自发重绘走主线程的 `RedrawRequested` 分支。两处都会光栅，靠窗口 `Mutex` + 视图 `try_lock` 互斥；**`present` 是谁渲染谁提交**（softbuffer 与默认 Metal 都是 `requires_main_thread_present()==false`），只有 mac Metal 在 `HYGUI_METAL_XACT=1` 回退档才置 `needs_full_present` 回投主线程补一次 `republish_existing()`。
+- **渲染有两个入口**：泵收到 `RenderDirtyRequest` 时在 ui-loop 渲染；OS 自发重绘走主线程的 `RedrawRequested` 分支。两处都会光栅，靠窗口 `Mutex` + 视图 `try_lock` 互斥；**`present` 是谁渲染谁提交**（softbuffer 与默认 Metal 都是 `requires_main_thread_present()==false`，原 `HYGUI_METAL_XACT` 回退档已删除）。
 - **回调与泵「同线程、不同任务」**：泵 `recv()` 到事件后只做「判路由 + 入队」就立刻回 `recv()`，**不 await 回调本身**。因此回调 `await` IO / 锁期间，渲染、其它视图、其它窗口全部照常推进；同一视图的后续回调才排队（决策 D4）。
 - **重活必须离开 `huiyu-ui-loop`**：纯计算走 `task::run_blocking`（blocking 池）或自己起线程（`background_task::Task`）；Web 两条都不通，只有 `task::chunked` 分片让出（§6.12.6）。
 
@@ -2385,7 +2383,7 @@ flowchart TD
 | 泵的驱动 | `huiyu-ui-loop` 上 `rt.block_on` 永不返回 | `spawn_local` 的 future 由 JS 微任务驱动 | 同桌面 | 同桌面 |
 | 回调执行线程 | `huiyu-ui-loop`（与泵同线程，不迁移） | JS 主线程 | `huiyu-ui-loop` | `huiyu-ui-loop` |
 | 回调 `await` 期间渲染 | 照常 | 照常 | 照常 | 照常 |
-| 全量 / 增量渲染与上屏 | **两个入口**：ui-loop（泵与收尾补投）、OS 主线程（`RedrawRequested` 分支）；谁渲染谁 present | 同一条线程（`RedrawRequested` 走 `spawn`） | 同桌面 | 同桌面（`HYGUI_METAL_XACT=1` 时 present 回投主线程） |
+| 全量 / 增量渲染与上屏 | **两个入口**：ui-loop（泵与收尾补投）、OS 主线程（`RedrawRequested` 分支）；谁渲染谁 present | 同一条线程（`RedrawRequested` 走 `spawn`） | 同桌面 | 同桌面 |
 | 同步忙等（零 `await`） | 冻住 UI 与泵，可由看门狗取消 / `run_blocking` 挪走 | **冻住整个标签页**，不可中断 | 同桌面 | 同桌面 |
 | 停摆自检 + 判死取消 | ✅ 有 | ❌ 无（无第二条线程可观测） | ✅ 有（本轮未真机复测） | ✅ 有（本轮未真机复测） |
 | 泵尾让出 `yield_to_callback_tasks` | ✅ | ❌（会引入定时器钳位） | ✅ | ✅ |
@@ -2571,8 +2569,8 @@ pub struct MouseAreaDemo {
 `HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
 `HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）；
 `HYGUI_CB_SAMPLE_MS=<ms>` 改看门狗采样间隔（默认 500，下限 50）；
-`HYGUI_RENDER_DEADLOCK_MS=<ms>` 是**渲染档专用**判死阈值，缺省沿用 `HYGUI_CB_DEADLOCK_MS`；
-`HYGUI_CB_CANCEL_ON_STALL=0` 关掉判死取消（只报警、要重启），反向对照门禁用它。
+`HYGUI_RENDER_DEADLOCK_MS=<ms>` 是**渲染档专用**判死阈值，缺省沿用 `HYGUI_CB_DEADLOCK_MS`。
+看门狗判死时默认取消各视图在途回调（原 `HYGUI_CB_CANCEL_ON_STALL` 环境变量开关已删除）。
 
 **验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
 ① 等 300ms、② 忙等 200ms、③ 回调内 `await sync_view_data`、④ 计数 + 变长睡（全序断言）、
@@ -3306,7 +3304,7 @@ cargo hygui debug android --device emulator-5554   # 指定模拟器 + 持续拉
   feature required=false），另收 `all` 与 `none`，别名 `internet`/`cam`/`mic`；拼错直接报参数错误。
   **不传 = 不动清单**（沿用壳工程既有声明，模板默认三组全开），故既有流程零变化；老壳工程没有标记行时
   工具只告警不改文件（同 `--orientation` 的占位符策略）。注意：它只管**声明**，CAMERA / RECORD_AUDIO
-  的运行期授权框仍由应用调用（见 `documents/zh/permissions.md`）；
+  的运行期授权框仍由应用调用（见 `huiyu-gui/documents/zh/permissions.md`）；
 - **编译期 feature `--features` / `--no-default-features`**（三端通用）：取逗号分隔的 feature 名，可重复书写
   （`--features a,b` 与 `--features a --features b` 等价，重复项去重保序，纯空白取值报参数错误）；
   `--no-default-features` 关掉 crate 默认 feature，只留显式列出的。三端落地同源：桌面拼到
@@ -3723,7 +3721,7 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
 |------|------|
 | `lib.rs::run()` | winit `EventLoop` + UI 消息通道（专用 `huiyu-ui-loop` 线程以 current_thread UI Runtime `block_on` 驱动，`spawn_ui` 落在同一条队列 → 回调任务不迁移线程，thread_local 契约由 Runtime 保证，见 §6.12.7）+ 通知/Loading 定时器 |
 | `handler.rs` | 建全屏窗与事件转换，逐行沿用 android：`Touch`→鼠标语义、双击判定、`Resized`/`ScaleFactorChanged`、`Occluded`/`Focused`、软键盘 IME |
-| `metal_surface.rs` | `PresentSurface` 的 Metal 实现（建窗时注入，不走 core 工厂）：`CAMetalLayer` 挂到 winit `WinitView` 的 backing layer 作子层，每帧 `render_to_buffer` → `nextDrawable` → `replaceRegion` 上传 → `present`；**两条上传通路**（M102·T3）：缺省档直写 drawable 整幅，`HYGUI_METAL_RESIDENT=1` 则先局部上传到自建驻留三缓冲纹理再整幅 blit 进 drawable；objc2 的 `MainThreadOnly` 以 `unsafe impl Send` 封装（见其 SAFETY 注释） |
+| `metal_surface.rs` | `PresentSurface` 的 Metal 实现（建窗时注入，不走 core 工厂）：`CAMetalLayer` 挂到 winit `WinitView` 的 backing layer 作子层，每帧 `render_to_buffer` → `nextDrawable` → `replaceRegion` 上传 → `present`；直写 drawable 整幅（M102·T3 驻留纹理通路保留在代码内，但环境变量通道已删除、产品档位恒关）；objc2 的 `MainThreadOnly` 以 `unsafe impl Send` 封装（见其 SAFETY 注释） |
 | `ios_platform.rs` | `UIPasteboard` 剪贴板、`UIDocumentPickerViewController` 文件选择（主线程 dispatch + delegate 回投） |
 | `ios_camera.rs` | `Camera` 组件采集后端（AVFoundation 会话 + 推帧回调） |
 | `webview.rs`（`sys-webview`） | `Html` 组件的 wry/WKWebView 叠加，与桌面后端同构（指令回投主线程） |
@@ -3805,7 +3803,7 @@ cargo check --target aarch64-apple-ios -p huiyu-gui-platform-ios -p huiyu-gui-ex
 ### 10.5 库发布（crates.io）
 
 对外发布以门面 crate `huiyu-gui` 为唯一入口，全部 16 个 members 版本同源
-（`[workspace.package] version = "0.1.0"`，升版只改这一处）：
+（`[workspace.package] version = "0.1.1"`；升版时同步 `[workspace.dependencies]` 与各显式 path 依赖的 `version`）：
 
 ```bash
 # 预检（不真发）：验证各 member 打包内容、依赖版本与 README/LICENSE 齐备
@@ -4400,297 +4398,6 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 ---
 
-## 12. Roadmap
-
-路线图待办统一维护在 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)，完成记录见 [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)。
-
-**2026-12-11 更新后**：在册 12 个章节，34 条待办、7 条部分交付或待验。M103 已实现归档；M31/M40/M101 已交付实现仅保留完整快照边界、OS 双窗和真实呈现/视频页验收。其余为 M102、M32/M34/M35/M36、advice 与 M104/M105；**M106（Repeater 行集变化的增量建件）已于 2026-12-11 当日结清归档**（2026-12-10 立项，四期 A/B/C/D 全部交付并接线，E 真机复采 + F 判据⑧ 按用户裁决落地）：结论是**收益面被宿主内层清零**——示例项目仅有的两个 Repeater 页，其行都住在宿主 `ScrollView` 内层 ⇒ 增量**做成率 0/7**，两档逐帧像素全等但属「两档同路」。交付记录、十条拒因、阶段偏差、根因取证与「明确不做」的边界正文见
-[完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106)，真机读数与复现命令见
-[CpuPerfReport · §8](huiyu-gui/roadmap/CpuPerfReport.md)（含归档后第三轮复采与一处取证工装缺陷的修复）。Roadmap 只留三条边界余项（X1 宿主内层扩面、X2 布局族/伪类烘值覆盖、X3 判据 3 靶页）；⚠ **E/F 的验收判据均不勾**——结清是用户授权，不等于真机验收通过。对照与运行期回退旋钮 `HYGUI_REPEATER_STRICT=1`（附录 A.6）。
-
-**M41–M43 已关闭**：M41 补齐三类编辑器保态并完成迁移评估；M42 沿用既有交付；M43 补独立示例、命令字段、catalog 按组件校验，并验证直接 TabPage 浮层通道。三项收尾见 [2026-12-09 归档](huiyu-gui/roadmap/RoadmapFinished.md#validation)。
-
-历史关闭索引见 [已关闭里程碑](huiyu-gui/roadmap/RoadmapFinished.md#baseline)。2026-12-05 的回测结清为用户授权，**非新增真机取证**；本批不扩展该结论。进行中的真机待验项继续保留，后续复现按新缺陷登记。
-
-**M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
-[RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25)；
-2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
-整批登记为 **M26–M37**，判据已定、开工顺序待点名（**M29 已被点名，并于 2026-11-20 十档全清整章关闭**，**M27 已于 2026-11-20 交付**），批次内已无「未拍板不得开工」的前置项（**M30 / M37 / M28 已于 2026-11-20 明确不做**，三章整章作废归档）；
-2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
-（[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#baseline)）
-归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
-
-- **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
-  —— 已全部处理完毕，归档于 RoadmapFinished「已完成基线」表
-- **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
-- **M6 · 平台扩展（P2，已关闭）**：Android 真嵌 WebView 全链路（JNI 直嵌 + 白屏根因修复 + 桌面 Html
-  回归取证）已交付；真机安装验收为环境阻塞（非代码缺口）、iOS 真机为平台硬缺口，随 2026-11-09 关闭销项
-- **M7 · Html/WebView 组件完善**：已关闭（仅 Android 真嵌项移入 M6）
-- **M8 · Scene3D（P2，已关闭）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
-  + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
-  + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）
-  + 实体变换动画（E1，PropertyAnimation 拓展 5 个 3D 变体）
-  + z-order 可控双层合成（F2，blit 预乘 alpha 混合 + 2D 打透明洞使 3D 穿透）
-  + 多窗口健壮性（F5，视口收集器按 window_id 路由，window_id 流经 Render 单源）
-  + 可选 MSAA 与分数缩放折算（G2/G4：`msaa: 1|4` 双管线 + resolve 降级；`physical_size`/`visible_scissor`
-  单源化并修正高 DPI scissor 越界）已交付并归档（第十一档）；实机取证也已归档（第十二档）：
-  **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
-  `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
-  G4 分数缩放真机回归随 2026-11-09 关闭结清，E3 glTF 骨架动画维持不做
-- **M9 · DSL 可视化设计器（P2，已关闭）**：`.ui` 所见即所得编辑器——反解与元数据基座、
-  编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
-  无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，79 组件 + 5 一致性门禁）/
-  A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
-  编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
-  B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
-  **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
-  F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
-  各 GUI 交互项随 2026-11-09 关闭结清，F6 与 E 边界转常设入口；逐项销项见
-  [2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#baseline)
-- **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
-  SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
-- **M11 · Tab 组件增强（P1，已关闭）**：标签项自定义 DSL 模板、`tab-position` 四方位、
-  命名内容模板池 + `type` 键数据驱动动态页，及 `×` 关闭按钮命中缺陷修复
-- **M12 · Web 字体外置与呈现层遗留成本（P2，已关闭）**：字体字节多份驻留、明文分发阻塞首屏、
-  缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
-  26.7MB→7.9MB 带出的五项代价，均非阻塞；五项代码/单测已全部交付且拿到运行时实测，
-  整章已归档（强制 GC 后 JS 堆 64.4→45.1MB、双窗口取数恒为 1、首屏 26.98→14.26MB(br)、
-  空清单首条报错即根因、遮罩命中率 98.9%）；仅剩非阻塞的逐帧节奏基线（需可见前台浏览器跑探针页）
-- **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
-  桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
-  iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/zh/usb.md)、示例 `ac/usb`）
-- **M14 · 麦克风直播能力与网络详情（P1，已交付）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
-  `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
-  网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/zh/microphone.md) /
-  [`network.md`](huiyu-gui/documents/zh/network.md)）
-- **M15 · 拖拽体系与类 IDEA 交互（P2，已关闭）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
-  与注册表拖拽总线基座（A 组）、List/Tree/Table 行拖拽重排 + Tab 四缘分屏 + 桌面文件拖入 +
-  四个文本控件（TextArea/RichEditor/Input/Code）的文字选区拖拽（B 组）、容器内层子件能力位登记 +
-  设计器组件箱拖入画布 + 项目树拖入标签条 + 可停靠面板把手（C 组）**已交付**；
-  后续增强两批（B1 拖出独立顶层窗 / Tree 嵌套搬运 / Table 拖列头改列序与按列分组 /
-  项目树四缘分屏含分屏态往返存活修复）与 B2 缺陷修复（`drop-into`）均已交付；
-  实机手感清单随 2026-11-09 关闭结清，OS 拖出/跨层吸附维持不做（见 §6.11.5）；
-  分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
-  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/zh/drag_drop.md)
-- **M16 · Splitter 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
-  背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
-  `ratio` 数据绑定、样式走主题派生；详见
-  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M16](huiyu-gui/roadmap/RoadmapFinished.md)
-- **M17 · 应用层能力下沉（P2，已全部交付并归档）**：把 designer/example 越界手写的通用件回收进框架——
-  `.ui` 无损 AST/序列化器与组件 catalog（并轨 M9 A1/A2/C1，L1/L2 于 2026-10-31）、后台任务投递原语、DPI 清单烘焙、
-  语言/文件 IO 去重、adb/SDK 定位链、`Event::text()`、带 payload 的原地导航（L1–L8 全部交付，里程碑关闭）；详见
-  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M17](huiyu-gui/roadmap/RoadmapFinished.md)
-- **M18 · 常驻导航层扩展（P2，已全部交付并归档）**：§3.8 常驻导航层（Rail / Activity Bar）的三项扩展——
-  多例并存（D1 多槽化 / D2 多边内缩 / D3 独立高亮）、角落停靠（E1 `LayerAnchor::Corner` / E2 resize 联动）、
-  覆盖式 overlay（F1 命中优先通道 / F2 事件双轨共存 / F3 拦截-穿透粒度，2026-10-31）全部交付；
-  打破贯穿布局/事件的「矩形不相交」前提，贴边让位与半透明覆盖同屏并存。详见
-  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M18](huiyu-gui/roadmap/RoadmapFinished.md)
-- **M19 · macOS 高分屏渲染性能（P1，已关闭）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
-  T3①–⑧（渐变直填/免遮罩裁几何/文本两趟化/行带并行/跨带共享遮罩与 Paint 注册表），1.0 档首帧 present 125.9→33.3ms；
-  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；N5「不出窗口」定案修复与触摸板滚动修复已交付，
-  T3⑦ 移动端登记不做（用户指示不动移动端）、N2/N3 维持不做
-- **M20 · 设计区域对标 Qt Creator / Qt Designer（P2，已关闭）**：画布编辑面体验优化——
-  速赢 **T1 撤销/重做接进 GUI**（工具条图标钮 + `@globalkeydown` Ctrl+Z/Y + 按态点亮）、
-  **T2 画布键盘**（Delete/Esc/Tab/Shift+Tab 循环选中，文本框获焦让位）、**T3 右键上下文菜单**
-  （复制/粘贴/删除/层序/包裹，声明式 `ContextMenu`）、**T4 组件库检索**（`@input` 即时过滤）
-  与编辑面核心 **S1 选中框 + 8 向把手**（装饰型 Overlay，不动预览渲染主路径）、
-  **S2 框选多选**（橡皮筋 + 同父兄弟成组 + 「(多选)」占位批量改属性）、
-  **S3 对齐/分布**（六向对齐 + 等距 + 同宽等高，纯函数几何 + 网格单轴吸附）九项全部交付，
-  常驻门禁 designer 94 / core 273 全绿含 D3 diff-free 无损往返；GUI 交互项随 2026-11-09 关闭结清。
-  **转常设入口**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
-  R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
-  一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮（不再挂账）
-- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，已关闭）**：源码文本编辑面，与 M20 互补。
-  P0 速赢三项已交付并进常驻门禁：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
-  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（undo/redo 环按时间合批、`Ctrl+Z/Y`）、
-  **E3 命令面板**（`Ctrl+K` 唤起、`filter_commands` 纯函数过滤、`dispatch_command` 复用既有动作回调）。
-  **E4 工具窗停靠化**（`main.ui` 主体改嵌套双 `Splitter`，`collapsible` 条带折叠，替掉固定 240px 堆叠）。
-  **E5 每文档独立编辑态**（`DocState` 按路径寻址 `{text,lang,cursor,scroll,undo,redo}`，切标签不丢光标/滚动/撤销栈、
-  `tabs_signature` 短路防重注、整树重建经 `Code::restore_scroll_offset` 保滚动）、**E6 面包屑可导航**（两枚 `List`
-  承载可点分段 + 成员下拉，`breadcrumb_segments`/`code_members` 纯函数）、**E7 配色 DSL 可配 + 括号配对高亮**、
-  **E8 状态栏行列（`@cursorchange`）+ 标签 `●` dirty**、**E9 `CodeLang` 扩 json/c/cpp + 折叠/软换行/smart Home**、
-  **E10 诊断 gutter + 跳首个问题**（`diagnostic_lines`/`first_diagnostic_line`）、**E11 标签 pin/预览/关闭右侧**
-  （`pinned`/`preview` + `preview_reuse_index`）已交付；常驻门禁 designer 105 / core 326 全绿。
-  **余项处置**：E5「同 `.ui` 双栏各自编辑态」与 E11 中键关闭登记不做（需 core 主路径改造）、
-  E10 真实诊断数据源注入转常设入口；各 GUI 交互项（拖动手感/折叠/预览标签呈现）随 2026-11-09 关闭结清。
-
-- **M22 · 自定义组件双通道（P1，类 QML，已关闭）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
-  （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
-  （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；B4①③（组件自身 `@click` 回投 + 伪类 `:hover`/`:pressed`
-  重放，example 门禁⑪–⑬）已接通；A5/B4 实机走查随 2026-11-09 关闭结清，C2 设计器消费面转常设入口
-  （C1 数据面已就绪）
-- **M23 · 事件泵与回调任务模型（P1，已关闭）**：2026-11-08 真机 `HYGUI_PERF` 三组对照验收——成立部分
-  （D1 派发即返回、两级高频合并、`callback.slow` 判据）就此关闭；G1 泵轮内联渲染前提被实机证伪并回退
-  （出路转 G8）；**G8 长回调移出 UI 线程三阶段已交付**（两段式 `background_task::Task` +
-  `perf::check_admission` 处置分级 + handler 名编译期常量 + `documents/zh/background_task.md`），
-  为本里程碑核心验收线；G2–G6 依原验收条款降级登记不做，G1/G7 维持已定案，G8 余项随关闭结清
-- **M24 · 事件冒泡阻断能力（P2，stopPropagation）**：E1–E4 核心冒泡阻断通道（Option C 真父链冒泡）交付归档——
-  `Event::stop_propagation` + DSL `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api`
-  双通道门面（core 631 测全绿；example 演示页 `ac/bubble_stop`）；N1–N4 维持已定案
-  （不做预设组件默认阻断，保持零行为变化），⑤ 实机手感随 2026-11-09 关闭结清
-- **M25 · 表达式绑定与字段级最小回灌（P1，已关闭 2026-11-13）**：2026-11-10 立项（触发来源：对照 QML 能力盘点的
-  选型结论）。目标两半同批——`{{}}` 支持表达式（四则/比较/逻辑/三元/白名单函数，独立子词法器绕开主
-  skip 表吞 `,` 与未知字符 panic 两处硬约束）+ 回调收尾由「全量绑定重放 + 全量行数据回灌」降为
-  **按字段最小回灌**（标量走值快照自动 diff，集合走 `mark_dirty` 显式脏集；高频档分案不动 M23 定案）。
-  **A/B/C 三组全量交付**、判据 1–8 全绿（最新：core 711 passed、workspace 1180 passed）；
-  定案 A（属性级冻结）已落地；实机取证 V1/V2/V3 全部达标；Badge 穿透缺陷已修复并进常驻门禁。
-  整章归档见 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25)
-- **M26–M37 · 对照 QML 盘点立项批次（2026-11-10 登记，M29 已部分开工）**：P0–P3 四档 + 布局 L1/L2/L3 整批立项，
-  各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
-  批次标题里的「M26–M37」是 2026-11-10 的原始登记区间（**12 条中保留能力待办的为 4 条**：M32 / M34 / M35 / M36；M31 仅余矩阵验收；
-  **M30 / M37 / M28 已于 2026-11-20 明确不做**，见下面三条各自条目；**M29 不属「明确不做」，系十档全清后整章关闭**，见上条；
-  **M26 / M27 / M33 已于 2026-12-05 授权批次结清并整章归档**）。
-  批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
-  [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md)
-- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿；实机项 `[~]` **已随 2026-12-05 授权批次结清（非真机取证）** ⇒ 整章关闭并移入文末指针清单。交付正文见 [RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26) 与 [visual_state.md](huiyu-gui/documents/zh/visual_state.md)
-- **M27 · Loader 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
-  `Loader { source / active / as / on-loaded / on-unloaded }`，`source` 与 `active` 走 M25 `eval_binding_expr`
-  单一出口，三形态属性抽取统一在 `loader.rs::decl_of`——引号串含 `{{` 也算绑定、`Expression` 必须包回 `{{}}`）、
-  **L2 装载/卸载**（挂载形态定为**容器式**：装载 = 片段节点写进 Loader 自身 `children`、卸载 = `children.clear()`；
-  **无任何专用旁路**，照常经 `parse_layout_cached` + `build_widgets_recursive` ⇒ 四处绑定登记点与顶层同源；
-  记账 `ViewInfo::loader_settled`/`loader_pending` 跨整树重建存活，死子树 id 显式 `layout_bindings.retain` +
-  派生索引作废）、**L3 异步不阻塞**（`common::task::run_blocking` 读片段 + `spawn_ui` + 新 `UiMessage::LoaderLoaded`
-  回投 ⇒ **挂载一律主线程**、装载期间不持 `VIEW_REGISTRY` 读锁；Web 与 core 无头档同步回落同一落地函数）、
-  **L4 占位语义**（未装载按声明尺寸正常占位、兄弟不补位，装载后由子件填满；刻意**不**用 `hidden` 表达「未装载」）、
-  **L5 `on-loaded`/`on-unloaded`**（**不新造事件类型**，取 `EventType::VisibleChange` 按回调名直投；只在边沿派、
-  换源只派 `on-loaded`）、**五处同步 ①②③④⑤**（结构体+工厂臂建件期自检 / `catalog` 名称表·容器名单·
-  `pair("Loader")` 字母序·designer 模板 / `documents/zh/loader.md` + `SUMMARY.md` / 示例页 `ac/loader` 六档八条 +
-  三份片段 + 启动器入口）。护栏：`MAX_LOADER_DEPTH = 8`、祖先装载链自引用拒挂、坏源 `warn_loader_once` 只账一条
-  且保留占位**不 panic**、`active` 求值失败**冻结**上一轮结论。无头判据 **1·2·3·5 全绿**（core `loader` 16 passed，
-  含 ScrollView/Dialog/Badge 内嵌宿主的登记点覆盖面、1000 轮装卸逐字段零残账、同源两处撞号换发）；
-  **判据 4 的真机 `callback=` 长尾读数未取** ⇒ 该 `[~]` 项已随 **2026-12-05 授权批次结清（非真机取证）**、归集于 M90 桌面腿，整章就此关闭。
-  交付正文与偏差登记见 [RoadmapFinished · M27（已交付 2026-11-20）](huiyu-gui/roadmap/RoadmapFinished.md#m27)、
-  [RoadmapFinished · M27（L1-L5 与判据明细）](huiyu-gui/roadmap/RoadmapFinished.md#m27)
-  与 [loader.md](huiyu-gui/documents/zh/loader.md)
-- **M28 · 自定义组件对外契约（P2，2026-11-20 明确不做）**：~~`signal` / `required property` / `property alias`
-  三项对外契约（信号原拟复用 `invoke_callback` 而不新建第二条派发链）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
-  S1-S4 四档与判据 1-5 整体作废，**不需重开 M22 登记的「不做」边界**（该边界就此成为长期定案），批次内三条
-  待拍板前置至此清零。替代面：对外通知走已交付的 `#[callback]` + `invoke_callback` 单链（M27 的
-  `on-loaded`/`on-unloaded` 即其标准写法）、必传约束自补去重告警、属性透出只能在 B 通道手写转发、
-  跨组件连线走宿主字段 + 绑定或 `global_api`。作废存档见
-  [RoadmapFinished · M28 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m28)
-- **M29 · 布局能力补齐（P1，已关闭 2026-11-20 · G0–G7 十档全清）**：**G0 + G1 已交付（2026-11-10）**——G0 把 `align` / `gravity`
-  从 `UNIVERSAL_ATTRS` 的**空头登记**改为 locate 真正消费的**双轴复合简写**（逐轴回落链「子件显式 > 子件简写 >
-  容器显式 > 容器简写 > left/top」，词表源复用 `Gravity` 枚举而不另造词汇），`border-style` 同批摘除，
-  并新增**门禁⑭**「`UNIVERSAL_ATTRS` 每项必须有消费点」防复发；G1 交付 `justify-content` 六档主轴分布
-  （仅 `HLayout`/`VLayout`；与 `weight` 互斥、负 slack 钳 0、`wrap_content` 自动退化；缺省值逐位等于改造前行为）。
-  归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29)。
-  **G1c 演示页已于 2026-11-11 交付**（`ac/layout_justify`〔后续已折入全部组件 `ac/all_components` →「分布与对齐 justify/gravity」分类〕：六档分布 + 六例简写 + 5 条常驻无头测试 +
-  两只实机读数脚本 `m29_g1c_log.ps1` / `m29_g1c_census.ps1`，读数与金标逐位相等）⇒ 五处同步的 ⑤ 就此闭环。
-  **G3 `GridLayout` 四项增强已于 2026-11-11 交付**（`col-span`/`row-span`、`flow: column`、
-  `auto-fit` + `min-cell-width`、单元格内 `h-align`/`v-align`/`gravity`；五条常驻金标 + 基线先跑后改）。
-  **G1b 自绘容器接入已于 2026-11-11 交付**（`Table`/`List`/`Tree`/`Tab`/`Dialog`/`Drawer`/`Splitter`/
-  `ScrollView`/`FloatLayout` 九类的模板与内容区现在都消费 `gravity` / `align` 与 `justify-content`，
-  词表与算式仍只有 `locate.rs` 一处出口、容器侧只做薄转发；无交叉轴语义的三处
-  —— `Table` 列单元格模板 / `Splitter` 面板自身 ratio 分配 / `ScrollView` 内 `GridLayout`·`PathLayout`
-  —— 已在 `documents/zh/container.md` 的「不适用清单」明确登记。归档见
-  [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29)；
-  该档余项 ⑤ 演示页（`ac/layout_selfdraw`〔后续已折入全部组件 `ac/all_components` →「自绘容器对齐」分类〕：用 `List` 行模板现场画 gravity/justify 两把尺子，页面侧金标经
-  `List::get_clicked_child` 读回子件落位、与 core 无头金标逐位相等）与判据 1 实机重跑（`verify_layout_parity.ps1`
-  修脚本抢早 0×0 句柄 bug 后于 Windows 本机跑通、四宿主等值图证）均已于 2026-11-13 补齐）。
-  **G2 换行 / G4 懒切页 `StackLayout` / G7 词法器放开 `|` 已于 2026-11-13 交付**——G2：`flex-wrap` + `line-spacing`
-  让 `HLayout`/`VLayout` 主轴折行（`VLayout` 为分列）、`wrap_content` 尺寸估算同批按行数扩展，四条退化静默退单行，
-  五条金标 + 演示页 `ac/flex_wrap`〔后续已折入全部组件 `ac/all_components` →「换行 flex-wrap」分类〕；G4：新增 `StackLayout` tag + `current`，构建期把非当前页折叠成 `hidden` ⇒
-  只布局并只渲染当前页（判据 5 端到端计数测 `judged_lazy_render_only_current_page_builds_widget`；定案「切走的页**重建**」
-  与原文「建议存活」相反、输入态切走即丢已写进文档）+ 演示页 `ac/stack_layout`〔后续已折入全部组件 `ac/all_components` →「叠放 StackLayout」分类〕；G7：`tokenizer.rs` 加 `PipeIdent`
-  让裸写 `left|bottom` 与引号版等价生效（金标 `composite_gravity_value_bare_form_takes_effect`，⚠ 裸写 `\|` 两侧不得留空格）。
-  余项就此收口：**G5 `Row`/`Column` 别名**于 2026-11-20 由用户拍板 **「不做」**（立项口径经三条证据证伪，原文逐字作废存档）；
-  **G6 `opacity`** 同日按拍板覆盖面 **「全量覆盖（含内层件独立生效）」** 交付——渲染层 `AlphaStack` 压弹栈 +
-  `blend_alpha` 父链逐级相乘、三家后端（tiny-skia / vello-cpu / wgpu）图元与像素烘焙、`widget_trait.rs::ALPHA_OWN`
-  全局唯一真源（只存非 255 故表天然稀疏）、五处写入落点与四条读取腿、七宿主 15 处内层站点、
-  `locate::component_alpha` 解析唯一出口、catalog 三面一致（`UNIVERSAL_ATTRS` 登记 / `guess_kind` / 例外表清空）；
-  17 条金标 + 4 条页测，判据 6 分档结清（opacity 档由金标钉住「写即置全量重绘位」，跨格 / 换行 / 负 slack 三档
-  登记不做并留重启条件）⇒ **G0–G7 十档全清、整章关闭**，当轮四道门禁全绿（core 1056 passed、workspace 1618 passed /
-  0 failed / 45 ignored）。三条如实边界：伪类块 `:hover { opacity }` 不生效、宿主内容子树里 `PropertyAnimation` 的
-  opacity 腿只维护覆盖矩形、`opacity` 不进组件字段也不参与命中与焦点。
-  G1c / G2 / G3 / G4 / G7 与 G1b 余项的交付正文（含判据 1-5 实测读数）此前已归档 ⇒ Roadmap.md 正文区已**不含 M29 整章**，
-  依维护规则第 4 条只在文末指针表留一行；G5 定档不做与 G6 交付明细见
-  [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29)，
-  前两批见 [RoadmapFinished · M29 第二批](huiyu-gui/roadmap/RoadmapFinished.md#m29)；
-  该章 `[~]` 真机项原归集于 M90 桌面腿，已随 **2026-12-05 授权批次结清（非真机取证）**，见
-  [RoadmapFinished · M90 真机测评](huiyu-gui/roadmap/RoadmapFinished.md#m90) 桌面腿
-- **M30 · 锚点布局体系（P2，2026-11-20 明确不做）**：~~类 QML `anchors` 的关系定位（`anchor-*-to` /
-  `anchor-margin-*` / `fill-to` / `center-in`），使窗口任意缩放不破版~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
-  连同两条前置拍板项（① anchors 与 `weight` / 交叉轴对齐 / M29 分布的优先级覆盖表；② 作用域只做
-  `FloatLayout` 内 vs 全容器通用）一并作废，不再讨论、不再进开工队列。替代面：`weight` 弹性分配 +
-  `justify-content` / `align-items` / `h-align` / `v-align` + `FloatLayout` 绝对坐标与百分比宽高 +
-  resize 时整树重建；复杂页按窗手排。`ConstraintLayout` 同属不做。
-  作废存档见 [RoadmapFinished · M30 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m30)
-- **M31 · 数据密集视图（部分交付，剩余完整快照边界）**：统一 List/Tree/Table 行代理，Table 保留源下标；Grid 补估高、门面、焦点链和动画。List/Grid 的等高模型按可视区复制 payload，排序/过滤/变高及 Table/Tree 保留全量快照。见 [完成归档](huiyu-gui/roadmap/RoadmapFinished.md#m31) 与 [剩余边界](huiyu-gui/roadmap/Roadmap.md#m31--数据密集视图基座p1剩余取数边界)。
-- **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
-  互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
-  ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
-- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，已关闭 2026-12-05 · 2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）的执行手段 `test_driver` 门面已于 2026-11-20 随 M37 整体明确不做 ⇒ 判据 5 结清为「登记不做」**（代偿读数：K1-K4 无头单测 + M90 桌面腿 `pkey` 真按键走查；缺的是全示例页脚本化按键基线，如实登记不谎称）；演示页 `ac/focus_accessibility`。K1-K4 落地明细、五处同步 ③④⑤ 实测与判据 1-4 已归档 ⇒ **整章已于 2026-12-05 授权批次结清关闭**（判据 5 定档「登记不做」，`[~]` 实机项系非真机取证结清）。见 [RoadmapFinished · M33（已交付部分）](huiyu-gui/roadmap/RoadmapFinished.md#m33) 与 [RoadmapFinished · M33（章正文）](huiyu-gui/roadmap/RoadmapFinished.md#m33)
-- **M34 · 样式与视觉能力补齐（P2，待开工）**：`Style` 选择器块（tag/.class/#id/后代四类 + 层叠定案表）、
-  跟随系统深浅色（core 出一个 `system_color_scheme()` 抽象，四端各实现）、效果层
-  （`backdrop-blur` / glow / alpha-mask，**先过三后端成本闸门，无数字不实现**）、粒子（离屏 + 一次性纹理）。
-  自定义 shader 登记不做。见 [Roadmap.md · M34](huiyu-gui/roadmap/Roadmap.md#m34--样式与视觉能力补齐p2待开工)
-- **M35 · 文本能力补齐（P2，进行中·P1/P2/P4 已交付）**：本轮交付 **P1 字体回退链**（`font-family: "A, B, sans-serif"` 逗号回退 + 系统字体枚举 + emoji/图标**按 run 切段**渲染，靠 cosmic-text 逐 codepoint 字体回退，**不捆绑字体二进制**）、**P2 通用 `elide` + `max-lines`**（`text_overflow::wrap_and_elide` 统一六件 Label / Text / Button / Tab 页签 / Table 单元格 / List 行、`render.get_text_width` 真实测量与渲染同源）、**P4 对外 `measure_text` API**（复用 `content_size_with_context` 同一出口，不写第二套估算，布局侧启发式、非像素级）；**P3 RTL/bidi 本轮不做**——零 C/FFI 冲突 + Windows-only 无法取证 RTL 四端 ⇒ 保持 `[ ]` 并拆期登记（`direction` 不进 `UNIVERSAL_ATTRS`）。演示页 `ac/text_overflow`〔后续已折入全部组件 `ac/all_components` →「文本溢出 elide/测量」分类〕。P1/P2/P4 落地明细与判据 1-3 已归档 ⇒ Roadmap.md 只留 P3 与五处同步余项（`[~]` 四端取证项已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--rtlbidip2) 与 [RoadmapFinished · M35](huiyu-gui/roadmap/RoadmapFinished.md#m35)
-- **M36 · 应用级能力补齐（P3，进行中）**：本轮交付 **N1 i18n**（`tr`/`tr_fmt` 扩 M25 函数白名单两项、Qt 风「源串即 key」+ 回退链、语言切换全视图绑定重放不重建）、**N2 `Settings` 声明式持久化**（typed 键值 + 原子替换写盘 + 节流；桌面落文件、Web/Android/iOS 内存降级）、**N4 argv 与单实例**（`--hy-*` 保留 / `--` 透传、loopback TCP 锁天然自愈、次实例转发 argv 后退出、web/Android/iOS 不适用文档写死）；**N3 系统托盘与 OS 通知本轮未做**——依赖平台原生 API 与「零 C-FFI」铁律正面冲突 + 本机仅 Windows 无法四端取证 ⇒ 登记阻塞并拆为 N3-a~e 子里程碑、保持 `[ ]`。N1/N2/N4 落地明细、五处同步实测与判据 1、2、4 已归档 ⇒ Roadmap.md 只留 N3 阻塞项（`[~]` 实机走查已随 2026-12-05 授权批次结清，非真机取证）。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--系统托盘与通知p3) 与 [RoadmapFinished · M36](huiyu-gui/roadmap/RoadmapFinished.md#m36)
-- **M37 · 网络与生态（P3，2026-11-20 明确不做）**：~~WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
-  与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
-  `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
-  W1-W4 四档整体作废，不再讨论、不再进开工队列；原「 命名空间须重开 M22 边界」那条待拍板随本体作废，
-  命名空间前缀回到 M22 定案「全仓不做」。**下游结清**：M33 判据 5 的执行手段 `test_driver` 永不实现 ⇒ 结清为
-  「登记不做」（见上条）；M29 判据 1 已于 2026-11-13 以脚本 + 四宿主等值图证交付，不依赖 W4 ⇒ 不受影响。
-  替代面：长连业务走应用层（`network.rs` 只给连通性探测、`common/http_fetch.rs` 只给远程图源取字节，均不扩）；
-  进度/取消走已交付的 `Upload` 组件 + `background_task::Task`（M85 可取消后台任务）；组件库版本化走 crate
-  版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；UI 自动化走 `scripts/hy_gui_probe.ps1`（历史脚本，当前不在仓内）的
-  「真实光标 + 真实按键 + 日志读数」取证配方，不公开 `test_driver` 门面。
-  作废存档见 [RoadmapFinished · M37 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m37)
-- **M38 · 渲染合成收尾（P2，已关闭）**：常驻层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口。
-  **R1（rail 与 overlay 覆盖顺序）已定案「overlay 压 rail」并交付**：把 `render_dirty_window` 三个 overlay 增量分支
-  （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到 `save_background`/`render_overlays`
-  之前（与全量/draw/RenderRequest/导航四路一致，背景快照恒含 rail、顺带修掉 overlay 关闭 `restore_background` 抹 rail
-  条带的潜在残影），门控隐藏 rail 时逐帧零回归；**实机对照截图已验**（example 门控演示页 `ui/ac/rail_overlay_demo` +
-  `scripts/verify_rail_overlay.ps1`（历史脚本，当前不在仓内），rail 采样点在全量 / overlay_just_changed / overlay_dirty 三帧路径恒在 overlay 之下 → `[PASS]`）。
-  **R2（子件 `overflow_rect()` 裁剪钩子）经源码核实**：全仓仅 ScrollView 按脏子件矩形裁剪且已处理，
-  Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。整章归档见
-  [RoadmapFinished · M38](huiyu-gui/roadmap/RoadmapFinished.md#m38)（Roadmap.md 仅留标题 + 指针）。
-- **M39 · 条件分支指令 if / else-if / else（P1，已关闭 2026-12-05 · B1-B6 已交付 2026-11-13）**：给连续兄弟组件标注
-  `if` / `else-if` / `else` 即可写出**互斥条件分支**——建窗注册时 `transform_conditional_branches` 把一条
-  条件链**折叠**成各分支的 `hidden: {{表达式}}`、复用运行期既有 `hidden` 布局通道（命中语义交给
-  `eval_binding_expr` → `is_hidden_component` 级联截断，**不新写第二个求值器**）。一期覆盖视图字段 +
-  **Repeater 行作用域**（List/Tree/Table 虚拟化行归 Phase 2）；边界：`Badge` 根上不生效。与 **M27 Loader 正交**
-  （M39 兄弟互斥、M27 子树运行期装卸，二者复用同一求值出口）。判据：transform 分组/短路/容错/`else` 链单测 +
-  repeater 行作用域测 + catalog 门禁⑭ + 设计器无损往返（取样 `conditional_branch.ui`）+ 反应式 parity 不破坏 +
-  演示页注册测。**判据 1-6 已随 B1-B6（2026-11-13）交付并进常驻门禁 ⇒ 交付正文依维护规则第 4 条归档**；
-  演示页真机走查 `[~]` 已随 **2026-12-05 授权批次结清（非真机取证）** ⇒ **整章关闭**、进入「已关闭里程碑（指针）」清单。见
-  [RoadmapFinished · M39](huiyu-gui/roadmap/RoadmapFinished.md#m39)
-  与 [conditional_branch.md](huiyu-gui/documents/zh/conditional_branch.md)
-- **M40 · 每窗常驻层（实现已交付，待桌面验收）**：每窗独立 ViewId、几何、高亮与生命周期，拖动只改当前窗。真实构建/注销与双 renderer 像素测试通过；OS 两窗截图、拖动观感及帧时仍待验。见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m40)。
-- **M41 · 运行期态自述钩子（P1，已关闭 2026-12-09）**：TextArea/Code/RichEditor 接入重建保态，绑定内容优先；特殊手写通路按评估保留。见 [收尾归档](huiyu-gui/roadmap/RoadmapFinished.md#m41)及 §11.10。
-- **M42 · 集合回灌节流（P1，已关闭）**：集合字段显式 mark_dirty 后惰性启用节流，既有 T1–T4 交付与授权结清口径见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m42)。
-- **M43 · Dropdown（P2，已关闭 2026-12-09）**：独立演示页、command 独立字段、catalog 按 tag 校验与属性类型修正；TabPage 直接内嵌浮层通道已有回归验证。见 [收尾归档](huiyu-gui/roadmap/RoadmapFinished.md#m43)和 [组件文档](huiyu-gui/documents/zh/dropdown.md)。
-- **M44–M69 · advice 驱动批次（P2，进行中）**：由外部业务工程 ecg-mis 的 `advice` 台账驱动的框架补丁——
-  第二批已交付、真机走查已取证、§31 衍生两缺口已修；在册仅剩台账**编号对账**与**业务侧回退收尾**一项 `[ ]`
-  （⚠ 该章两条 `[~]` **不是真机回测项**，故不随 2026-12-05 授权批次结清）。见
-  [Roadmap.md · advice 驱动批次](huiyu-gui/roadmap/Roadmap.md#advice-驱动批次p2)
-- **M90 · 真机测评（桌面 / 跨端取证归集）（P1，已关闭 2026-12-05）**：桌面腿九批 + 跨端与硬件腿的取证台账总集；
-  本批把全部 `[~]` 真机待验项**按用户授权结清（非真机取证结论、本轮未取得新读数）**，整章归档见
-  [RoadmapFinished · M90](huiyu-gui/roadmap/RoadmapFinished.md#m90)
-  与 [RoadmapFinished · 已关闭项的外移归档（2026-12-05 清理批次）](huiyu-gui/roadmap/RoadmapFinished.md#baseline)
-- **M101 · GPU 性能优化（实现已交付，待剩余验收）**：合批、文本缓存、MSAA 策略、局部快照与 shader 预乘已落地；GL 3D 兼容、4K 视频页端到端和单 pass 呈现实验待验。读数见 [CpuPerfReport.md](huiyu-gui/roadmap/CpuPerfReport.md)，交付见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m101)。
-- **M101·C8（2026-12-09 拍板 · 落码 · 真机 A/B 结清 `[x]`，提交 `7c4def8`）**：用户指令「先清 C8…同时补 overlay 分支的
-  `perf|render.*` 插桩」。根因在 `widget_trait.rs::set_widget_attr` 对 Label `text` 无条件 `needs_full_render`
-  （旧注释理由「防残影」，但读完 `Label::render` 后**该前提被推翻**：本件每帧自铺不透明底 + 自擦旧字）。
-  修法是给 `Label` 一个**自擦除判据的唯一出口** `text_change_needs_full_render()`（六条守卫：三项真实记账
-  `prev_bg_w`/`prev_bg_alpha`/`prev_paint_h` + 悲观宽度上界 + 行数余量），只有足迹越出自身布局盒才留全量；
-  旋钮 `HYGUI_LABEL_TEXT_INCR`（⚑ 缺省开，`=0` 逐字回旧语义）。同批给 `app.rs` 的四条 overlay 分支补齐
-  `perf|render.ovl_removed`/`ovl_add`/`ovl_only`/`ovl_base` 计时（关掉 §5.4 的可观测性缺口①，见 A.3 末表）。
-  **真机旋钮 A/B**（同 exe / 同页 / scale 1.00）：`dyn_text` 段 `render.full ×39 → render.incr ×39`、
-  帧时 p50 **4 595 → 2 050µs**、逐字形 draw **341 → 27/帧**。常驻单测 8 条（含**增量帧 == 全量帧逐像素对照**）。
-  ⚠ 两点照实登记而未声称：`cs`（composite scissor）两档**仍恒 0** ⇒ G3 收窄**未被本修复解锁**；
-  真机目视截图本批未取（残影逐位等价只由单测撑住）。在册 `[ ]` 由 **7 条降到 6 条**。
-- **M102 · 提交面优化（P1，2026-12-05 立项，进行中）**：CPU 提交链路两档——T1 Windows softbuffer/GDI 提交、
-  T3 macOS/iOS Metal 驻留纹理 + 真脏矩形上传（**2026-12-08 已落码**：自建持久 `MTLTexture` 三缓冲，脏区局部
-  `replaceRegion` 后整幅 blit 进 drawable，开关 `HYGUI_METAL_RESIDENT` 缺省关；原设想的 `IOSurface` 包装**未采用**，
-  偏差登记在 Roadmap 要点 1）；T0 口径分清（example 默认 `3d` 拉起的是 GPU 直出而非 CPU softbuffer）为前置门。
-  目标：mac `perf|present.surface` 的 `submit` 不再随窗口面积线性增长（~25ms → 1~3ms）。
-  ⚠ **该目标是立项预测，尚无真机读数**——`presentsWithTransaction=false` 下的撕裂/闪烁/vsync 对齐只能真机取证，
-  四条判据全部在册未勾。见
-  [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)
-- **M103 · 框架与取证工装（已交付，2026-12-09）**：修复非 Window 根启动、内部布局回流、List/Tree/Table 行 StackLayout；提供 GPU readback、恢复可版本化脚本并修正 Dropdown 真贴边演示。无头像素证据与 OS presentation 分开记录，见 [归档](huiyu-gui/roadmap/RoadmapFinished.md#m103)。
 ## 附录 A · 运行期开关（环境变量）速查
 
 框架的运行期开关（环境变量旋钮）统一收敛在 [`huiyu-gui-common/src/knob.rs`](huiyu-gui-common/src/knob.rs)
@@ -4702,13 +4409,12 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 - **布尔开关**：trim 后为 `0` / `false` / `off` / `no` / 空串 ⇒ **关**（大小写不敏感）；其余非空值 ⇒ **开**（`1`/`true`/`on`/`yes` 只是惯用写法，不是白名单）。未设置 ⇒ 该开关的缺省档。
 - **数值开关**：trim 后能 `parse` 成功 ⇒ 覆盖值；解析失败或未设置 ⇒ 缺省档。合法域（如 `> 0`）逐开关注明。
 - **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
-- **wasm / Web**：无环境变量能力，全部开关走缺省档（`HYGUI_GPU_COMPOSITE_SCISSOR` 恒启用、插桩恒关）。
+- **wasm / Web**：无环境变量能力，全部开关走缺省档（插桩恒关）。
 - 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
-- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；2026-12-11 补登记 `HYGUI_REPEATER_STRICT`（M106·C/D 接线时只改了 §12、漏进 A.6），不以漂移的固定总数代替源码核对。
-- ⚠ **两处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
+- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；2026-12-11 补登记 `HYGUI_REPEATER_STRICT`（M106·C/D 接线时漏进 A.6，已补齐）；**2026-12-12 A 组固化批次**：默认已开的性能旋钮删除环境变量读取、直接恒开（A.3/A.4 表内标记「已固化」的行不再响应环境变量）；**2026-12-16 二次精简批次**：固化 `HYGUI_C3_HOVER_CLIP` / `HYGUI_WIDGET_ROW_DIRTY` / `HYGUI_CB_CANCEL_ON_STALL` / `HYGUI_INPUT_EDIT_GUARD` / `HYGUI_RASTER_PROFILE`（环境变量通道删除、行为恒开），删除实验性/已固化旋钮 `HYGUI_GPU_PRESENT_SAMPLE` / `HYGUI_METAL_RESIDENT` / `HYGUI_METAL_XACT` / `HYGUI_GPU_MSAA_1X` 及孤儿注入值 `HYGUI_UI_ASSETS_STAMP`，A.3/A.4/A.5/A.6/A.8 已同步删除对应登记行，不以漂移的固定总数代替源码核对。
+- ⚠ **一处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
   `HYGUI_DISABLE_MSAA` 走 `std::env::var_os` 的**旧口径**「非空且 ≠ `"0"`」⇒ 设 `false` / `off` 会被当成
-  「**已禁用**」，与统一口径**相反**；`HYGUI_METAL_XACT` 走**正向白名单** `"1" | "true" | "yes"` ⇒ 写 `on` /
-  `yes` 之外的值（含 `enable`）一律为「关」。二者都**不是** `TriKnob`，无进程内切档能力。
+  「**已禁用**」，与统一口径**相反**，且**不是** `TriKnob`，无进程内切档能力。
 
 ### A.2 性能插桩与护栏（诊断开关）
 
@@ -4718,18 +4424,16 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 | `HYGUI_PERF_SLOW_CB` | 慢回调墙钟阈值（us） | `>0`；缺省 16000（≈一帧 60fps） |
 | `HYGUI_PERF_STALL_CB` | 回调停摆阈值（ms），同时是等锁告警门槛 | `>0`；缺省 3000 |
 | `HYGUI_CB_TRACE` | 回调每轮入口抓栈（停摆 dump 附入口栈；取证开关，每轮毫秒级开销） | 缺省**关** |
-| `HYGUI_RASTER_PROFILE` | tiny-skia 光栅分相计时与慢图元榜 | 缺省**开**；`0` 关（排除插桩对微基准的影响） |
 | `HYGUI_CLIP_STATS_EVERY` | 遮罩缓存命中率日志间隔（次）。⚠ 该计数是**自进程累计、不逐帧归零**，只适合看长期命中率，**不能**用来读「某一帧的 mask 访问是否下降」（M101·C5 结清时踩过） | `>0`；缺省 600 |
 | `HYGUI_CB_SAMPLE_MS` | 回调看门狗采样间隔（ms） | `≥50`；缺省 500 |
 | `HYGUI_CB_DEADLOCK_MS` | 回调判死阈值（ms） | `>0`；缺省 = 停摆阈值 × 6 |
 | `HYGUI_RENDER_DEADLOCK_MS` | 渲染档判死阈值（ms，只作用于渲染泵阶段） | `>0`；缺省 = 回调判死阈值 |
 | `HYGUI_CB_WATCHDOG_ABORT` | idle 达此值（ms）→ 落盘后 abort（快速失败自愈） | 缺省 0 = **关**；建议 ≥ 判死阈值 × 3 |
-| `HYGUI_CB_CANCEL_ON_STALL` | 判死时取消各视图在途回调 | 缺省**开**；`0` 退回「只报警」 |
 | `HYGUI_CB_PRE_ABORT_MS` | abort 前钩子硬预算（ms，超时照样 abort） | `>0`；缺省 500 |
 | `HYGUI_CB_GATE_WARMUP_MS` | 回调门禁预热窗（ms，窗内只留痕不判死） | 缺省 3000；`0` 关闭预热 |
 | `HYGUI_CB_GATE_EXEMPT` | `fail` 档的**豁免名单**：逗号分隔的 handler 名或 `view:<id>`（trim + 转小写；空项与 `none` 被剔除——`none` 专供 CI 写「显式无豁免」而不留空串陷阱） | 复杂格式；缺省空名单 |
 | `HYGUI_CALLBACK_GATE` | 慢回调处置档位：`warn`（只升级日志）/ `throttle`（丢弃**新到达**的同 handler 事件，首次触发必投通知）/ `panic`（`debug_assert!` 形态，仅 dev；release 等价 `warn`）/ `fail`（**CI 硬门槛**：单次阻塞型慢回调即落 `callback.gate.violation` 并 `exit(2)`，不等 L2/L3 计数） | 复杂格式（大小写不敏感，非法值按未设置）；缺省按构建模式 debug=`throttle` / release=`warn`；wasm 恒按构建模式 |
-| `HYGUI_CB_YIELD_ROUNDS` | 回调泵一轮最多让出几轮（`advice §6.1`）；`0` 退回本项之前的「一次不让出」形态（对照取证用），非法值回落缺省 | `≥0`；缺省 8（`PUMP_YIELD_ROUNDS`） |
+| `HYGUI_CB_YIELD_ROUNDS` | 回调泵一轮最多让出几轮；`0` 退回本项之前的「一次不让出」形态（对照取证用），非法值回落缺省 | `≥0`；缺省 8（`PUMP_YIELD_ROUNDS`） |
 
 > ⚠ `HYGUI_CB_DEADLOCK_MS` 有一个**example 侧**的默认覆盖：`huiyu-gui-example` 开 `cb-hang` feature 时，
 > 若该变量**未显式设置**，装配期会 `set_var` 成 `1500`（`huiyu-gui-example/src/lib.rs`）——这是为了让
@@ -4739,24 +4443,14 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 ### A.3 CPU 渲染链路旋钮（tiny-skia / vello-cpu / 控件层）
 
 带 ⚑ 的是 `TriKnob` 三态旋钮：环境变量与进程内 `set()` 双通道，供同页 A/B。
+**标记「已固化」的旋钮（2026-12-12 A 组固化批次 + 第三阶段 SCROLL_BLIT 转正 + 2026-12-16 二次精简批次）已删除环境变量读取、恒开**——进程内 `set()` 仍在（⚑ 旋钮可继续同进程 A/B），
+但环境变量不再影响产品行为；已固化项不再列入下表：`HYGUI_PAR_COPY`、`HYGUI_BAND_CULL`、`HYGUI_OVERLAY_PARTIAL_BG`、`HYGUI_TEXT_CACHE_CAP`、`HYGUI_TEXT_SHAPE_CACHE`、`HYGUI_BLIT_CLIP_HOIST`、`HYGUI_C3_HOVER_CLIP`、`HYGUI_WIDGET_ROW_DIRTY`、`HYGUI_SCROLL_BLIT`、`HYGUI_CHILD_COAT`、`HYGUI_LABEL_TEXT_INCR`（以及固化为常量 200 的 `HYGUI_CURSOR_ENTER_DEDUP_MS`）。`HYGUI_PAR_RASTER` / `HYGUI_PAR_RASTER_BANDS` / `HYGUI_DAMAGE_SPLIT` 保留环境变量通道。
 
 | 环境变量 | 作用 | 缺省 |
 |---|---|---|
-| `HYGUI_PAR_RASTER` | 行带并行光栅总门（两后端共用）。`0` 强制串行一键回退；**显式设置**（含 `=1`）跳过 D2 自适应门、行为同旧版（微基准/A/B 用）；未设置时由自适应门按 C1 生效与否定档 | 编译侧：三个桌面 target 经 **target 专属依赖默认开** `hy-par-raster`（见 `huiyu-gui/Cargo.toml` 尾部注释），非桌面需显式 `--features hy-par-raster`；运行侧：缺省走 D2 自适应门，而 C1（`HYGUI_BAND_CULL`）默认关 ⇒ **实际恒串行** |
+| `HYGUI_PAR_RASTER` | 行带并行光栅总门（两后端共用）。`0` 强制串行一键回退；**显式设置**（含 `=1`）跳过 D2 自适应门、行为同旧版（微基准/A/B 用）；未设置时按页面工作量自适应定带数 | 编译侧：三个桌面 target 经 **target 专属依赖默认开** `hy-par-raster`（见 `huiyu-gui/Cargo.toml` 尾部注释），非桌面需显式 `--features hy-par-raster`；运行侧：缺省 = **D2 自适应档**（按页面工作量定带数，逻辑核超订带宽机型反亏，可用 `=0` / `BANDS` 标定） |
 | `HYGUI_PAR_RASTER_BANDS` | 并行带数覆写（`1` = 不切带）。逻辑核数会超订内存带宽，按机型标定最优带数 | 未设置 = 逻辑核数 |
-| `HYGUI_PAR_COPY` | copy 段（整幅 swizzle）并行的**独立**回退旋钮，与光栅并行分开归因 | **开** |
-| ⚑ `HYGUI_BAND_CULL` | C1 带级图元裁剪：每带只画包围盒落在带内的图元 | **关**（标定结论：保持关） |
 | ⚑ `HYGUI_DAMAGE_SPLIT` | C2 假全量拆多矩形提交 | **关**（滚动场景不放行，已标定） |
-| ⚑ `HYGUI_OVERLAY_PARTIAL_BG` | C2′ 浮层背景快照局部化（`=0` 回退整幅 clone 路径） | **开** |
-| ⚑ `HYGUI_TEXT_CACHE_CAP` | C4 文本位图缓存容量闸（防无界增长） | **开** |
-| ⚑ `HYGUI_TEXT_SHAPE_CACHE` | C4 shaping/布局缓存（动态文本只重排变化行） | **开** |
-| ⚑ `HYGUI_BLIT_CLIP_HOIST` | C5 文本 blit 裁剪判定外提（逐位等价） | **开** |
-| `HYGUI_C3_HOVER_CLIP` | C3 hover 行裁剪总开关（控件内行区间裁剪） | **开**；`0` 回退整控件重绘 |
-| `HYGUI_WIDGET_ROW_DIRTY` | C3 通用钩子（注册表级脏行 → 局部重绘） | **开** |
-| `HYGUI_SCROLL_BLIT` | ScrollView 滚动 blit 快路径（**默认关**：分数 DPI 下有滚动残影缺陷，正确性优先） | **关**；`1` 临时打开做性能对比 |
-| `HYGUI_CHILD_COAT` | 子件冗余铺底消除 | **开**；`0` 留 A/B 对照 |
-| `HYGUI_CURSOR_ENTER_DEDUP_MS` | CursorEntered 兜底全量重绘的去重窗长（ms） | 200；`0` = 关闭去重回退旧行为 |
-| ⚑ `HYGUI_LABEL_TEXT_INCR` | **M101·C8**（2026-12-09）：绑定文本变化时是否由 Label 自身的**上一帧真实足迹**回答「要不要整帧」——本件每帧都自铺不透明底色 + 自擦旧字（`prev_bg_w`/`prev_bg_alpha`/`prev_paint_h` 三项记账），只要新文本的足迹不越出自身布局盒就走**增量帧**（旧行为：`text` 一变就无条件 `needs_full_render`，一帧只改一个 Label 也把整树重绘）。判据唯一出口 `Label::text_change_needs_full_render`，越界/未渲染/盒尺寸非法仍升全量 | **开**；`=0` 逐字回旧语义（同 exe 一键 A/B）；真机效果见 [CpuPerfReport.md · §5.4 结论 5](huiyu-gui/roadmap/CpuPerfReport.md) |
 
 > ⚠ **上表 ⚑ 旋钮的机制计数只有一部分进日志**：`perf\|raster.bands` 单行给 `drawn=/ratio/text_hit=`，
 > 而 `shape_hit` / `blit_hoist` / `swizzle_px` / `damage_*` / `text_evict` 五项仅存在于 `Burden::snapshot()`
@@ -4785,14 +4479,10 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 | 环境变量 | 作用 | 缺省 |
 |---|---|---|
-| `HYGUI_GPU_COMPOSITE_SCISSOR` | composite 趟增量帧的脏区 scissor 收窄（评审清单 §二′ 口径的「G1」，= Roadmap M101 **§5·G3** 的第三子项；⚠ 与 M101 §4 瓶颈表编号**错位一格**，引用前先看 CpuPerfReport §5.4 头部的编号对照） | **开**；`0` 一键回退全屏合成；wasm 恒启用 |
 | `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 缺省**关**（即照常尝试 4x）；⚠ 旧口径「非空且 ≠ `0`」⇒ `false`/`off` 也算禁用，见 A.1；非 `TriKnob` |
-| `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（`advice §6.3`，M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
-| `HYGUI_GPU_BATCH` | 连续同状态图元合批（保持 z-order） | **开**；`=0` 关闭合批（回退逐图元提交） |
-| `HYGUI_GPU_TEXT_CACHE` | 文本布局缓存（`text_layout_cache`，静态文本不重复 shape） | **开**；`=0` 关闭布局缓存 |
-| `HYGUI_GPU_PREMULTIPLY` | shader 预乘（上传 RGBA 由 GPU shader 做 alpha 预乘） | **开**；`=0` 回 CPU 预乘 |
-| `HYGUI_GPU_MSAA_1X` | 选 1× 采样管线（像素对齐 UI） | **关**（默认 4×）；`=1` 选 1×（建窗时读一次，等价 `set_sample_count(1)`） |
-| `HYGUI_GPU_PRESENT_SAMPLE` | 呈现采样实验：采样 framebuffer 直出单 pass（缺省仍走原 copy 呈现） | **关**；`=1` 开启 |
+| `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
+
+已固化/删除项不再列入上表：`HYGUI_GPU_COMPOSITE_SCISSOR` / `HYGUI_GPU_BATCH` / `HYGUI_GPU_TEXT_CACHE` / `HYGUI_GPU_PREMULTIPLY` 已固化恒开（环境变量删除）；实验开关 `HYGUI_GPU_MSAA_1X` 与 `HYGUI_GPU_PRESENT_SAMPLE` 已删除（默认 4×，呈现恒走原 copy 通路）。
 
 完整口径见 [性能报告 §7](huiyu-gui/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
 
@@ -4811,7 +4501,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 **答不了「GPU 跑了多久」**；② 行是**批次边界不是帧边界**，多窗口靠 `win=` 区分；③ 与 `present.surface`
 的命名**有意不同**——那边把单位写进值（`flush=120us`），本节点键名带 `_us`、值纯整数，便于脚本直接做除法；
 ④ `cs=1` 表示本批 composite 脏区**真收窄**（`composite_scissor()` 返回 `Some`）——本帧首趟 / 本批无命令 /
-脏区并集 ×2 ≥ 整幅 / 本开关关 时为 `cs=0`；`shape_calls` 只计**真做 CPU shaping** 的次数（缓存命中不计），
+脏区并集 ×2 ≥ 整幅 时为 `cs=0`；`shape_calls` 只计**真做 CPU shaping** 的次数（缓存命中不计），
 故它是 M101·G2 验收句里「`Buffer::new` 次数」的可读代理；⑤ 累加器每行 `take()` **无条件归零**，读数是
 「本批次增量」而非「自进程累计」（与 `HYGUI_CLIP_STATS_EVERY` 那条相反）。
 **vello-cpu 后端至今零插桩**（不在 G0 打点位内）。
@@ -4821,20 +4511,20 @@ overlay_toggle / all_three / idle），真机读数与结论见
 | 环境变量 | 作用 | 取值 |
 |---|---|---|
 | `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | **只认一个字面量**：trim 后大小写不敏感等于 `softbuffer`（`env_raw` 手比，不走布尔口径）；其余任意值等同未设置 |
-| `HYGUI_METAL_XACT` | mac 旧同步呈现模式（D6/T3 前的兼容路径，仅 mac）：置真后 `requires_main_thread_present()` 为真，core 会把非主线程 present 回投主线程 republish | 缺省**关**；⚠ **正向白名单** `1` / `true` / `yes` 三值——写 `on` / `enable` 都是「关」，见 A.1 |
-| `HYGUI_METAL_RESIDENT` | **M102·T3** Metal 驻留纹理通路：脏区局部 `replaceRegion` 进自建三缓冲纹理 → 整幅 blit 进 drawable（`TriKnob`，mac 与 iOS 共用，每帧读一次以便同进程 A/B） | 缺省**关**（无真机读数；`=1` 开，任一环节失败自动退回直写通路）。⚠ 每帧读一次 = 一次 relaxed 原子 load，档位本身进程内 `set()` 即时生效 |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`，越界或解析失败 ⇒ 回退入参缺省；**`OnceLock` 只在建窗时读一次**，故它只是「初值」——运行期动态切换走 `global_api::set_*_render_scale` |
 | `HYGUI_TEXT_SUBPIXEL_ORDER` | LCD 子像素排列（BGR 扩展屏彩边抑制） | `bgr` ⇒ BGR；其余（含未设置）⇒ RGB；`OnceLock` 进程内读一次 |
 
+已删除：`HYGUI_METAL_XACT`（`presentsWithTransaction` 恒为 false，present 恒可在任意单线程执行）与 `HYGUI_METAL_RESIDENT`（驻留纹理通路保留在代码内，但环境变量通道已删除、产品档位恒关）。
+
 ### A.6 DSL 语义与绑定重放的对照开关（正确性，不是性能）
 
-这五条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径：2026-12-11 真机复采两档逐帧像素全等、但增量做成率 0/7（宿主内层已被闸门判据⑧ 显式拒），见 [完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
+这四条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径：2026-12-11 真机复采两档逐帧像素全等、但增量做成率 0/7（宿主内层已被闸门判据⑧ 显式拒），见 [完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
 ⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）；无 ⚑ 的三条 `*_STRICT` 都是 `OnceLock` **每进程只读一次**，运行中改环境变量不生效。
+绑定重放护栏 `HYGUI_INPUT_EDIT_GUARD` 已固化恒开（环境变量删除，进程内旁路 `WidgetFactory::set_input_edit_guard(false)` 保留），不再列入下表。
 
 | 环境变量 | 作用 | 取值 / 缺省 |
 |---|---|---|
-| `HYGUI_STRICT_DSL` | DSL **严格档**（`advice §4.2`）：把「只可能是写错」的构建期形态（`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前。默认关的理由：既有页面里可能已躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的取舍 | ⚑ `TriKnob`，缺省**关**；进程内旁路 `WidgetFactory::set_strict_dsl(bool)`（跑完须复位）；详见 [conditional_branch](huiyu-gui/documents/zh/conditional_branch.md) |
-| `HYGUI_INPUT_EDIT_GUARD` | 绑定重放护栏（`advice §7.2`）：`Input` / `TextArea` 在「**本框聚焦** 且 **自上次被接受的推入后又改过内容**」时跳过 `value` / `text` 覆盖、光标也不弹到文末，避免陈旧模型值抹掉用户刚敲的字；**重新获焦**或推入被接受即解除（**失焦不清闩**——闩位兼作「框内文本归用户所有」的反写判据，见 `advice §8.1`）。作用域外一律照旧覆盖，应用侧 `set_widget_attr` 仍是强制归一的逃生通道 | ⚑ `TriKnob`，缺省**开**；`=0` 逐字退回旧剖面；进程内旁路 `WidgetFactory::set_input_edit_guard(false)`；详见 [input](huiyu-gui/documents/zh/input.md)、[textarea](huiyu-gui/documents/zh/textarea.md) |
+| `HYGUI_STRICT_DSL` | DSL **严格档**：把「只可能是写错」的构建期形态（`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前。默认关的理由：既有页面里可能已躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的取舍 | ⚑ `TriKnob`，缺省**关**；进程内旁路 `WidgetFactory::set_strict_dsl(bool)`（跑完须复位）；详见 [conditional_branch](huiyu-gui/documents/zh/conditional_branch.md) |
 | `HYGUI_SYNC_STRICT` | 低频事件收尾（阶段 ③）一律退回**全量回灰**，忽略视图侧脏字段集——回归保险兼判据 6 的对照面 | 缺省**关**（走最小重放）；详见 [widget_factory](huiyu-gui/documents/zh/widget_factory.md) |
 | `HYGUI_REPLAY_STRICT` | 回调收尾的 ①② 两段（字段级最小重放 + 布局前置门）一律退回改造前的**全量**语义。与 ③ 的 `HYGUI_SYNC_STRICT` 配对，同一 exe 交叉跑两档即可量化降幅 | 缺省**关**；两档**终值恒等、只有成本不同**（由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住） |
 | `HYGUI_REPEATER_STRICT` | **M106·C/D**（2026-12-11 接线）：`Repeater` 行集变化时的展开收尾**一律整树重建**，把 `WidgetFactory::repeater_incremental_plan`（`huiyu-gui-core/src/ui/widget_factory.rs`）那十条分流闸门短路成「恒不过」⇒ 同一个 exe 退回改造前的全量剖面。只短路闸门、**不改** `RepeaterDelta` 的差分算法，关闭后与从未开启逐字等价。两个用途：① 判据 3（强开/强关像素 A/B）的对照面；② 增量档上线后的**运行期回退路径**——某页行集变化出现难以定位的偏差时，一行环境变量回到旧行为，无须改码重发版 | 缺省**关**（闸门照常分流，命中即走增量建件）；`=1` 强制整树重建。⚠ **非** `TriKnob`、无进程内切档旁路（与 `HYGUI_SYNC_STRICT` / `HYGUI_REPLAY_STRICT` 同范式）⇒ 两档得各起一个进程。读数配套 `HYGUI_PERF=1`：`perf\|repeater.incremental` / `perf\|repeater.full` 的 extra 为 `view=/admitted=/created=/removed=/survivor=/strict=/bail=`——`admitted=true` 却仍落在 `repeater.full` ⇒ 不是闸门拒的，而是增量入口中途对账落空，`bail=` 即落空阶段名（闸门自身的拒因另有不受总门的 `repeater.gate:` debug）。⚠ 该开关的缺省档（增量）**已于 2026-12-11 真机复采**：两个 Repeater 页的行全住在宿主 `ScrollView` 内层、被判据⑧ 显式拒 ⇒ 做成率 0/7，两档逐帧像素全等（同 exe，见 [CpuPerfReport · §8.4/§8.5](huiyu-gui/roadmap/CpuPerfReport.md)，第三轮已补上点击落地验证）⇒ 它当前是「行为等价保险 + 运行期回退路径」，不是已奏效的性能开关。见 [完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106) |
@@ -4854,9 +4544,10 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 | 标识 | 说明 |
 |---|---|
-| `HYGUI_UI_ASSETS_STAMP` | `build.rs` 算出的 assets 内容指纹，经 `cargo:rustc-env` 注入（三处：`huiyu-gui/build.rs:243`、`huiyu-gui-example/build.rs:243`、`huiyu-gui-build/assets/rust-template/build.rs:243`）。⚠ **2026-12-08 复核：全仓无任何 `env!` / `option_env!` 消费方** ⇒ 目前是**孤儿值**，改它不会有任何可观察效果。它**不承担**「改 `.ui` 就强制重编」的职责——那件事的机制是 `#[view]` 宏把资源编译期烤进二进制，改 `.ui` 后须 `cargo clean -p <crate>` 强制重烤（见 [§4](#4-ui-文件语法) 末与 [§11](#11-自定义扩展组件) 的同一口径）。登记在册待决定「接线还是删除」 |
 | `HYGUI_UI_DEPS_<视图名>` | `#[view]` 宏为每个视图生成的依赖登记**结构体名**（`huiyu-gui-macros/src/lib.rs:1117`），**不是环境变量**；列在此处只为把它从 `HYGUI_` 统计里排除，避免误当开关 |
 | `HYGUI_TEST_KNOB_NO_ENV*` | `huiyu-gui-common/src/knob.rs` 单测里的**占位名**（刻意不设这些变量），非对外开关 |
+
+（原 `HYGUI_UI_ASSETS_STAMP` 孤儿注入已于 2026-12-16 删除：三处 `build.rs` 改为逐文件 `cargo:rerun-if-changed`。）
 
 ### A.9 性能标定数据从哪来
 
@@ -4880,9 +4571,9 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 ---
 
-## 13. 相关资源
+## 12. 相关资源
 
-- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§12](#12-roadmap)）
+- 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
 - 英文手册：[ReadMe-en.md](ReadMe-en.md)（精简版：简介 / 组件索引 / 快速开始 / DSL 语法 / 绑定 / 事件 / 布局 / 打包 / 自定义组件）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`

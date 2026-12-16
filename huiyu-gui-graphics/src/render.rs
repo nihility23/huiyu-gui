@@ -739,6 +739,116 @@ pub trait Render: Send + Sync {
     }
 }
 
+/// 滚动条带 blit 的**补绘条带**（物理像素行区间，闭区间 `[t, b)`）。
+///
+/// 入参与 [`Render::scroll_blit_geometry`] 同口径：`(py, ph)` 为 blit 区域的物理 y 起点与
+/// 行数，`pdy` 为纵向位移的物理行数。返回值是与 blit 已写入行域**严格互补**的那段行
+/// （`pdy<0` 时内容上移，露出底部 `[py+ph+pdy, py+ph)`；`pdy>0` 时露出顶部 `[py, py+pdy)`），
+/// 并向平移区一侧**外扩 1 物理行**作为重叠保险，最后钳回 `[py, py+ph)`。
+///
+/// 为什么外扩 1 行：平移量按 `round(dy*sf)` 吸附到物理像素网格，条带与平移区理论上在物理
+/// 行上严格互补；但补绘内容的坐标是物理整数反除回逻辑浮点（`t/sf`），乘回 `sf` 往返在
+/// ±1 ulp 内漂移，AA 遮罩在接缝行可能只覆盖半个像素——重叠 1 行后接缝行必被补绘重画，
+/// 消除残留旧帧像素与新旧内容混合的竖直拖影。外扩行与平移区重叠，代价是每帧多画一行，
+/// 换零残影。
+///
+/// `pdy == 0` 返回空条带 `(py, py)`；`|pdy| >= ph` 时条带覆盖全区域（位移越过整段可视区，
+/// 上一帧像素已全部移出，调用方本应走全量重绘，此函数保证条带安全不越界）。
+pub fn scroll_blit_band(py: i32, ph: i32, pdy: i32) -> (i32, i32) {
+    if pdy == 0 {
+        return (py, py);
+    }
+    // 与 blit 行域互补的裸条带（见 tiny-skia / wgpu 的 blit_scroll 逐行搬运行域）。
+    let (t, b) = if pdy < 0 { (py + ph + pdy, py + ph) } else { (py, py + pdy) };
+    let t = t.max(py);
+    let b = b.min(py + ph);
+    // 重叠保险：向平移区一侧外扩 1 物理行（方向与位移相反侧），再钳回区域。
+    if pdy < 0 { ((t - 1).max(py), b) } else { (t, (b + 1).min(py + ph)) }
+}
+
+#[cfg(test)]
+mod scroll_blit_band_tests {
+    use super::*;
+
+    /// blit 本帧实际写入的物理行区间（与 tiny-skia / wgpu 的逐行搬运行域同构，pdy<0 自底向上拷）。
+    fn blit_written(py: i32, ph: i32, pdy: i32) -> (i32, i32) {
+        if pdy < 0 { (py, (py + ph + pdy).max(py)) } else { ((py + pdy).min(py + ph), py + ph) }
+    }
+
+    /// 无外扩时的裸条带 = blit 未写入但属于区域的行。
+    fn raw_band(py: i32, ph: i32, pdy: i32) -> (i32, i32) {
+        if pdy < 0 { ((py + ph + pdy).max(py), py + ph) } else { (py, (py + pdy).min(py + ph)) }
+    }
+
+    /// 位移 0：没有露出任何新行，条带为空区间。
+    #[test]
+    fn zero_displacement_yields_empty_band() {
+        assert_eq!(scroll_blit_band(10, 50, 0), (10, 10));
+    }
+
+    /// pdy<0（内容上移）：裸条带在底部，外扩方向向上（接缝行 = 裸条带顶边那一行）。
+    #[test]
+    fn upward_scroll_band_expands_into_shifted_side() {
+        assert_eq!(scroll_blit_band(0, 100, -10), (89, 100));
+    }
+
+    /// pdy>0（内容下移）：裸条带在顶部，外扩方向向下。
+    #[test]
+    fn downward_scroll_band_expands_into_shifted_side() {
+        assert_eq!(scroll_blit_band(0, 100, 10), (0, 11));
+    }
+
+    /// 全矩阵不变量：任意区域起点/高度/位移（含越界）下，
+    /// ① 返回条带 ⊇ 裸条带（重叠保险只会扩大、绝不漏行）；
+    /// ② 返回条带 ⊆ 区域 [py, py+ph)（绝不盖到容器外邻居）；
+    /// ③ 外扩量恰 ≤1 行（被区域边界钳住的极端情况允许更少，但不得更多）；
+    /// ④ blit 写入区 ∪ 裸条带 恰好铺满区域且不相交（互补性的参照系）。
+    #[test]
+    fn band_invariants_across_full_displacement_matrix() {
+        for py in [-20, 0, 7] {
+            for ph in [1, 3, 80] {
+                for pdy in -200..=200 {
+                    let (t, b) = scroll_blit_band(py, ph, pdy);
+                    let (rt, rb) = raw_band(py, ph, pdy);
+                    let (wt, wb) = blit_written(py, ph, pdy);
+                    // ① 覆盖裸条带
+                    assert!(t <= rt && b >= rb, "py={py} ph={ph} pdy={pdy}: 条带 {t}..{b} 未覆盖裸条带 {rt}..{rb}");
+                    // ② 不越界
+                    assert!(t >= py && b <= py + ph, "py={py} ph={ph} pdy={pdy}: 条带 {t}..{b} 越出区域");
+                    // ③ 外扩 ≤1 行
+                    assert!(rt - t <= 1 && b - rb <= 1, "py={py} ph={ph} pdy={pdy}: 外扩超过 1 行");
+                    // ④ 互补参照系：写入区与裸条带首尾相接（不重叠），并集恰好铺满区域。
+                    if pdy < 0 {
+                        assert_eq!(wb, rt, "py={py} ph={ph} pdy={pdy}: 写入区底与裸条带顶必须相接");
+                    } else {
+                        assert_eq!(wt, rb, "py={py} ph={ph} pdy={pdy}: 裸条带底与写入区顶必须相接");
+                    }
+                    assert_eq!(wt.min(rt), py, "py={py} ph={ph} pdy={pdy}: 并集必须覆盖区域顶");
+                    assert_eq!(wb.max(rb), py + ph, "py={py} ph={ph} pdy={pdy}: 并集必须覆盖区域底");
+                }
+            }
+        }
+    }
+
+    /// |pdy| ≥ ph（位移越过整段可视区）：上一帧像素全部移出，条带必须覆盖全区域。
+    #[test]
+    fn displacement_beyond_region_covers_everything() {
+        assert_eq!(scroll_blit_band(0, 100, -100), (0, 100));
+        assert_eq!(scroll_blit_band(0, 100, 100), (0, 100));
+        assert_eq!(scroll_blit_band(0, 100, -500), (0, 100));
+        assert_eq!(scroll_blit_band(0, 100, 500), (0, 100));
+    }
+
+    /// 贴边条带外扩后被区域边界钳住：不得越界，也不得多扩。
+    #[test]
+    fn expansion_clamped_at_region_edges() {
+        // pdy=1：裸条带 [0,1)，外扩向下 1 行 → [0,2)，无边界可钳。
+        assert_eq!(scroll_blit_band(0, 100, 1), (0, 2));
+        // pdy=-1：裸条带 [99,100)，外扩向上 1 行 → [98,100)。
+        assert_eq!(scroll_blit_band(0, 100, -1), (98, 100));
+    }
+}
+
 /// 渲染层透明度栈（三家后端共用的唯一实现）。
 ///
 /// 与 clip 栈的差别：clip 需要几何求交、各后端持有形态各异；alpha 只做「压入/读栈顶/相乘」，

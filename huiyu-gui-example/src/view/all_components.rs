@@ -283,7 +283,7 @@ const PAGES: [&str; 58] = [
     "ui/ac/slider",
     "ui/ac/progress",
     "ui/ac/image",
-    "ui/ac/code",
+    "ui/ac/qrcode",
     "ui/ac/badge",
     "ui/ac/divider",
     "ui/ac/collapse",
@@ -304,7 +304,7 @@ const PAGES: [&str; 58] = [
     "ui/ac/animation",
     "ui/ac/nav_api",
     "ui/ac/menu_toolbar_api",
-    "ui/ac/data_api",
+    "ui/ac/upload",
     "ui/ac/dialog_api",
     "ui/ac/surface",
     "ui/ac/mask",
@@ -556,7 +556,7 @@ impl AllComponents {
             ("assets/image/滑块.png", "滑块 Slider"),
             ("assets/image/加载.png", "进度与加载 Progress/Loading"),
             ("assets/image/图片.png", "图片 Image"),
-            ("assets/image/二维码.png", "二维码/条码 Code"),
+            ("assets/image/二维码.png", "二维码/条码 QrCode"),
             ("assets/image/徽标-copy.png", "徽标 Badge"),
             ("assets/image/分隔符-copy.png", "分隔/分栏 Divider/Splitter"),
             ("assets/image/符号-折叠面板.png", "折叠面板 Collapse"),
@@ -2260,8 +2260,8 @@ pub struct AcImage;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcImage {}
 
-/// 片段：二维码/条码
-#[view("ui/ac/code.ui")]
+/// 片段：二维码/条码 QrCode/Barcode
+#[view("ui/ac/qrcode.ui")]
 pub struct AcCode;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCode {}
@@ -2694,7 +2694,7 @@ pub struct AcMenuToolbarApi;
 impl AcMenuToolbarApi {}
 
 /// 片段：上传 Upload API
-#[view("ui/ac/data_api.ui")]
+#[view("ui/ac/upload.ui")]
 pub struct AcDataApi;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDataApi {}
@@ -2787,11 +2787,11 @@ mod tests {
         let names = [
             "ui/ac/all_components",
             "ui/ac/overview", "ui/ac/button", "ui/ac/label", "ui/ac/link", "ui/ac/input", "ui/ac/textarea",
-            "ui/ac/choice", "ui/ac/select", "ui/ac/slider", "ui/ac/progress", "ui/ac/image", "ui/ac/code",
+            "ui/ac/choice", "ui/ac/select", "ui/ac/slider", "ui/ac/progress", "ui/ac/image", "ui/ac/qrcode",
             "ui/ac/badge", "ui/ac/divider", "ui/ac/collapse", "ui/ac/list_tree", "ui/ac/table", "ui/ac/tab",
             "ui/ac/date", "ui/ac/tooltip", "ui/ac/canvas", "ui/ac/chart", "ui/ac/grid", "ui/ac/dialog",
             "ui/ac/carousel", "ui/ac/form", "ui/ac/nested_scrollview", "ui/ac/media", "ui/ac/animation",
-            "ui/ac/nav_api", "ui/ac/menu_toolbar_api", "ui/ac/data_api", "ui/ac/dialog_api",
+            "ui/ac/nav_api", "ui/ac/menu_toolbar_api", "ui/ac/upload", "ui/ac/dialog_api",
             "ui/ac/surface", "ui/ac/mask", "ui/ac/pagination", "ui/ac/color_picker", "ui/ac/cascader",
             "ui/ac/context_menu",
             "ui/ac/keyboard",

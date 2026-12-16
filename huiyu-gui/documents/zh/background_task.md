@@ -210,7 +210,7 @@ impl MyView {
 
 - 触发条件只有一个：看门狗判死（泵心跳静止 ≥ `HYGUI_CB_DEADLOCK_MS`，缺省 1500ms）。
   **没判死就绝不取消** ⇒ 正常慢回调（`cb_await` 300ms 之类）零影响。
-- `HYGUI_CB_CANCEL_ON_STALL=0` 退回旧的「只报警、要重启」行为（反向对照门禁用它）。
+- 判死取消恒开（原 `HYGUI_CB_CANCEL_ON_STALL=0` 环境变量开关已删除，不再可退回「只报警」）。
 - **同步死循环仍然取消不了**：取消只能在 await 点生效，全程不 await 的回调没有任何让出点。
   这仍是禁止清单第 1 条的地盘，也是 Web 上唯一形态。此类停摆的**唯一出路**是
   `HYGUI_CB_WATCHDOG_ABORT`（判死后先发 `Stalled{kind=Aborted}`、跑 abort 前钩子，再 `process::abort()`）

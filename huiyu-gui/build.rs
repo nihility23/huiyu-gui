@@ -214,33 +214,21 @@ fn emit_embedded_assets(embed_fonts: bool) {
     }
 }
 
-/// `.ui` 变更指纹：`#[view]` 宏在**宏展开期**用 `fs::read_to_string` 读 `.ui` 并内嵌字符串，
+/// `.ui` 变更检测：`#[view]` 宏在**宏展开期**用 `fs::read_to_string` 读 `.ui` 并内嵌字符串，
 /// rustc 的 dep-info 只记录 `include_str!`/`include_bytes!`，**不含宏的这把隐式文件读取**——
-/// 于是改 `.ui` 后 cargo 认为 crate 是最新的（实测 `Finished in 0.45s`、界面仍是旧内容）。
+/// 于是改 `.ui` 后 cargo 可能认为 crate 是最新的（界面仍是旧内容）。
 ///
-/// 这里把 `assets/ui` 下全部 `.ui` 的路径+内容算成一个 FNV-1a 指纹，经 `cargo:rustc-env`
-/// 传给 crate：任一 `.ui` 变化都会改变该环境变量 → crate 重编 → 宏重读新内容。
-/// （`rerun-if-changed` 只保证本脚本重跑；真正驱动 crate 重编的是环境变量变化。）
+/// 这里逐个声明 `assets/ui` 下 `.ui` 为 `rerun-if-changed` 输入，让任一 `.ui` 变化触发重建。
+/// （不再向 crate 注入 `HYGUI_UI_ASSETS_STAMP` 环境变量——全仓没有 `env!` 消费方，属孤儿值。）
 fn emit_ui_assets_stamp() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files = Vec::new();
     collect_ui(&dir, &mut files);
     files.sort(); // 稳定顺序，避免遍历次序抖动导致无谓重编
-    let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for b in bytes {
-            acc ^= *b as u64;
-            acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
     for f in &files {
-        feed(f.to_string_lossy().as_bytes());
-        if let Ok(content) = fs::read(f) {
-            feed(&content);
-        }
+        println!("cargo:rerun-if-changed={}", f.display());
     }
-    println!("cargo:rustc-env=HYGUI_UI_ASSETS_STAMP={acc:016x}");
 }
 
 /// 递归收集 `dir` 下的 `.ui` 文件（`emit_ui_assets_stamp` 专用）。

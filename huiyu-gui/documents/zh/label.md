@@ -154,7 +154,7 @@ Label { text: {{title}} }
 | :hover 块 | 悬停态样式（background-color / color） | — | 颜色值 | — |
 
 ::: warning 增量渲染与背景色（重要）
-框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label 的背景解析成**透明**（显式写 `transparent` / alpha=0），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时走全量还是增量，由本件**上一帧的真实足迹**回答（判据唯一出口 `Label::text_change_needs_full_render`）：只要新文本要擦 / 要画的像素不越出自身布局盒，就只标脏本件走**增量帧**；仍退回全量的情形是背景解析成透明（上帧底色 alpha<255）、尚未布局或从未渲染、足迹越出盒（单行不截断且过宽 / 多行超盒高）。⇒ 给动态 Label 设不透明底色不仅能防叠印，还能让它吃到增量帧（2026-12-09 前的旧行为是「文本一变就无条件整帧重绘」，可用旋钮 `HYGUI_LABEL_TEXT_INCR=0` 逐字退回）。
+框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label 的背景解析成**透明**（显式写 `transparent` / alpha=0），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时走全量还是增量，由本件**上一帧的真实足迹**回答（判据唯一出口 `Label::text_change_needs_full_render`）：只要新文本要擦 / 要画的像素不越出自身布局盒，就只标脏本件走**增量帧**；仍退回全量的情形是背景解析成透明（上帧底色 alpha<255）、尚未布局或从未渲染、足迹越出盒（单行不截断且过宽 / 多行超盒高）。⇒ 给动态 Label 设不透明底色不仅能防叠印，还能让它吃到增量帧（2026-12-09 前的旧行为是「文本一变就无条件整帧重绘」，现该判据已固化恒开，原 `HYGUI_LABEL_TEXT_INCR` 环境变量已删除）。
 :::
 <!-- UNIVERSAL_ATTRS_BEGIN -->
 
@@ -244,7 +244,7 @@ Label { text: {{title}} }
 
 | 方法 / 属性 | 说明 |
 |------|------|
-| `set_widget_attr(id, "text", ..)` | 动态改文本（是否升全量帧由 Label 的自擦除足迹判定，盒内走增量；`HYGUI_LABEL_TEXT_INCR=0` 退回旧的「一变就整帧重绘」） |
+| `set_widget_attr(id, "text", ..)` | 动态改文本（是否升全量帧由 Label 的自擦除足迹判定，盒内走增量；原 `HYGUI_LABEL_TEXT_INCR` 旋钮已固化恒开并删除环境变量） |
 | `set_widget_attr(id, "color"/"background-color", ..)` | 动态改前景 / 背景色 |
 | `set_font_size` / `set_color` / `set_background` | 直接持有 `Label` 时的命令式设值 |
 | `set_h_align` / `set_v_align` | 运行期改对齐（`HAlign`/`VAlign`） |

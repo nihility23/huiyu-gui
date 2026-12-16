@@ -37,7 +37,7 @@
 
 **关键约束**：默认关闭 `HYGUI_METAL_RESIDENT`；驻留纹理三缓冲以避免 CPU 改写在飞帧。drawable 内容未定义，上传可局部、blit 必须整幅。resize 重建纹理池后的抖动仍需取证。Windows 开发机不能代替上述验收。
 
-**另待评估**：`HYGUI_PAR_RASTER` 是否改为自适应默认档；Windows CPU 的 T1.2 DXGI 暂缓，依据见性能报告。
+**另待评估**：~~`HYGUI_PAR_RASTER` 是否改为自适应默认档~~ ✅ 已落地（D2，`4272f5a` 起未设 env = 按页面工作量自适应定带数；`=0` 一键串行、`=1` 满带强切、`HYGUI_PAR_RASTER_BANDS=n` 覆写保留）；Windows CPU 的 T1.2 DXGI 暂缓，依据见性能报告。
 
 ---
 

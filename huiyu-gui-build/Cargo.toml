@@ -3,7 +3,7 @@ name = "huiyu-gui-build"
 version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
-description = "五平台统一打包入口 CLI（cargo hygui <platform>，编排既有 cargo/wasm-pack/gradle 链路）"
+description = {workspace = true}
 publish = false
 # 关掉 bin 自动发现：否则 src/main.rs 会额外产出一个与包同名的 `huiyu-gui-build` bin。
 autobins = false

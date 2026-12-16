@@ -640,31 +640,14 @@ fn shape_label(shape: &Shape) -> String {
     }
 }
 
-/// copy 相并行的**独立**回退旋钮：`HYGUI_PAR_COPY=0` 只关 copy 切带并行，不影响光栅切带
-/// （两者共用 `HYGUI_PAR_RASTER` 时只能整组开关，A/B 归因无法把 copy 段单独剥离——
-/// 实机出现「加了 A 后 present 总时上涨」的疑点，必须能三态对照：全并/仅关 copy/全串）。
-#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-fn par_copy_requested() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_PAR_COPY").unwrap_or(true)
-    })
-}
-
-/// 是否采集分相计时与慢图元榜。默认开：单次 `Instant::now()` 的代价远小于「不知道慢在哪」
-/// 的代价。设 `HYGUI_RASTER_PROFILE=0` 可彻底关掉，用于排除插桩本身对微基准的影响。
+/// 是否采集分相计时与慢图元榜。恒开（原 `HYGUI_RASTER_PROFILE` 环境变量通道已固化删除）：
+/// 单次 `Instant::now()` 的代价远小于「不知道慢在哪」的代价。
 ///
-/// wasm32 恒关：那里没有环境变量可读（`env::var` 恒 `Err`），若沿用桌面「Err 即默认开」的
+/// wasm32 恒关：那里没有环境变量可读，若沿用桌面「Err 即默认开」的
 /// 口径，Web 上就会白付「每个图元一次 `performance.now()`」的代价，却连一条日志都打不出来
 /// （没有 subscriber），纯亏。与 `core::common::perf` 的 wasm 短路同策略。
 fn raster_profile_enabled() -> bool {
-    if cfg!(target_arch = "wasm32") {
-        return false;
-    }
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_RASTER_PROFILE").unwrap_or(true)
-    })
+    !cfg!(target_arch = "wasm32")
 }
 
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
@@ -1450,9 +1433,11 @@ impl TinySkiaRender {
     ///
     /// 返回 `false` = 未接管（运行时关并行 / 像素数低于 [`PAR_COPY_MIN_PX`] / 核数不足），
     /// dst 不被改写，调用方走串行等价路径——两条路必须逐字节一致（有单测对照）。
+    /// 原 `HYGUI_PAR_COPY` 独立回退旋钮已删除（固化恒开）：标定结论 copy 段并行是带宽赢
+    /// （4.8 vs 7.0ms）；归因对照用 `HYGUI_PAR_RASTER=0` 一并串行即可。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn copy_full_swizzle(&self, src: &[u8], dst: &mut [u32]) -> bool {
-        if !self.par_raster_requested() || !par_copy_requested() || dst.len() < PAR_COPY_MIN_PX {
+        if !self.par_raster_requested() || dst.len() < PAR_COPY_MIN_PX {
             return false;
         }
         let cores = match Self::par_band_override() {
@@ -7311,6 +7296,254 @@ mod m101_ab {
         assert_eq!(cache.insert(5, 5), 1);
         assert!(cache.peek(&0).is_none(), "最老的陈旧条目被淘汰");
         assert!(cache.peek(&1).is_some(), "最近代际条目不得被淘汰");
+    }
+}
+
+/// SCROLL_BLIT 端到端回归夹具（第三阶段）：分数 DPI 多帧累积滚动下，
+/// 「blit 平移 + `scroll_blit_band` 条带补绘」必须与「清屏后整页重绘」逐像素一致。
+///
+/// 夹具刻意对齐生产调用链：
+/// - 视口与内容带都在物理像素网格上定义，条带边界按 `物理整数 / sf` 反算回逻辑浮点，
+///   再经渲染器的 `logical * sf` 乘回设备坐标（复现 ±1 ulp 往返）；
+/// - 内容用 AA 路径逐带填充，经 `DrawAttr::clip_mask` 裁剪（条带补绘的裁剪边界正是
+///   历史残影缺陷的落点）；
+/// - 每帧累积 `STEPS` 位移（含正负、大小、奇偶），逐字节对照参考实例。
+/// 负向对照：同一画面改用「无外扩的裸条带」补绘，打印超差数（不硬断言，供日志观察效果）。
+#[cfg(test)]
+mod scroll_blit_roundtrip_tests {
+    use super::*;
+    use huiyu_gui_graphics::rect::Rect as ClipRect;
+    use huiyu_gui_graphics::render::scroll_blit_band;
+    use huiyu_gui_ui::style::color::Color;
+
+    /// 画布物理尺寸
+    const CW: u32 = 240;
+    const CH: u32 = 200;
+    /// 视口逻辑矩形：四个候选 sf 下乘回均为整数物理像素
+    const VX: f32 = 4.0;
+    const VY: f32 = 4.0;
+    const VW: f32 = 108.0;
+    const VH: f32 = 80.0;
+    /// 视口底色（与 clear_rgba 缺省一致，屏外区两实例天然相同）
+    const BG: (u8, u8, u8) = (30, 30, 35);
+    /// 内容：4 物理行一档的色带，4 色循环，相邻带颜色差异大以便残影显形
+    const BAND_ROWS: i32 = 4;
+    const COLORS: [(u8, u8, u8); 4] = [
+        (180, 40, 40),
+        (40, 180, 40),
+        (40, 40, 180),
+        (200, 180, 40),
+    ];
+    /// 物理位移步序：正负交替、奇偶混合，覆盖「累积偏移变号」
+    const STEPS: [i32; 10] = [5, 9, -13, 7, -8, 11, -6, 4, -17, 10];
+    /// 8bit/通道容差
+    const TOL: i32 = 2;
+
+    fn fill_clipped(
+        r: &TinySkiaRender,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        (cr, cg, cb): (u8, u8, u8),
+        clip: (f32, f32, f32, f32),
+    ) {
+        let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) else {
+            return;
+        };
+        let path = PathBuilder::from_rect(rect);
+        let attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(cr, cg, cb))))
+            .clip_mask(ClipRect::new(clip.0, clip.1, clip.2, clip.3));
+        r.draw_path(&path, &attr, false);
+    }
+
+    /// 在 `clip`（逻辑坐标）内画出当前偏移下的整页内容（底色 + 4 行色带）。
+    /// 内容几何始终按物理网格定义，再除以 sf 落到逻辑坐标——与生产「物理整数反除回逻辑」
+    /// 的往返路径一致。
+    fn draw_content(r: &TinySkiaRender, clip: (f32, f32, f32, f32), offset: i32) {
+        let sf = r.scale_factor;
+        let px = (VX * sf) as i32;
+        let py = (VY * sf) as i32;
+        let pw = (VW * sf) as i32;
+        let ph = (VH * sf) as i32;
+        let to_logical = |v: i32| v as f32 / sf;
+        // 先铺底色（整视口，由 clip 裁到当前重绘区）
+        fill_clipped(r, VX, VY, VW, VH, BG, clip);
+        // 再按内容坐标绘制色带：屏幕物理行 y 的内容坐标为 y - offset
+        let y0 = py;
+        let y1 = py + ph;
+        let k0 = (y0 - offset).div_euclid(BAND_ROWS) - 1;
+        let k1 = (y1 - offset).div_euclid(BAND_ROWS) + 1;
+        for k in k0..=k1 {
+            let by0 = (offset + k * BAND_ROWS).max(y0);
+            let by1 = (offset + (k + 1) * BAND_ROWS).min(y1);
+            if by1 <= by0 {
+                continue;
+            }
+            let color = COLORS[k.rem_euclid(4) as usize];
+            fill_clipped(
+                r,
+                to_logical(px),
+                to_logical(by0),
+                to_logical(pw),
+                to_logical(by1 - by0),
+                color,
+                clip,
+            );
+        }
+    }
+
+    /// 整幅逐字节对照；返回（超差通道数（任一通道差 > TOL 记 1）, 最大通道差, 首处差异描述）。
+    fn diff_pixels(a: &TinySkiaRender, b: &TinySkiaRender) -> (usize, i32, Option<String>) {
+        let pa = a.pixmap.read().unwrap();
+        let pb = b.pixmap.read().unwrap();
+        assert_eq!(pa.width(), pb.width());
+        assert_eq!(pa.height(), pb.height());
+        let w = pa.width();
+        let (da, db) = (pa.data(), pb.data());
+        let mut bad = 0usize;
+        let mut max_diff = 0i32;
+        let mut first = None;
+        for (i, (&ca, &cb)) in da.iter().zip(db.iter()).enumerate() {
+            let d = (ca as i32 - cb as i32).abs();
+            max_diff = max_diff.max(d);
+            if d > TOL {
+                let px = (i / 4) as u32;
+                let (x, y, ch) = (px % w, px / w, i % 4);
+                if first.is_none() {
+                    first = Some(format!("({x},{y}) 通道{ch}: {ca} vs {cb}，差 {d}"));
+                }
+                bad += 1;
+            }
+        }
+        (bad, max_diff, first)
+    }
+
+    /// 裸条带（无重叠外扩）：修前行为，仅用于负向对照统计。
+    fn raw_band(py: i32, ph: i32, pdy: i32) -> (i32, i32) {
+        if pdy < 0 {
+            (py + ph + pdy, py + ph)
+        } else {
+            (py, py + pdy)
+        }
+    }
+
+    /// 跑一档 DPI，返回（外扩条带方案超差数, 裸条带对照超差数）。
+    fn run_case(sf: f32) -> (usize, usize) {
+        let mut blit = TinySkiaRender::new(CW, CH);
+        blit.set_scale_factor(sf);
+        let mut raw = TinySkiaRender::new(CW, CH);
+        raw.set_scale_factor(sf);
+        let mut full = TinySkiaRender::new(CW, CH);
+        full.set_scale_factor(sf);
+
+        let px = (VX * sf) as i32;
+        let py = (VY * sf) as i32;
+        let pw = (VW * sf) as i32;
+        let ph = (VH * sf) as i32;
+        let logical_clip = (VX, VY, VW, VH);
+
+        blit.clear();
+        raw.clear();
+        full.clear();
+        let mut offset = 0i32;
+        draw_content(&blit, logical_clip, offset);
+        draw_content(&raw, logical_clip, offset);
+        draw_content(&full, logical_clip, offset);
+        // 首帧呈现后画面可复用（等价于 render_to_buffer 末尾置位）
+        blit.frame_reusable = true;
+        let (bad0, max0, first0) = diff_pixels(&blit, &full);
+        assert_eq!(bad0, 0, "sf={sf} 首帧不一致：{first0:?}");
+        assert_eq!(max0, 0, "sf={sf} 首帧应逐字节一致，实际最大差 {max0}");
+
+        let mut raw_bad_total = 0usize;
+        let mut raw_max_total = 0i32;
+        let mut raw_first: Option<String> = None;
+        for (frame, &step) in STEPS.iter().enumerate() {
+            let dy = step as f32 / sf;
+            assert!(
+                blit.blit_scroll(VX as i32, VY as i32, VW as u32, VH as u32, 0.0, dy),
+                "sf={sf} 帧 {frame}：blit_scroll 应成功"
+            );
+            let geom = blit
+                .scroll_blit_geometry(VX as i32, VY as i32, VW as u32, VH as u32, dy)
+                .unwrap_or_else(|| panic!("sf={sf} 帧 {frame}：应上报物理几何"));
+            assert_eq!(
+                geom,
+                (px, py, pw, ph, step),
+                "sf={sf} 帧 {frame}：物理几何/位移取整与物理网格不一致"
+            );
+            let (gx, gy, gw, gh, pdy) = geom;
+            let (t, b) = scroll_blit_band(gy, gh, pdy);
+            // 契约断言：裸条带必须覆盖 blit 未写入的行，外扩条带再向平移区多盖 1 行。
+            let (rt, rb) = raw_band(gy, gh, pdy);
+            assert!(t >= gy && b <= gy + gh && b > t, "sf={sf} 帧 {frame}：条带越界 {t}..{b}");
+            assert!(t <= rt && b >= rb, "sf={sf} 帧 {frame}：外扩条带须覆盖裸条带");
+            assert!(
+                (rt - t) + (b - rb) == 1,
+                "sf={sf} 帧 {frame}：外扩量应为 1 物理行（{t}..{b} vs {rt}..{rb}）"
+            );
+
+            // 物理 → 逻辑（与 ScrollView::render 的 to_logical 一致）
+            let strip = |top: i32, bottom: i32| -> (f32, f32, f32, f32) {
+                (
+                    gx as f32 / sf,
+                    top as f32 / sf,
+                    gw as f32 / sf,
+                    (bottom - top) as f32 / sf,
+                )
+            };
+
+            // 负向对照先拿走 blit 平移后的同一画面
+            {
+                let src = blit.pixmap.read().unwrap();
+                let mut dst = raw.pixmap.write().unwrap();
+                dst.data_mut().copy_from_slice(src.data());
+            }
+            offset += step;
+            // 正向：外扩条带补绘后应与整页重绘一致
+            draw_content(&blit, strip(t, b), offset);
+            // 负向：裸条带补绘（仅统计差异）
+            draw_content(&raw, strip(rt, rb), offset);
+            // 参考：清屏 + 整页重绘
+            full.clear();
+            draw_content(&full, logical_clip, offset);
+
+            let (bad, dmax, first) = diff_pixels(&blit, &full);
+            assert_eq!(
+                bad, 0,
+                "sf={sf} 帧 {frame}（step={step}，offset={offset}）外扩条带方案与整页重绘不一致：{first:?}"
+            );
+            assert_eq!(
+                dmax, 0,
+                "sf={sf} 帧 {frame}（step={step}，offset={offset}）外扩条带方案应逐字节一致，实际最大差 {dmax}"
+            );
+            let (rbad, rmax, rfirst) = diff_pixels(&raw, &full);
+            raw_bad_total += rbad;
+            raw_max_total = raw_max_total.max(rmax);
+            if raw_first.is_none() && rbad > 0 {
+                raw_first = Some(format!("帧 {frame}: {rfirst:?}"));
+            }
+        }
+        if raw_bad_total > 0 {
+            println!(
+                "[scroll_blit 负向对照] sf={sf}: 裸条带累计超差 {raw_bad_total} 通道，最大差 {raw_max_total}，首处 {raw_first:?}"
+            );
+        } else {
+            println!(
+                "[scroll_blit 负向对照] sf={sf}: 裸条带累计超差 0，最大通道差 {raw_max_total}"
+            );
+        }
+        (0, raw_bad_total)
+    }
+
+    #[test]
+    fn fractional_dpi_multi_frame_blit_matches_full_redraw() {
+        for sf in [1.0f32, 1.25, 1.5, 2.0] {
+            let (bad, _raw_bad) = run_case(sf);
+            assert_eq!(bad, 0, "sf={sf}");
+        }
     }
 }
 

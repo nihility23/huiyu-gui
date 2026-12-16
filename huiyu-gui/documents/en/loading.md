@@ -31,6 +31,32 @@ Loading {
 }
 ```
 
+### Background colour
+
+```qml
+Loading {
+    width: 80px
+    height: 80px
+    size: large
+    show-text: false
+    background-color: #e8f3ff
+}
+```
+
+`background-color` accepts a solid colour or a `linear-gradient` gradient (quote gradient
+values). When omitted or set to `transparent`, the Loading draws no background of its own — it
+visually shows the parent's background (the previous frame's rotating arc is erased with the
+inherited parent colour), so placing it in a dark container does not paint a light theme block:
+
+```qml
+VLayout {
+    width: 200px
+    height: 100px
+    background-color: #303133
+    Loading { width: 60px height: 60px size: medium show-text: false }
+}
+```
+
 ## Loading Attributes
 
 | Attribute | Description | Type | Values | Default |
@@ -39,6 +65,7 @@ Loading {
 | `text` | Loading text | string | — | — |
 | `show-text` | Whether to show the loading text | boolean | true / false | — |
 | `color` | Indicator colour | string | colour value | theme |
+| `background-color` | Background colour | string | colour value / linear-gradient (quote it) / transparent | shows parent background |
 
 | Attribute | Description | Type | Default |
 |-----------|-------------|------|---------|

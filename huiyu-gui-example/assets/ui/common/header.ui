@@ -1,2 +1,0 @@
-# 公共片段：页面顶部说明条（供其它 .ui 通过 Include 引用复用）
-Label { text: "Include 复用的公共片段" font-size: 14px color: #909399 width: match_parent height: 24px }

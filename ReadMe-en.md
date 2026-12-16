@@ -560,7 +560,7 @@ Interactive state (coordinates, radii, drag anchors) belongs in `#[state]` view 
 full-viewport coats were therefore removed — and only on the full-redraw path: the container's
 `clear_rect` when an opaque solid background fill rewrites the same rect anyway, and a child's
 same-colour background coat when the parent just coated the area and nothing overlapping has been
-painted this frame (`HYGUI_CHILD_COAT=0` reverts; the eligibility check runs per frame per widget,
+painted this frame (permanently enabled; the `HYGUI_CHILD_COAT` environment variable has been removed — the eligibility check runs per frame per widget,
 so nothing is remembered across frames and an unmet precondition degrades within one frame).
 The `RGBA8 → 0RGB` present swizzle was also made vectorisable. Measured: 7.31 → 3.91 ms serial,
 5.71 → 4.14 ms with `hy-par-raster`. Guarded by tests that toggle *only* the switch and compare
@@ -1315,10 +1315,7 @@ and rebuild on the spot, so source changes take effect immediately; a `cargo ins
 - Custom components: [documents/en/custom_component.md](huiyu-gui/documents/en/custom_component.md) ·
   sample page [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui) +
   [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)
-- Roadmap: [huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md) (closed milestones archived
-  in [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md))
 - Example application: `huiyu-gui-example/` (`assets/ui/ac/*.ui` + `src/view/*.rs`)
-- Searchable site (mdBook): `cargo install mdbook --locked`, then `mdbook serve site`
 - Authoritative sources: `widget_trait.rs` (`create_widget`), `event/event.rs` (`EventType`),
   `catalog.rs` (component metadata + gates), `ui/component_registry.rs` (channel A),
   `ui/custom_widget.rs` (channel B)

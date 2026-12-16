@@ -123,37 +123,23 @@ pub fn is_main_thread() -> bool {
     on_main_thread()
 }
 
-/// CursorEntered 兜底全量重绘的短窗去重窗长（毫秒）。默认 `200`；环境变量
-/// `HYGUI_CURSOR_ENTER_DEDUP_MS` 覆盖（`0` = 关闭去重，回到逐事件放行的旧行为）。
-/// OnceLock 进程内只读一次环境变量（与 `perf::enabled` 同款），热路径零开销。
+/// CursorEntered 兜底全量重绘的短窗去重窗长（毫秒），固定 `200`。
+/// 原 `HYGUI_CURSOR_ENTER_DEDUP_MS` 环境变量旋钮已删除（固化常量，不再可调）。
 pub fn cursor_enter_dedup_ms() -> u64 {
-    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| {
-        huiyu_gui_common::knob::env_parsed::<u64>("HYGUI_CURSOR_ENTER_DEDUP_MS").unwrap_or(200)
-    })
+    200
 }
 
-/// Metal **驻留纹理**通路（M102 · T3）的档位：环境变量 `HYGUI_METAL_RESIDENT`。
+/// Metal **驻留纹理**通路（M102 · T3）的档位：原环境变量 `HYGUI_METAL_RESIDENT` 通道已删除。
 ///
 /// 通路本身：CPU 只把本帧脏区 `replaceRegion` 进自建的常驻纹理（双/三重缓冲轮换），再用一条
 /// blit **整幅**拷进 `nextDrawable` 取回的 drawable 后提交。为什么不是直接对 drawable 做局部
 /// 上传：drawable 是池化的、内容未定义，只更新脏区等于把上一手的残留留在屏上。收益在 submit 段
 /// ——旧通路每帧整幅 `replaceRegion`（2160×1440 约 12MB 直写），新通路只搬脏区。
 ///
-/// 缺省档 **关**（依 [`huiyu_gui_common::knob`] 的约定：改变帧时语义的新路默认关）：本仓开发机是
-/// Windows，`presentsWithTransaction=false` 下的撕裂 / vsync 对齐 / 像素对照三条验收判据都要
-/// mac 与 iOS 真机取证，本机无法坐实（见 Roadmap M102 验收判据）。真机三场景通过后把
-/// [`TriKnob::with_default`] 翻成开即可，旧直写通路长期保留作回退。
-///
-/// 每帧读一次（一次 relaxed 原子 load），故进程内 `set` 能即时切档——A/B 取证要求 before/after
-/// 落在同一进程。mac（core 的 `MacSurface`）与 iOS（platform-ios 的 `MetalSurface`）共用本档位，
-/// 两端口径一致。
-///
-/// [`TriKnob::with_default`]: huiyu_gui_common::knob::TriKnob::with_default
+/// 因真机验收（撕裂 / vsync 对齐 / 像素对照）尚未取证，产品档位恒为**关**（直写通路）；
+/// mac（core 的 `MacSurface`）与 iOS（platform-ios 的 `MetalSurface`）共用本函数，两端口径一致。
 pub fn metal_resident_enabled() -> bool {
-    static KNOB: huiyu_gui_common::knob::TriKnob =
-        huiyu_gui_common::knob::TriKnob::new("HYGUI_METAL_RESIDENT");
-    KNOB.get()
+    false
 }
 
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
@@ -867,8 +853,8 @@ impl Window {
 
     /// 呈现渲染缓冲区到屏幕
     ///
-    /// 线程口径：表面 `requires_main_thread_present()` 为真才需回投主线程（当前仅 mac Metal 在
-    /// `HYGUI_METAL_XACT=1` 回退档下如此）；默认 MacSurface 走 `presentsWithTransaction(false)`，
+    /// 线程口径：表面 `requires_main_thread_present()` 为真才需回投主线程（当前 MacSurface 走
+    /// `presentsWithTransaction(false)`，恒为 false）；
     /// 任意线程 present 即时上屏，UI 循环线程直接提交、主线程零参与（softbuffer / 其它平台同）。
     pub fn present(&mut self){
         // mac Metal 事件路径回投主线程：MacSurface 的 nextDrawable + presentsWithTransaction 提交与

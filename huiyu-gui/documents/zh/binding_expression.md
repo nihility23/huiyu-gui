@@ -249,13 +249,13 @@ ScrollView 一处由 `tab_inner_binding_tests` 同范式的既有用例与演示
   `request_data_sync` / `update_region`，或让页面经历一次 resize / 热重载的整树重建——全量重放只留在
   这几条入口上（视图注册、建窗注册、`UpdateRegion`、`SyncViewData` 四处 `apply_attr_bindings`，
   外加整树重建内的内联逐条重放）。
-- **重放避让「焦点内正在编辑的文本框」**（`advice §7.2`）：三条下发通道（全量 `apply_attr_bindings`、
+- **重放避让「焦点内正在编辑的文本框」**：三条下发通道（全量 `apply_attr_bindings`、
   回调收尾的 `apply_attr_bindings_min`、整树重建后的属性回灌）都套了同一个 `AttrReplayScope`；
   `Input` / `TextArea` 在该作用域内对「聚焦且自上次被接受的推入后又改过文本」的框跳过 `value` / `text`
   覆盖（光标也不弹到末尾），免得陈旧模型值抹掉用户刚打的字。作用域外一律照旧覆盖——应用侧显式
-  `set_widget_attr` 仍是那条要强制归一时的逃生通道；整条护栏可用 `HYGUI_INPUT_EDIT_GUARD=0` 退回旧剖面。
+  `set_widget_attr` 仍是那条要强制归一时的逃生通道；护栏恒开（原 `HYGUI_INPUT_EDIT_GUARD` 环境变量已固化删除）。
   反方向「框 → 模型」的键入回写若被渲染让路挡掉，快照会记入待补做表、下一轮回调拿到视图锁时
-  **无条件补做一次**（`advice §7.1`），不再依赖「等下一次键入」。应用侧口径见
+  **无条件补做一次**，不再依赖「等下一次键入」。应用侧口径见
   [Input 输入框](input.md) 的「绑定回写的三条框架保证」。
 - `mark_dirty`（配合 ③）是**回灌节流 / 补漏工具，不是响应式属性系统**：漏标只是「这一轮不回灌」，
   多标只是「多回灌一条」，都不构成一致性契约，与 QML 的 property change 通知不等价。

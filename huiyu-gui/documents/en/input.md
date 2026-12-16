@@ -110,13 +110,13 @@ async fn on_search(&mut self, event: &Event) {
 
 Controlled binding runs in two directions: **model → box** (every callback round replays `{{}}`, ending in `Input::set_attr`) and **box → model** (`sync_bindings_to_view` on the keystroke path). Both take the view lock in **yield mode** — render frames use `try_lock` and skip a frame while a callback is in flight rather than block the picture — so each direction has one edge that needs closing, and the framework now closes both:
 
-**① A yielded write-back is always replayed** (`advice §7.1`)
+**① A yielded write-back is always replayed**
 Previously, if the box → model step yielded to a held lock, the stance was "the next keystroke will make up for it". But when the user **finishes typing and stops**, the model stays stale forever, and the next model → box replay then overwrites the box with that stale value. Now the full snapshot taken before yielding is filed in a per-view pending table and **unconditionally replayed once** the moment the next callback actually owns the view lock — and it runs *before* the callback body, so `@input` sees the text the user already typed. A successful write-back voids the entry, and `unregister`ing the view reclaims it. Pages with no input edits are untouched: the steady path costs one atomic read.
 
-**② A box being edited under focus is not overwritten by replay** (`advice §7.2`)
-`Input` keeps an internal `editing` latch, true only when the box is **focused** and its content was **typed / deleted / cleared since the last accepted push**. Binding replay skips the `value` overwrite for a "focused and dirty" box, and the caret is not thrown to the end either. The latch resets when the box **regains focus** or a push is accepted. Blurring does **not** clear it — the latch also carries the "the text in the box belongs to the user" meaning used by the third guarantee below. Applications no longer need a per-input "last synced value" snapshot.
+**② A box being edited under focus is not overwritten by replay**
+`Input` keeps an internal `editing` latch, true only when the box is **focused** and its content was **typed / deleted / cleared since the last accepted push**. Binding replay skips the `value` overwrite for a "focused and dirty" box, and the caret is not thrown to the end either. The latch resets when the box **regains focus** or a push is accepted. Blurring does **not** clear it — the latch also carries the "the text in the box belongs to the user" meaning used by the third guarantee below. Applications no longer need a per-input "last synced value" snapshot. This guard is permanently enabled (the old `HYGUI_INPUT_EDIT_GUARD` environment variable has been removed; only the in-process bypass remains).
 
-**③ Delivery and write-back each have a boundary** (`advice §8.1`)
+**③ Delivery and write-back each have a boundary**
 
 - **A refused push is not delivery.** Min replay skips re-pushing unchanged fields via a per-field value stamp, and that stamp means "this value was *actually accepted* by the widget". Guard ② rejects pushes — if a rejected push were still stamped as delivered, a later model change back to the same value would be skipped entirely and the box would stay stale **forever** (the field symptom: in one callback the `{{status}}` label refreshes while the `{{meeting_id}}` input keeps the old text). Now a push refused by the guard **does not count as delivery**: its stamp is dropped and the next replay retries.
 - **An untouched box never writes back.** `sync_bindings_to_view` runs before every keystroke / key release / click dispatch. If *every* `Input` handed over its full text unconditionally, a stale box the user never clicked could write the old value back over the model — cancelling the value that had just been delivered. So only boxes whose `editing` latch is set (the user really edited them) take part in write-back; the text in an untouched box is just the model's echo and carries no new information.
@@ -130,7 +130,7 @@ Three escape hatches — hitting any one restores the plain overwrite (behaviour
 
 - outside the `{{}}` replay scope — an explicit app-side `set_widget_attr(id, "value", ..)` always forces the text in;
 - the box is unfocused, or nothing changed since it gained focus;
-- environment variable `HYGUI_INPUT_EDIT_GUARD=0` (in-process bypass: `WidgetFactory::set_input_edit_guard(false)`).
+- in-process bypass `WidgetFactory::set_input_edit_guard(false)` (the old `HYGUI_INPUT_EDIT_GUARD=0` environment variable has been removed).
 
 ::: warning Known trade-off
 Normalising in the `@input` callback and writing the result back to the model (stripping illegal characters, case folding, truncating over-length input) will **not** land in the box while it keeps focus; it takes effect on blur or at the next accepted push. For immediate echo, call `set_widget_attr` explicitly inside the callback (outside the replay scope, so it always writes). `TextArea`'s `text` follows the same rule — see [Textarea](textarea.md).

@@ -517,7 +517,9 @@ pub struct WgpuRender {
     /// 文本宽度测量缓存（与光栅解耦，纯 CPU shaping）：`(文本, 字号 bits, 加粗, 斜体, 字体族)` → 逻辑宽。
     text_width_cache: Mutex<HashMap<(String, u32, bool, bool, Option<String>), f32>>,
     text_layout_cache: HashMap<(String, String, u32, u16, String, u32, Option<u32>), Arc<Vec<(CacheKey, i32, i32)>>>,
+    /// 命令合并（**已固化恒开**，原 `HYGUI_GPU_BATCH` 环境变量旋钮删除；单测直接改字段做 A/B）。
     batch_enabled: bool,
+    /// 文本布局缓存（**已固化恒开**，原 `HYGUI_GPU_TEXT_CACHE` 环境变量旋钮删除；单测直接改字段做 A/B）。
     layout_cache_enabled: bool,
 
     // —— 本帧累积的绘制数据 ——
@@ -554,6 +556,8 @@ pub struct WgpuRender {
     premultiply_pipeline: Option<wgpu::ComputePipeline>,
     premultiply_params: wgpu::Buffer,
     raw_upload_texture: Option<wgpu::Texture>,
+    /// 图像 shader 预乘通路（**已固化恒开**，原 `HYGUI_GPU_PREMULTIPLY` 环境变量旋钮删除；
+    /// 单测直接改字段做 A/B）。
     shader_premultiply: bool,
     /// 取证计数：至今为图像**新建**过多少次 GPU 纹理（复用命中不计）。既是 M105·P0 的验收判据
     /// （流式页稳态下应不再增长），也供 `HYGUI_PERF` 与单测直接读取，故不能只挂在 `cfg(test)`。
@@ -776,8 +780,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             text_indices: Vec::new(),
             text_width_cache: Mutex::new(HashMap::new()),
             text_layout_cache: HashMap::new(),
-            batch_enabled: huiyu_gui_common::knob::env_flag("HYGUI_GPU_BATCH").unwrap_or(true),
-            layout_cache_enabled: huiyu_gui_common::knob::env_flag("HYGUI_GPU_TEXT_CACHE").unwrap_or(true),
+            batch_enabled: true,
+            layout_cache_enabled: true,
             vertices: Vec::new(),
             indices: Vec::new(),
             uniforms: Vec::new(),
@@ -795,7 +799,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             premultiply_pipeline,
             premultiply_params,
             raw_upload_texture: None,
-            shader_premultiply: huiyu_gui_common::knob::env_flag("HYGUI_GPU_PREMULTIPLY").unwrap_or(true),
+            shader_premultiply: true,
             image_texture_creations: 0,
             perf: GpuBatchPerf::default(),
             pending: false,
@@ -807,7 +811,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
         };
         me.recreate_targets();
-        if huiyu_gui_common::knob::env_flag("HYGUI_GPU_MSAA_1X").unwrap_or(false) { me.set_sample_count(1); }
         me
     }
 
@@ -1865,20 +1868,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         Some((ux, uy, w, h))
     }
 
-    /// `HYGUI_GPU_COMPOSITE_SCISSOR`（缺省启用；统一布尔口径回退：
-    /// `0`/`false`/`off`/`no`/空 ⇒ 全屏合成，wasm 恒启用）。
+    /// 合成剪裁（**已固化恒启用**，原 `HYGUI_GPU_COMPOSITE_SCISSOR` 环境变量旋钮删除；
+    /// wasm/桌面两平台收敛为同一恒真路径）。
     fn composite_scissor_enabled() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                huiyu_gui_common::knob::env_flag("HYGUI_GPU_COMPOSITE_SCISSOR").unwrap_or(true)
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                true
-            }
-        })
+        true
     }
 
     /// 建一块至少含 4 字节（wgpu 禁 0 尺寸缓冲）的 mapped-at-creation 缓冲。
