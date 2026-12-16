@@ -2,11 +2,14 @@
 //!
 //! ## 为什么还要再造一页
 //!
-//! M106·C/D 落地的增量建件入口有两处演示页（`ui/ac/repeater`、`ui/ac/m106_stack_layout_pages`
-//! 的内页），但它们**都把行装在 `ScrollView` 里** ⇒ 恒被分流闸门判据⑧ 拒（注入件不进主注册表）
+//! M106·C/D 落地时仅有的两处演示页（`ui/ac/repeater`、`ui/ac/m106_stack_layout_pages`
+//! 的内页）当年都**把行装在 `ScrollView` 里** ⇒ 恒被分流闸门判据⑧ 拒（注入件不进主注册表）
 //! ⇒ 两档跑下来都走全量回落。于是「同 exe 强开/强关逐帧像素全等」只证明了
 //! **回落等价**（strict 与非 strict 都走同一条全量路），**没有**证明
 //! **增量 == 全量**——而这正是 Roadmap 判据 3 要的那条证据。
+//! （M106·X1 起**单层** `ScrollView` 已由判据⑧ 放行：`ui/ac/repeater` 那类页面现在真走增量，
+//! 宿主轮次的等价性由 `widget_factory.rs` 的常驻测钉住。本页的定位不变——行容器是**裸
+//! `VLayout`**（不是宿主），仍是「无宿主形态」逐帧像素 A/B 的取证载体，见下。）
 //!
 //! 本页就是把 `admitted=true` 且带 `perf|repeater.incremental` 行的那一档采出来的载体：
 //! 行容器是**裸 `VLayout`**（不是宿主），委托模板只让 `text` / `color` 吃行绑定，
@@ -152,10 +155,12 @@ mod tests {
     use huiyu_gui::core::common::global_api;
     use huiyu_gui::huiyu_gui_ui::tree::tokenizer::{parse_layout, AttrValue, Component};
 
-    /// 内层宿主名单：逐条对齐 `WidgetFactory::inner_host_tag` 的 11 个 tag（判据⑧ 的拦下集合）。
+    /// 内层宿主名单：逐条对齐 `WidgetFactory::inner_host_tag` 的 11 个 tag。判据⑧ 自 M106·X1
+    /// 起对**单层 ScrollView** 放行（走 C 的 2c 宿主轮次落地），其余宿主与多层链照旧拦；
+    /// 本页仍要求祖先链零宿主——它钉的是「无宿主形态」的 survivor 复烘腿。
     /// 该函数是 `pub(crate)`，本测试只能在自己这侧复述名单——一旦 core 侧名单增删，
     /// `widget_factory.rs` 的闸门常驻测会先动，这里跟着补即可（漏补的后果是本页形态
-    /// 悄悄落进新宿主的名单、恒被⑧ 拒，取证读数会一路空转）。
+    /// 悄悄落进宿主的名单、取证读数偏离本页定位）。
     const INNER_HOST_TAGS: [&str; 11] = [
         "ScrollView",
         "Badge",
@@ -274,11 +279,12 @@ mod tests {
         assert_eq!(repeaters.len(), 1, "① 靶页必须恰有一个 Repeater，实得 {}", repeaters.len());
         let (ancestors, template) = repeaters.remove(0);
 
-        // ⑧ 祖先链上不得有任何内层宿主：注入件不进主注册表 ⇒ 增量入口对不上账。
+        // ⑧ 祖先链上不得有任何内层宿主：单层 ScrollView 会改走 2c 宿主轮次、其余宿主恒被闸门拒，
+        // 两类都会让本页偏离「无宿主形态」的取证定位（宿主轮次的等价性另有 core 常驻测钉住）。
         for host in INNER_HOST_TAGS {
             assert!(
                 !ancestors.iter().any(|tag| tag == host),
-                "⑧ Repeater 的祖先链含宿主 {host}（链 = {:?}）⇒ 恒被闸门拒，靶页失效",
+                "⑧ Repeater 的祖先链含宿主 {host}（链 = {:?}）⇒ 偏离本页无宿主定位，靶页失效",
                 ancestors
             );
         }

@@ -3343,8 +3343,12 @@ impl WidgetFactory {
         // （见其注释）：此处调用对缓存命中的树是幂等 no-op，保留只为覆盖「绕过解析缓存直接
         // 传入原始树」的调用方（如手搓 `Component` 的测试/内联装载）。
         huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
-        let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
-        
+        // 不在本入口 locate：此刻树里还含 VisualStateTransition 等结构 tag（run_build_time_passes
+        // 才摘除），它们参与几何累计会产生「容器溢出」噪声 warn，且本入口的产物是随即被摘的
+        // 孤儿视图——白算一遍还报警。由 `register_view_with_box` 在 passes 之后按需补 locate
+        // （传空 layout_results 触发），与最终建件口径严格一致。
+        let layout_results: Vec<LayoutResult> = Vec::new();
+
         let view_name = std::any::type_name::<V>().to_string();
         Self::register_view_with_box(view_name, ui_name, view as Box<dyn View>, components, layout_results).await
     }
@@ -3357,8 +3361,11 @@ impl WidgetFactory {
             tracing::debug!("register_view_from_box: cache hit for '{}'", ui_name);
         }
         huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
-        let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
-        
+        // 同 `register_view`：本入口是 load_ui 的孤儿视图来源（建窗后即被摘），首轮 locate
+        // 挪到 passes 之后（`register_view_with_box` 内部按空 layout_results 补算），
+        // 避免结构 tag 参与几何累计产生溢出噪声 warn。
+        let layout_results: Vec<LayoutResult> = Vec::new();
+
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
     }
 
@@ -3432,6 +3439,12 @@ impl WidgetFactory {
         // 构建期结构性 pass 的唯一序列（条件分支 / 叠放 / Action / 状态机），见
         // [`Self::run_build_time_passes`]。必须在 `build_widgets_recursive` 与 `ViewInfo::new` 之前。
         let collected_states = Self::run_build_time_passes(&ui_name, &mut components, &mut layout_results);
+        // `register_view` / `register_view_from_box` 传空 layout_results 时在此补 locate：passes 已把
+        // VisualStateTransition 等结构 tag 摘除，此刻的几何与最终建件口径一致（结构 tag 不再参与
+        // 子件累计，也消除「容器溢出」噪声 warn）。rail 等自带 layout_results 的调用点不重复算。
+        if layout_results.is_empty() {
+            layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+        }
 
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
@@ -5986,7 +5999,11 @@ impl WidgetFactory {
                 // Action/VisualState 全部打回未折叠」，此前存活视图的折叠成果被未折叠树覆盖。
                 // 摘除出的状态声明在重建完成后回灌 registry（`clear()` 不清该字段，但本次 .ui 可能已改）。
                 let collected_states = Self::run_build_time_passes(&ui_name, &mut new_components, &mut layout_results);
-                
+                // 折叠 pass 产出的 `hidden: {{表达式}}` 等布局绑定仍是未解析形态：与 navigate / resize /
+                // 首帧建件同口径，在重建（build_widgets_for_view_sync）之前按当前模型烘回具体值，
+                // 否则互斥分支同显且埋点报「整树重建后仍有 N/N 条布局绑定未解析」。
+                Self::resolve_layout_bindings_for_rebuild(view_id, &mut new_components);
+
                 // 尝试增量更新
                 let old_components = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -6074,7 +6091,11 @@ impl WidgetFactory {
                 // Action/VisualState 全部打回未折叠」，此前存活视图的折叠成果被未折叠树覆盖。
                 // 摘除出的状态声明在重建完成后回灌 registry（`clear()` 不清该字段，但本次 .ui 可能已改）。
                 let collected_states = Self::run_build_time_passes(&ui_name, &mut new_components, &mut layout_results);
-                
+                // 折叠 pass 产出的 `hidden: {{表达式}}` 等布局绑定仍是未解析形态：与 navigate / resize /
+                // 首帧建件同口径，在重建（build_widgets_for_view_sync）之前按当前模型烘回具体值，
+                // 否则互斥分支同显且埋点报「整树重建后仍有 N/N 条布局绑定未解析」。
+                Self::resolve_layout_bindings_for_rebuild(view_id, &mut new_components);
+
                 // 尝试增量更新
                 let old_components = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -6700,9 +6721,17 @@ impl WidgetFactory {
         // 这里若自己再重建一遍，一次导航会被放大成两遍整树重建（口径同上面 `apply_rail_visible_expr`
         // 「只登记门控、不重排」）。异步那条路只登记在途，等 `UiMessage::LoaderLoaded` 回投。
         Self::sync_loaders(view_id, false).await;
-        let Some(components) = Self::get_view_components(view_id) else {
+        let Some(mut components) = Self::get_view_components(view_id) else {
             return;
         };
+        // 本收口此前直接拿原始树定位：`hidden: {{表达式}}` 未解析 ⇒ `is_hidden_component` 判不出
+        // 隐藏 ⇒ 首帧互斥分支同显（现场读数：`: view=N 整树重建后仍有 N/N 条布局绑定未解析`
+        // 告警），要等首个回调收尾的 `apply_layout_bindings` 二次整树重建才纠正——一次错帧 +
+        // 一次重复重建。与 navigate（app::handle_inner_event）与 resize（handle_window_resize）
+        // 同口径：locate 前用同一张 layout_bindings 把布局绑定按当前模型烘回具体值，
+        // 隐藏件即在几何阶段被截断为零尺寸（resolve 内部已同步 applied_layout 缓存，
+        // 紧随的回调收尾重放不会再把刚重建完的树重复重建）。
+        Self::resolve_layout_bindings_for_rebuild(view_id, &mut components);
         // 门控版锚：该窗口 + 该界面不保留常驻层时为空 → 内容铺满整窗、不让位（零回归时为空同普通 locate）。
         let (layouts, _inset) = Self::locate_content_with_persistent_inset(window, view_id, &components, win_w, win_h, None);
         let anchors = Self::persistent_anchors_for(window, view_id);
@@ -7658,7 +7687,7 @@ impl WidgetFactory {
     /// 视图锁被在途回调持着时返回 `false`（本轮维持传入原样）——与 [`Self::lock_for_resync`] 同口径的
     /// 非阻塞 `try_lock`，绝不在 resize 热路径 park。无布局绑定的视图直接返回 `true`（无需解析）。
     pub fn resolve_layout_bindings_for_rebuild(view_id: ViewId, components: &mut Vec<Component>) -> bool {
-        let (view_ref, layout_bindings) = {
+        let (view_ref, mut layout_bindings) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
                 Some(vi) => (vi.view_ref.clone(), vi.layout_bindings.clone()),
@@ -7666,7 +7695,28 @@ impl WidgetFactory {
             }
         };
         if layout_bindings.is_empty() {
-            return true;
+            // 首帧 / 新视图的整树重建在 locate 前跑，而 `layout_bindings` 表要等建件递归
+            // （locate 之后）才逐条登记——此刻表必空。按建件登记的同一口径就地收集，并
+            // **写回 vi 表**：substitute 会把绑定烘成具体值、绑定形态从组件树消失，建件
+            // 递归不再登记；收集若只活在临时变量里，后续 `apply_layout_bindings` 的布局
+            // 重放通道将永久失联。`push_layout_binding` 自带去重，求值失败仍保持绑定形态
+            // 的条目不会被重复登记。
+            let mut collected: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+            Self::collect_layout_bindings_from_tree(components, &mut collected);
+            if collected.is_empty() {
+                return true;
+            }
+            {
+                let mut registry = VIEW_REGISTRY.write().unwrap();
+                if let Some(vi) = registry.get_mut(view_id) {
+                    for (id, attrs) in &collected {
+                        for (name, expr) in attrs {
+                            Self::push_layout_binding(&mut vi.layout_bindings, *id, name, expr);
+                        }
+                    }
+                }
+            }
+            layout_bindings = collected;
         }
         let Some(view_ref) = view_ref else { return true };
         let Some(v) = Self::lock_for_resync(&view_ref) else {
@@ -7691,6 +7741,21 @@ impl WidgetFactory {
             }
         }
         drop(v);
+        // 本次解析即将经调用方「locate + build_widgets_for_view_sync」真正落地，故同时把
+        // `applied_layout` 变更检测缓存记成「已应用」（几何签名 + 当前窗口尺寸）：
+        // 首帧建件 / 导航 / resize / 热重载之后的回调收尾都会无条件补做
+        // `apply_layout_bindings`，若缓存还是旧值（或空），同一份解析会被判成「布局有变化」，
+        // 把刚重建完的整树再重建一遍——一次纯重复的整树 locate + 重建 + 全量渲染。
+        // 与 apply_layout_bindings 阶段 2/3 用同一张 layout_bindings、同一个求值出口、
+        // 同一个签名函数（见该函数变更检测段），尺寸取当前 vi 值（三条调用路径均已先
+        // update_view_window_size 更新尺寸，与后续 apply 读到的窗口尺寸严格一致）。
+        {
+            let signature = Self::layout_replay_signature(&resolved, components);
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            if let Some(vi) = registry.get_mut(view_id) {
+                vi.applied_layout = Some((signature, vi.window_width, vi.window_height));
+            }
+        }
         Self::substitute_layout_attrs(components, &resolved);
         true
     }
@@ -8606,6 +8671,12 @@ impl WidgetFactory {
         if !changed {
             return;
         }
+        // 本路径克隆的是 `ViewInfo.components`——首轮 SYNC（行数初值回填）时树里的布局绑定
+        // 尚未经 apply_layout_bindings 烘值，直接重建会带着未解析表达式建件（hidden 判不出、
+        // 互斥分支同显，且触发重建后埋点 warn）。与 resize/导航同口径：locate 前烘一把；它同时
+        // 把 `applied_layout` 变更检测缓存记成已应用，随后的 apply_layout_bindings 同签名跳过，
+        // 不再把刚重建完的整树再重建一遍（首轮启动路径少一次整树重建）。
+        Self::resolve_layout_bindings_for_rebuild(view_id, &mut components);
         // 与 resize/布局绑定同口径：有常驻锚点时按合成可用区内缩再平移，避免重排后内容被
         // 拽回 x=0 盖住停靠侧的常驻导航条。
         let anchors = Self::persistent_anchors_for(None, view_id);
@@ -8709,6 +8780,11 @@ impl WidgetFactory {
         if !changed {
             return;
         }
+
+        // 与 [`Self::apply_table_content_height`] 同理：本路径克隆的是 `ViewInfo.components`，
+        // locate 前把布局绑定烘回树（消除重建后埋点 warn），并把 `applied_layout` 缓存记成已应用，
+        // 随后的 apply_layout_bindings 同签名跳过重复整树重建。
+        Self::resolve_layout_bindings_for_rebuild(view_id, &mut components);
 
         let anchors = Self::persistent_anchors_for(None, view_id);
         let new_layouts = if anchors.is_empty() {
@@ -8933,6 +9009,10 @@ impl WidgetFactory {
         if !changed {
             return;
         }
+
+        // 与 [`Self::apply_table_content_height`] 同理：克隆树在 locate 前烘布局绑定，
+        // 并把 `applied_layout` 缓存记成已应用（同签名跳过后续 apply 的重复整树重建）。
+        Self::resolve_layout_bindings_for_rebuild(view_id, &mut components);
 
         // ---- 4) 重排 + 整树重建（口径与 expand_repeater_content 逐字相同：常驻锚点要内缩）----
         let anchors = Self::persistent_anchors_for(None, view_id);
@@ -11273,6 +11353,85 @@ impl WidgetFactory {
         let pair = (attr_name.to_string(), expr.to_string());
         if !list.contains(&pair) {
             list.push(pair);
+        }
+    }
+
+    /// 首帧/新视图的「就地收集」：`vi.layout_bindings` 表要等 [`Self::build_widgets_recursive`]
+    /// 建件时才逐条登记（`Registered binding` 日志），而建窗 / 导航路径的
+    /// [`Self::resolve_layout_bindings_for_rebuild`] 在 locate **前**就要拿它烘
+    /// `hidden: {{表达式}}`。本函数按建件登记**同一判据**（数据源三属性排除 / [`Self::is_layout_attr`]
+    /// 分流 / 三种绑定形态 / wrap 文本通道 / 自渲染结构容器与 Badge 不下钻 / Repeater 委托不下探）
+    /// 从组件树就地收集，由调用方**写回 `vi.layout_bindings`**：解析烘写会让这些属性的绑定形态
+    /// 消失、建件递归不会再登记它们——表若只活在临时变量里，[`Self::apply_layout_bindings`]
+    /// 这条布局重放通道对这批绑定就此失联；而建件递归对「本次求值失败、保持绑定形态」的条目
+    /// 还会补登记一次，[`Self::push_layout_binding`] 的去重保证不会出现重复条目。
+    ///
+    /// 与建件登记的唯一已知差异：`hidden: {{表达式}}` 尚未解析时无法判定隐藏子树
+    /// （[`huiyu_gui_ui::tree::locate::is_hidden_component`] 只看具体值），故首帧隐藏的子树的
+    /// 布局绑定也会被收集——它们不参与建件，值不随模型变化时签名保持稳定，稳态零额外重建。
+    fn collect_layout_bindings_from_tree(
+        components: &[Component],
+        out: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            // 与主递归（build_widgets_recursive）同口径的「自身登记 / 子件下钻」矩阵。
+            let (collect_self, drill) = match component.tag.as_str() {
+                // Window 非 widget：自身属性从不登记，子件照常参与主递归。
+                "Window" => (false, true),
+                // 宿主自渲染的结构子标签（主递归跳过列表）：不是独立 widget，不登记、不下钻。
+                "CarouselItem" | "CollapseItem" | "BreadcrumbItem" | "Step" | "MaskCutout"
+                | "Entity3D" | "Light" => (false, false),
+                // 纯数据模板标签（主递归跳过列表）：不建件、不登记。
+                "Option" | "Radio" | "GridItemLayout" | "ListItemLayout" | "TreeItemLayout"
+                | "TableRowLayout" | "TableColumnLayout" | "Column" | "DropdownItem" => (false, false),
+                // Tab 页容器：自身不建件，但页内子件经 register_dialog_inner_bindings 同口径登记。
+                "TabPage" | "TabItem" | "TabTemplate" | "PageTemplate" | "TabContentTemplate" => (false, true),
+                // 自渲染结构容器：子件由宿主 create_widget 就地消费，不进布局通道（主递归同款）。
+                "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => (true, false),
+                // Badge 内层只进 attr_bindings（register_badge_inner_bindings 无 layout 参数）。
+                "Badge" => (true, false),
+                // Repeater 委托子节点不下探（行数据由 expand_repeater_content 克隆后另行重排）。
+                "Repeater" => (true, false),
+                _ => (true, true),
+            };
+            if collect_self {
+                for (attr_name, attr_value) in &component.attributes {
+                    let is_data_slot = matches!(attr_name.as_str(), "options" | "data" | "model");
+                    match attr_value {
+                        AttrValue::Interpolation(field) => {
+                            if is_data_slot {
+                                // 与建件登记同口径：options/data/model 走 options_bindings，不进布局通道。
+                            } else if Self::is_layout_attr(attr_name) {
+                                Self::push_layout_binding(out, component.id, attr_name, field);
+                            } else if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(out, component.id, attr_name, field);
+                            }
+                        }
+                        AttrValue::Expression(expr) => {
+                            if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
+                                if Self::is_layout_attr(attr_name) {
+                                    Self::push_layout_binding(out, component.id, attr_name, &wrapped);
+                                } else if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                    Self::push_layout_binding(out, component.id, attr_name, &wrapped);
+                                }
+                            }
+                        }
+                        AttrValue::Template(tmpl) => {
+                            if tmpl.contains("{{") && !is_data_slot {
+                                if Self::is_layout_attr(attr_name) {
+                                    Self::push_layout_binding(out, component.id, attr_name, tmpl);
+                                } else if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                    Self::push_layout_binding(out, component.id, attr_name, tmpl);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if drill && !component.children.is_empty() {
+                Self::collect_layout_bindings_from_tree(&component.children, out);
+            }
         }
     }
 
@@ -16717,6 +16876,159 @@ mod repeater_incremental_tests {
         assert_eq!(inner_text(g1b[3].1), "D", "宿主新建行的烘值不对");
         let all: Vec<u64> = g1b.iter().chain(g2b.iter()).flat_map(|(r, l)| [*r, *l]).collect();
         assert_eq!(alive(view_id, &all), 0, "两组行件只要有一个漏进主注册表，渲染器就看不见它（真机第二缺陷）");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// **M106·X1 的滚动态（判据 1 的真机同形钉）**：宿主轮次不重建宿主实例，故「滚动位置」这个
+    /// 挂在实例上的运行期态必须原地存活。dev 等价测历来都跑在 `scroll_offset = 0`（`stage` 建完页
+    /// 还滚不动），滚动态是唯一没被常驻测盖住的轴——本例直接写宿主件的 `scroll_offset` 字段再走
+    /// 一轮 3→4 增量：宿主实例不被换、偏移不被碰、老行照旧复用、新行照进账。
+    #[tokio::test]
+    async fn a_hosted_incremental_round_keeps_the_scroll_offset() {
+        use crate::component::widget::scrollview::ScrollView;
+
+        let (view_id, rid) = stage(SCROLL_PAGE);
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        expand(view_id, rid, &["A", "B", "C"]);
+        let pairs = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs.len(), 3, "首轮该注入 3 行");
+        let sv_ptr = ptr_of(view_id, sv).expect("宿主件应在主注册表");
+        {
+            let mut g = sv_ptr.lock().unwrap();
+            let scroll = g
+                .as_any_mut()
+                .downcast_mut::<ScrollView>()
+                .expect("该件应为 ScrollView");
+            // 直接写字段（绕开 `set_scroll_offset` 的钳制与 @scroll 冒泡）：模拟用户已把列表滚到中段。
+            scroll.scroll_offset = 60.0;
+        }
+        let roots: Vec<_> = pairs
+            .iter()
+            .map(|(r, _)| host_ptr(view_id, sv, *r).expect("行根件应在宿主账上"))
+            .collect();
+        let leaves: Vec<_> = pairs
+            .iter()
+            .map(|(_, l)| host_ptr(view_id, sv, *l).expect("行内件应在宿主账上"))
+            .collect();
+
+        // 增长轮 3→4：⑧ 放行 + 2c 落地 ⇒ 宿主实例原地存活，滚动偏移必须原样保留。
+        expand(view_id, rid, &["A", "B", "C", "D"]);
+        {
+            let now = ptr_of(view_id, sv).expect("宿主件不应消失");
+            assert!(
+                Arc::ptr_eq(&sv_ptr, &now),
+                "宿主实例被换掉 ⇒ 本轮走成了整树重建（滚动位置会随实例一并归零）"
+            );
+            let g = now.lock().unwrap();
+            let scroll = g
+                .as_any()
+                .downcast_ref::<ScrollView>()
+                .expect("该件应为 ScrollView");
+            assert_eq!(scroll.scroll_offset, 60.0, "增量轮动到了宿主的滚动偏移 ⇒ 判据 1（运行期态原地存活）失守");
+        }
+        let pairs2 = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs2.len(), 4, "第 4 行没注入");
+        assert_eq!(&pairs2[..3], &pairs[..3], "宿主轮次把行 id 翻新了 ⇒ 这一轮走成了整树重建");
+        for (i, p) in roots.iter().enumerate() {
+            let now = host_ptr(view_id, sv, pairs2[i].0).expect("老行行根不在宿主账上");
+            assert!(Arc::ptr_eq(p, &now), "第 {i} 行行根被重造 ⇒ 复用账没生效");
+        }
+        for (i, p) in leaves.iter().enumerate() {
+            let now = host_ptr(view_id, sv, pairs2[i].1).expect("老行行内件不在宿主账上");
+            assert!(Arc::ptr_eq(p, &now), "第 {i} 行行内件被重造 ⇒ 复用表没送到建件臂");
+        }
+        let ids2 = injected_ids(view_id, rid);
+        assert_eq!(ids2.len(), 8, "4 行 × 2 件");
+        assert_eq!(alive(view_id, &ids2), 0, "增量档把行件塞进了主注册表 ⇒ 屏幕停在旧行集（真机第二缺陷）");
+        let (new_root, new_leaf) = pairs2[3];
+        let host2 = host_ids(view_id, sv);
+        assert!(host2.contains(&new_root) && host2.contains(&new_leaf), "第 4 行没进宿主缓存 ⇒ 屏幕上没有它");
+        let text = {
+            let w = host_ptr(view_id, sv, new_leaf).expect("第 4 行行内件应在");
+            let g = w.lock().unwrap();
+            g.as_any()
+                .downcast_ref::<Label>()
+                .expect("该行内件应为 Label")
+                .get_text()
+                .to_string()
+        };
+        assert_eq!(text, "D", "宿主新建的第 4 行烘值不对");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 与 `SCROLL_PAGE` 同形，只在行根上多一个行作用域显隐位 `hidden: {{off}}`——真机夹具
+    /// `conditional_branch.ui` 的行作用域 `if: {{done}}` 折叠后正是这个形状（单层 ScrollView 宿主）。
+    const SCROLL_HIDDEN_PAGE: &str = r#"VLayout { width: match_parent height: match_parent space: 10px padding: 20px background-color: #ffffff
+    Label { text: "头部" width: match_parent height: 40px }
+    ScrollView { width: match_parent height: 300px background-color: #f0f2f5
+        VLayout { width: match_parent height: wrap_content space: 10px
+            Repeater { model: {{words}}
+                VLayout { width: match_parent height: 40px background-color: #eeeeee hidden: {{off}}
+                    Label { text: {{title}} width: match_parent height: 20px }
+                }
+            }
+        }
+    }
+    Label { text: "尾部" width: match_parent height: 40px }
+}"#;
+
+    /// **X2a × X1 的交集（conditional_branch 同形端到端）**：行作用域显隐翻转发生在 `ScrollView`
+    /// 宿主轮次里。转隐行靠 2c 换模板后宿主重建账时自然摘件（`collect_all_widgets` 见 hidden 整棵
+    /// 不建），转显行靠复用表未命中而新建——两向都不许把宿主实例换掉、不许动到别的行。
+    #[tokio::test]
+    async fn hosted_rows_turning_off_and_on_reconcile_inside_the_host() {
+        let (view_id, rid) = stage(SCROLL_HIDDEN_PAGE);
+        let sv = find_tag(&tree_of(view_id), "ScrollView").expect("夹具页应有 ScrollView 节点");
+        expand_flagged(view_id, rid, &[("A", false), ("B", false), ("C", false)]);
+        let pairs = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs.len(), 3, "首轮该注入 3 行");
+        let sv_ptr = ptr_of(view_id, sv).expect("宿主件应在主注册表");
+        let b_root = pairs[1].0;
+        let b_leaf = pairs[1].1;
+        let a_ptr = host_ptr(view_id, sv, pairs[0].0).expect("A 行根应在宿主账上");
+        let c_ptr = host_ptr(view_id, sv, pairs[2].0).expect("C 行根应在宿主账上");
+        let old_b = host_ptr(view_id, sv, b_root).expect("B 行根应在宿主账上");
+
+        // 第 2 行转隐：行 id 保号、宿主实例守恒、B 行的两个件被摘出宿主账、其余行原地存活。
+        expand_flagged(view_id, rid, &[("A", false), ("B", true), ("C", false)]);
+        let pairs2 = hosted_row_pairs(view_id, rid);
+        assert_eq!(pairs2.len(), 3, "转隐不该摘行（与全量档同形：hidden 行仍在树与反查账）");
+        assert_eq!(pairs2, pairs, "转隐把行 id 翻新了 ⇒ 这一轮走成了整树重建");
+        assert!(
+            Arc::ptr_eq(&sv_ptr, &ptr_of(view_id, sv).unwrap()),
+            "宿主实例被换掉 ⇒ 转隐轮走成了整树重建"
+        );
+        assert!(host_ptr(view_id, sv, b_root).is_none(), "转隐行根仍挂在宿主账上 ⇒ 屏幕上它已消失而账还画它");
+        assert!(host_ptr(view_id, sv, b_leaf).is_none(), "转隐行内件没跟着摘掉");
+        assert!(Arc::ptr_eq(&a_ptr, &host_ptr(view_id, sv, pairs[0].0).unwrap()), "可见行 A 被换掉了");
+        assert!(Arc::ptr_eq(&c_ptr, &host_ptr(view_id, sv, pairs[2].0).unwrap()), "可见行 C 被换掉了");
+        let ids_off = injected_ids(view_id, rid);
+        assert_eq!(alive(view_id, &ids_off), 0, "宿主轮次的行件漏进了主注册表 ⇒ 渲染器不看的那张表被污染（真机第二缺陷）");
+        let idx_off = item_index(view_id);
+        assert!(idx_off.contains_key(&b_root), "hidden 行被摘出了反查账 ⇒ 与全量档不同形");
+
+        // 再翻回来：B 行补建（只能是新件——上一轮已摘掉），其余行继续守恒。
+        expand_flagged(view_id, rid, &[("A", false), ("B", false), ("C", false)]);
+        assert!(
+            Arc::ptr_eq(&sv_ptr, &ptr_of(view_id, sv).unwrap()),
+            "宿主实例被换掉 ⇒ 转显轮走成了整树重建"
+        );
+        let new_b = host_ptr(view_id, sv, b_root).expect("转显行根没补建 ⇒ 屏幕上第 2 行缺一块");
+        assert!(
+            !Arc::ptr_eq(&old_b, &new_b),
+            "转显行拿回了旧实例 ⇒ 复用表把它上一轮就该摘掉的行又算活了"
+        );
+        assert!(host_ptr(view_id, sv, b_leaf).is_some(), "转显行内件没跟着补建");
+        assert!(Arc::ptr_eq(&a_ptr, &host_ptr(view_id, sv, pairs[0].0).unwrap()), "转显轮动到了 A 行");
+        assert!(Arc::ptr_eq(&c_ptr, &host_ptr(view_id, sv, pairs[2].0).unwrap()), "转显轮动到了 C 行");
+        let ids_on = injected_ids(view_id, rid);
+        assert_eq!(alive(view_id, &ids_on), 0, "宿主轮次的行件漏进了主注册表 ⇒ 渲染器不看的那张表被污染（真机第二缺陷）");
+        let text = {
+            let w = host_ptr(view_id, sv, b_leaf).expect("B 行内件应在宿主账上");
+            let g = w.lock().unwrap();
+            g.as_any().downcast_ref::<Label>().expect("应为 Label 件").get_text().to_string()
+        };
+        assert_eq!(text, "B", "补建行的文本不对");
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 

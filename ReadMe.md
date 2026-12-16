@@ -626,6 +626,9 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
   `unregister_overlay` 置 `overlay_removed + overlay_changed`，自然落入上一节的半增量合成分支，
   **不需要**全量——前提是浮层源件为**顶层件**且其 id 在 `widgets` 脏区体系内。给这类路径补
   `needs_full_render` 属过度重锤（本轮即有一处旧测试误断言此标志、后按合成契约校正）。
+  **Dropdown / MenuBar 的顶层收起**同口径：点击选中收起、hover 防抖折叠、滑出卸载三条路径都由
+  `overlay_removed` 半增量分支恢复面板区域 + 脏重画触发器（箭头/高亮/选中文本），与 Select 收起一致；
+  其 ScrollView **内部件**收起仍须全量（脏区体系触不到触发器）。
 - **例外：通知**（`add_/remove_/update_notification`）**必须保持全量**——`notification_dirty` 不在
   `render_dirty_window` 的渲染门控内，去全量则无脏信号 → 命中早退门 → 通知根本不绘制、消失也擦不掉残留。
 - **例外：内部件的浮层收起**（DatePicker / ColorPicker / Cascader / TreeSelect）——其宿主可能是

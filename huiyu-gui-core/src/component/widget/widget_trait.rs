@@ -5656,12 +5656,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(hit_source_id);
 
                         if was_expanded && !dd.is_expanded {
-                            // Dropdown 收起，注销 Overlay
+                            // Dropdown 收起，注销 Overlay。顶层件走「移除→恢复背景」半增量分支
+                            // （本帧已标脏，触发器文本/箭头随脏重画更新，与 Select 收起同口径）；
+                            // 内部件不在脏区体系，仍须全量刷新擦除残留面板。
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
                             if !self.widgets.contains_key(&hit_source_id) {
                                 self.overlay_inner_sources.remove(&hit_source_id);
+                                self.needs_full_render = true;
                             }
-                            self.needs_full_render = true;
                         }
                         // 派发 @command（菜单项命中时由 handle_mouse_click 写入 pending_command）
                         if let Some(cmd) = dd.take_pending_command() {
@@ -5850,9 +5852,12 @@ impl WidgetRegistry {
                                 overlay_action = Some(OverlayAction::Unregister(hit_source_id));
                                 // 注销内部源组件映射（与 Select/DatePicker 收起路径一致）
                                 self.overlay_inner_sources.remove(&hit_source_id);
-                                // 内部 MenuBar 不在顶层 widgets 中，overlay 移除后的增量渲染
-                                // 无法重绘其菜单栏，需全量重绘以擦除残留下拉面板
-                                self.needs_full_render = true;
+                                // 顶层 MenuBar：收起走「移除→恢复背景」半增量分支（上面已标脏，
+                                // 菜单栏高亮随脏重画更新）；内部 MenuBar 不在顶层 widgets 中，
+                                // 脏区体系触不到其菜单栏，仍须全量刷新擦除残留下拉面板。
+                                if !self.widgets.contains_key(&hit_source_id) {
+                                    self.needs_full_render = true;
+                                }
                                 if let Some(h) = handler {
                                     events.push(Event::new(EventType::Click, hit_source_id).with_value(h));
                                 }
@@ -6835,8 +6840,8 @@ impl WidgetRegistry {
                                 }
                                 crate::component::widget::menu_bar::MenuBarClickAction::Collapse(handler) => {
                                     overlay_actions.push(OverlayAction::Unregister(*id));
-                                    // 全量重绘以擦除残留下拉面板
-                                    self.needs_full_render = true;
+                                    // 顶层件：收起走「移除→恢复背景」半增量分支（本帧已标脏，
+                                    // 菜单栏高亮/箭头随脏重画更新，无需整树重建）
                                     if let Some(h) = handler {
                                         events.push(Event::new(EventType::Click, *id).with_value(h));
                                     }
@@ -6921,9 +6926,10 @@ impl WidgetRegistry {
                             let split_main_clicked = !consumed && !was_expanded && dd.split_main_hit(x, y);
                             self.dirty_widgets.insert(*id);
                             if was_expanded && !dd.is_expanded {
-                                // Dropdown 收起，注销 Overlay
+                                // Dropdown 收起，注销 Overlay。顶层件走「移除→恢复背景」
+                                // 半增量分支（与 Select 收起同口径）：面板区域由快照恢复、
+                                // 触发器箭头/高亮由本帧脏重画更新，无需整树重建。
                                 overlay_actions.push(OverlayAction::Unregister(*id));
-                                self.needs_full_render = true;
                             } else if !was_expanded && dd.is_expanded {
                                 // Dropdown 展开，注册 Overlay
                                 let overlay = dd.create_overlay_entry(*id);
@@ -9812,8 +9818,9 @@ impl WidgetRegistry {
                 }
                 if unregister {
                     self.unregister_overlay(id);
-                    // 收起需全量重绘以擦除残留下拉面板（与点击收起路径一致）
-                    self.needs_full_render = true;
+                    // 顶层件：收起走「移除→恢复背景」半增量分支（与点击收起路径一致）。
+                    // 显式标脏兜底——卸载帧 hover 态可能已先行复位，base_changed 未必为真。
+                    self.dirty_widgets.insert(id);
                 }
             }
         }
@@ -9889,12 +9896,16 @@ impl WidgetRegistry {
                                 .with_value(if vis { "true" } else { "false" }));
                         }
                         if collapse {
-                            // hover 触发模式下移出触发器与面板 150ms 后收起：注销 Overlay 并整屏重绘擦除面板
+                            // hover 触发模式下移出触发器与面板 150ms 后收起：注销 Overlay。
+                            // 顶层件走「移除→恢复背景」半增量分支（与 Select 收起同口径），
+                            // 触发器视觉态由本帧脏重画覆盖；内部件不在脏区体系，仍须全量刷新。
                             self.unregister_overlay(dd_id);
-                            if !self.widgets.contains_key(&dd_id) {
+                            if self.widgets.contains_key(&dd_id) {
+                                self.dirty_widgets.insert(dd_id);
+                            } else {
                                 self.overlay_inner_sources.remove(&dd_id);
+                                self.needs_full_render = true;
                             }
-                            self.needs_full_render = true;
                         } else if rect_changed {
                             // 视口首次生效导致翻转/夹取：按新 bounds 重注册，否则面板会露在旧拦截区之外
                             self.register_overlay(dd.create_overlay_entry(dd_id));
@@ -10373,8 +10384,9 @@ impl WidgetRegistry {
                         scroll_inner_regs.push((*id, None, entry));
                     } else if was_expanded && !dd.is_expanded {
                         scroll_inner_unregs.push(*id);
-                        // 收起需全量重绘以擦除残留面板（与点击收起路径一致）
-                        self.needs_full_render = true;
+                        // 顶层件：收起走「移除→恢复背景」半增量分支（与点击收起路径一致），
+                        // 触发器视觉态由本帧脏重画覆盖（显式标脏兜底：收起帧 hover 可能未变）。
+                        self.dirty_widgets.insert(*id);
                     }
                     if let Some(vis) = dd.take_pending_visible_change() {
                         events.push(Event::new(EventType::VisibleChange, *id)
