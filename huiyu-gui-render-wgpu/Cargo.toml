@@ -32,6 +32,8 @@ bytemuck = { workspace = true }
 # M5 文字：复用 cosmic-text 的 CPU shaping + SwashCache 字形灰度光栅（经其 re-export 拿
 # SwashImage/CacheKey/SubpixelBin，无需直接依赖 swash）；load_msyh_font 内嵌中文字体来自 common。
 cosmic-text = { workspace = true }
+# cosmic-text 回退接口 `Fallback::script_fallback` 的 `unicode_script::Script` 类型。
+unicode-script = { workspace = true }
 huiyu-gui-common = { workspace = true }
 # 建窗工厂（window_parts）：对窗口类型泛型化，仅要求 rwh 句柄 trait，不依赖 winit。
 raw-window-handle = { workspace = true }

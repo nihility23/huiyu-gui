@@ -14,7 +14,7 @@ use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_graphics::render::Render;
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::canvas::{align_rects, distribute_rects, marquee_select, norm_rect, unify_size_rects, AlignKind, Axis, drag_rect, DesignCanvas, MarqueeGroup, Snap};
+use crate::canvas::{align_rects, distribute_rects, insertion_index, marquee_select, norm_rect, unify_size_rects, ui_path_to_node, AlignKind, Axis, drag_rect, DesignCanvas, MarqueeGroup, Snap};
 use crate::design::{self, DesignTreeNode, PaletteItem};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
 
@@ -23,6 +23,66 @@ fn parse_xy(event: &Event) -> Option<(f32, f32)> {
     let s = event.text();
     let (a, b) = s.split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+// ===== P1-4 拖拽帧单节点增量更新（纯逻辑件，可无头验证）=====
+
+/// 文档 px 按 [`crate::canvas::scale_fragment_px`] 同一取整口径换算为缩放后预览 px
+/// （`round`，非零值至少 1px）。
+fn preview_px(raw: f32, zoom: usize) -> f32 {
+    if zoom == 0 || zoom == 100 {
+        return raw.round();
+    }
+    let factor = zoom as f64 / 100.0;
+    let scaled = ((raw as f64) * factor).round().max(if raw > 0.0 { 1.0 } else { 0.0 });
+    scaled as f32
+}
+
+/// 解析 `"x|y|w|h"` 基准几何（预览 px）；空串/格式错返回 `None`。
+fn parse_rect_str(s: &str) -> Option<(f32, f32, f32, f32)> {
+    let mut it = s.split('|');
+    let x = it.next()?.parse().ok()?;
+    let y = it.next()?.parse().ok()?;
+    let w = it.next()?.parse().ok()?;
+    let h = it.next()?.parse().ok()?;
+    Some((x, y, w, h))
+}
+
+/// P1-4：计算单帧拖拽的增量 patch 属性清单 `(属性名, 预览 px 目标绝对值)`。
+///
+/// 以**按下时的预览 widget 绝对几何** `origin` 为基准，叠加「新文档值 - 基准文档值」的缩放增量，
+/// 从而避开布局流偏移/缩放倍率等差异（与整篇重建后 locate 的结果一致）。
+/// - `"free"`：只改 `x`/`y`（FloatLayout 自由定位）；
+/// - `"handle"`：改 `width`/`height`，自由定位件连带 `x`/`y`；
+/// - `"resize"`：只改 `width`/`height`（顺序布局子件不写死 x/y）。
+fn drag_patch_attrs(
+    mode: &str,
+    free: bool,
+    origin: (f32, f32, f32, f32),
+    base_doc: (f32, f32, f32, f32),
+    new_doc: (f32, f32, f32, f32),
+    zoom: usize,
+) -> Vec<(&'static str, f32)> {
+    let (ox, oy, ow, oh) = origin;
+    let (bx, by, bw, bh) = base_doc;
+    let (nx, ny, nw, nh) = new_doc;
+    let pos_x = || ("x", ox + preview_px(nx, zoom) - preview_px(bx, zoom));
+    let pos_y = || ("y", oy + preview_px(ny, zoom) - preview_px(by, zoom));
+    let size_w = || ("width", ow + preview_px(nw, zoom) - preview_px(bw, zoom));
+    let size_h = || ("height", oh + preview_px(nh, zoom) - preview_px(bh, zoom));
+    match mode {
+        "free" => vec![pos_x(), pos_y()],
+        "handle" => {
+            let mut v = vec![size_w(), size_h()];
+            if free {
+                v.push(pos_x());
+                v.push(pos_y());
+            }
+            v
+        }
+        "resize" => vec![size_w(), size_h()],
+        _ => Vec::new(),
+    }
 }
 
 // ===== 原型 page-design 工具条/对话框的纯逻辑件（可无头验证）=====
@@ -414,6 +474,16 @@ fn same_parent(a: &str, b: &str) -> bool {
     parent_prefix(a) == parent_prefix(b)
 }
 
+/// 在布局树中按 UI 路径下钻到节点（`layouts[0]` 为包裹层；空路径即包裹层本身）。
+/// 路径某段越界/缺失返回 `None`。
+fn layout_node<'a>(layouts: &'a [LayoutResult], ui_path: &str) -> Option<&'a LayoutResult> {
+    let mut cur = layouts.first()?;
+    for seg in ui_path.split('.').filter_map(|s| s.parse::<usize>().ok()) {
+        cur = cur.children.get(seg)?;
+    }
+    Some(cur)
+}
+
 /// 把「父路径 + 命中的子下标」展开成 UI 路径列表（父为空串即画布根，下标直接成路径）。
 fn marquee_paths(parent: &str, hits: &[usize]) -> Vec<String> {
     hits.iter().map(|i| if parent.is_empty() { format!("{i}") } else { format!("{parent}.{i}") }).collect()
@@ -513,6 +583,11 @@ pub struct DesignerView {
     pub pe_border_radius: String,
     pub pe_border: String,
     pub pe_opacity: String,
+    /// **布局属性**（进布局/容器调排布时直接可改）：子件权重与容器内边距、外边距、子件间距。
+    pub pe_weight: String,
+    pub pe_padding: String,
+    pub pe_margin: String,
+    pub pe_space: String,
     /// **B5 直接操纵**：拖拽起点（MouseArea 局部坐标）；按下时记录，拖拽全程以此为原点算**累计**位移
     /// （不逐帧推进——逐帧推进叠加绝对值吸附会让小步拖动永远攒不到半格，表现为拖不动）。
     pub drag_start_x: f32,
@@ -535,6 +610,15 @@ pub struct DesignerView {
     /// `#[view]` 宏会给每个字段生成 `Some(value.to_string())` 形式的绑定代码，`Option<枚举>` 编译不过
     /// （同 `drag_mode` 用字符串而不用枚举的原因）。
     pub drag_handle: i32,
+    /// ** 多选整体拖动基准**：`FloatLayout` 同父多选拖动时记录各件的 `路径|x|y` 行（文档单位），
+    /// 由 `on_canvas_press` 填写、`on_canvas_drag` 的 `"group_free"` 分支按同一位移整组平移。
+    /// 存文本而非结构化 Map：`#[view]` 宏要求字段 `Display + FromStr + Clone`。
+    pub drag_group: String,
+    /// **P1-4 增量更新态**：本次拖拽是否走了单节点 patch 帧路径（松手时需补一次整篇重建同步预览树）。
+    pub drag_patch_on: bool,
+    /// **P1-4 增量更新基准**：按下时预览 widget 的绝对几何 `"x|y|w|h"`（预览 px）；
+    /// 空串 = 未取得基准（拖拽帧回退整篇重建）。
+    pub drag_origin_rect: String,
     /// ** 多选组**：除主选 `selected_path` 外的其余**同父兄弟**路径（主选不在此列）。
     /// 只由框选建立；任何单选操作都会把它带散，而 [`DesignerView::selection_set`] 又会滤掉
     /// 与主选异父/已失效的残留，故不必在每个选中入口各清一遍（入口仍顺手清的只是少数几个）。
@@ -619,6 +703,8 @@ impl DesignerView {
 
     /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
     fn rebuild_design(&mut self) {
+        // 整篇重建后预览 widget 树已与文档同步，不再有待补的增量 patch 态（P1-4）。
+        self.drag_patch_on = false;
         self.design_tree = self.canvas.flatten();
         // ****：选中态一律按 `selection_set()` 的**件数**分三档（它已滤掉异父/失效残留）。
         let picked = self.selection_set();
@@ -636,7 +722,7 @@ impl DesignerView {
         } else if picked.len() > 1 {
             let parent = self.canvas.parent_tag(&picked[0]);
             self.prop_desc = format!(
-                "已多选 {} 件同父兄弟（父容器：{}）。\n属性值不一致的字段显示「{MULTI_MARK}」；在任一输入框填新值即批量写回这 {} 件（每件各占一步撤销）。",
+                "已多选 {} 件同父兄弟（父容器：{}）。\n属性值不一致的字段显示「{MULTI_MARK}」；在任一输入框填新值即一步批量写回这 {} 件（整批一步撤销）；FloatLayout 下按住任一成员拖主体可整组平移。",
                 picked.len(),
                 if parent.is_empty() { "画布根" } else { &parent },
                 picked.len()
@@ -664,22 +750,35 @@ impl DesignerView {
         self.grid_step = if self.grid_on { GRID_PX } else { 0.0 };
     }
 
-    /// **辅助线候选**：除 `skip`（当前选中路径）所在顶层子件外，其余顶层兄弟的渲染矩形
-    /// `(x, y, w, h)`。几何取自**缩放后**的片段，故需除掉倍率才是文档单位。无布局时返回空表。
+    /// **辅助线候选**：除 `skip`（当前选中路径）外，**与它同父的兄弟**的渲染矩形
+    /// `(x, y, w, h)`（文档单位）。几何取自**缩放后**的片段，故需除掉倍率。
+    ///
+    /// **同父**而非仅顶层：`skip` 在嵌套容器里时下钻到父节点取其直接子件（顶层件的父即包裹层）；
+    /// 自由定位（FloatLayout）子件的属性 `x/y` 相对父容器，故候选矩形同样减去父容器渲染位置换算到
+    /// 同一坐标系，否则父子件坐标错位会吸到无关位置。无布局/父链断裂返回空表。
     fn sibling_guides(&self, vp: (f32, f32), skip: &str) -> Vec<(f32, f32, f32, f32)> {
         let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
         let factor = self.zoom_factor();
-        let skip_idx: Option<usize> = skip.split('.').next().and_then(|s| s.parse::<usize>().ok());
-        match layouts.first() {
-            Some(wrapper) => wrapper
-                .children
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| Some(*i) != skip_idx)
-                .map(|(_, c)| (c.x / factor, c.y / factor, c.width / factor, c.height / factor))
-                .collect(),
-            None => Vec::new(),
+        let parent_ui = DesignCanvas::parent_ui_path(skip);
+        let mut node = match layouts.first() {
+            Some(l) => l,
+            None => return Vec::new(),
+        };
+        for seg in parent_ui.split('.').filter_map(|s| s.parse::<usize>().ok()) {
+            node = match node.children.get(seg) {
+                Some(c) => c,
+                None => return Vec::new(),
+            };
         }
+        let skip_idx = DesignCanvas::index_in_parent(skip);
+        let free = !self.canvas.is_layout_managed(skip);
+        let (ox, oy) = if free { (node.x / factor, node.y / factor) } else { (0.0, 0.0) };
+        node.children
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != skip_idx)
+            .map(|(_, c)| (c.x / factor - ox, c.y / factor - oy, c.width / factor, c.height / factor))
+            .collect()
     }
 
     /// 缩放倍率（`zoom/100`）；异常值（0）回退为 1.0，供拖拽增量反算。
@@ -690,6 +789,67 @@ impl DesignerView {
         } else {
             f
         }
+    }
+
+    /// **P2-8 辅助线显示**：拖拽落定后把**命中的辅助线**画到 Overlay 层（松手由
+    /// [`Self::on_canvas_release`] 清除）。`guides` 与 [`Self::sibling_guides`] 同源（文档单位），
+    /// `snapped` 为本次落定的文档坐标 `(x, y)`：x 命中候选线画竖线、y 命中画横线，未命中即清空。
+    /// 文档坐标 → 窗口坐标的换算与 `sibling_guides` 的减父偏移互逆：顺序布局子件
+    /// `origin + g*factor`，自由定位子件再加回父容器渲染位置（与吸附同一坐标系）。
+    fn sync_guide_lines(&self, guides: &[(f32, f32, f32, f32)], snapped: (f32, f32), vp: (f32, f32)) {
+        if !self.guide_on || guides.is_empty() {
+            global_api::clear_guide_lines();
+            return;
+        }
+        // 候选线：x 取左/右/水平中线，y 取上/下/垂直中线（与 build_snap 同源）。
+        let mut xs: Vec<f32> = Vec::new();
+        let mut ys: Vec<f32> = Vec::new();
+        for (x, y, w, h) in guides {
+            xs.extend_from_slice(&[*x, x + w, x + w / 2.0]);
+            ys.extend_from_slice(&[*y, y + h, y + h / 2.0]);
+        }
+        let tol = GUIDE_TOL;
+        let nearest = |cands: &[f32], v: f32| -> Option<f32> {
+            cands
+                .iter()
+                .copied()
+                .filter(|g| (g - v).abs() <= tol)
+                .min_by(|a, b| {
+                    (a - v)
+                        .abs()
+                        .partial_cmp(&(b - v).abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        };
+        let hit_x = nearest(&xs, snapped.0);
+        let hit_y = nearest(&ys, snapped.1);
+        if hit_x.is_none() && hit_y.is_none() {
+            global_api::clear_guide_lines();
+            return;
+        }
+        let mut origin = (0.0f32, 0.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| origin = (ma.x, ma.y));
+        let factor = self.zoom_factor();
+        // 自由定位子件：属性坐标系原点在父容器渲染左上角（顺序布局则与画布局一致，偏移 0）。
+        let (px, py) = if !self.canvas.is_layout_managed(&self.selected_path) {
+            let parent_ui = DesignCanvas::parent_ui_path(&self.selected_path);
+            let (bx, by, _, _) = self.node_bounds(&parent_ui, vp);
+            (bx, by)
+        } else {
+            (0.0, 0.0)
+        };
+        let mut lines: Vec<(global_api::GuideAxis, f32)> = Vec::new();
+        if let Some(g) = hit_x {
+            lines.push((global_api::GuideAxis::Vertical, origin.0 + px + g * factor));
+        }
+        if let Some(g) = hit_y {
+            lines.push((global_api::GuideAxis::Horizontal, origin.1 + py + g * factor));
+        }
+        global_api::set_guide_lines(
+            &lines,
+            Some((origin.0, origin.1, vp.0, vp.1)),
+            global_api::GuideLineStyle::default(),
+        );
     }
 
     /// **B1 取点内核**：把覆盖层（`MouseArea`）局部坐标平移进片段布局坐标系（加回竖直滚动偏移），
@@ -755,8 +915,9 @@ impl DesignerView {
 
     /// ** 装饰层条目**（视图侧装配）：取 `canvas_pick` 覆盖层的窗口位姿 + 预览插槽滚动偏移，
     /// 把选中集里每个节点的**缩放后**渲染矩形交 [`decoration_geometry`] 换算成窗口坐标。
-    /// 每个选中件画一个框，**只有主选**（首位）带 8 向把手——把手拖的是单件几何，多选下画
-    /// 8×N 个把手会让人以为能一把拖齐（批量拖拽未立项）。运行预览态（C3）/未选中/整体滚出 → 空表。
+    /// 每个选中件画一个框，**只有主选**（首位）带 8 向把手——把手拖的是单件几何；多选组整体平移
+    /// 走「按住任一成员拖主体」（仅 FloatLayout 同父组，见 [`DesignerView::on_canvas_press`] 的 `group_free`）。
+    /// 运行预览态（C3）/未选中/整体滚出 → 空表。
     fn selection_decoration(&self) -> Vec<((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)> {
         if self.run_mode {
             return Vec::new();
@@ -909,7 +1070,7 @@ impl DesignerView {
                 if paths.len() > 1 {
                     let parent_tag = self.canvas.tag_at(&parent);
                     self.status = format!(
-                        "已框选 {} 件（同父：{}）· 属性面板填一次即批量写回这 {} 件（每件各一步撤销）",
+                        "已框选 {} 件（同父：{}）· 属性面板填一次即一步批量写回这 {} 件（整批一步撤销）",
                         paths.len(),
                         if parent_tag.is_empty() { "画布根" } else { &parent_tag },
                         paths.len()
@@ -974,7 +1135,7 @@ impl DesignerView {
         }
         self.rebuild_design();
         self.status = format!(
-            "{label}：{} 件已落位（网格{}吸附；每件各一步撤销：Ctrl+Z 需按 {changed} 下）",
+            "{label}：{} 件已落位（网格{}吸附；整批一步撤销）",
             targets.len(),
             if self.grid_on { "24px" } else { "已关、逐像素" }
         );
@@ -1027,11 +1188,11 @@ impl DesignerView {
         }
     }
 
-    /// **顺序布局拖拽重排**：给定选中 `ui_path` 与光标局部坐标 `(cursor_x, cursor_y)`，按**主轴方向**
-    /// （`vertical`=父为 VLayout；否则 HLayout）计算应落到的兄弟下标。返回 `(目标下标, 父 ui 路径, 当前下标)`，
-    /// 其中目标下标是**移除自身后**列表里的插入下标（与 [`Editor::move_child`](crate::canvas) 的 `to` 语义一致）。
-    /// 取不到布局几何返回 `None`。
-    fn reorder_target(&self, ui_path: &str, cursor_x: f32, cursor_y: f32, vertical: bool) -> Option<(usize, String, usize)> {
+    /// **顺序布局拖拽重排**：给定选中 `ui_path` 与光标局部坐标 `(cursor_x, cursor_y)`，按**父容器
+    /// 布局类型**（[`insertion_index`]：VLayout 按 y / HLayout 按 x / GridLayout 行主序）计算应落到的
+    /// 兄弟下标。返回 `(目标下标, 父 ui 路径, 当前下标)`，其中目标下标是**移除自身后**列表里的插入下标
+    /// （与 [`Editor::move_child`](crate::canvas) 的 `to` 语义一致）。取不到布局几何返回 `None`。
+    fn reorder_target(&self, ui_path: &str, cursor_x: f32, cursor_y: f32) -> Option<(usize, String, usize)> {
         let mut scroll_y = 0.0f32;
         global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
         let vp = self.canvas_viewport();
@@ -1043,20 +1204,102 @@ impl DesignerView {
         for seg in parent_ui.split('.').filter_map(|s| s.parse::<usize>().ok()) {
             node = node.children.get(seg)?;
         }
-        // 光标主轴坐标（缩放后片段坐标系 = 屏幕坐标 + 竖直滚动偏移，与几何同源，不再除缩放倍率）。
-        let cursor_main = if vertical { cursor_y + scroll_y } else { cursor_x };
-        // 中心在光标之前的兄弟（排除自身）数量 = 移除自身后的插入下标。
-        let mut target = 0usize;
-        for (i, c) in node.children.iter().enumerate() {
-            if i == cur_idx {
-                continue;
-            }
-            let center = if vertical { c.y + c.height / 2.0 } else { c.x + c.width / 2.0 };
-            if center < cursor_main {
-                target += 1;
-            }
+        // 光标在片段坐标系（= 屏幕坐标 + 竖直滚动偏移，与布局几何同源，无需除缩放倍率）。
+        let cursor = (cursor_x, cursor_y + scroll_y);
+        // 排除自身后的兄弟矩形（顺序即子序）→ 落点插入下标（移除自身后的语义）。
+        let rects: Vec<(f32, f32, f32, f32)> = node
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != cur_idx)
+            .map(|(_, c)| (c.x, c.y, c.width, c.height))
+            .collect();
+        let parent_tag = self.canvas.parent_tag(ui_path);
+        Some((insertion_index(&parent_tag, &rects, cursor), parent_ui, cur_idx))
+    }
+
+    /// **P2-7 跨容器拖放目标**：光标局部坐标 `(lx, ly)` 落在**别的容器**内时，返回
+    /// `(目标父 ui 路径, 插入下标, 新父局部坐标(仅 FloatLayout), 指示器局部矩形, 是否 ghost 形态)`。
+    /// 落点仍在当前父内、容器是自身/自身子树、或取不到布局几何时返回 `None`（走既有同父重排）。
+    ///
+    /// 插入下标沿用 [`insertion_index`]（V 按 y / H 按 x / Grid 行主序 / Float 追加）；指示器矩形为
+    /// **覆盖层局部坐标**（调用侧加回 `canvas_pick` 原点转窗口坐标后交 `set_drop_indicator`）：
+    /// 顺序布局画 2px 插入线（V/横线、H/竖线），FloatLayout 画容器候选框（ghost）。
+    fn cross_reorder_target(
+        &self,
+        ui_path: &str,
+        lx: f32,
+        ly: f32,
+    ) -> Option<(String, usize, Option<(f32, f32)>, (f32, f32, f32, f32), bool)> {
+        let src_parent = DesignCanvas::parent_ui_path(ui_path);
+        let dst = self.drop_container_local(lx, ly);
+        if dst == src_parent {
+            return None;
         }
-        Some((target, parent_ui, cur_idx))
+        // 不能拖进自身子树：按节点路径前缀判（避免 ui 点分串 "1.1" 误配 "1.10"）。
+        let from_node = ui_path_to_node(ui_path);
+        let dst_node = ui_path_to_node(&dst);
+        if dst_node.starts_with(&from_node) {
+            return None;
+        }
+        let parent_tag = if dst.is_empty() {
+            self.canvas.wrapper_tag().unwrap_or_default()
+        } else {
+            self.canvas.tag_at(&dst)
+        };
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+        let vp = self.canvas_viewport();
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
+        // 沿路径下钻到目标容器（dst 为空 → 包裹层 layouts[0]）。
+        let mut node = layouts.first()?;
+        for seg in dst.split('.').filter_map(|s| s.parse::<usize>().ok()) {
+            node = node.children.get(seg)?;
+        }
+        let cursor = (lx, ly + scroll_y);
+        let rects: Vec<(f32, f32, f32, f32)> =
+            node.children.iter().map(|c| (c.x, c.y, c.width, c.height)).collect();
+        let idx = insertion_index(&parent_tag, &rects, cursor);
+        let factor = self.zoom_factor();
+        let is_float = parent_tag == "FloatLayout";
+        let new_xy = if is_float {
+            Some((
+                ((cursor.0 - node.x) / factor).max(0.0),
+                ((cursor.1 - node.y) / factor).max(0.0),
+            ))
+        } else {
+            None
+        };
+        let local_rect = if is_float {
+            (node.x, node.y, node.width.max(24.0), node.height.max(24.0))
+        } else if parent_tag == "HLayout" {
+            let x = if rects.is_empty() {
+                node.x + 2.0
+            } else if idx == 0 {
+                rects[0].0
+            } else if idx >= rects.len() {
+                let r = rects[rects.len() - 1];
+                r.0 + r.2
+            } else {
+                rects[idx].0
+            };
+            let h = node.height.max(24.0);
+            (x - 1.0, node.y, 2.0, h)
+        } else {
+            let y = if rects.is_empty() {
+                node.y + 2.0
+            } else if idx == 0 {
+                rects[0].1
+            } else if idx >= rects.len() {
+                let r = rects[rects.len() - 1];
+                r.1 + r.3
+            } else {
+                rects[idx].1
+            };
+            let w = if rects.is_empty() { 120.0 } else { node.width.max(24.0) };
+            (node.x, y - 1.0, w, 2.0)
+        };
+        Some((dst, idx, new_xy, local_rect, is_float))
     }
 
     /// 应用缩放：只重写给入 `preview_slot` 的片段 px 并重建预览，**不回写文档/CST**（同原型 `setZoom`）。
@@ -1294,7 +1537,7 @@ impl DesignerView {
         self.rebuild_design();
         self.status = if paths.len() > 1 {
             format!(
-                "已全选画布根的 {} 件顶层组件 · 属性面板填一次即批量写回这 {} 件（每件各一步撤销）",
+                "已全选画布根的 {} 件顶层组件 · 属性面板填一次即一步批量写回这 {} 件（整批一步撤销）",
                 paths.len(),
                 paths.len()
             )
@@ -1324,8 +1567,7 @@ impl DesignerView {
 
     /// **在布局中包裹**：把选中节点原位换成一个容器（内装该节点）。
     ///
-    /// 如实告知成本：本动作是两条 B4 命令（先删后插），所以**撤销要按两下**才回到包裹前；
-    /// 「一个复合动作一次撤销」需 B4 compound command，已登记 roadmap 作为后续项。
+    /// 底层 [`DesignCanvas::wrap_node`] 已用复合命令批把「删原件 + 插容器」合成**一步撤销**。
     fn do_wrap(&mut self) {
         if !self.has_target() {
             self.status = "未选中节点：先右键选中一个组件".to_string();
@@ -1334,7 +1576,7 @@ impl DesignerView {
         let tag = self.canvas.tag_at(&self.selected_path);
         if self.canvas.wrap_node(&self.selected_path, WRAP_TEMPLATE) {
             self.rebuild_design();
-            self.status = format!("已将 {tag} 包进 VLayout（注意：撤销需按两下）");
+            self.status = format!("已将 {tag} 包进 VLayout（可一步撤销）");
         } else {
             self.status = "包裹失败：选中节点已失效".to_string();
         }
@@ -1418,14 +1660,16 @@ impl DesignerView {
         huiyu_gui::core::app::app::Application::close_window(wid);
     }
 
-    ///  组件箱拖入画布：把被拖组件放进**落点光标所在的布局**（仅拖拽入口，点击不再加节点）。
+    ///  组件箱拖入画布：把被拖组件放进**落点光标所在的布局**，并按落点在兄弟间**插入到对应位置**。
     ///
     /// 载荷优先取 `item_data_any`——A3 行级协议下 List 会把被拖行的原结构体克隆交给总线
     /// （此处即 [`PaletteItem`]）；拿不到时回退用 `source_index` 索引 `self.palette`。
     /// 两者都不可得（如 OS 文件拖入落在此区）则静默忽略。
     ///
-    /// 落位父由 [`Self::drop_container_at`] 按释放点空间反查：拖到某容器内部即进该容器、空白处进画布根；
-    /// 插入前按目标布局类型自适应子件尺寸（见 [`design::template_text_in_layout`]），一次插入即贴合布局。
+    /// 落位父由 [`Self::drop_container_local`] 按释放点空间反查：拖到某容器内部即进该容器、空白处进画布根；
+    /// 插入下标由 [`insertion_index`] 按父容器布局类型（V 按 y / H 按 x / Grid 行主序 / Float 追加）算出，
+    /// FloatLayout 落位还按光标相对容器的位置写 `x`/`y`；模板自适应父布局尺寸
+    /// （见 [`design::template_text_in_layout_placed`]）。
     #[callback]
     async fn on_palette_drop(&mut self, event: &Event) {
         let from_item = event
@@ -1443,36 +1687,64 @@ impl DesignerView {
         if tag.is_empty() {
             return;
         }
-        let target = self.drop_container_at(event);
+        let (wx, wy) = match parse_xy(event) {
+            Some(p) => p,
+            None => return,
+        };
+        let mut origin = (0.0f32, 0.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| origin = (ma.x, ma.y));
+        let (lx, ly) = (wx - origin.0, wy - origin.1);
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+        let target = self.drop_container_local(lx, ly);
         let parent_tag = if target.is_empty() {
             self.canvas.wrapper_tag().unwrap_or_default()
         } else {
             self.canvas.tag_at(&target)
         };
-        self.canvas.add_child_to(&target, &design::template_text_in_layout(&tag, &parent_tag));
-        self.status = if target.is_empty() {
-            format!("已拖入组件：{}", tag)
-        } else {
-            format!("已拖入 {} 内：{}", self.canvas.tag_at(&target), tag)
+        let vp = self.canvas_viewport();
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
+        let cursor = (lx, ly + scroll_y);
+        let (idx, placed) = match layout_node(&layouts, &target) {
+            Some(node) => {
+                let rects: Vec<(f32, f32, f32, f32)> =
+                    node.children.iter().map(|c| (c.x, c.y, c.width, c.height)).collect();
+                let idx = insertion_index(&parent_tag, &rects, cursor);
+                let placed = if parent_tag == "FloatLayout" {
+                    let factor = self.zoom_factor();
+                    Some((
+                        ((cursor.0 - node.x) / factor).max(0.0).round() as u32,
+                        ((cursor.1 - node.y) / factor).max(0.0).round() as u32,
+                    ))
+                } else {
+                    None
+                };
+                (idx, placed)
+            }
+            None => (self.canvas.child_count_at(&target), None),
         };
-        self.rebuild_design();
+        let text = design::template_text_in_layout_placed(&tag, &parent_tag, placed);
+        if self.canvas.insert_child_at(&target, idx, &text) {
+            self.selected_path = if target.is_empty() { format!("{idx}") } else { format!("{target}.{idx}") };
+            self.selected_extra.clear();
+            self.status = if target.is_empty() {
+                format!("已拖入组件：{}（第 {} 位）", tag, idx + 1)
+            } else {
+                format!("已拖入 {} 内：{}（第 {} 位）", self.canvas.tag_at(&target), tag, idx + 1)
+            };
+            self.rebuild_design();
+        } else {
+            self.status = format!("拖入失败：{}（模板不可解析）", tag);
+        }
     }
 
-    /// 解析 `@drop` 释放点（窗口坐标 `"x,y"`）→ 平移进 `canvas_pick` 覆盖层局部坐标 → `pick_path_at`
-    /// 命中其下组件 → 沿父链向上取**最近的容器**作为落位父（拖进某布局内部即归它、空白处回退画布根空串）。
-    fn drop_container_at(&self, event: &Event) -> String {
-        let (wx, wy) = match parse_xy(event) {
-            Some(p) => p,
-            None => return String::new(),
-        };
-        let mut pos = (0.0f32, 0.0f32);
-        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| pos = (ma.x, ma.y));
-        let mut cur = self.pick_path_at(wx - pos.0, wy - pos.1);
+    /// 在**覆盖层局部坐标** `(lx, ly)` 处反查落位容器：`pick_path_at` 命中其下组件 → 沿父链向上取
+    /// **最近的容器**作为落位父（拖进某布局内部即归它、空白处回退画布根空串）。
+    fn drop_container_local(&self, lx: f32, ly: f32) -> String {
+        let mut cur = self.pick_path_at(lx, ly);
         loop {
             match &cur {
-                // 命中容器（画布根空串亦为容器）即落位父。
                 Some(p) if self.canvas.is_container_at(p) => return p.clone(),
-                // 命中叶子：升到父级继续找容器；父链到顶则落画布根。
                 Some(p) => {
                     let parent = DesignCanvas::parent_ui_path(p);
                     if &parent == p {
@@ -1480,7 +1752,6 @@ impl DesignerView {
                     }
                     cur = Some(parent);
                 }
-                // 未命中任何组件：落画布根。
                 None => return String::new(),
             }
         }
@@ -1752,6 +2023,12 @@ impl DesignerView {
     /// 选中后若布局模式变化则重建预览以刷新属性面板，状态栏回报布局语义。
     #[callback]
     async fn on_canvas_press(&mut self, event: &Event) {
+        // 关掉任何残留批并开启本次拖拽批：整段拖动（多帧多命令）在松手时合并为「一步撤销」。
+        self.canvas.end_batch();
+        self.canvas.begin_batch();
+        self.drag_group.clear();
+        self.drag_patch_on = false;
+        self.drag_origin_rect.clear();
         let (lx, ly) = match parse_xy(event) {
             Some(p) => p,
             None => return,
@@ -1774,6 +2051,29 @@ impl DesignerView {
                 self.marquee_x1 = lx;
                 self.marquee_y1 = ly;
             } else {
+                // **多选整组平移**：命中属于当前多选组、且为 FloatLayout 自由定位同父组时，
+                // 若没点中主选把手，则整组按同一位移平移（一步撤销）；点中主选把手仍走单件把手拖拽。
+                let sel_set = self.selection_set();
+                let member = sel_set.len() > 1 && sel_set.iter().any(|p| p == &picked);
+                if member && !self.canvas.is_layout_managed(&picked) {
+                    let mut scroll_y = 0.0f32;
+                    global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+                    let vp = self.canvas_viewport();
+                    let (nx, ny, nw, nh) = self.node_bounds(&sel_set[0], vp);
+                    let hit = handle_at((nx, ny - scroll_y, nw, nh), lx, ly, HANDLE_HIT_PX);
+                    if hit.is_none() {
+                        self.drag_mode = "group_free".to_string();
+                        self.drag_group = self.group_drag_baseline(&sel_set);
+                        let (bx, by, bw, bh) = self.current_drag_base();
+                        self.drag_base_x = bx;
+                        self.drag_base_y = by;
+                        self.drag_base_w = bw;
+                        self.drag_base_h = bh;
+                        self.status =
+                            format!("已选中 {} 件（FloatLayout 同父组）· 按住任一成员拖主体=整组平移（一步撤销）", sel_set.len());
+                        return;
+                    }
+                }
                 // 命中具体组件 → 选中 + 判定拖拽模式
                 // 若命中的是当前选中节点的**祖先**（容器内纯文本子件未登记进命中表、只能命中其容器），
                 // 不让选中跳走——保持当前子件为拖拽目标，使「嵌套子件拖拽重排」可被触发。
@@ -1826,6 +2126,15 @@ impl DesignerView {
         self.drag_base_y = by;
         self.drag_base_w = bw;
         self.drag_base_h = bh;
+        // P1-4：抓取预览 widget 的按下基准几何，供拖拽帧增量 patch（取不到则后续帧回退整篇重建）。
+        if matches!(self.drag_mode.as_str(), "free" | "handle" | "resize")
+            && !self.selected_path.is_empty()
+        {
+            self.drag_origin_rect = self
+                .preview_widget_geometry(&self.selected_path)
+                .map(|(x, y, w, h)| format!("{x}|{y}|{w}|{h}"))
+                .unwrap_or_default();
+        }
     }
 
     /// 当前选中节点的拖动基准几何 `(x, y, width, height)`（文档单位）：
@@ -1843,6 +2152,76 @@ impl DesignerView {
             self.canvas.attr_px(&self.selected_path, "width").unwrap_or(bw / factor),
             self.canvas.attr_px(&self.selected_path, "height").unwrap_or(bh / factor),
         )
+    }
+
+    /// **多选整体拖动基准**：把选中集逐件记为 `路径|x|y` 行（文档单位；属性无 px 字面量时回退渲染几何
+    /// 除缩放倍率，与 [`Self::current_drag_base`] 同口径）。主选在前，供 `group_free` 首行做吸附基准。
+    fn group_drag_baseline(&self, paths: &[String]) -> String {
+        let vp = self.canvas_viewport();
+        let factor = self.zoom_factor();
+        paths
+            .iter()
+            .map(|p| {
+                let (bx, by, _, _) = self.node_bounds(p, vp);
+                let x = self.canvas.attr_px(p, "x").unwrap_or(bx / factor);
+                let y = self.canvas.attr_px(p, "y").unwrap_or(by / factor);
+                format!("{p}|{x}|{y}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// P1-4：取某 UI 路径节点对应预览 widget 的当前绝对几何（预览 px）。
+    /// 预览树尚未注入 / 该件不在主注册表（如 FloatLayout 子件归浮层持有）返回 `None`。
+    fn preview_widget_geometry(&self, ui_path: &str) -> Option<(f32, f32, f32, f32)> {
+        let view_id = global_api::get_current_view_id()?;
+        let path = ui_path_to_node(ui_path);
+        global_api::widget_geometry_at_dsl_path(view_id, "preview_slot", &path)
+    }
+
+    /// P1-4：尝试用单节点增量更新（[`global_api::patch_widget_attrs`]）应用本帧拖拽结果。
+    ///
+    /// 成功返回 `true`（调用方跳过整篇 `update_region` 重建，仅刷新选中装饰层）；以下情形
+    /// 返回 `false` 由调用方回退整篇重建：结构性变更（`move`/`group_free`/`marquee`）、按下时
+    /// 未抓到预览控件基准几何、widget 不可寻址（不在主注册表）或 patch 拒绝。
+    fn try_patch_drag_frame(&mut self) -> bool {
+        let mode = self.drag_mode.as_str();
+        if !matches!(mode, "free" | "handle" | "resize") {
+            return false;
+        }
+        let Some(origin) = parse_rect_str(&self.drag_origin_rect) else {
+            return false;
+        };
+        let base = (self.drag_base_x, self.drag_base_y, self.drag_base_w, self.drag_base_h);
+        let pick = |k: &str, fb: f32| self.canvas.attr_px(&self.selected_path, k).unwrap_or(fb);
+        let cur = (
+            pick("x", base.0),
+            pick("y", base.1),
+            pick("width", base.2),
+            pick("height", base.3),
+        );
+        let free = !self.canvas.is_layout_managed(&self.selected_path);
+        let attrs = drag_patch_attrs(mode, free, origin, base, cur, self.zoom);
+        if attrs.is_empty() {
+            return false;
+        }
+        let Some(view_id) = global_api::get_current_view_id() else {
+            return false;
+        };
+        let path = ui_path_to_node(&self.selected_path);
+        let Some(wid) = global_api::widget_id_at_dsl_path(view_id, "preview_slot", &path) else {
+            return false;
+        };
+        let pairs: Vec<(String, String)> = attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), format!("{}", v.round() as i64)))
+            .collect();
+        let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        if !global_api::patch_widget_attrs(wid, &refs) {
+            return false;
+        }
+        self.drag_patch_on = true;
+        true
     }
 
     /// **B5 拖拽直操**（`MouseArea` `@mousedrag`）：对当前选中组件按增量 `dx/dy` 实时操纵。
@@ -1884,10 +2263,34 @@ impl DesignerView {
         }
         // 基准取自按下时的 `drag_base_*`（已除缩放倍率），位移按其累计后吸附归整。
         match self.drag_mode.as_str() {
-            // 主体拖动（顺序布局）：按光标主轴位置在兄弟间重排——即「移动位置」。
+            // 主体拖动（顺序布局）：按光标在父容器布局中的落点算插入下标（V 按 y / H 按 x / Grid 行主序）。
             "move" => {
-                let vertical = self.canvas.parent_tag(&self.selected_path) != "HLayout";
-                if let Some((target, parent_ui, cur)) = self.reorder_target(&self.selected_path, lx, ly, vertical) {
+                // P2-7：落点落在**别的容器**内 → 跨父 reparent（原子复合命令，整段拖拽一步撤销），
+                // 同时把目标落点交给框架拖放指示层（Overlay，不吞事件；松手/取消自动清）。
+                if let Some((dst, idx, new_xy, local_rect, ghost)) =
+                    self.cross_reorder_target(&self.selected_path, lx, ly)
+                {
+                    let mut origin = (0.0f32, 0.0f32);
+                    global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| origin = (ma.x, ma.y));
+                    let win_rect = (origin.0 + local_rect.0, origin.1 + local_rect.1, local_rect.2, local_rect.3);
+                    global_api::set_drop_indicator(
+                        Some(win_rect),
+                        global_api::DropIndicatorStyle { ghost, color: None },
+                    );
+                    if self.canvas.reparent_at(&self.selected_path, &dst, idx, new_xy) {
+                        self.selected_extra.clear();
+                        self.selected_path = if dst.is_empty() { format!("{idx}") } else { format!("{dst}.{idx}") };
+                        let dst_tag = if dst.is_empty() {
+                            self.canvas.wrapper_tag().unwrap_or_default()
+                        } else {
+                            self.canvas.tag_at(&dst)
+                        };
+                        self.status = format!("已移入 {}（第 {} 位）", dst_tag, idx + 1);
+                    } else {
+                        self.status = "移动中…（不能移入自身）".to_string();
+                    }
+                } else if let Some((target, parent_ui, cur)) = self.reorder_target(&self.selected_path, lx, ly) {
+                    global_api::clear_drop_indicator();
                     if target != cur {
                         self.canvas.move_child_at(&parent_ui, cur, target);
                         self.selected_path = if parent_ui.is_empty() {
@@ -1899,6 +2302,8 @@ impl DesignerView {
                     } else {
                         self.status = "移动中…（未跨过兄弟）".to_string();
                     }
+                } else {
+                    global_api::clear_drop_indicator();
                 }
             }
             // 八向把手：只改该把手涉及的那条边（左/上/右/下），其余边逐字固定；
@@ -1918,6 +2323,11 @@ impl DesignerView {
                 let base = (self.drag_base_x, self.drag_base_y, self.drag_base_w, self.drag_base_h);
                 let rect = drag_rect(self.canvas.snap(), base, handle.edges(), dx, dy, HANDLE_MIN_PX, free);
                 if let Some((x, y, w, h)) = self.canvas.set_rect(&self.selected_path, rect, free) {
+                    if free {
+                        self.sync_guide_lines(&guides, (x as f32, y as f32), vp);
+                    } else {
+                        global_api::clear_guide_lines();
+                    }
                     self.status = if free {
                         format!("拖{}：({}, {}) {} × {}px{}", handle.label(), x, y, w, h, self.snap_note())
                     } else {
@@ -1942,17 +2352,68 @@ impl DesignerView {
                 self.canvas.set_snap(build_snap(self.grid_on, self.guide_on, &guides));
                 let (bx, by) = (self.drag_base_x, self.drag_base_y);
                 let (x, y) = self.canvas.move_from(&self.selected_path, (bx, by), dx, dy).unwrap_or((0, 0));
+                self.sync_guide_lines(&guides, (x as f32, y as f32), vp);
                 self.status = format!("改位置：({}, {})px{}", x, y, self.snap_note());
+            }
+            // FloatLayout 多选同父组：主选基准 + 累计位移吸附一次，整组按同一位移平移（相对间距不被各自吸附扭曲）。
+            "group_free" => {
+                let vp = self.canvas_viewport();
+                let guides = if self.guide_on { self.sibling_guides(vp, &self.selected_path) } else { Vec::new() };
+                self.canvas.set_snap(build_snap(self.grid_on, self.guide_on, &guides));
+                let rows: Vec<(String, f32, f32)> = self
+                    .drag_group
+                    .lines()
+                    .filter_map(|line| {
+                        let mut parts = line.splitn(3, '|');
+                        let p = parts.next()?;
+                        let x = parts.next()?.parse::<f32>().ok()?;
+                        let y = parts.next()?.parse::<f32>().ok()?;
+                        Some((p.to_string(), x, y))
+                    })
+                    .collect();
+                if let Some((_, bx, by)) = rows.first().cloned() {
+                    let snap = self.canvas.snap().clone();
+                    let sx = snap.align((bx + dx).max(0.0), &snap.pos_x);
+                    let sy = snap.align((by + dy).max(0.0), &snap.pos_y);
+                    self.sync_guide_lines(&guides, (sx, sy), vp);
+                    let (ddx, ddy) = (sx - bx, sy - by);
+                    let mut moved = 0usize;
+                    for (p, x, y) in &rows {
+                        if self.canvas.place_at(p, x + ddx, y + ddy).is_some() {
+                            moved += 1;
+                        }
+                    }
+                    self.status = format!(
+                        "整组平移：{} 件（Δ {}, {}px，一步撤销）{}",
+                        moved,
+                        ddx.round() as i32,
+                        ddy.round() as i32,
+                        self.snap_note()
+                    );
+                }
             }
             _ => {}
         }
-        self.rebuild_design();
+        // P1-4：拖拽帧优先走单节点增量更新（patch_widget_attrs），成功则免整篇文本重解析重建；
+        // 结构变化 / 多选组 / 基准缺失或 patch 被拒时回退整篇重建。
+        if self.try_patch_drag_frame() {
+            self.sync_selection_decoration();
+        } else {
+            self.rebuild_design();
+        }
     }
 
     /// **B5 直操收尾**（`MouseArea` `@mouseup`）：退出拖拽态，状态栏定格当前几何。
     /// ****：若刚在框选，则改走 [`Self::finish_marquee`] 落定选中集（它自带重建与状态回报）。
     #[callback]
     async fn on_canvas_release(&mut self, _event: &Event) {
+        // P2-7：松手收尾——拖放指示层由框架在 DnD 收尾时自动清，这里补清 MouseArea 直拖路径的指示层。
+        global_api::clear_drop_indicator();
+        // P2-8：松手清除拖拽辅助线（吸附命中时由 `sync_guide_lines` 显示）。
+        global_api::clear_guide_lines();
+        // 收尾本次拖拽批：整段拖动的命令合并为一条撤销记录（空批/框选批不入栈）。
+        self.canvas.end_batch();
+        self.drag_group.clear();
         if self.drag_active {
             self.drag_active = false;
             let marquee = self.drag_mode == "marquee";
@@ -1973,6 +2434,11 @@ impl DesignerView {
                     (nh / factor) as u32,
                     self.layout_mode_hint(&self.selected_path)
                 );
+            }
+            // P1-4：本次拖拽走过增量 patch 路径 → 松手补一次整篇重建，使预览组件树与布局同文档收口。
+            if self.drag_patch_on {
+                self.drag_patch_on = false;
+                self.rebuild_design();
             }
         }
     }
@@ -2021,6 +2487,10 @@ impl DesignerView {
         self.pe_border_radius = self.pe_val("border-radius", false);
         self.pe_border = self.pe_val("border", false);
         self.pe_opacity = self.pe_val("opacity", false);
+        self.pe_weight = self.pe_val("weight", false);
+        self.pe_padding = self.pe_val("padding", false);
+        self.pe_margin = self.pe_val("margin", false);
+        self.pe_space = self.pe_val("space", false);
     }
 
     /// 选中集里是否含 A 通道 `Component {}` **定义块**（只读区）。
@@ -2062,7 +2532,7 @@ impl DesignerView {
             self.status = if changed == 1 {
                 format!("已设置 {} = {}", key, value)
             } else {
-                format!("已批量设置 {changed} 件 {key} = {value}（每件各一步撤销：Ctrl+Z 需按 {changed} 下）")
+                format!("已批量设置 {changed} 件 {key} = {value}（整批一步撤销）")
             };
         }
     }
@@ -2133,6 +2603,26 @@ impl DesignerView {
         let v = e.text();
         self.commit_prop("opacity", &v, false);
     }
+    #[callback]
+    async fn pe_weight_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("weight", &v, false);
+    }
+    #[callback]
+    async fn pe_padding_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("padding", &v, false);
+    }
+    #[callback]
+    async fn pe_margin_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("margin", &v, false);
+    }
+    #[callback]
+    async fn pe_space_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("space", &v, false);
+    }
 
     /// 删除选中节点（从其父列表移除），重建预览/对象树。
     #[callback]
@@ -2178,6 +2668,9 @@ impl DesignerView {
         });
         if self.run_mode {
             self.drag_active = false;
+            // 进运行态前收尾任何未结束的拖拽批，丢弃多选拖动基准。
+            self.canvas.end_batch();
+            self.drag_group.clear();
             self.run_btn_text = "退出预览".to_string();
             self.run_icon = "assets/image/stop.png".to_string();
             self.status = "运行预览：控件可交互（悬停/按下/点击态试穿）。再点退出。".to_string();
@@ -2436,6 +2929,45 @@ impl DesignerView {
 mod tests {
     use super::*;
     use crate::canvas::snap_to_grid;
+
+    /// P1-4 门禁：增量 patch 属性清单——自由定位只改 x/y、以按下预览几何为基准叠加缩放增量；
+    /// 把手/尺寸只改宽高（自由件把手连带 x/y）；索引路径以外的模式给出空表（回退整篇重建）。
+    #[test]
+    fn p1_4_drag_patch_attrs_axes_and_scaled_delta() {
+        let origin = (116.0, 132.0, 120.0, 40.0);
+        let base = (0.0, 0.0, 100.0, 40.0);
+        let new = (50.0, 20.0, 140.0, 60.0);
+        // 100%：位移直接相加
+        let free = drag_patch_attrs("free", true, origin, base, new, 100);
+        assert_eq!(free, vec![("x", 166.0), ("y", 152.0)]);
+        // 150%：增量按预览缩放口径换算（round）
+        let scaled = drag_patch_attrs("free", true, origin, base, new, 150);
+        assert_eq!(scaled, vec![("x", 191.0), ("y", 162.0)]);
+        // resize（顺序布局子件）：只改宽高，不写 x/y
+        let resize = drag_patch_attrs("resize", false, origin, base, new, 100);
+        assert_eq!(resize, vec![("width", 160.0), ("height", 60.0)]);
+        // handle 自由件：宽高 + x/y 四项；handle 顺序布局件：只宽高
+        assert_eq!(drag_patch_attrs("handle", true, origin, base, new, 100).len(), 4);
+        assert_eq!(drag_patch_attrs("handle", false, origin, base, new, 100), vec![("width", 160.0), ("height", 60.0)]);
+        // 结构性模式（move / marquee / group_free）不产生 patch 属性
+        assert!(drag_patch_attrs("move", false, origin, base, new, 100).is_empty());
+        assert!(drag_patch_attrs("marquee", false, origin, base, new, 100).is_empty());
+    }
+
+    /// P1-4 门禁：基准几何字符串往返与缩放 px 取整边界（非零至少 1px，同 `scale_fragment_px`）。
+    #[test]
+    fn p1_4_rect_str_and_scaled_px_rules() {
+        let r = (12.5f32, 0.0, 120.0, 40.0);
+        let s = format!("{}|{}|{}|{}", r.0, r.1, r.2, r.3);
+        assert_eq!(parse_rect_str(&s), Some(r));
+        assert_eq!(parse_rect_str(""), None);
+        assert_eq!(parse_rect_str("1|2|3"), None);
+        // 恒等倍率取整原值；非零缩放四舍五入且至少 1px
+        assert_eq!(preview_px(37.4, 100), 37.0);
+        assert_eq!(preview_px(37.0, 150), 56.0);
+        assert_eq!(preview_px(1.0, 50), 1.0);
+        assert_eq!(preview_px(0.0, 150), 0.0);
+    }
 
     #[test]
     fn zoom_clamped_to_prototype_bounds() {

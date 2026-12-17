@@ -82,6 +82,42 @@ none match, the system fallback is used.
 Label { text: "Icon {{icon}} mixed with text" font-family: "Material Icons, Microsoft YaHei, sans-serif" }
 ```
 
+Emoji / icon glyphs go through cosmic-text's per-codepoint font fallback: every render backend
+(tiny-skia / vello-cpu / wgpu) loads platform fallback families at creation (CJK → colour emoji →
+symbols/icons, see `font_util::fallback_font_families`; skipped if already present) and wires them
+into `common_fallback` via a custom `Fallback`. No bundled emoji/icon binaries.
+
+Custom fonts can be registered during setup (`configure`); after that, `font-family` may reference
+the registered name directly (comma fallback chains work; same name replaces case-insensitively;
+paths resolve through the asset provider, relative to resource roots or embedded):
+
+```rust
+use huiyu_gui_core::common::global_api::register_font;
+
+register_font("MyFont", "assets/fonts/msyh.ttc").expect("font asset should be readable");
+// font-family: "MyFont, Microsoft YaHei" now resolves to the registered font
+```
+
+`register_font` / `unregister_font` / `registered_fonts` are exposed on both `global_api` and
+`Application`; fonts are loaded when a renderer is created, so register before opening windows.
+
+Font assets may also be stored **compressed** (gzip `.gz` / brotli `.br`, pure-Rust decompression,
+works on desktop / Web / Android / iOS): keep the logical path unchanged (e.g.
+`assets/fonts/msyh.ttc`); loading tries `path` → `path.br` → `path.gz` in order and decompresses
+on demand (results are cached process-wide with a 64MB budget; registered font paths and fallback
+fonts behave the same):
+
+```bash
+# brotli (preferred, usually compresses better)
+brotli -q 11 -o assets/fonts/msyh.ttc.br assets/fonts/msyh.ttc
+# or gzip
+gzip -9 -c assets/fonts/msyh.ttc > assets/fonts/msyh.ttc.gz
+```
+
+Web builds (`cargo hygui web`) stage `.br`/`.gz` compressed fonts alongside regular fonts, and
+Android embeds them the same way; see `font_storage_variants` / `font_storage_matches` /
+`clear_font_decompress_cache` in `font_util`.
+
 ## Label Attributes
 
 | Attribute | Description | Type | Default |

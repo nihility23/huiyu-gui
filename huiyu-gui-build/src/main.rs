@@ -137,6 +137,52 @@ const WEB_VENDOR_FILES: &[(&str, &[u8])] = &[
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
 const WEB_ASSET_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
+/// 压缩字体外层扩展名（小写）：与 `rust-template/build.rs` 的 `FONT_COMPRESSION_EXTS` 同源。
+/// 字体资产可压缩存放（如 `msyh.ttc.br` / `msyh.ttc.gz`），运行期字体库加载时按需解压。
+const WEB_FONT_COMPRESSION_EXTS: &[&str] = &["br", "gz"];
+
+/// 是否为 Web 需分发的字体文件：普通字体（`ttf/otf/ttc/otc/woff/woff2`）或其压缩形式
+/// （外层 `.br`/`.gz`，且去掉外层后的内层扩展名属字体，如 `msyh.ttc.br`）。
+fn is_web_font_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if WEB_ASSET_EXTS.contains(&ext.as_str()) {
+        return true;
+    }
+    if !WEB_FONT_COMPRESSION_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    path.file_stem()
+        .map(Path::new)
+        .and_then(|s| s.extension())
+        .and_then(|s| s.to_str())
+        .map(|s| WEB_ASSET_EXTS.contains(&s.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 递归收集 `dir` 下全部 Web 字体文件（原始字体 + `.br`/`.gz` 压缩字体），稳定排序。
+fn collect_web_fonts(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if is_web_font_file(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Platform {
     Windows,
@@ -1483,9 +1529,10 @@ fn report_artifacts(root: &Path, o: &Opts, name: &str) {
             vec![]
         }
     } else if name.starts_with("web") {
-        // 产物清单含外置资源（字体 + 清单），便于核对「整目录分发」到底缺了什么。
+        // 产物清单含外置资源（字体 + 压缩字体 + 清单 + 预压缩旁挂），便于核对「整目录分发」到底缺了什么。
         let mut exts = vec!["html", "js", "wasm", "json"];
         exts.extend_from_slice(WEB_ASSET_EXTS);
+        exts.extend_from_slice(WEB_FONT_COMPRESSION_EXTS);
         collect(&root.join("target").join("web").join(&o.pkg), &exts)
     } else if name == "android" {
         let out = android_shell_dir(root, &o.pkg)
@@ -1775,7 +1822,8 @@ fn strip_source_map(bytes: &[u8]) -> &[u8] {
     &bytes[..line_start]
 }
 
-/// 把 Web 不内嵌的字体按原相对路径拷进产物目录，并写资源清单 `assets/hygui-assets.json`。
+/// 把 Web 不内嵌的字体（含 `.br`/`.gz` 压缩字体）按原相对路径拷进产物目录，
+/// 并写资源清单 `assets/hygui-assets.json`。
 ///
 /// 清单是相对 URL 的 JSON 数组（键与 build.rs 的内嵌键一致，均为 `assets/<相对路径>`），
 /// 宿主页据此逐个 fetch 进 `window.__hyguiAssets`，wasm 内 `PrefetchAssetProvider` 同步取字节。
@@ -1785,7 +1833,7 @@ fn stage_web_fonts(root: &Path, pkg: &str, web_root: &Path) -> Result<usize, Str
     let assets_root = crate_dir(root, pkg).join("assets");
     let mut keys: Vec<String> = Vec::new();
     if assets_root.is_dir() {
-        for path in collect(&assets_root, WEB_ASSET_EXTS) {
+        for path in collect_web_fonts(&assets_root) {
             let Ok(rel) = path.strip_prefix(&assets_root) else { continue };
             // 与 build.rs 同一归一化规则：键用 `/` 分隔，跨平台一致。
             let key = format!("assets/{}", rel.to_string_lossy().replace('\\', "/"));
@@ -2590,6 +2638,44 @@ mod tests {
         // 没有该注释：原样返回
         let plain = b"var a=1;";
         assert_eq!(strip_source_map(plain), plain);
+    }
+
+    #[test]
+    fn web_font_filter_accepts_raw_and_compressed_fonts() {
+        // 原始字体与 `.br`/`.gz` 压缩字体都要进 Web 产物（与 build.rs 的 is_font_ext /
+        // is_compressed_font_file 同源）；非字体、压缩非字体均不得误收。
+        assert!(is_web_font_file(Path::new("assets/fonts/msyh.ttc")));
+        assert!(is_web_font_file(Path::new("assets/fonts/msyh.ttc.br")));
+        assert!(is_web_font_file(Path::new("assets/fonts/Custom.OTF.GZ")));
+        assert!(is_web_font_file(Path::new("assets/fonts/x.woff2")));
+        assert!(!is_web_font_file(Path::new("assets/fonts/readme.txt")));
+        assert!(!is_web_font_file(Path::new("assets/video/demo.mp4")));
+        assert!(!is_web_font_file(Path::new("assets/fonts/demo.ttf.br.gz")));
+        assert!(!is_web_font_file(Path::new("assets/js/app.js.br")));
+        assert!(!is_web_font_file(Path::new("assets/fonts/msyh")));
+
+        // collect_web_fonts 递归收集并稳定排序
+        let dir = env::temp_dir().join(format!("hygui-webfonts-test-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(dir.join("fonts").join("sub")).unwrap();
+        for (rel, is_font) in [
+            ("fonts/msyh.ttc.br", true),
+            ("fonts/a.ttf", true),
+            ("fonts/sub/b.otf.gz", true),
+            ("fonts/note.txt", false),
+            ("fonts/x.ttc.bak", false),
+        ] {
+            let p = dir.join(rel);
+            fs::write(&p, b"x").unwrap();
+            assert_eq!(is_web_font_file(&p), is_font, "{rel}");
+        }
+        let found = collect_web_fonts(&dir);
+        let rels: Vec<String> = found
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(rels, vec!["fonts/a.ttf", "fonts/msyh.ttc.br", "fonts/sub/b.otf.gz"]);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

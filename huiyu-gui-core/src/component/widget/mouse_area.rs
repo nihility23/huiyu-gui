@@ -52,6 +52,8 @@ pub struct MouseArea {
     pub contains_mouse: bool,
     /// 运行时：是否处于按下态（一次「按下-拖拽-抬起」序列期间为 true）
     pub is_pressed: bool,
+    /// 运行时：本次按下后是否已进入拖拽态（收到过 @mousedrag）；抬起/失配补发收尾时复位
+    pub is_dragging: bool,
 }
 
 impl MouseArea {
@@ -69,6 +71,7 @@ impl MouseArea {
             event_throttle_ms: 0,
             contains_mouse: false,
             is_pressed: false,
+            is_dragging: false,
         }
     }
 
@@ -89,6 +92,7 @@ impl MouseArea {
     pub fn try_press(&mut self, x: f32, y: f32) -> Option<(f32, f32)> {
         if self.accepts_left_press() && self.is_inside(x, y) {
             self.is_pressed = true;
+            self.is_dragging = false;
             Some((x - self.x, y - self.y))
         } else {
             None

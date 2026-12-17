@@ -87,6 +87,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "2.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
+dependencies = [
+ "alloc-no-stdlib",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -895,6 +910,27 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "brotli"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19483b140a7ac7174d34b5a581b406c64f84da5409d3e09cf4fff604f9270e67"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a334ef7c9e23abf0ce748e8cd309037da93e606ad52eb372e4ce327a0dcfbdfd"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
 ]
 
 [[package]]
@@ -3007,7 +3043,10 @@ version = "0.1.1"
 name = "huiyu-gui-common"
 version = "0.1.1"
 dependencies = [
+ "brotli",
+ "brotli-decompressor",
  "chrono",
+ "flate2",
  "web-time",
 ]
 
@@ -3206,6 +3245,7 @@ dependencies = [
  "swash",
  "tiny-skia 0.12.0",
  "tracing",
+ "unicode-script",
  "web-time",
 ]
 
@@ -3219,6 +3259,7 @@ dependencies = [
  "huiyu-gui-graphics",
  "huiyu-gui-ui",
  "tracing",
+ "unicode-script",
  "vello_cpu",
 ]
 
@@ -3239,6 +3280,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "tracing",
+ "unicode-script",
  "wgpu",
 ]
 

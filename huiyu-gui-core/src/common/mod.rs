@@ -25,3 +25,5 @@ pub mod task;
 pub mod perf;
 /// Windows 客户区真实物理尺寸查询（winit `inner_size()` 跨屏 DPI 滞后时的权威兜底）。
 pub mod win_client;
+/// Overlay 整帧离屏导出（P2-10）：内容树 + 常驻层 + 全部 Overlay 合成到 RGBA / PNG。
+pub mod frame_export;

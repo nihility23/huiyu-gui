@@ -536,6 +536,10 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                         win.needs_full_redraw = true;
                         win.winit_window.request_redraw();
                     }
+                } else if let Some(sender) = &app.ui_sender {
+                    // 窗口被遮挡/最小化：拖拽中的抬起可能丢失，投递鼠标会话取消，由 UI 泵补发 @mouseup 收尾。
+                    let wid: u64 = window_id.into();
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseCancelEvent(wid)));
                 }
             }
             WindowEvent::Focused(focused) => {
@@ -551,6 +555,13 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                     if focused { wid } else { 0 },
                     std::sync::atomic::Ordering::Relaxed,
                 );
+                if !focused {
+                    // 失焦时鼠标抬起可能丢失（拖拽中切到别的应用/窗口）：投递鼠标会话取消，
+                    // 由 UI 泵向仍处于按下/拖拽态的组件补发 @mouseup 收尾。
+                    if let Some(sender) = &app.ui_sender {
+                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseCancelEvent(wid)));
+                    }
+                }
                 if focused {
                     let windows = app.windows.blocking_read();
                     if let Some(window) = windows.get(&wid) {

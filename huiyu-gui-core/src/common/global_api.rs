@@ -441,6 +441,168 @@ pub fn clear_widget_stop_propagation(view_id: ViewId, widget_id: u64) {
     WidgetFactory::clear_widget_stop_propagation(view_id, widget_id)
 }
 
+// ==================== 单节点增量更新（P1-4） ====================
+
+/// 单节点增量更新：直接在当前 widget 实例上应用一批几何/显示类属性，不重解析 DSL 文本。
+///
+/// 首期支持：`x` / `y` / `width` / `height` / `visible` / `opacity`。成功返回 `true`
+/// （已标脏、请求重绘；改尺寸且父容器为布局容器时已标记父布局待重排）；
+/// 任一属性不受支持、值非法或 widget id 不存在则返回 `false` 且不改树，
+/// 调用方应回退整篇重建路径（如 `update_region`）。
+/// ```ignore
+/// if !global_api::patch_widget_attrs(wid, &[("x", "120"), ("y", "64")]) {
+///     // 回退整篇重建
+/// }
+/// ```
+pub fn patch_widget_attrs(widget_id: u64, attrs: &[(&str, &str)]) -> bool {
+    WidgetFactory::patch_widget_attrs(widget_id, attrs)
+}
+
+/// 按「DSL `id:` 根节点 + 子索引路径」在指定视图中查出对应 widget id（配合
+/// [`patch_widget_attrs`] 使用；如 designer 预览插槽 `preview_slot` 下的节点）。
+/// 路径每段是父节点 `children` 下标；查不到或未进主注册表返回 `None`。
+pub fn widget_id_at_dsl_path(view_id: ViewId, root_dsl_id: &str, path: &[usize]) -> Option<u64> {
+    WidgetFactory::widget_id_at_dsl_path(view_id, root_dsl_id, path)
+}
+
+/// 按「DSL `id:` 根节点 + 子索引路径」取对应 widget 的当前绝对几何 `(x, y, width, height)`。
+///
+/// 配合 [`patch_widget_attrs`] 做增量更新：调用方以按下时的几何为基准、叠加文档增量换算
+/// 目标几何（可抹平布局流偏移/缩放倍率等差异）。查不到返回 `None`。
+pub fn widget_geometry_at_dsl_path(
+    view_id: ViewId,
+    root_dsl_id: &str,
+    path: &[usize],
+) -> Option<(f32, f32, f32, f32)> {
+    WidgetFactory::widget_geometry_at_dsl_path(view_id, root_dsl_id, path)
+}
+
+// ==================== 拖放指示层 Overlay 原语（P1-6） ====================
+
+pub use crate::component::widget::widget_trait::DropIndicatorStyle;
+
+/// 设置/更新**当前视图**的框架内建拖放指示层（插入线或半透明 ghost 候选框）。
+///
+/// 走装饰型 Overlay 通路：恒绘于所有普通组件之上，但对点击/悬停/右键全部透明（不吞事件）；
+/// `rect = None` 或零面积等价于清除。松手/拖放取消/失配收尾时框架自动清除。
+/// ```ignore
+/// global_api::set_drop_indicator(Some((100.0, 200.0, 180.0, 2.0)), DropIndicatorStyle::default());
+/// ```
+pub fn set_drop_indicator(rect: Option<(f32, f32, f32, f32)>, style: DropIndicatorStyle) {
+    let Some(view_id) = get_current_view_id() else { return };
+    set_drop_indicator_in_view(view_id, rect, style);
+}
+
+/// 指定视图版 [`set_drop_indicator`]（无当前视图/明确持有 `view_id` 时使用）。
+pub fn set_drop_indicator_in_view(
+    view_id: ViewId,
+    rect: Option<(f32, f32, f32, f32)>,
+    style: DropIndicatorStyle,
+) {
+    let Some(reg) = get_widget_registry_sync(view_id) else { return };
+    if let Ok(mut r) = reg.lock() {
+        r.set_drop_indicator(rect, style);
+    }
+    request_redraw_for_view(view_id);
+}
+
+/// 清除**当前视图**的拖放指示层（[`set_drop_indicator`] 传 `None` 的便捷入口）。
+pub fn clear_drop_indicator() {
+    let Some(view_id) = get_current_view_id() else { return };
+    clear_drop_indicator_in_view(view_id);
+}
+
+/// 指定视图版 [`clear_drop_indicator`]。
+pub fn clear_drop_indicator_in_view(view_id: ViewId) {
+    let Some(reg) = get_widget_registry_sync(view_id) else { return };
+    if let Ok(mut r) = reg.lock() {
+        r.clear_drop_indicator();
+    }
+    request_redraw_for_view(view_id);
+}
+
+// ==================== 辅助线 Overlay 原语（P2-8） ====================
+
+pub use crate::component::widget::widget_trait::{GuideAxis, GuideLineStyle};
+
+/// 设置/更新**当前视图**的框架内建辅助线层（拖拽吸附参考线）。
+///
+/// `lines` 为 `(方向, 坐标)` 列表（与 `viewport` 同坐标系，窗口/区域坐标）；`viewport = None`
+/// 取整窗。走装饰型 Overlay 通路：恒绘于所有普通组件之上，但对点击/悬停/右键/悬停短路全部
+/// 透明（不吞事件）；传空列表等价于清除。拖拽松手/取消/失配收尾时框架自动清除。
+/// ```ignore
+/// global_api::set_guide_lines(&[(GuideAxis::Vertical, 120.0)], None, GuideLineStyle::default());
+/// ```
+pub fn set_guide_lines(
+    lines: &[(GuideAxis, f32)],
+    viewport: Option<(f32, f32, f32, f32)>,
+    style: GuideLineStyle,
+) {
+    let Some(view_id) = get_current_view_id() else { return };
+    set_guide_lines_in_view(view_id, lines, viewport, style);
+}
+
+/// 指定视图版 [`set_guide_lines`]（无当前视图/明确持有 `view_id` 时使用）。
+pub fn set_guide_lines_in_view(
+    view_id: ViewId,
+    lines: &[(GuideAxis, f32)],
+    viewport: Option<(f32, f32, f32, f32)>,
+    style: GuideLineStyle,
+) {
+    let Some(reg) = get_widget_registry_sync(view_id) else { return };
+    if let Ok(mut r) = reg.lock() {
+        r.set_guide_lines(lines, viewport, style);
+    }
+    request_redraw_for_view(view_id);
+}
+
+/// 清除**当前视图**的辅助线层。
+pub fn clear_guide_lines() {
+    let Some(view_id) = get_current_view_id() else { return };
+    clear_guide_lines_in_view(view_id);
+}
+
+/// 指定视图版 [`clear_guide_lines`]。
+pub fn clear_guide_lines_in_view(view_id: ViewId) {
+    let Some(reg) = get_widget_registry_sync(view_id) else { return };
+    if let Ok(mut r) = reg.lock() {
+        r.clear_guide_lines();
+    }
+    request_redraw_for_view(view_id);
+}
+
+// ==================== 整帧离屏导出（P2-10） ====================
+
+/// 把**当前视图**的整帧（内容树 + 常驻层 + 全部 Overlay：下拉/弹层/拖放指示/辅助线/
+/// 徽标/通知）离屏合成并写为 PNG。
+///
+/// 供自动化截图取证使用（替代平台 `CopyFromScreen`）：跨平台走同一软渲光栅路径，
+/// 不依赖窗口句柄、不改写屏幕渲染器的帧缓冲与脏区记账。返回 `true` = 写盘成功；
+/// 无当前窗口/视图未注册/尺寸为 0/路径不可写一律返回 `false`（绝不 panic）。
+/// ```ignore
+/// global_api::export_frame("target/screenshot.png");
+/// ```
+pub fn export_frame(path: &str) -> bool {
+    let Some(view_id) = get_current_view_id() else {
+        tracing::warn!("export_frame: 无当前视图（headless 或尚未建窗），导出跳过");
+        return false;
+    };
+    export_frame_in_view(view_id, path)
+}
+
+/// 指定视图版 [`export_frame`]（明确持有 `view_id` 时使用）。
+pub fn export_frame_in_view(view_id: ViewId, path: &str) -> bool {
+    crate::common::frame_export::export_view_frame(view_id, path)
+}
+
+/// 指定视图版整帧导出到**非预乘 RGBA8**（不写盘）：返回 `(物理宽, 物理高, 像素)`。
+///
+/// 与 [`export_frame_in_view`] 同一条合成序列，供自动化直接取像素比对（免 PNG 编解码）。
+/// 视图未注册/尺寸为 0/超面积上限返回 `None`。
+pub fn export_frame_rgba(view_id: ViewId) -> Option<(u32, u32, Vec<u8>)> {
+    crate::common::frame_export::render_view_frame_rgba(view_id, None)
+}
+
 /// 在**回调体内**即时阻断当前事件继续向父链冒泡（按条件拦截的编程式入口）。
 ///
 /// handler 形参为 `&Event`（不可变），无法直接改事件字段，故走本进程级即时标志。仅在**串行兜底路径**
@@ -2260,6 +2422,31 @@ pub fn image_is_decoding(path: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 pub fn image_is_decoding(_path: &str) -> bool {
     false
+}
+
+// ==================== 字体库（自定义字体注册 / 回退） ====================
+
+/// 自定义字体登记项（[`register_font`] 登记、[`registered_fonts`] 返回）。
+pub use huiyu_gui_common::util::font_util::RegisteredFont;
+
+/// 登记一个自定义字体别名：`name` 可作为 DSL `font-family` / `font_family` 使用，
+/// `path` 为字体文件路径（经资源提供者解析：相对资源根、绝对路径均可）。
+///
+/// 登记时即时校验路径可读；同名（忽略 ASCII 大小写）再次登记会覆盖。新建的渲染器
+/// 实例（含各后端）装字体库时按别名加载并解析到字体内部真实族名，见
+/// [`huiyu_gui_common::util::font_util::register_font`]。返回 `Err` 为入参非法或文件不可读。
+pub fn register_font(name: &str, path: &str) -> Result<(), String> {
+    huiyu_gui_common::util::font_util::register_font(name, path)
+}
+
+/// 注销一个自定义字体别名（同 [`register_font`] 的 `name`），返回是否确实移除了。
+pub fn unregister_font(name: &str) -> bool {
+    huiyu_gui_common::util::font_util::unregister_font(name)
+}
+
+/// 当前已登记的自定义字体（按登记顺序）。
+pub fn registered_fonts() -> Vec<RegisteredFont> {
+    huiyu_gui_common::util::font_util::registered_fonts()
 }
 
 // ==================== 文本测量 measure_text ====================

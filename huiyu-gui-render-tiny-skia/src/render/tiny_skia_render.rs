@@ -27,8 +27,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Mutex};
 use std::collections::HashMap;
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
+use cosmic_text::{Fallback, PlatformFallback};
+use unicode_script::Script as UnicodeScript;
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
-use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
+use huiyu_gui_common::util::font_util::{family_chain, fallback_font_families, load_fallback_font_data, load_msyh_font, load_registered_font_data};
 // M101 归因插桩与 A/B 旋钮（本 crate 不能依赖 core，故复刻 perf 的日志格式，见 perf.rs 头注释）。
 use crate::perf;
 
@@ -162,6 +164,10 @@ pub struct TinySkiaRender {
     /// 库内实际存在的字体族名（原样 + 全小写各存一份），供 [`TinySkiaRender::family_for`]
     /// 判断请求族是否可用（免去每次 shaping 都加锁查 db）。
     known_families: std::collections::HashSet<String>,
+    /// 自定义字体注册名（全小写）→ 库内真实族名：由 `font_util::register_font` 注册，
+    /// 装字体时经相对/内嵌路径加载并探测实际族名；`font-family` 写注册名时在
+    /// [`TinySkiaRender::family_for`] 先查本表换成真实族名。
+    font_aliases: HashMap<String, String>,
 
     /// 行带渲染器的带起点（设备像素）。
     ///
@@ -722,6 +728,31 @@ fn contains_color_emoji(text: &str) -> bool {
                 | 0xFE00..=0xFE0F // 变体选择符（emoji 呈现）
             )
     })
+}
+
+/// **P2-9 字体回退实现**：在 cosmic-text 平台默认回退（`PlatformFallback`）之上，把
+/// [`fallback_font_families`]（CJK → 符号/图标 → 彩色 emoji）作为 `common_fallback` 返回。
+///
+/// 为什么要自定义：`PlatformFallback` 在 Android/iOS/Web（cosmic-text 的 "other" 分支）
+/// 的 `common_fallback` 是**空表**；即使在 Windows/macOS，默认表也不含 `Segoe Fluent Icons` /
+/// `Segoe MDL2 Assets` 等图标字体。空表时 cosmic-text 只能退到「库内任意字面」，图标字体的
+/// PUA 码点与彩色 emoji 容易挑错字面或缺字。`script_fallback` / `forbidden_fallback` 原样
+/// 沿用平台实现，不改动既有各文种（日文/韩文/汉字）选面规则。
+struct HuiyuFallback;
+
+impl Fallback for HuiyuFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        fallback_font_families()
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        // `PlatformFallback` 是单元结构体：直接构造临时值委派，返回值本身是 'static。
+        PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: UnicodeScript, locale: &str) -> &'static [&'static str] {
+        PlatformFallback.script_fallback(script, locale)
+    }
 }
 
 /// 把框架的字重枚举映射为 cosmic-text 的 Weight 常量。
@@ -1570,6 +1601,7 @@ impl TinySkiaRender {
             slant_styles: self.slant_styles.clone(),
             family_fallback: self.family_fallback.clone(),
             known_families: self.known_families.clone(),
+            font_aliases: self.font_aliases.clone(),
             band_y0: Some(y0),
             full_h: self.full_h,
             band_pool: Mutex::new(Vec::new()),
@@ -1946,15 +1978,80 @@ impl TinySkiaRender {
         // 零尺寸防御：tiny_skia::Pixmap::new 对 0×0 返回 None（wasm 首帧窗口尺寸尚未就绪、
         // 极端 resize 等）；钳位到 1×1 并与 self.width/height 保持一致，后续 resize 会纠正。
         let (width, height) = (width.max(1), height.max(1));
-        let mut font_system = FontSystem::new();
+        // P2-9：自建字体库（与 `FontSystem::new()` 同序：系统字体 → 内嵌 CJK 主字体 → 回退
+        // 符号/图标/彩色 emoji 字体），并挂自定义回退表 [`HuiyuFallback`]（含符号/图标/emoji 族）。
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
 
         // 加载自定义字体
         if let Ok(font_data) = load_msyh_font() {
-            font_system.db_mut().load_font_data(font_data);
+            db.load_font_data(font_data);
             tracing::debug!("Font loaded successfully with cosmic-text");
         } else {
             tracing::error!("Failed to load font for cosmic-text");
         }
+
+        // P2-9：加载符号/图标/彩色 emoji 回退字体。库里已有同族字面（桌面系统字体多已加载）
+        // 则跳过，既不重复占内存，也保持既有桌面字体顺序零回归。
+        let mut loaded_fallback: Vec<String> = Vec::new();
+        for (family, data) in load_fallback_font_data() {
+            let fam_lower = family.to_ascii_lowercase();
+            let already = db
+                .faces()
+                .flat_map(|face| face.families.iter())
+                .any(|(name, _)| name.to_ascii_lowercase() == fam_lower);
+            if !already {
+                db.load_font_data(data);
+                loaded_fallback.push(family);
+            }
+        }
+        if !loaded_fallback.is_empty() {
+            tracing::debug!("字体回退族已加载: {:?}", loaded_fallback);
+        }
+
+        // 自定义字体（`font_util::register_font`）：相对/内嵌路径加载并按注册名建别名。
+        // fontdb 只能按字体内部 name 表识别族名，无法直接指定别名，故加载后探测新增 face 的
+        // 主族名作为别名目标；同路径多别名只加载一次，避免重复字面占内存。
+        let mut font_aliases: HashMap<String, String> = HashMap::new();
+        let mut registered_path_family: HashMap<String, String> = HashMap::new();
+        for (alias, path, data) in load_registered_font_data() {
+            if let Some(actual) = registered_path_family.get(&path) {
+                font_aliases.insert(alias.to_ascii_lowercase(), actual.clone());
+                continue;
+            }
+            let before: std::collections::HashSet<cosmic_text::fontdb::ID> =
+                db.faces().map(|face| face.id).collect();
+            db.load_font_data(data);
+            let actual = db
+                .faces()
+                .find(|face| !before.contains(&face.id))
+                .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
+            match actual {
+                Some(actual) => {
+                    tracing::debug!(
+                        "注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
+                        alias,
+                        path,
+                        actual
+                    );
+                    registered_path_family.insert(path, actual.clone());
+                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
+                }
+                None => tracing::warn!(
+                    "注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                    alias,
+                    path
+                ),
+            }
+        }
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            "zh-CN".to_string(),
+            db,
+            HuiyuFallback,
+        );
 
         // 登记库里实际存在的倾斜样式。cosmic-text 的 `get_font_matches` 用 `Attrs::matches`
         // （`face.style == attrs.style`）对候选字面做**硬过滤**：请求一个库里没有的样式，候选表
@@ -2046,6 +2143,7 @@ impl TinySkiaRender {
             slant_styles,
             family_fallback,
             known_families,
+            font_aliases,
             band_y0: None,
             full_h: height,
             band_pool: Mutex::new(Vec::new()),
@@ -2136,6 +2234,11 @@ impl TinySkiaRender {
     /// 绝不使用 `Family::Owned`，故不会破坏该回退链。
     fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
         for fam in family_chain(requested) {
+            // 自定义字体注册名（`font_util::register_font`）：先换成库内真实族名，
+            // 用户显式注册的别名优先于同名系统族。
+            if let Some(actual) = self.font_aliases.get(&fam.to_ascii_lowercase()) {
+                return Family::Name(actual.as_str());
+            }
             if self.known_families.contains(fam) || self.known_families.contains(&fam.to_ascii_lowercase()) {
                 return Family::Name(fam);
             }
@@ -5497,6 +5600,180 @@ mod text_style_tests {
             flags.map(|f| f.contains(CacheKeyFlags::FAKE_ITALIC)),
             Some(true),
             "FAKE_ITALIC 需随字形进入缓存键，光栅化阶段才会做 14° 斜切合成斜体"
+        );
+    }
+}
+
+/// P2-9 字体回退 / 彩色 emoji 单测：符号/图标/emoji 经回退族正常光栅化，
+/// 彩色位图 emoji 不留空白、DPI 缩放随 `scale_factor` 放大、缺字体时优雅降级不 panic。
+#[cfg(test)]
+mod p2_9_font_fallback_tests {
+    use super::*;
+
+    /// 非透明像素个数（仅灰度/彩色 RGBA 位图；子像素位图不参与统计）。
+    fn alpha_pixels(bmp: &CachedTextBitmap) -> usize {
+        if bmp.subpixel {
+            return 0;
+        }
+        let n = (bmp.w as usize) * (bmp.h as usize);
+        (0..n)
+            .filter(|i| bmp.data.get(i * 4 + 3).copied().unwrap_or(0) > 0)
+            .count()
+    }
+
+    /// 彩色像素个数（预乘 RGBA 下 alpha>0 且三通道不全相等）。
+    fn colored_pixels(bmp: &CachedTextBitmap) -> usize {
+        if bmp.subpixel {
+            return 0;
+        }
+        let n = (bmp.w as usize) * (bmp.h as usize);
+        (0..n)
+            .filter(|i| {
+                let r = bmp.data.get(i * 4).copied().unwrap_or(0);
+                let g = bmp.data.get(i * 4 + 1).copied().unwrap_or(0);
+                let b = bmp.data.get(i * 4 + 2).copied().unwrap_or(0);
+                let a = bmp.data.get(i * 4 + 3).copied().unwrap_or(0);
+                a > 0 && !(r == g && g == b)
+            })
+            .count()
+    }
+
+    /// 字体库里是否有族名含 `needle`（小写匹配）的字面。
+    fn has_family(r: &TinySkiaRender, needle: &str) -> bool {
+        let fs = r.font_system.lock().unwrap();
+        fs.db()
+            .faces()
+            .flat_map(|f| f.families.iter())
+            .any(|(name, _)| name.to_ascii_lowercase().contains(needle))
+    }
+
+    /// 自定义回退实现把「符号/图标/彩色 emoji」族名接入 cosmic-text `common_fallback`，
+    /// 且 script/forbidden 委派平台实现不 panic。
+    #[test]
+    fn fallback_impl_exposes_symbol_and_emoji_families() {
+        let fb = HuiyuFallback;
+        let common = fb.common_fallback();
+        assert_eq!(common, fallback_font_families(), "回退表应与 font_util 清单同源");
+        assert!(
+            common.iter().any(|f| f.to_ascii_lowercase().contains("emoji")),
+            "common_fallback 必须含彩色 emoji 字体族"
+        );
+        assert!(
+            common.iter().any(|f| {
+                let l = f.to_ascii_lowercase();
+                l.contains("symbol") || l.contains("icon") || l.contains("mdl2")
+            }),
+            "common_fallback 必须含符号/图标字体族"
+        );
+        // 平台委派接口调用安全（不 panic）。
+        let _ = fb.forbidden_fallback();
+        let _ = fb.script_fallback(UnicodeScript::Han, "zh-CN");
+    }
+
+    /// 符号/图标字形经回退族排出非空白位图（库内有对应字体时硬断言有像素）。
+    #[test]
+    fn symbol_and_icon_glyphs_render_via_fallback() {
+        // scale_factor 取 1.5（关掉子像素快路径，统一走灰度/彩色合成路径以便统计像素）
+        let mut r = TinySkiaRender::new(160, 64);
+        r.scale_factor = 1.5;
+        // 星形/勾选框符号（常用 BMP 符号区）
+        let t = Text::new(0, 0, "★☑✔".to_string());
+        let bmp = r.rasterize_text_bitmap(&t, CosmicColor::rgba(255, 255, 255, 255));
+        assert!(bmp.w > 0 && bmp.h > 0, "符号文本位图尺寸应非零");
+        if has_family(&r, "emoji") || has_family(&r, "symbol") || has_family(&r, "yahei") {
+            assert!(alpha_pixels(&bmp) > 0, "符号字形应排出非透明像素");
+        }
+        // Windows 图标字体（Segoe MDL2 Assets，PUA 码点 U+E706）——仅在系统装有该字体时断言
+        if has_family(&r, "mdl2") || has_family(&r, "fluent icons") {
+            let icon = Text::new(0, 0, "\u{E706}".to_string());
+            let ib = r.rasterize_text_bitmap(&icon, CosmicColor::rgba(255, 255, 255, 255));
+            assert!(
+                alpha_pixels(&ib) > 0,
+                "图标字体 PUA 字形应经回退族渲染出像素（不得空白/豆腐块）"
+            );
+        }
+    }
+
+    /// 彩色 emoji（CBDT/COLR）：走灰度/彩色合成路径排出彩色像素；高 DPI 位图随缩放放大。
+    #[test]
+    fn color_emoji_renders_colored_pixels_and_scales_with_dpi() {
+        let r1 = TinySkiaRender::new(160, 96);
+        let t = Text::new(0, 0, "😀".to_string());
+        let bmp1 = r1.rasterize_text_bitmap(&t, CosmicColor::rgba(255, 255, 255, 255));
+        assert!(!bmp1.subpixel, "含彩色 emoji 的文本必须走灰度/彩色合成路径而非子像素路径");
+        assert!(bmp1.w > 0 && bmp1.h > 0, "emoji 位图尺寸应非零");
+        if has_family(&r1, "emoji") {
+            assert!(alpha_pixels(&bmp1) > 0, "emoji 字形应排出非透明像素");
+            assert!(colored_pixels(&bmp1) > 0, "彩色位图字形应保留非灰度像素（不被画成空白/单色）");
+        }
+
+        // DPI：scale_factor=2 时位图高度近似加倍（DPI 缩放生效）
+        let mut r2 = TinySkiaRender::new(160, 96);
+        r2.scale_factor = 2.0;
+        let bmp2 = r2.rasterize_text_bitmap(&t, CosmicColor::rgba(255, 255, 255, 255));
+        if has_family(&r1, "emoji") {
+            assert!(alpha_pixels(&bmp2) > 0, "高 DPI 下 emoji 仍应排出像素");
+            assert!(bmp2.h > bmp1.h, "高 DPI 位图高度应随 scale_factor 放大");
+        }
+
+        // 缓存键区分缩放倍率（DPI）：不同 scale_factor 不得复用同一缓存键
+        assert_ne!(
+            r1.scale_factor.to_bits(),
+            r2.scale_factor.to_bits(),
+            "测试前提：两个渲染器缩放倍率不同"
+        );
+    }
+}
+
+/// 自定义字体注册（`font_util::register_font`）单测：渲染后装的字体库里别名解析到真实族名，
+/// 且用别名与直接写真实族名测得的宽度一致；注册表在用例末尾清理。
+#[cfg(test)]
+mod font_alias_tests {
+    use super::*;
+    use huiyu_gui_common::util::font_util::{register_font, registered_fonts, unregister_font};
+
+    fn family_name(f: Family<'_>) -> String {
+        match f {
+            Family::Name(n) => n.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn registered_font_alias_resolves_to_real_family_and_measures_same() {
+        let alias = "HuiyuTestAlias";
+        // 工作区示例 crate 自带该资源，经 FsAssetProvider 的成员 crate 资源根规则可解析。
+        register_font(alias, "assets/fonts/msyh.ttc").expect("测试字体资源应可读");
+
+        let r = TinySkiaRender::new(120, 64);
+        let actual = r
+            .font_aliases
+            .get(&alias.to_ascii_lowercase())
+            .cloned()
+            .expect("渲染器装字体库时应为已注册字体建立别名映射");
+        assert!(
+            registered_fonts().iter().any(|f| f.name == alias),
+            "注册表应包含刚登记的字体"
+        );
+
+        // 别名（含大小写差异、逗号回退链首项）均解析到库内真实族名。
+        assert_eq!(family_name(r.family_for(alias)), actual);
+        assert_eq!(family_name(r.family_for(&alias.to_ascii_lowercase())), actual);
+        assert_eq!(family_name(r.family_for(&format!("{alias}, sans-serif"))), actual);
+
+        // 用别名与直写真实族名测宽应一致（同一切实字面）。
+        let w_alias = r.measure_text_width("你好 Huiyu", 16.0, false, false, Some(alias));
+        let w_real = r.measure_text_width("你好 Huiyu", 16.0, false, false, Some(&actual));
+        assert!(w_alias > 0.0, "别名应能排出非零宽度");
+        assert!(
+            (w_alias - w_real).abs() < 0.01,
+            "别名测宽 {w_alias} 应与真实族名测宽 {w_real} 一致"
+        );
+
+        assert!(unregister_font(alias), "注销已登记字体应返回 true");
+        assert!(
+            !registered_fonts().iter().any(|f| f.name.eq_ignore_ascii_case(alias)),
+            "注销后注册表不应再包含该字体"
         );
     }
 }

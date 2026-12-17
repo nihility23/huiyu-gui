@@ -5,8 +5,10 @@
 #   ② 模态焦点域：外层 Dialog 打开后 Tab 出不去（封闭），关闭后焦点归还；再嵌套内层 Dialog 验证栈式逐层归还。
 #   ③ 声明式 Action：一份 Action{id:"save"} 被 Button / MenuItem / ToolButton 三处 action:"save" 引用 ⇒ 同一 handler + 同一快捷键。
 #   ④ 无障碍树读数：「刷新无障碍树」调 global_api::query_accessibility_tree，格式化展示源树结构投影。
-# 诚实边界：判据 5（脚本化按键序列 + 无头断言）依赖 test_driver 门面（未实现）⇒ ①②为手动按键演示，
-#   无头测试只钉住页面装配正确、纯函数格式化单测，未做全示例页脚本回归、未做屏幕阅读器取证。
+# 诚实边界：按 2026-11-20 定案框架不提供 test_driver 门面（documents/zh/focus_navigation.md §8）；
+#   无头回归复用既有焦点单测与本页测试（对真实 .ui 的焦点链 / Tab 序列 / 无障碍树投影断言），
+#   global_api 提供无障碍查询与事件注入 API（focus_next/prev 需真实窗口，无头侧驱动同实现的 WidgetRegistry 方法）；
+#   真按键脚本走平台级输入注入工具（Windows SendInput / macOS CGEvent / 自动化脚本），未做屏幕阅读器实机取证。
 # 根为 VLayout（非 Window），原地进入/返回；「← 返回首页」走 navigate_to_view_in_place 复用当前窗口。
 VLayout {
     width: match_parent

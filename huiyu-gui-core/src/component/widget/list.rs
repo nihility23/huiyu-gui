@@ -638,6 +638,8 @@ impl List {
     ///   ⚠ `Tree` 的 `$name` 是节点标签、`Table` 单元格又是另一套口径，四类行模板语义不同，见
     ///   `documents/zh/list.md`。
     fn resolve_template(&self, text: &str, index: usize) -> String {
+        // 行模板里写 `{{...}}` 时告警一次（不改写文本，保持兼容），引导改用 `$field`/`$row.field`。
+        warn_braces_in_row_template(&self.id, text);
         let mut result = text.to_string();
         // 替换索引变量。口径（写死）：`$index` 说的是「屏幕第几行」⇒ 保留**视图行号**，
         // 过滤后序号仍从 1 连排；报源下标会画出 1、3、7 这种跳号，正是表格类界面最容易被
@@ -700,43 +702,19 @@ impl List {
         }
     }
 
-    /// 把模板中的 `$字段名` 标记替换为数据项对应字段值（仅当字段存在时）。
+    /// 把模板中的 `$字段名`（及等价的 `$row.字段名`）标记替换为数据项对应字段值（仅当字段存在时）。
     ///
-    /// `pub(crate)`：GridView的单元委托走同一套插值，两份 `$字段` 解析迟早分叉。
+    /// `pub(crate)`：GridView 的单元委托走同一套插值，两份 `$字段` 解析迟早分叉。
     /// 背景：`{{field}}` 双花括号在烤入期会被视图级属性绑定消费（模板内字段名往往
     /// 不是视图模型字段，会被替换成空），行模板只剩 `$name`/`$index` 可用。本方法补齐
-    /// `$field` 形态的逐字段插值；字段查找失败（get_value 返 None）时保留原文，
-    /// 不影响 `$100`、`$price` 等非字段字面文本。
+    /// `$field` / `$row.field` 形态的逐字段插值；字段查找失败（get_value 返 None）时保留原文，
+    /// 不影响 `$100`、`$price` 等非字段字面文本。扫描器本体在
+    /// [`resolve_dollar_fields_with`]（List/Table 共用）。
     pub(crate) fn resolve_dollar_fields(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
-        let item = match data.get(index) {
-            Some(item) => item,
-            None => return text.to_string(),
+        let Some(item) = data.get(index) else {
+            return text.to_string();
         };
-        let bytes = text.as_bytes();
-        let mut result = String::with_capacity(text.len());
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'$' {
-                // 收集紧随其后的标识符字符（字母/数字/下划线），ASCII 字节边界安全
-                let mut j = i + 1;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                let name = &text[i + 1..j];
-                if !name.is_empty() {
-                    if let Some(value) = item.get_value(name) {
-                        result.push_str(&value);
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-            // 按字符推进，避免多字节 UTF-8 切分 panic
-            let ch = text[i..].chars().next().unwrap();
-            result.push(ch);
-            i += ch.len_utf8();
-        }
-        result
+        resolve_dollar_fields_with(text, |name| item.get_value(name))
     }
 
     /// 手动解析 {{field_name}} 模式并替换为数据值
@@ -2108,6 +2086,115 @@ impl List {
     }
 }
 
+/// `$field` / `$row.field` 字段插值扫描器（唯一实现，List/Table/GridView 共用）。
+///
+/// `lookup` 返回 `Some` 时替换，返回 `None` 时**保留原文**（`$100`、未知 `$price` 等字面文本
+/// 不受影响）。`$row.field` 与 `$field` 等价：显式行作用域前缀，避免与视图级变量撞名。
+pub(crate) fn resolve_dollar_fields_with<F>(text: &str, mut lookup: F) -> String
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let bytes = text.as_bytes();
+    let mut result = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            // 收集紧随其后的标识符字符（字母/数字/下划线），ASCII 字节边界安全
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            let head = &text[i + 1..j];
+            // `$row.field`：跳过 `row.` 前缀取真实字段名（与 `$field` 等价）
+            let (name, end) = if head == "row" && j < bytes.len() && bytes[j] == b'.' {
+                let mut k = j + 1;
+                while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_') {
+                    k += 1;
+                }
+                if k > j + 1 {
+                    (&text[j + 1..k], k)
+                } else {
+                    (head, j)
+                }
+            } else {
+                (head, j)
+            };
+            if !name.is_empty() {
+                if let Some(value) = lookup(name) {
+                    result.push_str(&value);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        // 按字符推进，避免多字节 UTF-8 切分 panic
+        let ch = text[i..].chars().next().unwrap();
+        result.push(ch);
+        i += ch.len_utf8();
+    }
+    result
+}
+
+/// 只替换 `$row.field` 形式（保留其它 `$field` 原文），供 Tree 这类只认显式作用域前缀的宿主使用。
+pub(crate) fn resolve_row_prefixed_fields<F>(text: &str, mut lookup: F) -> String
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let bytes = text.as_bytes();
+    let mut result = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && text[i..].starts_with("$row.") {
+            let mut k = i + 5;
+            if k < bytes.len() && (bytes[k].is_ascii_alphabetic() || bytes[k] == b'_') {
+                while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_') {
+                    k += 1;
+                }
+                let name = &text[i + 5..k];
+                if let Some(value) = lookup(name) {
+                    result.push_str(&value);
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        result.push(ch);
+        i += ch.len_utf8();
+    }
+    result
+}
+
+/// 已告警过的 `{{...}}` 行模板键（`作用域\u{1}模板`），独立成模块级静态是为了让常驻单测
+/// 能直接断言「同模板只警示一次」而无需日志捕获工装。
+static ROW_TEMPLATE_BRACES_WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+/// 行模板中出现 `{{...}}` 时的一次性告警（按 作用域 + 模板 去重，避免逐帧刷屏）。
+///
+/// 行模板里的 `{{字段}}` 在烤入期可能被视图级属性绑定消费掉（字段名不属视图模型时被替换成
+/// 空串），推荐改写为 `$field` / `$row.field`。本函数**只告警、不改写任何文本**，既有
+/// `{{}}` 行为保持兼容。
+pub(crate) fn warn_braces_in_row_template(scope: &str, template: &str) {
+    if !template.contains("{{") {
+        return;
+    }
+    let key = format!("{scope}\u{1}{template}");
+    let seen = ROW_TEMPLATE_BRACES_WARNED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let mut guard = match seen.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if guard.insert(key) {
+        tracing::warn!(
+            "行模板 `{}` 中出现 `{{{{...}}}}` 插值：构建期可能被视图级绑定消费掉（字段名不属视图模型时\
+             会被替换为空）；行数据取值请改用 `$field` 或 `$row.field`（原文={:?}）",
+            if scope.is_empty() { "<unnamed>" } else { scope },
+            template,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3018,5 +3105,83 @@ mod tests {
         list.set_data(vec!["纯文本行".to_string()]);
         assert_eq!(list.resolve_template("$name", 0), "纯文本行");
         assert_eq!(list.resolve_template("{{name}}", 0), "纯文本行");
+    }
+
+    /// 行模板显式作用域前缀 `$row.field` 与 `$field` 等价；未知字段/字面 `$100` 保留原文。
+    #[test]
+    fn dollar_row_prefix_matches_field_form_and_preserves_unknown() {
+        #[derive(Clone)]
+        struct Row {
+            title: String,
+            price: String,
+        }
+        impl FieldGettable for Row {
+            fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+                match name {
+                    "title" => Some(huiyu_gui_common::Value::String(self.title.clone())),
+                    "price" => Some(huiyu_gui_common::Value::String(self.price.clone())),
+                    _ => None,
+                }
+            }
+        }
+
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.id = "row_scope_list".into();
+        list.set_data(vec![Row { title: "苹果".into(), price: "¥12".into() }]);
+
+        assert_eq!(list.resolve_template("$title", 0), "苹果");
+        assert_eq!(list.resolve_template("$row.title", 0), "苹果", "`$row.field` 应与 `$field` 等价");
+        assert_eq!(list.resolve_template("$row.price", 0), "¥12");
+        assert_eq!(
+            list.resolve_template("$row.missing", 0),
+            "$row.missing",
+            "未知字段应保留原文，不吞字面文本"
+        );
+        assert_eq!(list.resolve_template("$missing", 0), "$missing");
+        assert_eq!(list.resolve_template("价格 $100", 0), "价格 $100", "`$100` 等字面量不受影响");
+
+        // 共享扫描器本身（Table 复用同一条路径）同样覆盖等价与保留。
+        assert_eq!(
+            resolve_dollar_fields_with("A=$a B=$row.b C=$row.none", |name| match name {
+                "a" => Some("1".to_string()),
+                "b" => Some("2".to_string()),
+                _ => None,
+            }),
+            "A=1 B=2 C=$row.none"
+        );
+        assert_eq!(
+            resolve_row_prefixed_fields("$a|$row.a|$row.b", |name| match name {
+                "a" => Some("1".to_string()),
+                "b" => Some("2".to_string()),
+                _ => None,
+            }),
+            "$a|1|2",
+            "Tree 专用扫描器只替换 `$row.` 前缀形态"
+        );
+    }
+
+    /// 行模板含 `{{...}}` 时只告警一次（按 作用域+模板 去重），且不改变既有插值行为。
+    #[test]
+    fn braces_in_row_template_warns_once_without_changing_resolution() {
+        let scope = "braces_warn_once_test_scope";
+        let template = "{{name}} - {{mark}}";
+        warn_braces_in_row_template(scope, template);
+        warn_braces_in_row_template(scope, template);
+        warn_braces_in_row_template(scope, template);
+
+        let warned = ROW_TEMPLATE_BRACES_WARNED.get().expect("告警表应已初始化");
+        let guard = warned.lock().unwrap();
+        let key = format!("{scope}\u{1}{template}");
+        assert!(guard.contains(&key), "首次出现应登记告警键");
+        let count = guard.iter().filter(|k| k.starts_with(&format!("{scope}\u{1}"))).count();
+        assert_eq!(count, 1, "同一 作用域+模板 重复调用只应记一次");
+
+        // 不含 `{{` 的模板不登记。
+        let plain_scope = "braces_warn_plain_scope";
+        warn_braces_in_row_template(plain_scope, "$name");
+        assert!(
+            !guard.iter().any(|k| k.starts_with(&format!("{plain_scope}\u{1}"))),
+            "无 `{{{{` 的模板不应告警"
+        );
     }
 }

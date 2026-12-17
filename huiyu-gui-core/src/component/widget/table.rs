@@ -2414,6 +2414,8 @@ impl Table {
 
     /// 解析模板文本中的变量插值（支持数据项字段值）
     fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, row_data: &dyn TableItemData) -> String {
+        // 行模板里写 `{{...}}` 时告警一次（不改写文本，保持兼容），引导改用 `$field`/`$row.field`。
+        super::list::warn_braces_in_row_template(&self.id, text);
         let mut result = text.to_string();
         let view_index = self.data_to_slot(index).unwrap_or(index);
         result = result.replace("$index", &view_index.to_string());
@@ -2461,39 +2463,16 @@ impl Table {
         result
     }
 
-    /// 把 `字段`-token（`$ident`）逐字节扫描替换为行数据字段值；非字段字面文本（如 `$100`、
-    /// 未命中的 `$price`）原样保留，逻辑与 List/Tree 的 `resolve_dollar_fields` 一致。
+    /// 把 `字段`-token（`$ident` / 等价的 `$row.ident`）逐字节扫描替换为行数据字段值；
+    /// 非字段字面文本（如 `$100`、未命中的 `$price`）原样保留，扫描器本体与 List 共用
+    /// [`super::list::resolve_dollar_fields_with`]。
     fn resolve_dollar_fields(&self, text: &str, index: usize, row_data: &dyn TableItemData) -> String {
-        let bytes = text.as_bytes();
-        let mut result = String::with_capacity(text.len());
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'$' {
-                // 标识符首字符须为字母/下划线（排除 `$100` 这类字面数字），后续字母/数字/下划线均可。
-                let mut j = i + 1;
-                if j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
-                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                        j += 1;
-                    }
-                    let name = &text[i + 1..j];
-                    if let Some(value) = self
-                        .edit_overrides
-                        .get(&(index, name.to_string()))
-                        .cloned()
-                        .or_else(|| row_data.get_value(name))
-                    {
-                        result.push_str(&value);
-                        i = j;
-                        continue;
-                    }
-                }
-            }
-            // 按字符推进，避免多字节 UTF-8 切分 panic
-            let ch = text[i..].chars().next().unwrap();
-            result.push(ch);
-            i += ch.len_utf8();
-        }
-        result
+        super::list::resolve_dollar_fields_with(text, |name| {
+            self.edit_overrides
+                .get(&(index, name.to_string()))
+                .cloned()
+                .or_else(|| row_data.get_value(name))
+        })
     }
 
 
@@ -8863,7 +8842,10 @@ mod text_select_tests {
         let row = DollarRow;
         // $field 与 {{field}} 均解析到行数据字段值
         assert_eq!(t.resolve_template_with_data("$op1", 0, "k", "D", &row), "判诊");
+        assert_eq!(t.resolve_template_with_data("$row.op1", 0, "k", "D", &row), "判诊", "`$row.field` 与 `$field` 等价");
         assert_eq!(t.resolve_template_with_data("{{op1}}", 0, "k", "D", &row), "判诊");
+        // 未知字段保留原文
+        assert_eq!(t.resolve_template_with_data("$row.nope", 0, "k", "D", &row), "$row.nope");
         // 内置变量仍走原路径
         assert_eq!(t.resolve_template_with_data("$index", 7, "k", "D", &row), "7");
         // 混合文本中的 `$count` 也被替换

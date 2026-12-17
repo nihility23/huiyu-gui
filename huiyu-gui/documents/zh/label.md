@@ -93,7 +93,29 @@ Label {
 Label { text: "图标 {{icon}} 与中文混排" font-family: "Material Icons, Microsoft YaHei, sans-serif" }
 ```
 
-emoji / 图标字形靠 cosmic-text 的**逐 codepoint 字体回退**跨 face 切段渲染——缺对应字体时不会 panic，有则正常渲染。框架**不捆绑** emoji/图标字体二进制，依赖各端系统自带字体是否在 `FontSystem` 内（对齐 Web 字体外置约定）。
+emoji / 图标字形靠 cosmic-text 的**逐 codepoint 字体回退**跨 face 切段渲染：各渲染后端（tiny-skia / vello-cpu / wgpu）创建时主动加载平台回退字体族（CJK → 彩色 emoji → 符号/图标，见 `font_util::fallback_font_families`，库内已有同族则跳过），并经自定义 `Fallback` 表接入 `common_fallback`——缺对应字体时不会 panic，有则正常渲染（含彩色 emoji）。框架**不捆绑** emoji/图标字体二进制，依赖各端系统自带字体。
+
+也可在装配阶段（`configure`）注册自定义字体，之后 `font-family` 直接写注册名（支持逗号回退链；同名忽略 ASCII 大小写覆盖；路径经资源提供者解析，支持相对资源根与内嵌资源）：
+
+```rust
+use huiyu_gui_core::common::global_api::register_font;
+
+register_font("MyFont", "assets/fonts/msyh.ttc").expect("字体资源应可读");
+// 之后 font-family: "MyFont, Microsoft YaHei" 即可命中注册字体
+```
+
+`register_font` / `unregister_font` / `registered_fonts` 在 `global_api` 与 `Application` 上均有门面；字体在渲染器创建时装库，故应在创建窗口前注册。
+
+字体资产也支持**压缩存放**（gzip `.gz` / brotli `.br`，纯 Rust 解压，桌面 / Web / Android / iOS 通用）：逻辑路径照常写原字体路径（如 `assets/fonts/msyh.ttc`），加载时依次尝试 `path` → `path.br` → `path.gz`，命中压缩文件即按需解压（解压结果进程级缓存复用，预算 64MB；注册字体的路径与回退字体同理）：
+
+```bash
+# brotli（优先命中，压缩率通常更高）
+brotli -q 11 -o assets/fonts/msyh.ttc.br assets/fonts/msyh.ttc
+# 或 gzip
+gzip -9 -c assets/fonts/msyh.ttc > assets/fonts/msyh.ttc.gz
+```
+
+Web 打包（`cargo hygui web`）会把 `.br`/`.gz` 压缩字体与普通字体一样外置分发，Android 则一同内嵌；相关 API（`font_storage_variants` / `font_storage_matches` / `clear_font_decompress_cache`）见 `font_util`。
 
 ### 文本测量（measure_text，命令式）
 

@@ -1211,6 +1211,8 @@ impl GridView {
     /// 字段查找复用 List 的实现（`resolve_field_vars` / `resolve_dollar_fields` 已提为
     /// `pub(crate)`）——两份 `$字段` 解析迟早分叉，是 ReadMe §11.3「同一出口」明确要避免的。
     fn resolve_cell_text(&self, text: &str, index: usize) -> String {
+        // 单元模板里写 `{{...}}` 时告警一次（不改写文本，保持兼容），引导改用 `$field`/`$row.field`。
+        super::list::warn_braces_in_row_template(&self.id, text);
         let mut result = text.replace("$index", &index.to_string()).replace("{{index}}", &index.to_string());
         if self.data.is_empty() {
             return result;

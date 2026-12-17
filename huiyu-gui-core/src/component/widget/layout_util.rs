@@ -37,15 +37,42 @@ pub(crate) fn attr_px(c: &Component, key: &str) -> Option<f32> {
     })
 }
 
+/// 通用尺寸约束解析唯一出口（转发主布局引擎同源实现）：
+/// 返回 `(min_w, min_h, max_w, max_h)`，缺省 `min = 0`、`max = INFINITY`。
+///
+/// 自绘容器（List/Tree/Table/ScrollView/FloatLayout/Splitter 等）与主布局引擎共用同一份
+/// 约束口径，不再各写一份 `min-width` 读取逻辑。
+#[allow(dead_code)] // 宿主容器可选的公开查询接口，当前由 `clamp_size` 内部消费
+pub fn resolve_size_constraints(c: &Component) -> (f32, f32, f32, f32) {
+    huiyu_gui_ui::tree::locate::resolve_size_constraints(c)
+}
+
+/// 按组件尺寸约束夹取 `(w, h)`；`available_w`/`available_h` 是百分比约束的参照基准。
+pub(crate) fn clamp_size(c: &Component, w: f32, h: f32, available_w: f32, available_h: f32) -> (f32, f32) {
+    huiyu_gui_ui::tree::locate::clamp_to_size_constraints(c, w, h, available_w, available_h)
+}
+
+/// 单轴约束夹取（宽度轴基准 `available`，高度轴百分比约束因无高度上下文被跳过）。
+fn clamp_dim(c: &Component, key: &str, v: f32, available: f32) -> f32 {
+    if key == "width" {
+        let (w, _) = clamp_size(c, v, 0.0, available, 0.0);
+        w
+    } else {
+        let (_, h) = clamp_size(c, 0.0, v, 0.0, available);
+        h
+    }
+}
+
 /// 子件落位尺寸：显式像素 > `wrap_content` 的内容自然尺寸 > 调用方兜底值。
 ///
 /// 自绘容器不经过主布局引擎，历史上写成 `attr_px(c, "width").unwrap_or(80.0)`：那会把
 /// `width: wrap_content` 当成「没写宽度」落到魔法缺省，于是文字类组件（Label / Button /
 /// 内联文字 Switch …）在 ScrollView、Tab、Table 等容器内被压成 80×40，胶囊与文字被截断、
 /// 兄弟件叠在一起。本函数只接管**显式声明的** `wrap_content`（口径与主引擎 `get_dimension`
-/// 同源），未写属性时仍沿用各容器原有兜底，行为零回归。
+/// 同源），未写属性时仍沿用各容器原有兜底，行为零回归；结果统一受通用尺寸约束夹取。
 pub(crate) fn size_or(c: &Component, key: &str, fallback: f32) -> f32 {
-    attr_px(c, key).or_else(|| wrap_size(c, key)).unwrap_or(fallback)
+    let v = attr_px(c, key).or_else(|| wrap_size(c, key)).unwrap_or(fallback);
+    clamp_dim(c, key, v, 0.0)
 }
 
 /// [`size_or`] 的带宽度上下文版本：调用方已知子件在该轴交叉方向的实际落位宽度时使用。
@@ -56,9 +83,10 @@ pub(crate) fn size_or(c: &Component, key: &str, fallback: f32) -> f32 {
 /// 密码框说明行压住输入框即此根因，2026-11-25）。口径与主引擎 `get_dimension`
 /// 传 available_width 同源。
 pub(crate) fn size_or_w(c: &Component, key: &str, available_cross: f32, fallback: f32) -> f32 {
-    attr_px(c, key)
+    let v = attr_px(c, key)
         .or_else(|| wrap_size_w(c, key, available_cross))
-        .unwrap_or(fallback)
+        .unwrap_or(fallback);
+    clamp_dim(c, key, v, if key == "width" { available_cross } else { 0.0 })
 }
 
 /// 显式声明了 `wrap_content` 时的内容自然尺寸；其它取值（像素 / match_parent / 未写）返回 `None`。
@@ -228,6 +256,8 @@ where
         } else {
             natural_height(child, cw).max(0.0)
         };
+        // 通用尺寸约束：叠放族子件测量结果同样按 min/max 夹取（百分比约束以内容盒为基准）。
+        let (cw, ch) = clamp_size(child, cw, ch, content_w, content_h);
         let cx = start_x + h_shift(child, container, "left", content_w, cw);
         let cy = start_y + v_shift(child, container, "top", content_h, ch);
         out.push((cx, cy, cw, ch, child));
@@ -372,5 +402,56 @@ mod tests {
         };
         let placed = stack_child_positions(&bare, 8.0, 8.0, 320.0, 120.0, natural);
         assert_eq!((placed[0].0, placed[0].1), (8.0, 8.0), "未声明对齐时贴左上（逐位等于改造前的落点）");
+    }
+
+    /// 通用尺寸约束（min/max）在自绘容器出口生效：
+    /// ① `size_or` 的结果被 min/max 夹取，min > max 按 max 优先，未声明保持原值；
+    /// ② `stack_child_positions` 落位尺寸按内容盒基准解百分比约束并夹取。
+    #[test]
+    fn size_or_and_stack_positions_clamp_to_min_max() {
+        let mut c = comp("Label");
+        num(&mut c, "width", 100.0);
+        num(&mut c, "min-width", 150.0);
+        assert_eq!(size_or(&c, "width", 80.0), 150.0, "min-width 应把 100 夹到 150");
+
+        let mut capped = comp("Label");
+        num(&mut capped, "width", 300.0);
+        num(&mut capped, "max-width", 200.0);
+        assert_eq!(size_or(&capped, "width", 80.0), 200.0, "max-width 应把 300 夹到 200");
+
+        let mut conflicted = comp("Label");
+        num(&mut conflicted, "width", 100.0);
+        num(&mut conflicted, "min-width", 300.0);
+        num(&mut conflicted, "max-width", 180.0);
+        assert_eq!(size_or(&conflicted, "width", 80.0), 180.0, "min>max 应按 max 优先");
+
+        let bare = comp("Label");
+        assert_eq!(size_or(&bare, "width", 80.0), 80.0, "未声明约束不改变兜底值");
+
+        let mut stack = comp("BoxLayout");
+        num(&mut stack, "padding", 10.0);
+        let mut child = comp("Label");
+        num(&mut child, "width", 100.0);
+        num(&mut child, "height", 40.0);
+        num(&mut child, "max-height", 20.0);
+        child.attributes.insert("min-width".to_string(), AttrValue::Number(50.0, Some("%".to_string())));
+        stack.children.push(child);
+        let natural = |kid: &Component, _cw: f32| attr_px(kid, "height").unwrap_or(40.0);
+        let placed = stack_child_positions(&stack, 0.0, 0.0, 320.0, 120.0, natural);
+        // 内容盒 300×100：min-width 50% = 150，max-height 20
+        assert_eq!((placed[0].2, placed[0].3), (150.0, 20.0), "叠放族子件尺寸应按内容盒基准夹取");
+    }
+
+    /// 约束解析结果与主引擎同源：min>max 的非法组合同样按 max 优先。
+    #[test]
+    fn resolve_size_constraints_reads_min_max_and_falls_back_on_conflict() {
+        let mut c = comp("Label");
+        num(&mut c, "min-width", 300.0);
+        num(&mut c, "max-width", 180.0);
+        num(&mut c, "min-height", 40.0);
+        let (min_w, min_h, max_w, max_h) = resolve_size_constraints(&c);
+        assert_eq!((min_w, min_h, max_w, max_h), (300.0, 40.0, 180.0, f32::INFINITY));
+        let (w, h) = clamp_size(&c, 250.0, 10.0, 0.0, 0.0);
+        assert_eq!((w, h), (180.0, 40.0), "非法组合按 max 优先；min-height 生效");
     }
 }

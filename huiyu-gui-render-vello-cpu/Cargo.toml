@@ -29,6 +29,8 @@ hy-par-raster = []
 # 单线程 ctx + Resources，见 `hy-par-raster` feature。
 vello_cpu = { workspace = true }
 cosmic-text = { workspace = true }
+# cosmic-text 回退接口 `Fallback::script_fallback` 的 `unicode_script::Script` 类型。
+unicode-script = { workspace = true }
 # cosmic-text 只 re-export 家族/字重/样式枚举，不 re-export fontdb 的 ID 与数据访问
 # 接口。取字形时要用 fontdb::ID 做键、用 Database 取回原始字节，故显式依赖同一份
 # fontdb（Cargo 与 cosmic-text 合并为同一产物，不会双份编译）。

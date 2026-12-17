@@ -13,6 +13,8 @@
 //!    **字体除外（仅 Web）**：一份 msyh.ttc 近 19MB，内嵌后 wasm 达 26.7MB，首屏下载成了
 //!    最大瓶颈；改由打包工具随产物分发、宿主页启动前 fetch（见 huiyu-gui-build 的
 //!    `stage_web_fonts` 与 web 宿主页模板）。Android 无同源静态服务器可用，仍内嵌。
+//!    **压缩字体（.br / .gz）与字体同等对待**：`msyh.ttc.br` / `msyh.ttc.gz` 归为字体类
+//!    （Web 外置分发、Android 内嵌），由运行期字体库（`font_util`）加载时按需解压。
 //!    **自检（生成后立刻打印）**：扫到几个文件、总大小、逐文件清单（文件名 + 体积）——构建脚本的
 //!    stdout 默认不进构建日志，所以走 `cargo::warning=`；超过 40 个只列前 40 个（`cargo build -vv` 看全量）。
 //!    同时列出被跳过的文件与原因（`.ui` 由 `#[view]` 烤入 / 白名单外如视频 / Web 字体分发），
@@ -38,6 +40,29 @@ fn is_embeddable(ext: &str) -> bool {
 /// 该判据与 huiyu-gui-build 的 `stage_web_fonts` 同源——这边不内嵌的，那边就必须分发。
 fn is_font_ext(ext: &str) -> bool {
     matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
+}
+
+/// 压缩字体外层扩展名（小写）：字体资产可压缩存放（如 `msyh.ttc.br` / `msyh.ttc.gz`），
+/// 运行期字体库（`font_util`）加载时按需解压。
+const FONT_COMPRESSION_EXTS: &[&str] = &["br", "gz"];
+
+/// 是否为压缩字体（外层扩展名 `.br` / `.gz`，且去掉外层后的内层扩展名属字体）。
+/// 压缩字体随字体一同分类：Web 外置分发、Android 内嵌，由 `font_util` 加载时解压。
+fn is_compressed_font_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !FONT_COMPRESSION_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    path.file_stem()
+        .map(Path::new)
+        .and_then(|s| s.extension())
+        .and_then(|s| s.to_str())
+        .map(|s| is_font_ext(&s.to_ascii_lowercase()))
+        .unwrap_or(false)
 }
 
 /// 逐文件清单与跳过清单在 warning 里的展示上限（超出部分只给数量，`cargo build -vv` 看全量）。
@@ -93,7 +118,9 @@ fn collect(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !is_embeddable(&ext) {
+        // 压缩字体（如 msyh.ttc.gz）外层扩展名不在 is_embeddable 白名单里，先归入字体类再分流。
+        let font = is_font_ext(&ext) || is_compressed_font_file(&path);
+        if !font && !is_embeddable(&ext) {
             // 两两类「有意不内嵌」：`.ui` 已由 `#[view]` 宏烤入；视频等大体积媒体避免产物失控。
             let why = if ext == "ui" {
                 ".ui: baked in by #[view]"
@@ -101,7 +128,7 @@ fn collect(
                 "not in the embed whitelist"
             };
             skipped.push((rel, why));
-        } else if is_font_ext(&ext) && !embed_fonts {
+        } else if font && !embed_fonts {
             skipped.push((rel, "font: shipped by the bundler, fetched by the host page"));
         } else {
             out.push((format!("assets/{rel}"), path.to_string_lossy().replace('\\', "/")));
@@ -143,7 +170,7 @@ fn emit_embedded_assets(embed_fonts: bool) {
     if files.is_empty() {
         warn(&format!(
             "[hygui] {target_name}: assets/ under {} holds NO embeddable file \
-             (whitelist: ttf/otf/ttc/otc/woff/woff2 + png/jpg/jpeg/gif/bmp/webp/ico)",
+             (whitelist: ttf/otf/ttc/otc/woff/woff2 (+ .br/.gz) + png/jpg/jpeg/gif/bmp/webp/ico)",
             assets_root.display()
         ));
     } else {

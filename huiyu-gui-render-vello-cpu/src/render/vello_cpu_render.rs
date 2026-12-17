@@ -27,8 +27,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight};
-use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
+use cosmic_text::{
+    Attrs, Buffer, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping, Style, Weight,
+};
+use huiyu_gui_common::util::font_util::{
+    fallback_font_families, family_chain, load_fallback_font_data, load_msyh_font,
+    load_registered_font_data,
+};
+use unicode_script::Script as UnicodeScript;
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -168,6 +174,24 @@ const CJK_FAMILY_CANDIDATES: [&str; 12] = [
     "Noto Sans CJK JP",
     "Droid Sans Fallback",
 ];
+
+/// P2-9 字体回退实现（与 tiny-skia 后端同构）：`common_fallback` 返回 [`fallback_font_families`]
+/// （CJK → 彩色 emoji → 符号/图标），其余委派平台默认实现。
+struct HuiyuFallback;
+
+impl Fallback for HuiyuFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        fallback_font_families()
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: UnicodeScript, locale: &str) -> &'static [&'static str] {
+        PlatformFallback.script_fallback(script, locale)
+    }
+}
 
 /// 图像缓存的键：`(像素 buffer 地址, 宽, 高, 是否已预乘)`。
 ///
@@ -375,6 +399,9 @@ pub struct VelloCpuRender {
     family_fallback: Option<String>,
     /// 字体库里真实存在的族名（含小写形式）
     known_families: HashSet<String>,
+    /// 自定义字体注册名（全小写）→ 库内真实族名（`font_util::register_font` 登记）。
+    /// `family_for` 先查本表换成真实族名。
+    font_aliases: HashMap<String, String>,
     /// 解码图像缓存
     image_cache: Mutex<HashMap<ImageCacheKey, (Arc<Vec<u8>>, Arc<Pixmap>)>>,
     /// 行带并行的工作单元池（仅整帧重绘的并行帧使用；按需增长，跨帧复用）。
@@ -400,13 +427,67 @@ impl VelloCpuRender {
         let height = height.max(1);
         let (sw, sh) = clamp_scene_size(width, height);
 
-        let mut font_system = FontSystem::new();
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
         if let Ok(font_data) = load_msyh_font() {
-            font_system.db_mut().load_font_data(font_data);
+            db.load_font_data(font_data);
             tracing::debug!("vello-cpu: 已加载内嵌中文字体");
         } else {
             tracing::error!("vello-cpu: 加载内嵌中文字体失败，将依赖系统字体");
         }
+
+        // P2-9：加载符号/图标/彩色 emoji 回退字体（库里已有同族则跳过）。
+        for (family, data) in load_fallback_font_data() {
+            let fam_lower = family.to_ascii_lowercase();
+            let already = db
+                .faces()
+                .flat_map(|face| face.families.iter())
+                .any(|(name, _)| name.to_ascii_lowercase() == fam_lower);
+            if !already {
+                db.load_font_data(data);
+            }
+        }
+
+        // 自定义字体（`font_util::register_font`）：加载并按注册名建别名映射。
+        let mut font_aliases: HashMap<String, String> = HashMap::new();
+        let mut registered_path_family: HashMap<String, String> = HashMap::new();
+        for (alias, path, data) in load_registered_font_data() {
+            if let Some(actual) = registered_path_family.get(&path) {
+                font_aliases.insert(alias.to_ascii_lowercase(), actual.clone());
+                continue;
+            }
+            let before: HashSet<fontdb::ID> = db.faces().map(|face| face.id).collect();
+            db.load_font_data(data);
+            let actual = db
+                .faces()
+                .find(|face| !before.contains(&face.id))
+                .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
+            match actual {
+                Some(actual) => {
+                    tracing::debug!(
+                        "vello-cpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
+                        alias,
+                        path,
+                        actual
+                    );
+                    registered_path_family.insert(path, actual.clone());
+                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
+                }
+                None => tracing::warn!(
+                    "vello-cpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                    alias,
+                    path
+                ),
+            }
+        }
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            "zh-CN".to_string(),
+            db,
+            HuiyuFallback,
+        );
 
         // 登记库里实际存在的倾斜样式。cosmic-text 的候选字面按 `face.style == attrs.style`
         // 硬过滤：请求库里没有的样式会让候选表为空，shaping 直接 panic。桌面有系统斜体兜底，
@@ -468,6 +549,7 @@ impl VelloCpuRender {
             slant_styles,
             family_fallback,
             known_families,
+            font_aliases,
             image_cache: Mutex::new(HashMap::new()),
             #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
             band_pool: Mutex::new(Vec::new()),
@@ -1407,6 +1489,10 @@ impl VelloCpuRender {
     /// 自动完成，本函数只产出首选族、不用 `Family::Owned`。
     fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
         for fam in family_chain(requested) {
+            // 自定义字体注册名先换成库内真实族名（用户显式别名优先于同名系统族）。
+            if let Some(actual) = self.font_aliases.get(&fam.to_ascii_lowercase()) {
+                return Family::Name(actual.as_str());
+            }
             if self.known_families.contains(fam) || self.known_families.contains(&fam.to_ascii_lowercase()) {
                 return Family::Name(fam);
             }

@@ -16,6 +16,13 @@ repository = {workspace = true}
 
 [dependencies]
 chrono = { workspace = true }
+# 压缩字体解压（.br / .gz）：纯 Rust，wasm32/Android/iOS 通用；仅在加载压缩字体时按需解压。
+flate2 = { workspace = true }
+brotli-decompressor = { workspace = true }
+
+[dev-dependencies]
+# 单测生成 brotli 压缩样张（仅测试编译）。
+brotli = { workspace = true }
 
 # wasm 下 std::time::SystemTime 调用即 panic，用 web-time 同型替代（原生不受影响）。
 [target.'cfg(target_arch = "wasm32")'.dependencies]

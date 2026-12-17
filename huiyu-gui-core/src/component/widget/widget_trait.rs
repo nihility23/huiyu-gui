@@ -177,6 +177,47 @@ impl DragGhost {
     }
 }
 
+/// P1-6 绘制拖放指示层：`ghost=false` 画整条插入线，`ghost=true` 画半透明候选框 + 主色描边。
+fn render_drop_indicator(render: &mut dyn Render, rect: (f32, f32, f32, f32), style: DropIndicatorStyle) {
+    use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+    use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+    use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::style::color_style::ColorStyle;
+
+    let theme = crate::theme::get_theme();
+    let (x, y, w, h) = rect;
+    let (iw, ih) = (w.max(1.0) as i32, h.max(1.0) as i32);
+    let primary = (theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue);
+    let fill = match style.color {
+        Some((r, g, b, a)) => Color::rgba(r, g, b, a),
+        None => {
+            let a = if style.ghost { 60 } else { 235 };
+            Color::rgba(primary.0, primary.1, primary.2, a)
+        }
+    };
+    let fill_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x as i32, y as i32, iw, ih), fill_attr)));
+    if style.ghost {
+        // 候选框描边：四条 2px 实色边（颜色取自定义色或主题主色）。
+        let (br, bg, bb) = match style.color {
+            Some((r, g, b, _)) => (r, g, b),
+            None => primary,
+        };
+        let border = Color::rgba(br, bg, bb, 220);
+        let t = 2i32;
+        for (bx, by, bw, bh) in [
+            (x as i32, y as i32, iw, t),
+            (x as i32, y as i32 + ih - t, iw, t),
+            (x as i32, y as i32, t, ih),
+            (x as i32 + iw - t, y as i32, t, ih),
+        ] {
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(bx, by, bw.max(1), bh.max(1)), attr)));
+        }
+    }
+}
+
 /// 拖拽幽灵 Overlay 条目的**保留源 id**。
 ///
 /// 选它而不是复用某个组件 id：真实组件 id 由 `COMPONENT_ID_COUNTER` 低位递增，合成快捷键 id 由
@@ -194,6 +235,101 @@ pub const DRAG_GHOST_OVERLAY_ID: u64 = u64::MAX;
 /// 以及 `save_background_regions` 按幽灵矩形快照干净底图、供下一帧擦掉上一格影像。
 pub fn is_drag_ghost_overlay(source_id: u64) -> bool {
     source_id == DRAG_GHOST_OVERLAY_ID
+}
+
+/// P1-6 框架内建**拖放指示层**（插入线 / 半透明 ghost 候选框）的保留源 id。
+///
+/// 取 `u64::MAX - 1`：组件 id 自低位递增、合成快捷键自 `0x0000_FFFF_FFFF_FFFF` 递减，
+/// 与拖拽幽灵层（`u64::MAX`）同样绝无碰撞。
+pub const DROP_INDICATOR_OVERLAY_ID: u64 = u64::MAX - 1;
+
+/// 该 Overlay 条目是否为「框架内建拖放指示层」——对四处输入判定必须完全透明（只画不拦）。
+///
+/// 语义同 [`is_drag_ghost_overlay`]：指示线/ghost 只是装饰图形，不能截走拖拽自身的
+/// mousemove/mousedrag 或落点组件的点击/右键；保留真实 bounds 只为让
+/// `save_background_smart` 能按指示区域快照干净底图、旧指示线被正确擦除。
+pub fn is_drop_indicator_overlay(source_id: u64) -> bool {
+    source_id == DROP_INDICATOR_OVERLAY_ID
+}
+
+/// P1-6 拖放指示层样式（供 [`WidgetRegistry::set_drop_indicator`] 使用）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropIndicatorStyle {
+    /// `false` = 细插入线（整条着色）；`true` = 半透明候选框（ghost 底）。
+    pub ghost: bool,
+    /// 自定义颜色 RGBA；`None` = 主题主色（插入线 alpha 235 / ghost 底 alpha 60）。
+    pub color: Option<(u8, u8, u8, u8)>,
+}
+
+impl Default for DropIndicatorStyle {
+    fn default() -> Self {
+        Self { ghost: false, color: None }
+    }
+}
+
+/// P2-8 框架内建**辅助线层**（拖拽吸附参考线）的保留源 id。
+///
+/// 取 `u64::MAX - 2`（幽灵层 `u64::MAX`、拖放指示层 `u64::MAX - 1` 之下），与真实组件 id
+/// 及合成快捷键 id 都不碰撞。
+pub const GUIDE_LINES_OVERLAY_ID: u64 = u64::MAX - 2;
+
+/// 该 Overlay 条目是否为「框架内建辅助线层」——对四处输入判定必须完全透明（只画不拦）。
+pub fn is_guide_lines_overlay(source_id: u64) -> bool {
+    source_id == GUIDE_LINES_OVERLAY_ID
+}
+
+/// P2-8 辅助线方向：`Vertical` 画在 `x = pos`，`Horizontal` 画在 `y = pos`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GuideAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// P2-8 辅助线样式（供 [`WidgetRegistry::set_guide_lines`] 使用）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuideLineStyle {
+    /// 自定义颜色 RGBA；`None` = 主题主色（alpha 190）。
+    pub color: Option<(u8, u8, u8, u8)>,
+}
+
+impl Default for GuideLineStyle {
+    fn default() -> Self {
+        Self { color: None }
+    }
+}
+
+/// P2-8 绘制辅助线层：在 `viewport` 范围内按 `(方向, 坐标)` 画 1px 细线。
+fn render_guide_lines(
+    render: &mut dyn Render,
+    lines: Vec<(GuideAxis, f32)>,
+    viewport: (f32, f32, f32, f32),
+    style: GuideLineStyle,
+) {
+    use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+    use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+    use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::style::color_style::ColorStyle;
+
+    let theme = crate::theme::get_theme();
+    let (vx, vy, vw, vh) = viewport;
+    let color = match style.color {
+        Some((r, g, b, a)) => Color::rgba(r, g, b, a),
+        None => Color::rgba(theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, 190),
+    };
+    let attr = || DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+    for (axis, pos) in lines {
+        if !pos.is_finite() {
+            continue;
+        }
+        let (x, y, w, h) = match axis {
+            GuideAxis::Vertical => (pos - 0.5, vy, 1.0, vh.max(1.0)),
+            GuideAxis::Horizontal => (vx, pos - 0.5, vw.max(1.0), 1.0),
+        };
+        let iw = (w.round() as i32).max(1);
+        let ih = (h.round() as i32).max(1);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x as i32, y as i32, iw, ih), attr())));
+    }
 }
 
 
@@ -979,6 +1115,8 @@ pub struct WidgetRegistry {
     drag_source_any: Option<Box<dyn std::any::Any + Send + Sync>>,
     ///  拖拽插入指示线矩形（屏幕坐标 `(x,y,w,h)`）：拖拽悬停行级落点时刷新，Overlay 绘横线。
     drag_insert_rect: Option<(f32, f32, f32, f32)>,
+    /// P2-8 辅助线层当前状态 `(viewport, lines)`：与上一次相同则只标脏重绘，避免整层重快照。
+    guide_lines_state: Option<((f32, f32, f32, f32), Vec<(GuideAxis, f32)>)>,
     ///  起拖时的源行/项索引（协调器在 release 内即复位载荷，故在此另存一份）。
     drag_source_index: Option<usize>,
     ///  **实际拥有被拖项的组件** `(id, 指针, 坐标折算偏移)`：顶层自身（如 Tab 标签头）或
@@ -1012,6 +1150,9 @@ pub struct WidgetRegistry {
     /// 其冒泡语义仍由各自宿主的 `take_pending_events()` 上抛承担（本映射不介入，避免与既有单层上抛双轨）。
     /// 冒泡检测见 [`WidgetRegistry::bubble_events`]。整树重建（`clear`）后由构建期重放，无需手动清旧。
     widget_parents: HashMap<u64, u64>,
+    /// P1-4 单节点 patch 运行期隐藏集合：`visible: false` 直接改现有控件时登记，
+    /// 渲染递归与脏帧跳过该子树（不做文本重解析）。整树重建随 `clear` 复位。
+    hidden_widgets: HashSet<u64>,
     ///  冒泡阻断配置：widget id → 该件声明「命中后哪些事件不再上抛父链」的集合。
     /// DSL `stop-propagation`（E2）与 `global_api::set_widget_stop_propagation`（E3）是它的两个写入端，
     /// 读取端只有 [`WidgetRegistry::bubble_events`] 一处（保证「两套配置、一套阻断实现」不分叉）。
@@ -1051,6 +1192,9 @@ pub struct WidgetRegistry {
     /// 否则「在抽屉里按下 Slider、拖出面板再松手」会丢复位（按下与抬起分属两次派发，
     /// 抬起点已不在子件矩形内 ⇒ 不能再靠坐标重新判定）。
     last_press_host: Option<u64>,
+    /// 最后一次已知的指针位置（窗口坐标）。窗口失焦/视图切换等失配收尾时用它作为
+    /// 补发 `@mouseup` 的约定坐标（见 [`Self::finish_dangling_mouse_gesture`]）。
+    last_pointer_pos: Option<(f32, f32)>,
     // =============================  状态机与隐式动画 =============================
     //
     // 以下四个声明表由 `WidgetFactory::register_view_with_box` 经 `collect_state_declarations` 构建期
@@ -1302,6 +1446,22 @@ fn find_tag_walk(components: &[Component], id: u64) -> Option<String> {
         }
         if let Some(t) = find_tag_walk(&c.children, id) {
             return Some(t);
+        }
+    }
+    None
+}
+
+/// 在源组件树里按 id 查找「根 → 目标」的组件路径（供 P1-6 落点语义定位容器）。
+fn find_component_path<'a>(components: &'a [Component], id: u64) -> Option<Vec<&'a Component>> {
+    for c in components {
+        if c.id == id {
+            return Some(vec![c]);
+        }
+        if let Some(mut tail) = find_component_path(&c.children, id) {
+            let mut path = Vec::with_capacity(tail.len() + 1);
+            path.push(c);
+            path.append(&mut tail);
+            return Some(path);
         }
     }
     None
@@ -1808,6 +1968,7 @@ impl WidgetRegistry {
             drag_ghost: None,
             drag_source_any: None,
             drag_insert_rect: None,
+            guide_lines_state: None,
             drag_source_index: None,
             drag_source_owner: None,
             dnd_reorder_pending: None,
@@ -1817,6 +1978,7 @@ impl WidgetRegistry {
             cursor_applied: None,
             base_tooltip_hover: None,
             widget_parents: HashMap::new(),
+            hidden_widgets: HashSet::new(),
             stop_propagation_config: HashMap::new(),
             badge_mark_widget_ids: RefCell::new(Vec::new()),
             focus_source: Vec::new(),
@@ -1825,6 +1987,7 @@ impl WidgetRegistry {
             modal_stack: Vec::new(),
             host_scope: None,
             last_press_host: None,
+            last_pointer_pos: None,
             // 状态机与隐式动画：声明表按宿主 id 分组、不随 clear() 清；active_tweens 随重建清空。
             visual_states: HashMap::new(),
             state_transitions: HashMap::new(),
@@ -2347,6 +2510,7 @@ impl WidgetRegistry {
         // 父链由构建期主递归重放，运行期阻断配置随之复位（整树重建 = 新实例，
         // 与 dsl_index/tickable_ids 同口径清空，避免残留 id 引用已销毁组件）。
         self.widget_parents.clear();
+        self.hidden_widgets.clear();
         self.stop_propagation_config.clear();
         // 主树徽标收集表随整树清空复位：残留 id 指向旧实例（get 落空虽无害，但会无界增长）。
         self.badge_mark_widget_ids.borrow_mut().clear();
@@ -2434,6 +2598,139 @@ impl WidgetRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.widgets.is_empty()
+    }
+
+    /// P1-4：运行期设置单节点隐藏态（`global_api::patch_widget_attrs` 的 `visible:false`
+    /// 落点）。只改渲染/脏帧跳过集合，**不重解析组件树**；置脏且需整帧擦除旧像素。
+    pub fn set_widget_hidden(&mut self, id: u64, hidden: bool) {
+        let changed = if hidden {
+            self.hidden_widgets.insert(id)
+        } else {
+            self.hidden_widgets.remove(&id)
+        };
+        if changed {
+            self.dirty_widgets.insert(id);
+            self.needs_full_render = true;
+        }
+    }
+
+    /// P1-4：该 widget 当前是否被单节点 patch 置为隐藏。
+    pub fn is_widget_hidden(&self, id: u64) -> bool {
+        self.hidden_widgets.contains(&id)
+    }
+
+    /// P1-4：读取某 widget 当前绝对几何 `(x, y, width, height)`（不存在返回 `None`）。
+    /// 供增量 patch 调用方以「按下基准 + 几何增量」换算目标位置（避开布局偏移/缩放等换算）。
+    pub fn widget_geometry(&self, id: u64) -> Option<(f32, f32, f32, f32)> {
+        let ptr = self.widgets.get(&id)?;
+        let w = ptr.lock().ok()?;
+        let (x, y) = w.get_position();
+        let (width, height) = w.get_size();
+        Some((x, y, width, height))
+    }
+
+    /// P1-4 单节点增量更新：直接在当前 widget 实例上应用一批**几何/显示类**属性，
+    /// 不重解析 DSL 文本（区别于 `WidgetFactory::update_region`）。
+    ///
+    /// 首期支持：`x` / `y` / `width` / `height` / `visible` / `opacity`。任一属性不受支持、
+    /// 值无法解析或 widget id 不存在时**整体拒绝并返回 `false`**（不动树，交调用方回退
+    /// 整篇重建）；全部成功返回 `true`，并已标脏/置全帧并同步 `attr_value_memo` 去重记忆。
+    ///
+    /// 父容器为布局容器（`Layout`，覆盖 V/H/Grid/Box/Frame/Stack）且本次改了尺寸时，
+    /// 额外标记父布局 `layout_dirty` 与父容器脏位（重排由所属布局路径消费）。
+    pub fn patch_widget_attrs(&mut self, id: u64, attrs: &[(&str, &str)]) -> bool {
+        for (name, _) in attrs {
+            if !matches!(*name, "x" | "y" | "width" | "height" | "visible" | "opacity") {
+                return false;
+            }
+        }
+        if !self.widgets.contains_key(&id) {
+            return false;
+        }
+        // 先全量校验几何数值与 visible 取值，避免写到一半失败留下半更新状态。
+        for (name, value) in attrs {
+            match *name {
+                "x" | "y" | "width" | "height" => {
+                    if crate::ui::attr_parse::parse_f32(value).is_none() {
+                        return false;
+                    }
+                }
+                "visible" => {
+                    let t = value.trim();
+                    if !matches!(t, "true" | "false" | "1" | "0" | "on" | "off") {
+                        return false;
+                    }
+                }
+                "opacity" => {}
+                _ => return false,
+            }
+        }
+        let mut size_changed = false;
+        let mut geometry_touched = false;
+        for (name, value) in attrs {
+            match *name {
+                "x" | "y" | "width" | "height" => {
+                    let Some(v) = crate::ui::attr_parse::parse_f32(value) else { continue; };
+                    if let Some(ptr) = self.widgets.get(&id) {
+                        if let Ok(mut w) = ptr.lock() {
+                            let (px, py) = w.get_position();
+                            let (pw, ph) = w.get_size();
+                            match *name {
+                                "x" => w.set_position(v, py),
+                                "y" => w.set_position(px, v),
+                                "width" => {
+                                    w.set_size(v, ph);
+                                    size_changed = true;
+                                }
+                                "height" => {
+                                    w.set_size(pw, v);
+                                    size_changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                    geometry_touched = true;
+                }
+                "visible" => {
+                    let target = matches!(value.trim(), "true" | "1" | "on");
+                    // 浮层宿主 / 自带 visible 字段的组件走既有通道（同步显隐与 Overlay 注册）。
+                    self.set_widget_attr(id, "visible", value);
+                    self.set_widget_hidden(id, !target);
+                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                }
+                "opacity" => {
+                    // 复用既有透明度作用域通道（写 ALPHA_OWN 并置全帧）。
+                    self.set_widget_attr(id, "opacity", value);
+                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                }
+                _ => {}
+            }
+        }
+        if geometry_touched {
+            // 移动/缩放后旧位置像素需整帧清掉，增量帧无法擦除。
+            self.dirty_widgets.insert(id);
+            self.needs_full_render = true;
+        }
+        if size_changed {
+            if let Some(pid) = self.widget_parents.get(&id).copied() {
+                // 父容器是布局容器：标记待重排 + 父脏位。
+                if let Some(pptr) = self.widgets.get(&pid) {
+                    if let Ok(mut pw) = pptr.lock() {
+                        if let Some(layout) = pw
+                            .as_any_mut()
+                            .downcast_mut::<crate::component::widget::layout::Layout>()
+                        {
+                            layout.layout_dirty = true;
+                        }
+                    }
+                }
+                self.dirty_widgets.insert(pid);
+                self.needs_full_render = true;
+            }
+        }
+        true
     }
 
     pub fn mark_dirty(&mut self, id: u64) {
@@ -3277,7 +3574,7 @@ impl WidgetRegistry {
     fn has_blocking_overlay(&self) -> bool {
         self.overlay_entries
             .iter()
-            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds) && !self.is_scope_host(e.source_id) && !is_drag_ghost_overlay(e.source_id))
+            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds) && !self.is_scope_host(e.source_id) && !is_drag_ghost_overlay(e.source_id) && !is_drop_indicator_overlay(e.source_id) && !is_guide_lines_overlay(e.source_id))
     }
 
     /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
@@ -4900,6 +5197,10 @@ impl WidgetRegistry {
     /// ScrollView 视口注入与 C3 行区间裁剪四件事只要一条腿漏做，就会出现
     /// 「走哪条脏路径画面不同」（M101 C3 的同口径要求）。
     fn render_dirty_widget_one(&self, id: u64, widget: &mut dyn Widget, render: &mut dyn Render) {
+        // P1-4：单节点 patch 置隐藏的件在增量帧同样跳过（像素由全帧清底覆盖）。
+        if self.is_widget_hidden(id) {
+            return;
+        }
         // 滚动条"外挂"窗口最右边缘：渲染前把视口宽度告知 ScrollView
         if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
             scroll.viewport_width = self.window_width;
@@ -5399,6 +5700,14 @@ impl WidgetRegistry {
             if is_drag_ghost_overlay(entry.source_id) {
                 return false;
             }
+            // 拖放指示层（插入线/ghost 候选框）同样只画不拦。
+            if is_drop_indicator_overlay(entry.source_id) {
+                return false;
+            }
+            // P2-8 辅助线层同样只画不拦。
+            if is_guide_lines_overlay(entry.source_id) {
+                return false;
+            }
             // 作用域内宿主自身条目透明（否则抽屉面板的全窗 bounds 会吞掉子件的右键）
             if self.is_scope_host(entry.source_id) {
                 return false;
@@ -5445,6 +5754,7 @@ impl WidgetRegistry {
     /// 基础层的失焦副作用在本门面里、**换表前**清（与旧链入口处那次 `clear_base_layer_focus_and_hover`
     /// 等价；一旦换表，该次清理只能够到子件、基础层就漏 @blur/@change 了）。
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
+        self.last_pointer_pos = Some((x, y));
         // 孤儿浮层自愈：上一轮在抽屉/对话框里展开的下拉，若宿主已由 `visible: {{...}}` 绑定
         // 直接置不可见（不经 show/hide 入口、也不注销 Overlay），此刻会永久挂在 Overlay 层吃掉点击。
         self.gc_orphan_host_overlays();
@@ -5522,6 +5832,14 @@ impl WidgetRegistry {
             }
             // 拖拽幽灵层对点击穿透：它只是被拖项的影像，落点组件必须收到这次抬起。
             if is_drag_ghost_overlay(entry.source_id) {
+                return false;
+            }
+            // 拖放指示层（插入线/ghost 候选框）对点击穿透：装饰图形不吞落点组件的点击。
+            if is_drop_indicator_overlay(entry.source_id) {
+                return false;
+            }
+            // P2-8 辅助线层对点击穿透。
+            if is_guide_lines_overlay(entry.source_id) {
                 return false;
             }
             // 作用域内宿主自身条目对 bounds 拦截也透明：Drawer 的 bounds 恒为全窗，
@@ -8279,6 +8597,209 @@ impl WidgetRegistry {
         }
     }
 
+    // ====================  P1-6 拖放指示层 Overlay 原语 ====================
+
+    /// 设置/更新框架内建拖放指示层（插入线或半透明 ghost 候选框）。
+    ///
+    /// `rect = None` 或零面积/非法坐标等价于清除。指示层走装饰型 Overlay 通路：恒绘于所有
+    /// 普通组件之上，但对点击/悬停/右键/悬停短路全部透明（见 [`is_drop_indicator_overlay`]），
+    /// 不吞任何事件；真实 bounds 保留给 Overlay 背景快照与旧线擦除。
+    /// 拖拽松手/取消/失配收尾时框架自动 [`clear_drop_indicator`](Self::clear_drop_indicator)。
+    pub fn set_drop_indicator(
+        &mut self,
+        rect: Option<(f32, f32, f32, f32)>,
+        style: DropIndicatorStyle,
+    ) {
+        let Some((x, y, w, h)) = rect else {
+            self.clear_drop_indicator();
+            return;
+        };
+        if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+            self.clear_drop_indicator();
+            return;
+        }
+        let bounds = (x, y, w, h);
+        if let Some(entry) = self
+            .overlay_entries
+            .iter()
+            .find(|e| is_drop_indicator_overlay(e.source_id))
+        {
+            if entry.bounds == bounds {
+                // 同 bounds 只标脏重绘，避免整层重快照抖动（与拖拽幽灵层同口径）。
+                self.mark_overlay_dirty();
+                return;
+            }
+        }
+        self.register_overlay(OverlayEntry {
+            source_id: DROP_INDICATOR_OVERLAY_ID,
+            render_fn: Box::new(move |render| render_drop_indicator(render, bounds, style)),
+            // 恒 false：指示层只画不拦，绝不参与 Overlay 命中。
+            click_fn: Box::new(|_, _| false),
+            bounds,
+        });
+    }
+
+    /// 清除框架内建拖放指示层（无条目时 no-op）。
+    pub fn clear_drop_indicator(&mut self) {
+        if self
+            .overlay_entries
+            .iter()
+            .any(|e| is_drop_indicator_overlay(e.source_id))
+        {
+            self.unregister_overlay(DROP_INDICATOR_OVERLAY_ID);
+        }
+    }
+
+    /// 当前拖放指示层矩形（窗口坐标）；未设置返回 `None`。
+    pub fn drop_indicator_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        self.overlay_entries
+            .iter()
+            .find(|e| is_drop_indicator_overlay(e.source_id))
+            .map(|e| e.bounds)
+    }
+
+    // ====================  P2-8 辅助线 Overlay 原语 ====================
+
+    /// 设置/更新框架内建辅助线层（拖拽吸附参考线）。
+    ///
+    /// - `lines`：`(方向, 坐标)` 列表，坐标与 `viewport` 同坐标系（窗口/区域坐标）；非有限值自动剔除；
+    ///   空（或全被剔除）等价于 [`clear_guide_lines`](Self::clear_guide_lines)。
+    /// - `viewport = None`：取整窗 `(0, 0, window_width, window_height)`。
+    ///
+    /// 辅助线走装饰型 Overlay 通路：恒绘于所有普通组件之上，但对点击/悬停/右键/悬停短路全部透明
+    /// （见 [`is_guide_lines_overlay`]），不吞任何事件；拖拽松手/取消/失配收尾时框架自动清除。
+    /// 与上次完全相同的 `(viewport, lines)` 只标脏重绘，避免整层重快照抖动。
+    pub fn set_guide_lines(
+        &mut self,
+        lines: &[(GuideAxis, f32)],
+        viewport: Option<(f32, f32, f32, f32)>,
+        style: GuideLineStyle,
+    ) {
+        let clean: Vec<(GuideAxis, f32)> = lines
+            .iter()
+            .copied()
+            .filter(|(_, p)| p.is_finite())
+            .collect();
+        if clean.is_empty() {
+            self.clear_guide_lines();
+            return;
+        }
+        let viewport = match viewport {
+            Some(v) if v.2 > 0.0 && v.3 > 0.0 && v.0.is_finite() && v.1.is_finite() => v,
+            _ => (0.0, 0.0, self.window_width.max(1.0), self.window_height.max(1.0)),
+        };
+        let state = (viewport, clean);
+        if self.guide_lines_state.as_ref() == Some(&state)
+            && self.overlay_entries.iter().any(|e| is_guide_lines_overlay(e.source_id))
+        {
+            self.mark_overlay_dirty();
+            return;
+        }
+        self.guide_lines_state = Some(state.clone());
+        let (viewport, lines) = state;
+        self.register_overlay(OverlayEntry {
+            source_id: GUIDE_LINES_OVERLAY_ID,
+            render_fn: Box::new(move |render| render_guide_lines(render, lines.clone(), viewport, style)),
+            // 恒 false：辅助线只画不拦，绝不参与 Overlay 命中。
+            click_fn: Box::new(|_, _| false),
+            bounds: viewport,
+        });
+    }
+
+    /// 清除辅助线层（无条目时 no-op）。
+    pub fn clear_guide_lines(&mut self) {
+        self.guide_lines_state = None;
+        if self
+            .overlay_entries
+            .iter()
+            .any(|e| is_guide_lines_overlay(e.source_id))
+        {
+            self.unregister_overlay(GUIDE_LINES_OVERLAY_ID);
+        }
+    }
+
+    /// 当前辅助线层的 viewport 矩形（`None` = 当前未显示辅助线）。
+    pub fn guide_lines_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        self.overlay_entries
+            .iter()
+            .find(|e| is_guide_lines_overlay(e.source_id))
+            .map(|e| e.bounds)
+    }
+
+    // ====================  P1-6 `@drop` 落点语义 ====================
+
+    /// 计算落点语义：按源组件树（布局树）定位落点容器、路径、布局 tag、命中子下标与候选矩形。
+    ///
+    /// - 容器路径为源树「根 → 落点容器」的 id 串（`"a/b/c"`）；非主树件退化为 `widget_parents` 父链。
+    /// - 命中子下标按容器直接子件 `dnd_screen_rect` 面积最小优先。
+    /// - 候选矩形优先级：行级插入位（`resolve_drop_hint`）→ 命中子件矩形 → 容器自身矩形。
+    pub fn drop_semantics_for(
+        &self,
+        target: u64,
+        x: f32,
+        y: f32,
+    ) -> crate::event::event::DropSemantics {
+        let mut sem = crate::event::event::DropSemantics::default();
+        let hint_rect = self
+            .resolve_drop_hint(target, x, y)
+            .map(|(_, r)| r)
+            .filter(|r| r.2 > 0.0 && r.3 > 0.0);
+        if let Some(path) = find_component_path(&self.focus_source, target) {
+            let last = *path.last().unwrap();
+            sem.container_id = Some(last.id);
+            sem.layout = Some(last.tag.clone());
+            sem.container_path = Some(
+                path.iter()
+                    .map(|c| c.id.to_string())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+            );
+            let mut best: Option<(usize, f32, (f32, f32, f32, f32))> = None;
+            for (i, child) in last.children.iter().enumerate() {
+                let Some(r) = self.dnd_screen_rect(child.id) else {
+                    continue;
+                };
+                if r.2 <= 0.0 || r.3 <= 0.0 {
+                    continue;
+                }
+                if x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3 {
+                    let area = r.2 * r.3;
+                    if best.map(|(_, a, _)| area < a).unwrap_or(true) {
+                        best = Some((i, area, r));
+                    }
+                }
+            }
+            if let Some((i, _, r)) = best {
+                sem.child_index = Some(i);
+                sem.candidate_rect = Some(hint_rect.unwrap_or(r));
+            } else {
+                sem.candidate_rect = hint_rect.or_else(|| self.dnd_screen_rect(target));
+            }
+            return sem;
+        }
+        // 非主树件（宿主内部件等）：退化为 tag 查询 + widget_parents 父链。
+        sem.container_id = Some(target);
+        sem.layout = self.find_tag_in_focus_source(target);
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = target;
+        chain.push(cur.to_string());
+        let mut guard = 0;
+        while let Some(&p) = self.widget_parents.get(&cur) {
+            chain.push(p.to_string());
+            cur = p;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        if chain.len() > 1 {
+            chain.reverse();
+            sem.container_path = Some(chain.join("/"));
+        }
+        sem.candidate_rect = hint_rect.or_else(|| self.dnd_screen_rect(target));
+        sem
+    }
+
     ///  A2 拖拽总线·移动：喂协调器，产出本步 DnD 事件。
     /// DragStart 路由到源；DragOver 命中落点时路由到落点并携插入行索引（供高亮/插入线），未命中则不发。
     /// 同时对命中落点驱动**边缘自动滚动**。未起拖时 phase=Idle→返回空（零回归）。
@@ -8401,6 +8922,9 @@ impl WidgetRegistry {
             self.dnd_layer_pending = None;
             // 未起拖也要撤层：上一轮若已建幽灵层而协调器被外部复位，残留条目会锁住 Overlay 分支。
             self.clear_drag_overlay();
+            // P1-6 松手/拖放结束自动清除拖放指示层；P2-8 辅助线层同清。
+            self.clear_drop_indicator();
+            self.clear_guide_lines();
             return Vec::new();
         }
         // 预览归属需在协调器释放（会清空源 id）前拓下。
@@ -8429,6 +8953,9 @@ impl WidgetRegistry {
         self.drag_source_index = None;
         // 撤掉拖拽层：走既有「Overlay 移除」分支，恢复干净底图把幽灵与插入线一并抹掉。
         self.clear_drag_overlay();
+        // P1-6 松手/拖放结束自动清除拖放指示层；P2-8 辅助线层同清。
+        self.clear_drop_indicator();
+        self.clear_guide_lines();
         let any = self.drag_source_any.take();
         // 拖起若为文字选区（载荷是 String），暂存供跨控件复制判定（`any` 稍后会被 move 进事件）。
         let dropped_text = any.as_ref().and_then(|a| a.downcast_ref::<String>()).cloned();
@@ -8497,6 +9024,10 @@ impl WidgetRegistry {
                             }
                         }
                     }
+                    // P1-6 落点语义：按最终落点组件计算容器路径/布局/子下标/候选矩形
+                    //（非破坏式补充字段；无落点/无法定位时保持 None）。
+                    let sem = self.drop_semantics_for(e.widget_id, x, y);
+                    e = e.with_drop_semantics(sem);
                     if let Some(a) = any {
                         e = e.with_item_any(a);
                     }
@@ -8530,6 +9061,9 @@ impl WidgetRegistry {
         self.drag_source_index = None;
         // 取消同样要撤掉拖拽层，否则幽灵会留在画面上（无后续 release 来清理）。
         self.clear_drag_overlay();
+        // P1-6 拖放取消同样自动清除拖放指示层；P2-8 辅助线层同清。
+        self.clear_drop_indicator();
+        self.clear_guide_lines();
         // 取消（Escape / 移出窗口）不改停靠位也不改厚度。
         self.dnd_layer_pending = None;
         // 取消同样清除同源预览高亮（不重排、不改结构）。
@@ -8544,10 +9078,16 @@ impl WidgetRegistry {
     pub fn handle_file_drop(&mut self, x: f32, y: f32, files: Vec<String>) -> Vec<Event> {
         let Some(target) = self.hit_drop_target(x, y) else { return Vec::new(); };
         let joined = files.join("\n");
-        let e = Event::new(EventType::Drop, target)
+        let mut e = Event::new(EventType::Drop, target)
             .with_value(format!("{:.1},{:.1}", x, y))
             .with_item_data(joined)
             .with_item_any(Box::new(files));
+        // P1-6 落点语义（与内部同源拖放同口径）：容器路径/布局/子下标/候选矩形。
+        let sem = self.drop_semantics_for(target, x, y);
+        e = e.with_drop_semantics(sem);
+        // 外部拖放结束同样自动清除拖放指示层与辅助线层。
+        self.clear_drop_indicator();
+        self.clear_guide_lines();
         self.dirty_widgets.insert(target);
         vec![e]
     }
@@ -8565,6 +9105,7 @@ impl WidgetRegistry {
     ///  抬起派发门面：按**上一次按下**登记的宿主回到同一作用域。
     /// 不能靠抬起坐标重新判定：在抽屉里按下 Slider 后拖出面板再松手，抬起点已不在子件矩形内。
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
+        self.last_pointer_pos = Some((x, y));
         let host = self.last_press_host.take();
         let scoped = match host {
             Some(h) => self.begin_host_scope(h),
@@ -8574,6 +9115,76 @@ impl WidgetRegistry {
         if scoped {
             self.end_host_scope();
         }
+        events
+    }
+
+    /// 最后一次已知的指针位置（窗口坐标）；从未收到鼠标事件时为 `None`。
+    pub fn last_pointer_position(&self) -> Option<(f32, f32)> {
+        self.last_pointer_pos
+    }
+
+    /// 失配收尾：窗口失焦、视图原地切换/隐藏等导致 `mouseup` 丢失时，向仍处于按下/拖拽态的
+    /// MouseArea（及 Canvas）补发一次 `@mouseup`（坐标取最后一次已知指针位置；未知时取区域
+    /// 左上角局部 `0,0` 的约定坐标），并复位拖拽会话。
+    ///
+    /// 补发**只发 @mouseup、不补 @click**（失配不是一次有效点击）；正常抬起路径已复位
+    /// `is_pressed`/`is_dragging` 并清空 `dragging_widget_id`，故不会与正常抬起双发。
+    /// 同时取消仍在途的 DnD 拖拽总线状态（产出 DragEnd 收尾，避免幽灵/指示线残留）。
+    pub fn finish_dangling_mouse_gesture(&mut self) -> Vec<Event> {
+        let mut events: Vec<Event> = Vec::new();
+        let (px, py) = self.last_pointer_pos.unwrap_or((0.0, 0.0));
+        let mut handled: Vec<u64> = Vec::new();
+
+        // ① 优先处理登记过的拖拽目标（MouseArea / Canvas）。
+        if let Some(id) = self.dragging_widget_id.take() {
+            if let Some(widget) = self.widgets.get(&id) {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                        if area.is_pressed || area.is_dragging {
+                            area.is_pressed = false;
+                            area.is_dragging = false;
+                            let lx = px - area.x;
+                            let ly = py - area.y;
+                            events.push(Event::new(EventType::MouseUp, id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                            handled.push(id);
+                        }
+                    } else if let Some(canvas) = w.as_any().downcast_ref::<crate::component::widget::canvas::Canvas>() {
+                        let lx = px - canvas.x;
+                        let ly = py - canvas.y;
+                        events.push(Event::new(EventType::MouseUp, id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                        handled.push(id);
+                    }
+                }
+            }
+        }
+
+        // ② 兜底扫描仍处于按下/拖拽态的 MouseArea（防拖拽目标已丢失但区域态仍为按下）。
+        for (id, widget) in self.widgets.iter() {
+            if handled.contains(id) {
+                continue;
+            }
+            if let Ok(mut w) = widget.lock() {
+                if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
+                    if area.is_pressed || area.is_dragging {
+                        area.is_pressed = false;
+                        area.is_dragging = false;
+                        let lx = px - area.x;
+                        let ly = py - area.y;
+                        events.push(Event::new(EventType::MouseUp, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
+                    }
+                }
+            }
+        }
+
+        // 复位按下宿主与拖拽会话；在途 DnD 总线一并取消（避免拖拽层残留）。
+        self.last_press_host = None;
+        self.dragging_widget_id = None;
+        if self.drag.source_id().is_some() {
+            events.extend(self.drag_cancel_events());
+        }
+        // P1-6 失配收尾同样清除拖放指示层（即使 DnD 协调器已空）；P2-8 辅助线层同清。
+        self.clear_drop_indicator();
+        self.clear_guide_lines();
         events
     }
 
@@ -8604,6 +9215,7 @@ impl WidgetRegistry {
                         let ly = y - area.y;
                         let inside = area.is_inside(x, y);
                         area.is_pressed = false;
+                        area.is_dragging = false;
                         events.push(Event::new(EventType::MouseUp, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
                         if inside {
                             events.push(Event::new(EventType::Click, *id).with_value(format!("{:.1},{:.1}", lx, ly)));
@@ -8937,6 +9549,7 @@ impl WidgetRegistry {
     ///  拖拽派发门面：同抬起，沿用上一次按下登记的宿主作用域（不消费，拖拽会多次进入）。
     /// 作用域内子件已在主表 ⇒ 通用拖拽快路径（按 `dragging_widget_id` 直达）天然能命中它们。
     pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> (bool, Vec<Event>) {
+        self.last_pointer_pos = Some((x, y));
         let scoped = match self.last_press_host {
             Some(h) => self.begin_host_scope(h),
             None => false,
@@ -9262,8 +9875,9 @@ impl WidgetRegistry {
                     }
                     // MouseArea 拖拽：拖拽目标为区域 → 派发 @mousedrag（区域局部坐标），
                     // 前缘节流（复用 canvas_event_last_at 时间戳表，按 id 区分），拖拽态恒保持至抬起。
-                    if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
+                    if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
                         any_dragging = true;
+                        area.is_dragging = true;
                         let throttle = area.event_throttle_ms;
                         let lx = x - area.x;
                         let ly = y - area.y;
@@ -9609,6 +10223,7 @@ impl WidgetRegistry {
     /// 第二趟在作用域里跑：子件此刻才在主表，通用 hover 循环能点亮它们（含光标形状自述）。
     /// 两趟不互相重复：第一趟里子件不在主表、通用循环够不到；第二趟里宿主自身条目透明。
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> Vec<Event> {
+        self.last_pointer_pos = Some((x, y));
         let mut events = self.handle_mouse_move_inner(x, y);
         if let Some(host) = self.scope_host_at(x, y, false) {
             if self.begin_host_scope(host) {
@@ -9830,6 +10445,14 @@ impl WidgetRegistry {
             // 拖拽幽灵层透明：它出现时拖拽正在进行，短路本次移动就等于此后
             // mousedrag 不再派发、落点高亮与插入线永远停在原地。
             if is_drag_ghost_overlay(entry.source_id) {
+                return false;
+            }
+            // 拖放指示层透明：指示线/ghost 候选框为装饰图形，不得拦截基础层悬停/拖拽。
+            if is_drop_indicator_overlay(entry.source_id) {
+                return false;
+            }
+            // P2-8 辅助线层透明：不得拦截基础层悬停/拖拽。
+            if is_guide_lines_overlay(entry.source_id) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -20241,6 +20864,8 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(v) = get_attr_float(component, "min-width") { fl.min_width = v; }
             if let Some(v) = get_attr_float(component, "min-height") { fl.min_height = v; }
+            if let Some(v) = get_attr_float(component, "max-width") { fl.max_width = Some(v); }
+            if let Some(v) = get_attr_float(component, "max-height") { fl.max_height = Some(v); }
             if let Some(bg) = get_attr_color_style(component, "background-color") {
                 fl.background_color = Some(bg);
             }
@@ -24493,6 +25118,145 @@ mod focus_chain_tests {
         reg.handle_key_event("Tab", shift);
         assert_eq!(reg.focused_widget_id(), Some(101), "Shift+Tab 应反向");
     }
+
+    /// 表驱动过滤口径：逐行「标签 + 属性 → 是否入链」，钉住 focusable 白名单与
+    /// hidden / visible / enabled / disabled / focusable:false 五类跳过条件。
+    #[test]
+    fn focus_chain_filter_table() {
+        let cases: Vec<(&str, Component, bool)> = vec![
+            ("Button 默认可聚焦", comp("Button", 1), true),
+            ("Input 可聚焦", comp("Input", 1), true),
+            ("CheckBox 可聚焦", comp("CheckBox", 1), true),
+            ("Link 可聚焦", comp("Link", 1), true),
+            ("Switch 可聚焦", comp("Switch", 1), true),
+            ("Label 非白名单", comp("Label", 1), false),
+            ("MenuItem 非白名单", comp("MenuItem", 1), false),
+            (
+                "hidden 跳过",
+                {
+                    let mut c = comp("Input", 1);
+                    battr(&mut c, "hidden", true);
+                    c
+                },
+                false,
+            ),
+            (
+                "visible:false 跳过",
+                {
+                    let mut c = comp("Button", 1);
+                    battr(&mut c, "visible", false);
+                    c
+                },
+                false,
+            ),
+            (
+                "enabled:false 跳过",
+                {
+                    let mut c = comp("Button", 1);
+                    battr(&mut c, "enabled", false);
+                    c
+                },
+                false,
+            ),
+            (
+                "disabled:true 跳过",
+                {
+                    let mut c = comp("Button", 1);
+                    battr(&mut c, "disabled", true);
+                    c
+                },
+                false,
+            ),
+            (
+                "focusable:false 退出",
+                {
+                    let mut c = comp("Button", 1);
+                    battr(&mut c, "focusable", false);
+                    c
+                },
+                false,
+            ),
+        ];
+        for (name, c, expected_in) in cases {
+            let chain = collect_focus_chain(&[c], &all_built());
+            assert_eq!(!chain.is_empty(), expected_in, "用例『{name}』入链判定不符");
+        }
+    }
+
+    /// 脚本化按键序列（无头回归）：混合页树（tab-index 优先、focusable:false、disabled、hidden 子树）
+    /// 上按 Tab / Shift-Tab 走完整条链并环绕；Enter 对聚焦 Button 合成 `@click`。
+    #[test]
+    fn scripted_tab_and_enter_over_mixed_page_tree() {
+        let mut root = comp("VLayout", 1);
+        // tab-index>0 组：11(1) 应排在 10(2) 前，且整体排在所有普通件之前。
+        let mut b2 = comp("Button", 10);
+        tabindex(&mut b2, 2.0);
+        let mut b1 = comp("Button", 11);
+        tabindex(&mut b1, 1.0);
+        root.children.push(b2);
+        root.children.push(b1);
+        root.children.push(comp("Input", 12));
+        root.children.push(comp("CheckBox", 13));
+        // 退出链与状态过滤：15 focusable:false、16 enabled:false、19 hidden（连子件 20 整棵截断）。
+        let mut optout = comp("Button", 15);
+        battr(&mut optout, "focusable", false);
+        root.children.push(optout);
+        let mut disabled = comp("Button", 16);
+        battr(&mut disabled, "enabled", false);
+        root.children.push(disabled);
+        root.children.push(comp("Link", 17));
+        root.children.push(comp("Switch", 18));
+        let mut hidden_group = comp("VLayout", 19);
+        battr(&mut hidden_group, "hidden", true);
+        hidden_group.children.push(comp("Input", 20));
+        root.children.push(hidden_group);
+        let comps = vec![root];
+
+        // 预期链：tab-index 升序组 [11, 10] + 树序普通件 [12, 13, 17, 18]。
+        let expected = vec![11u64, 10, 12, 13, 17, 18];
+        let mut reg = WidgetRegistry::new();
+        for &id in &expected {
+            let b = Button::new(0.0, 0.0, 80.0, 30.0, "B");
+            reg.insert(id, Arc::new(Mutex::new(Box::new(b) as Box<dyn Widget>)));
+        }
+        reg.set_focus_source(&comps);
+        assert_eq!(
+            reg.current_focus_chain(),
+            expected,
+            "Tab 链顺序应由 tab-index + 树序 + 过滤规则决定"
+        );
+
+        let mods = crate::event::KeyMods::default();
+        let mut visited = Vec::new();
+        for _ in 0..expected.len() {
+            reg.handle_key_event("Tab", mods);
+            visited.push(reg.focused_widget_id().expect("链非空时 Tab 后必有焦点"));
+        }
+        assert_eq!(
+            visited, expected,
+            "Tab 序列应逐件走完整链并跳过退出/禁用/隐藏件"
+        );
+        // 多按一次 Tab：环绕回链首。
+        reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(11), "链尾再 Tab 应环绕链首");
+
+        // Shift-Tab 反向：11 → 环绕到 18，再 → 17。
+        let mut shift = crate::event::KeyMods::default();
+        shift.shift = true;
+        reg.handle_key_event("Tab", shift);
+        assert_eq!(reg.focused_widget_id(), Some(18), "Shift-Tab 应反向环绕到链尾");
+        reg.handle_key_event("Tab", shift);
+        assert_eq!(reg.focused_widget_id(), Some(17));
+
+        // Enter 激活：Tab 回链首 11(Button) 后按 Enter 应合成一条 Click 事件（id = 当前焦点）。
+        reg.handle_key_event("Tab", mods); // 17 → 18
+        reg.handle_key_event("Tab", mods); // 18 → 环绕回 11
+        assert_eq!(reg.focused_widget_id(), Some(11));
+        let evs = reg.handle_key_event("Enter", mods);
+        assert_eq!(evs.len(), 1, "Enter 激活 Button 应合成一条事件: {evs:?}");
+        assert_eq!(evs[0].event_type, crate::event::EventType::Click);
+        assert_eq!(evs[0].widget_id, 11);
+    }
 }
 
 ///  模态焦点域单测（无头）：`modal_stack` push/pop + opener 捕获/归还（含嵌套两层 LIFO）、
@@ -24638,6 +25402,66 @@ mod focus_modal_tests {
         let ids = boxed.focusable_inner_ids();
         assert_eq!(ids, vec![501, 503], "应只交出命中可聚焦白名单的内容子件");
     }
+
+    /// 脚本化移焦（无头回归）：模态帧在场时 `focus_next/focus_prev` 被封闭在栈顶作用域内往返环绕；
+    /// 嵌套第二层时移焦只在内层循环，弹栈后归还内层打开前的焦点、继续外层循环，全关后恢复全链。
+    #[test]
+    fn scripted_focus_next_is_trapped_in_modal_scope_and_restores_on_pop() {
+        let mut reg = WidgetRegistry::new();
+        // 主页面两件 + 外层弹窗两件 + 内层弹窗两件，均为主表实建件。
+        for id in [10u64, 11, 20, 21, 30, 31] {
+            add_button(&mut reg, id);
+        }
+        reg.set_focus_source(&[
+            comp("Button", 10),
+            comp("Button", 11),
+            comp("Button", 20),
+            comp("Button", 21),
+            comp("Button", 30),
+            comp("Button", 31),
+        ]);
+        reg.focused_id = Some(10); // 打开外层前的焦点
+
+        // 打开外层（scope=[20,21]）：opener=10。
+        reg.push_modal_frame_with_scope(900, vec![20, 21]);
+        let mut seq = Vec::new();
+        for _ in 0..3 {
+            reg.focus_next();
+            seq.push(reg.focused_widget_id().expect("模态内必有焦点"));
+        }
+        assert_eq!(
+            seq,
+            vec![20, 21, 20],
+            "外层模态：Tab 应只在外层作用域内环绕，出不去主页面"
+        );
+        reg.focus_prev();
+        assert_eq!(reg.focused_widget_id(), Some(21), "Shift-Tab 应在模态作用域内反向");
+
+        // 打开内层（scope=[30,31]）：opener=21。
+        reg.push_modal_frame_with_scope(901, vec![30, 31]);
+        reg.focus_next();
+        assert_eq!(reg.focused_widget_id(), Some(30));
+        reg.focus_next();
+        assert_eq!(reg.focused_widget_id(), Some(31));
+        reg.focus_next();
+        assert_eq!(reg.focused_widget_id(), Some(30), "内层模态：Tab 只在内层作用域内循环");
+
+        // 关内层：归还内层 opener(21)，再 Tab 回到外层循环。
+        assert!(reg.pop_modal_and_restore());
+        assert_eq!(reg.focused_widget_id(), Some(21), "关内层应归还外层内焦点");
+        reg.focus_next();
+        assert_eq!(
+            reg.focused_widget_id(),
+            Some(20),
+            "归还后 Tab 继续封闭在外层作用域"
+        );
+
+        // 关外层：归还最外层 opener(10)，再 Tab 恢复全链（10 → 11）。
+        assert!(reg.pop_modal_and_restore());
+        assert_eq!(reg.focused_widget_id(), Some(10), "关外层应归还打开前焦点");
+        reg.focus_next();
+        assert_eq!(reg.focused_widget_id(), Some(11), "模态栈清空后恢复全链遍历");
+    }
 }
 
 ///  无障碍树遍历单测（无头）：结构/默认 role 映射/role 覆盖/name 回退优先级/
@@ -24754,6 +25578,41 @@ mod a11y_tests {
         assert_eq!(default_a11y_role("Table"), "table");
         assert_eq!(default_a11y_role("Tree"), "tree");
         assert_eq!(default_a11y_role("Divider"), "generic");
+    }
+
+    /// 注册表层无障碍投影（无头回归）：`WidgetRegistry::query_accessibility_tree` 与源树快照同口径
+    /// （`accessible-hidden` 子树剔除、role/name 覆盖、disabled 状态位）。
+    #[test]
+    fn registry_query_accessibility_tree_projects_focus_source() {
+        let mut root = comp("VLayout", 1);
+        let mut btn = comp("Button", 2);
+        sattr(&mut btn, "text", "保存");
+        sattr(&mut btn, "accessible-name", "提交按钮");
+        battr(&mut btn, "disabled", true);
+        let mut hidden = comp("Label", 3);
+        sattr(&mut hidden, "text", "对辅助技术隐藏");
+        battr(&mut hidden, "accessible-hidden", true);
+        hidden.children.push(comp("Button", 4));
+        let mut input = comp("Input", 5);
+        sattr(&mut input, "placeholder", "输入框");
+        root.children.push(btn);
+        root.children.push(hidden);
+        root.children.push(input);
+
+        let mut reg = WidgetRegistry::new();
+        reg.set_focus_source(&[root]);
+        let tree = reg.query_accessibility_tree();
+        // 根(1) 保留两子件：Button(2) 与 Input(5)；hidden 子树(3/4) 整棵剔除。
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].role, "generic");
+        assert_eq!(tree[0].children.len(), 2, "accessible-hidden 子树不得进树");
+        let b = &tree[0].children[0];
+        assert_eq!(b.role, "button");
+        assert_eq!(b.name.as_deref(), Some("提交按钮"));
+        assert!(!b.enabled, "disabled ⇒ enabled=false 且仍进树");
+        let i = &tree[0].children[1];
+        assert_eq!(i.role, "textbox");
+        assert_eq!(i.name.as_deref(), None, "placeholder 不在 name 回退链（仅 text/label/title）");
     }
 }
 
@@ -27768,5 +28627,432 @@ mod dbclick_dispatch_tests {
             .collect();
         assert!(targets.contains(&inner), "最深层子件必须收到 @doubleclick");
         assert!(!targets.contains(&outer), "同一拍不得给外层容器再补一条（祖先靠冒泡）");
+    }
+}
+
+/// P0-3 拖拽手势会话生命周期：窗口失焦 / 视图切换等失配场景补发一次 `@mouseup` 收尾，
+/// 且正常「按下→抬起」仍只派发一次（不双发）。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod p0_3_gesture_lifecycle_tests {
+    use super::*;
+    use crate::component::widget::mouse_area::MouseArea;
+    use crate::event::event::EventType;
+    use std::sync::{Arc, Mutex};
+
+    fn registry_with_mouse_area(id: u64) -> (WidgetRegistry, WidgetPtr) {
+        let area = MouseArea::new(100.0, 100.0, 200.0, 150.0);
+        let ptr: WidgetPtr = Arc::new(Mutex::new(Box::new(area) as Box<dyn Widget>));
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(id, ptr.clone());
+        (reg, ptr)
+    }
+
+    fn mouse_up_events(events: &[Event]) -> Vec<&Event> {
+        events.iter().filter(|e| e.event_type == EventType::MouseUp).collect()
+    }
+
+    #[test]
+    fn press_then_lost_release_is_finalized_once() {
+        const AREA_ID: u64 = 11;
+        let (mut reg, area) = registry_with_mouse_area(AREA_ID);
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        // 按下 → 拖拽（模拟拖拽中窗口失焦/视图切换，mouseup 永不抵达）。
+        let press = reg.handle_mouse_click(120.0, 130.0, &mut render);
+        assert!(press.iter().any(|e| e.event_type == EventType::MouseDown && e.widget_id == AREA_ID));
+        assert!(area.lock().unwrap().as_any().downcast_ref::<MouseArea>().unwrap().is_pressed);
+        let (dragging, _) = reg.handle_mouse_drag(140.0, 150.0, &mut render);
+        assert!(dragging, "按下后的拖拽应进入拖拽态");
+        assert!(area.lock().unwrap().as_any().downcast_ref::<MouseArea>().unwrap().is_dragging);
+
+        // 失配收尾：补发恰好一次 @mouseup，坐标取最后已知指针位置（140,150 → 局部 40,50）。
+        let fin = reg.finish_dangling_mouse_gesture();
+        let ups = mouse_up_events(&fin);
+        assert_eq!(ups.len(), 1, "失配补发必须恰好一次 @mouseup");
+        assert_eq!(ups[0].widget_id, AREA_ID);
+        assert_eq!(ups[0].text(), "40.0,50.0", "补发坐标应为最后已知指针位置的区域局部坐标");
+        assert!(fin.iter().all(|e| e.event_type != EventType::Click), "失配收尾不得补发 @click");
+        {
+            let a = area.lock().unwrap();
+            let a = a.as_any().downcast_ref::<MouseArea>().unwrap();
+            assert!(!a.is_pressed && !a.is_dragging, "补发收尾后必须清空按下/拖拽态");
+        }
+
+        // 幂等：重复调用不再补发（不会双发）。
+        assert!(reg.finish_dangling_mouse_gesture().is_empty(), "重复收尾不得再次补发");
+    }
+
+    #[test]
+    fn normal_press_release_dispatches_once_and_finish_does_not_duplicate() {
+        const AREA_ID: u64 = 12;
+        let (mut reg, area) = registry_with_mouse_area(AREA_ID);
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        let press = reg.handle_mouse_click(120.0, 130.0, &mut render);
+        assert!(press.iter().any(|e| e.event_type == EventType::MouseDown && e.widget_id == AREA_ID));
+
+        // 正常抬起：@mouseup + @click 各一次。
+        let rel = reg.handle_mouse_release(125.0, 135.0, &mut render);
+        assert_eq!(mouse_up_events(&rel).len(), 1, "正常抬起只派发一次 @mouseup");
+        assert_eq!(rel.iter().filter(|e| e.event_type == EventType::Click).count(), 1);
+        {
+            let a = area.lock().unwrap();
+            let a = a.as_any().downcast_ref::<MouseArea>().unwrap();
+            assert!(!a.is_pressed && !a.is_dragging, "正常抬起后按下/拖拽态已复位");
+        }
+
+        // 正常抬起后即使再触发失配收尾（如随后切视图/失焦）也不得重复补发。
+        assert!(reg.finish_dangling_mouse_gesture().is_empty(), "正常抬起后不得再补发 @mouseup");
+    }
+}
+
+#[cfg(all(test, feature = "tiny-skia"))]
+mod p1_4_patch_widget_attrs_tests {
+    use super::*;
+    use crate::component::widget::layout::{Layout, LayoutType};
+    use crate::component::widget::mouse_area::MouseArea;
+    use std::sync::{Arc, Mutex};
+
+    fn mouse_area_ptr(x: f32, y: f32, w: f32, h: f32) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(MouseArea::new(x, y, w, h)) as Box<dyn Widget>))
+    }
+
+    fn area_rect(ptr: &WidgetPtr) -> (f32, f32, f32, f32) {
+        let w = ptr.lock().unwrap();
+        let a = w.as_any().downcast_ref::<MouseArea>().unwrap();
+        (a.x, a.y, a.width, a.height)
+    }
+
+    /// P1-4：几何类属性直接落到活体控件字段，并标脏 + 置全帧（旧像素需整帧擦除）。
+    #[test]
+    fn patch_geometry_updates_fields_and_marks_dirty() {
+        let mut reg = WidgetRegistry::new();
+        let ptr = mouse_area_ptr(10.0, 20.0, 100.0, 50.0);
+        reg.insert(21, ptr.clone());
+        assert!(
+            reg.patch_widget_attrs(21, &[("x", "120"), ("y", "64"), ("width", "240"), ("height", "80")]),
+            "合法几何 patch 应成功"
+        );
+        assert_eq!(area_rect(&ptr), (120.0, 64.0, 240.0, 80.0), "几何字段应就地更新");
+        assert!(reg.dirty_widgets.contains(&21), "patch 后该件应进脏集合");
+        assert!(reg.needs_full_render, "移动/缩放需整帧擦除旧像素");
+    }
+
+    /// P1-4：无效 id / 不支持属性 / 非法值一律整体拒绝且不改树（供调用方回退整篇重建）。
+    #[test]
+    fn patch_rejects_invalid_id_unsupported_attr_and_bad_value() {
+        let mut reg = WidgetRegistry::new();
+        let ptr = mouse_area_ptr(10.0, 20.0, 100.0, 50.0);
+        reg.insert(21, ptr.clone());
+        reg.dirty_widgets.clear();
+
+        assert!(!reg.patch_widget_attrs(999, &[("x", "1")]), "无效 id 应返回 false");
+        assert!(!reg.patch_widget_attrs(21, &[("color", "#fff")]), "不支持属性应返回 false");
+        assert!(!reg.patch_widget_attrs(21, &[("x", "abc")]), "非法数值应返回 false");
+        assert!(
+            !reg.patch_widget_attrs(21, &[("x", "55"), ("color", "red")]),
+            "混合不支持属性应整体拒绝"
+        );
+        assert!(!reg.patch_widget_attrs(21, &[("visible", "maybe")]), "非法 visible 应返回 false");
+        assert_eq!(area_rect(&ptr), (10.0, 20.0, 100.0, 50.0), "被拒绝的 patch 不得留下半更新");
+        assert!(reg.dirty_widgets.is_empty(), "被拒绝的 patch 不得标脏");
+    }
+
+    /// P1-4：父容器是布局容器时改尺寸 → 标记父布局 `layout_dirty` 与父容器脏位。
+    #[test]
+    fn patch_size_on_layout_child_marks_parent_layout_dirty() {
+        let mut reg = WidgetRegistry::new();
+        let parent: WidgetPtr = Arc::new(Mutex::new(
+            Box::new(Layout::new(LayoutType::VLayout, 0.0, 0.0, 400.0, 300.0)) as Box<dyn Widget>,
+        ));
+        let child = mouse_area_ptr(0.0, 0.0, 50.0, 20.0);
+        reg.insert(30, parent.clone());
+        reg.insert(31, child.clone());
+        reg.set_parent(31, 30);
+        reg.dirty_widgets.clear();
+
+        assert!(reg.patch_widget_attrs(31, &[("width", "80")]));
+        {
+            let p = parent.lock().unwrap();
+            let l = p.as_any().downcast_ref::<Layout>().unwrap();
+            assert!(l.layout_dirty, "改尺寸应标记父布局处于待重排态");
+        }
+        assert!(reg.dirty_widgets.contains(&30), "父容器应登记脏位");
+        assert_eq!(area_rect(&child), (0.0, 0.0, 80.0, 20.0));
+    }
+
+    /// P1-4：`visible` false/true 切换运行期隐藏集合（渲染递归跳过/恢复）。
+    #[test]
+    fn patch_visible_toggles_runtime_hidden_set() {
+        let mut reg = WidgetRegistry::new();
+        let ptr = mouse_area_ptr(0.0, 0.0, 10.0, 10.0);
+        reg.insert(21, ptr.clone());
+        assert!(reg.patch_widget_attrs(21, &[("visible", "false")]));
+        assert!(reg.is_widget_hidden(21), "visible:false 应登记运行期隐藏");
+        assert!(reg.needs_full_render);
+        assert!(reg.patch_widget_attrs(21, &[("visible", "true")]));
+        assert!(!reg.is_widget_hidden(21), "visible:true 应恢复显示");
+    }
+
+    /// P1-4：`opacity` 走既有透明度作用域通道（ALPHA_OWN）并置全帧。
+    #[test]
+    fn patch_opacity_writes_alpha_scope() {
+        let mut reg = WidgetRegistry::new();
+        let ptr = mouse_area_ptr(0.0, 0.0, 10.0, 10.0);
+        reg.insert(21, ptr);
+        assert!(reg.patch_widget_attrs(21, &[("opacity", "0.5")]));
+        assert_ne!(widget_alpha_own(21), 255, "opacity 写入应改变全局透明度真源");
+        assert!(reg.needs_full_render, "透明度变化需整帧合成");
+    }
+}
+
+/// P1-6 拖放语义增强 + 指示线 Overlay 原语无头单测：
+/// 嵌套布局中 `@drop` 语义字段计算、指示层显示/清除与不吞事件。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod p1_6_drop_semantics_and_indicator_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::mouse_area::MouseArea;
+    use std::sync::{Arc, Mutex};
+
+    fn place_label(reg: &mut WidgetRegistry, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(x, y, ""));
+        boxed.set_size(w, h);
+        reg.insert(id, Arc::new(Mutex::new(boxed)));
+    }
+
+    fn comp(tag: &str, id: u64) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.id = id;
+        c
+    }
+
+    /// 嵌套布局 `root(VLayout 100) > sub(VLayout 101) > [Label 201, Label 202]`：
+    /// 落点在 202 上时 Drop 事件携带容器 id / 路径 / 布局 tag / 命中子下标 / 候选矩形。
+    #[test]
+    fn drop_event_carries_layout_semantics_in_nested_container() {
+        let mut reg = WidgetRegistry::new();
+        // 源（可拖拽）
+        place_label(&mut reg, 1, 300.0, 300.0, 40.0, 40.0);
+        reg.set_drag_caps(1, true, false);
+        // 嵌套落点容器（VLayout）及其两个子件
+        place_label(&mut reg, 101, 0.0, 0.0, 200.0, 200.0);
+        reg.set_drag_caps(101, false, true);
+        place_label(&mut reg, 201, 10.0, 10.0, 80.0, 40.0);
+        place_label(&mut reg, 202, 10.0, 60.0, 80.0, 40.0);
+        // 源树快照（布局树）：100 > 101 > [201, 202]
+        let mut sub = comp("VLayout", 101);
+        sub.children.push(comp("Label", 201));
+        sub.children.push(comp("Label", 202));
+        let mut root = comp("VLayout", 100);
+        root.children.push(sub);
+        reg.set_focus_source(&[root]);
+
+        reg.drag_begin_at(320.0, 320.0);
+        assert_eq!(reg.drag_source(), Some(1));
+        // 越阈值移到 202 中心 (50,80)
+        let _ = reg.drag_move_events(50.0, 80.0);
+        let _ = reg.drag_move_events(50.0, 80.0);
+        let evs = reg.drag_release_events(50.0, 80.0);
+        let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("drop");
+        assert_eq!(drop.widget_id, 101);
+        assert_eq!(drop.drop_container_id, Some(101), "容器 id 应为落点容器");
+        assert_eq!(drop.drop_layout.as_deref(), Some("VLayout"), "布局类型应取容器 tag");
+        assert_eq!(drop.drop_container_path.as_deref(), Some("100/101"), "容器路径为源树根到容器的 id 串");
+        assert_eq!(drop.drop_child_index, Some(1), "落点命中第二个子件（下标 1）");
+        assert_eq!(
+            drop.drop_candidate_rect,
+            Some((10.0, 60.0, 80.0, 40.0)),
+            "候选矩形应取命中子件矩形"
+        );
+    }
+
+    /// 无行级插入位与无子件命中时，候选矩形退化到容器自身矩形；非主树件按父链给路径。
+    #[test]
+    fn drop_semantics_fallback_to_container_rect_and_parent_chain() {
+        let mut reg = WidgetRegistry::new();
+        place_label(&mut reg, 301, 0.0, 0.0, 120.0, 90.0);
+        let mut root = comp("VLayout", 100);
+        let mut sub = comp("HLayout", 101);
+        sub.children.push(comp("Label", 301));
+        root.children.push(sub);
+        reg.set_focus_source(&[root]);
+
+        // 命中容器空白处（无子件命中、无行级插入位）→ 候选矩形 = 容器自身矩形。
+        let sem = reg.drop_semantics_for(301, 500.0, 500.0);
+        assert_eq!(sem.container_id, Some(301));
+        assert_eq!(sem.layout.as_deref(), Some("Label"));
+        assert_eq!(sem.container_path.as_deref(), Some("100/101/301"));
+        assert_eq!(sem.child_index, None);
+        assert_eq!(sem.candidate_rect, Some((0.0, 0.0, 120.0, 90.0)));
+
+        // 非主树件（302 不在 focus_source）：路径退化为 widget_parents 父链。
+        place_label(&mut reg, 302, 10.0, 10.0, 30.0, 30.0);
+        reg.set_parent(302, 301);
+        let sem2 = reg.drop_semantics_for(302, 15.0, 15.0);
+        assert_eq!(sem2.container_id, Some(302));
+        assert_eq!(sem2.layout, None, "非源树件无 tag");
+        assert_eq!(sem2.container_path.as_deref(), Some("301/302"));
+        assert_eq!(sem2.candidate_rect, Some((10.0, 10.0, 30.0, 30.0)));
+    }
+
+    /// 指示层：设置/更新/清除状态正确，且对点击/命中/遮挡全部透明（不吞事件）。
+    #[test]
+    fn drop_indicator_shows_clears_and_never_blocks_input() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let area: WidgetPtr = Arc::new(Mutex::new(Box::new(MouseArea::new(100.0, 100.0, 100.0, 100.0)) as Box<dyn Widget>));
+        reg.insert(41, area);
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        // 设置指示层（覆盖 MouseArea 区域）
+        reg.set_drop_indicator(Some((120.0, 120.0, 60.0, 60.0)), DropIndicatorStyle::default());
+        assert_eq!(reg.drop_indicator_bounds(), Some((120.0, 120.0, 60.0, 60.0)));
+        assert!(reg.has_overlay(), "指示层应为 Overlay 条目");
+        assert!(!reg.has_blocking_overlay(), "指示层不得按阻塞型 Overlay 处理");
+        assert!(reg.overlay_hit_test(130.0, 130.0).is_none(), "指示层不得参与 Overlay 命中");
+        // 渲染不 panic
+        reg.render_overlays(&mut render);
+
+        // 指示层覆盖区域内点击仍落到基础层 MouseArea
+        let evs = reg.handle_mouse_click(150.0, 150.0, &mut render);
+        assert!(
+            evs.iter().any(|e| e.event_type == EventType::MouseDown && e.widget_id == 41),
+            "指示层覆盖区域的点击不得被吞，应落到下层组件"
+        );
+
+        // 更新到新矩形
+        reg.set_drop_indicator(Some((0.0, 0.0, 10.0, 2.0)), DropIndicatorStyle { ghost: true, color: None });
+        assert_eq!(reg.drop_indicator_bounds(), Some((0.0, 0.0, 10.0, 2.0)));
+        // 传 None 清除
+        reg.set_drop_indicator(None, DropIndicatorStyle::default());
+        assert_eq!(reg.drop_indicator_bounds(), None);
+        assert!(!reg.has_overlay(), "清除后不应残留指示层条目");
+    }
+
+    /// 拖拽松手/取消自动清除指示层（无需应用手工清）。
+    #[test]
+    fn drop_indicator_auto_cleared_on_drag_release_and_cancel() {
+        // 松手路径
+        let mut reg = WidgetRegistry::new();
+        place_label(&mut reg, 1, 0.0, 0.0, 40.0, 40.0);
+        place_label(&mut reg, 2, 200.0, 0.0, 80.0, 80.0);
+        reg.set_drag_caps(1, true, false);
+        reg.set_drag_caps(2, false, true);
+        reg.drag_begin_at(20.0, 20.0);
+        let _ = reg.drag_move_events(240.0, 40.0);
+        reg.set_drop_indicator(Some((200.0, 0.0, 80.0, 2.0)), DropIndicatorStyle::default());
+        assert!(reg.drop_indicator_bounds().is_some());
+        let evs = reg.drag_release_events(240.0, 40.0);
+        assert!(evs.iter().any(|e| e.event_type == EventType::Drop));
+        assert_eq!(reg.drop_indicator_bounds(), None, "松手后指示层应自动清除");
+
+        // 取消路径
+        reg.drag_begin_at(20.0, 20.0);
+        let _ = reg.drag_move_events(240.0, 40.0);
+        reg.set_drop_indicator(Some((200.0, 0.0, 80.0, 2.0)), DropIndicatorStyle::default());
+        let _ = reg.drag_cancel_events();
+        assert_eq!(reg.drop_indicator_bounds(), None, "取消拖拽后指示层应自动清除");
+    }
+}
+
+/// P2-8 辅助线 Overlay 原语无头单测：设置/更新/清空状态正确，且对点击/命中/遮挡透明。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod p2_8_guide_lines_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::mouse_area::MouseArea;
+    use std::sync::{Arc, Mutex};
+
+    fn place_label(reg: &mut WidgetRegistry, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(x, y, ""));
+        boxed.set_size(w, h);
+        reg.insert(id, Arc::new(Mutex::new(boxed)));
+    }
+
+    /// 辅助线：设置/同态更新/清空状态正确，且不拦截点击/悬停/Overlay 命中。
+    #[test]
+    fn guide_lines_show_update_clear_and_never_block_input() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let area: WidgetPtr =
+            Arc::new(Mutex::new(Box::new(MouseArea::new(100.0, 100.0, 100.0, 100.0)) as Box<dyn Widget>));
+        reg.insert(41, area);
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        // 设置一竖一横两条辅助线（显式视口）
+        let vp = (10.0, 20.0, 500.0, 400.0);
+        let lines = [(GuideAxis::Vertical, 150.0), (GuideAxis::Horizontal, 180.0)];
+        reg.set_guide_lines(&lines, Some(vp), GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), Some(vp));
+        assert!(reg.has_overlay(), "辅助线应为 Overlay 条目");
+        assert!(!reg.has_blocking_overlay(), "辅助线不得按阻塞型 Overlay 处理");
+        assert!(reg.overlay_hit_test(150.0, 180.0).is_none(), "辅助线不得参与 Overlay 命中");
+        // 渲染不 panic
+        reg.render_overlays(&mut render);
+
+        // 辅助线覆盖区域内点击仍落到基础层 MouseArea
+        let evs = reg.handle_mouse_click(150.0, 150.0, &mut render);
+        assert!(
+            evs.iter().any(|e| e.event_type == EventType::MouseDown && e.widget_id == 41),
+            "辅助线覆盖区域的点击不得被吞，应落到下层组件"
+        );
+
+        // 同状态重复设置：不重复注册、bounds 不变
+        reg.set_guide_lines(&lines, Some(vp), GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), Some(vp));
+
+        // 更新到新坐标
+        reg.set_guide_lines(&[(GuideAxis::Vertical, 300.0)], Some(vp), GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), Some(vp));
+
+        // viewport=None 取整窗
+        reg.set_guide_lines(&[(GuideAxis::Vertical, 50.0)], None, GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), Some((0.0, 0.0, 800.0, 600.0)));
+
+        // 非有限值被剔除 → 等价清空
+        reg.set_guide_lines(&[(GuideAxis::Vertical, f32::NAN)], Some(vp), GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), None);
+        assert!(!reg.has_overlay(), "清空后不应残留辅助线条目");
+
+        // 显式再设后用空列表清空
+        reg.set_guide_lines(&lines, Some(vp), GuideLineStyle::default());
+        assert!(reg.guide_lines_bounds().is_some());
+        reg.set_guide_lines(&[], Some(vp), GuideLineStyle::default());
+        assert_eq!(reg.guide_lines_bounds(), None);
+
+        // clear_guide_lines 幂等
+        reg.clear_guide_lines();
+        assert_eq!(reg.guide_lines_bounds(), None);
+    }
+
+    /// 拖拽松手/取消自动清除辅助线（无需应用手工清）。
+    #[test]
+    fn guide_lines_auto_cleared_on_drag_release_and_cancel() {
+        let vp = (0.0, 0.0, 400.0, 300.0);
+        // 松手路径
+        let mut reg = WidgetRegistry::new();
+        place_label(&mut reg, 1, 0.0, 0.0, 40.0, 40.0);
+        place_label(&mut reg, 2, 200.0, 0.0, 80.0, 80.0);
+        reg.set_drag_caps(1, true, false);
+        reg.set_drag_caps(2, false, true);
+        reg.drag_begin_at(20.0, 20.0);
+        let _ = reg.drag_move_events(240.0, 40.0);
+        reg.set_guide_lines(&[(GuideAxis::Vertical, 100.0)], Some(vp), GuideLineStyle::default());
+        assert!(reg.guide_lines_bounds().is_some());
+        let evs = reg.drag_release_events(240.0, 40.0);
+        assert!(evs.iter().any(|e| e.event_type == EventType::Drop));
+        assert_eq!(reg.guide_lines_bounds(), None, "松手后辅助线应自动清除");
+
+        // 取消路径
+        reg.drag_begin_at(20.0, 20.0);
+        let _ = reg.drag_move_events(240.0, 40.0);
+        reg.set_guide_lines(&[(GuideAxis::Horizontal, 50.0)], Some(vp), GuideLineStyle::default());
+        let _ = reg.drag_cancel_events();
+        assert_eq!(reg.guide_lines_bounds(), None, "取消拖拽后辅助线应自动清除");
     }
 }

@@ -174,6 +174,9 @@ pub const ATTRS: &[(&str, &[&str])] = &[
 /// 比没有这个属性更糟（起因正是此处漏了守卫）。
 pub const UNIVERSAL_ATTRS: &[&str] = &[
     "id", "name", "width", "height", "x", "y", "weight", "min-width", "min-height",
+    // P1-5 容器级缩放：仅容器 tag（VLayout/HLayout/GridLayout/BoxLayout/FloatLayout 等）
+    // 消费，按左上角基准等比缩放子树布局几何（消费点 `locate::component_scale`）。
+    "scale",
     "max-width", "max-height", "visible", "hidden", "enabled", "disabled", "opacity",
     // 条件分支指令（if / else-if / else）：连续兄弟互斥显隐的语法糖。值仅由**构建期**
     // `WidgetFactory::transform_conditional_branches` 折叠进各分支的 `hidden` 表达式消费，

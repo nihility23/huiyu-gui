@@ -32,6 +32,179 @@ fn resolve_number_px(value: f32, unit: Option<&str>, available: f32) -> f32 {
     }
 }
 
+// ==================== 通用尺寸约束（min/max） ====================
+//
+// catalog 的 `UNIVERSAL_ATTRS` 泛化声明了 `min-width`/`min-height`/`max-width`/`max-height`，
+// 但历史上只有 Splitter/Tooltip 等个别组件自行消费，通用布局器完全不读——写进 `.ui` 既不
+// 生效也不告警。本段把「读四个约束 → 夹取尺寸」收敛成唯一实现，主布局各路径（顺序流 /
+// 叠放 / 网格 / 浮层 / 非浮层通用）统一在此夹取；core 侧自绘容器（layout_util）经转发同源。
+
+/// 无法解析的尺寸约束值告警去重表（键取 tag + 属性名 + 字面量；同一表述只报一次）。
+static CONSTRAINT_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+fn warn_bad_constraint_once(tag: &str, key: &str, raw: &AttrValue) {
+    let dedup = format!("{tag}:{key}:{raw:?}");
+    let first = CONSTRAINT_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(dedup);
+    if first {
+        warn!("组件 {tag} 的尺寸约束 {key} 无法解析（值={raw:?}），已忽略该约束");
+    }
+}
+
+/// 解析尺寸约束四元组 `(min_w, min_h, max_w, max_h)`。
+///
+/// - `available_width`/`available_height`：百分比约束的参照基准（父内容区尺寸）；基准 ≤ 0 时
+///   百分比约束按「无法参照」跳过（不钳成 0，避免未知上下文把控件压没）；
+/// - 未声明返回缺省（`min = 0`、`max = INFINITY`）；
+/// - 无法解析的值（如字符串乱写 / `match_parent`）告警一次，按未声明处理。
+pub fn resolve_size_constraints_in(
+    component: &Component,
+    available_width: f32,
+    available_height: f32,
+) -> (f32, f32, f32, f32) {
+    let read = |name: &str, base: f32| -> Option<f32> {
+        let key_snake = name.replace('-', "_");
+        let (key, attr) = match component.attributes.get(name) {
+            Some(a) => (name, Some(a)),
+            None => (key_snake.as_str(), component.attributes.get(key_snake.as_str())),
+        };
+        let a = attr?;
+        let is_percent = matches!(a, AttrValue::Number(_, Some(u)) if u == "%")
+            || matches!(a, AttrValue::String(s) if s.trim().ends_with('%'));
+        if is_percent && base <= 0.0 {
+            // 无参照基准的百分比约束：跳过（既不算非法也不钳成 0）。
+            return None;
+        }
+        match a.resolve_length_px(base) {
+            Some(v) if v.is_finite() => Some(v.max(0.0)),
+            _ => {
+                warn_bad_constraint_once(&component.tag, key, a);
+                None
+            }
+        }
+    };
+    let min_w = read("min-width", available_width).unwrap_or(0.0);
+    let min_h = read("min-height", available_height).unwrap_or(0.0);
+    let max_w = read("max-width", available_width).unwrap_or(f32::INFINITY);
+    let max_h = read("max-height", available_height).unwrap_or(f32::INFINITY);
+    (min_w, min_h, max_w, max_h)
+}
+
+/// 无可用尺寸上下文的约束解析（百分比约束因无参照基准被跳过）。
+pub fn resolve_size_constraints(component: &Component) -> (f32, f32, f32, f32) {
+    resolve_size_constraints_in(component, 0.0, 0.0)
+}
+
+/// 按组件尺寸约束夹取 `(width, height)`。
+///
+/// 非法组合 `min > max` 按 **max 优先**（有效下限压到 max 之值）；负上限钳 0；非有限值原样
+/// 透传（不替坏几何背书）。
+pub fn clamp_to_size_constraints(
+    component: &Component,
+    width: f32,
+    height: f32,
+    available_width: f32,
+    available_height: f32,
+) -> (f32, f32) {
+    let (min_w, min_h, max_w, max_h) =
+        resolve_size_constraints_in(component, available_width, available_height);
+    let clamp = |v: f32, lo: f32, hi: f32| -> f32 {
+        if !v.is_finite() {
+            return v;
+        }
+        let hi = hi.max(0.0);
+        // 非法组合（min > max）按 max 优先：下限压到不超过有效上限。
+        let lo = if lo > hi { hi } else { lo.max(0.0) };
+        v.max(lo).min(hi)
+    };
+    (clamp(width, min_w, max_w), clamp(height, min_h, max_h))
+}
+
+// ==================== 容器级 transform / scale（P1-5） ====================
+//
+// 语义（CSS transform 同族）：容器声明 `scale` 后，**其子树**的布局几何（绝对 x/y 与
+// width/height）以容器左上角为基准等比缩放；容器自身在父布局中的占位盒不变（transform
+// 不回流），嵌套容器的 `scale` 沿树自然连乘叠加。
+//
+// 口径：
+// - 仅容器 tag 消费（[`is_scale_container`]），叶子组件书写 `scale` 不生效；
+// - 缺省 `scale: 1`；百分比按 `/100` 解释（`scale: 150%` ≡ `1.5`）；非法值（≤0 / 非数值）
+//   告警一次并回退 1.0；
+// - 命中索引/绘制坐标均基于同一份 `LayoutResult` 树，缩放后自动同口径（布局结果即
+//   缩放后绝对几何，无需再做反算特例）；
+// - **不新增溢出裁剪**、**不改变滚动内容尺寸**：滚动内容仍按容器未缩放布局累计；缩放后
+//   的子树可超出容器盒并照常绘制；容器内部像素属性（font-size/border-width/padding 等）
+//   仍按声明值字面生效，不随 `scale` 缩放。
+
+/// 无法解析的 `scale` 值告警去重表（键取 tag + 字面量；同一表述只报一次）。
+static SCALE_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+fn warn_bad_scale_once(tag: &str, raw: &AttrValue) {
+    let dedup = format!("{tag}:scale:{raw:?}");
+    let first = SCALE_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(dedup);
+    if first {
+        warn!("容器 {tag} 的 scale 无法解析（值={raw:?}），已回退 1.0");
+    }
+}
+
+/// 该 tag 是否消费容器级 `scale`（顺序布局 / 叠放 / 网格 / 浮层）。
+pub fn is_scale_container(tag: &str) -> bool {
+    matches!(
+        tag,
+        "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "Box" | "FrameLayout" | "StackLayout" | "FloatLayout"
+    )
+}
+
+/// 解析容器级 `scale`（缺省 1.0）。
+///
+/// - `Number(v, None)` → v；`Number(v, Some("%"))` → v / 100；
+/// - 字符串形态（`"1.5"` / `"150%"`）同口径；
+/// - 其余（≤0、非有限、带长度单位、乱写）告警一次并回退 1.0。
+pub fn component_scale(component: &Component) -> f32 {
+    let raw = match component.attributes.get("scale") {
+        Some(v) => v,
+        None => return 1.0,
+    };
+    let parsed: Option<f32> = match raw {
+        AttrValue::Number(n, None) => Some(*n),
+        AttrValue::Number(n, Some(u)) if u == "%" => Some(*n / 100.0),
+        AttrValue::String(s) => {
+            let t = s.trim();
+            if let Some(p) = t.strip_suffix('%') {
+                p.trim().parse::<f32>().ok().map(|v| v / 100.0)
+            } else {
+                t.parse::<f32>().ok()
+            }
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(v) if v.is_finite() && v > 0.0 => v,
+        _ => {
+            warn_bad_scale_once(&component.tag, raw);
+            1.0
+        }
+    }
+}
+
+/// 以 `(ox, oy)` 为基准点，对整棵布局子树等比缩放 `scale`（供主布局与 FloatLayout 复用）。
+///
+/// 递归到所有后代：位置按 `o + (p - o) * scale`、尺寸按 `* scale`（均为绝对坐标口径）。
+pub fn scale_result_about(node: &mut LayoutResult, ox: f32, oy: f32, scale: f32) {
+    node.x = ox + (node.x - ox) * scale;
+    node.y = oy + (node.y - oy) * scale;
+    node.width *= scale;
+    node.height *= scale;
+    for child in node.children.iter_mut() {
+        scale_result_about(child, ox, oy, scale);
+    }
+}
+
 /// 兼容解析布尔属性值：支持 Bool、字符串("true"/"1"/"false"/"0")、数字(非 0 视为真)
 fn attr_bool(value: &AttrValue) -> Option<bool> {
     match value {
@@ -842,7 +1015,8 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
         }
     };
 
-    (child_width, child_height)
+    // 通用尺寸约束（min/max）：顺序流摆放、换行估价、游标推进共用本出口，夹后尺寸一致。
+    clamp_to_size_constraints(child, child_width, child_height, available_width, available_height)
 }
 
 /// 换行容器的 `wrap_content` 尺寸（**估算侧**）。
@@ -1317,6 +1491,13 @@ struct LayoutContext {
     /// （`parent_*` 是父容器可用尺寸，`%` 按父尺寸换算）。
     /// 仅顺序流摆放与 Box/Frame/Stack 主体置真，其余入口逐位不变。
     slot_resolved: bool,
+    /// 尺寸约束（`min-width` 等百分比值）的参照基准宽：父容器内容区宽（不是本件槽位）。
+    ///
+    /// 与 `parent_width` 的分工：`slot_resolved` 时 `parent_width` 是本件槽位，百分比约束若拿它
+    /// 换算会把 `50%` 解成槽位的一半；约束一律按父容器内容区基准解，故单列一份。
+    constraint_base_width: f32,
+    /// 尺寸约束百分比参照基准高（同 [`Self::constraint_base_width`]）。
+    constraint_base_height: f32,
 }
 
 pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
@@ -1341,6 +1522,8 @@ fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
                     parent_height: config.height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                     slot_resolved: false,
+                    constraint_base_width: config.width as f32,
+                    constraint_base_height: config.height as f32,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 children_layouts.push(result);
@@ -1363,6 +1546,8 @@ fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
                 parent_height: 600.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
                 slot_resolved: false,
+                constraint_base_width: 800.0,
+                constraint_base_height: 600.0,
             };
             let result = locate_component(component, &context, i, 0);
             results.push(result);
@@ -1407,6 +1592,8 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                     parent_height: final_height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                     slot_resolved: false,
+                    constraint_base_width: final_width as f32,
+                    constraint_base_height: final_height as f32,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", child.id, result.x, result.y, result.width, result.height);
@@ -1431,6 +1618,8 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                 parent_height: if height > 0 { height as f32 } else { 600.0 },
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
                 slot_resolved: false,
+                constraint_base_width: if width > 0 { width as f32 } else { 800.0 },
+                constraint_base_height: if height > 0 { height as f32 } else { 600.0 },
             };
             let result = locate_component(component, &context, i, 0);
             tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", component.id, result.x, result.y, result.width, result.height);
@@ -1472,6 +1661,8 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
                     parent_height: final_height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                     slot_resolved: false,
+                    constraint_base_width: final_width as f32,
+                    constraint_base_height: final_height as f32,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 children_layouts.push(result);
@@ -1495,6 +1686,8 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
                 parent_height: height as f32,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
                 slot_resolved: false,
+                constraint_base_width: width as f32,
+                constraint_base_height: height as f32,
             };
             let result = locate_component(component, &context, i, 0);
             results.push(result);
@@ -1540,6 +1733,8 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                     parent_height: config.height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
                     slot_resolved: false,
+                    constraint_base_width: config.width as f32,
+                    constraint_base_height: config.height as f32,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 layouts.push(result);
@@ -1560,6 +1755,8 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                 parent_height: 600.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
                 slot_resolved: false,
+                constraint_base_width: 800.0,
+                constraint_base_height: 600.0,
             };
             let result = locate_component(component, &context, non_window_layouts.len(), 0);
             non_window_layouts.push(result);
@@ -1611,6 +1808,8 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         // 百分比宽度/高度支持：若单位是 %，按父容器（窗口）对应方向尺寸换算
         let fw = get_floating_dimension(component, "width", 200.0, context.parent_width);
         let fh = get_floating_dimension(component, "height", 150.0, context.parent_height);
+        // 通用尺寸约束（min/max）：浮层组件同样受约束，且在九宫格定位前夹取（居中基准用夹后尺寸）。
+        let (fw, fh) = clamp_to_size_constraints(component, fw, fh, context.parent_width, context.parent_height);
 
         // position 九宫格定位：设定则自动计算 x/y（覆盖显式 x/y）；未设定走原有 x/y 属性。
         // `custom` 是「我自己摆」的显式声明，必须走 x/y 而不是落进
@@ -1700,9 +1899,23 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         parent_height: effective_height,
         parent_padding: get_padding(component),
         slot_resolved: false,
+        constraint_base_width: effective_width,
+        constraint_base_height: effective_height,
     };
     
-    let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
+    let (mut children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
+
+    // P1-5 容器级缩放：容器以自身左上角 (x, y) 为基准，等比缩放整棵子树几何。
+    // 嵌套容器各自在本层对子树缩放后，祖先再统一缩放整棵子树 ⇒ 缩放因子自然连乘。
+    // 容器自身布局盒（width/height 及对父级的占位）不变（transform 不回流）。
+    if is_scale_container(&component.tag) {
+        let s = component_scale(component);
+        if (s - 1.0).abs() > 1e-4 {
+            for child in children_results.iter_mut() {
+                scale_result_about(child, x, y, s);
+            }
+        }
+    }
     
     if has_weight && is_width_zero {
         width = effective_width;
@@ -2077,6 +2290,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             // 槽位已由上面的 `flow_child_size` 按本件 DSL 声明（含 `%` 与 `weight`）求解完毕，
             // 故子件自绘阶段不得再换算一次。
             slot_resolved: true,
+            // 约束百分比基准取容器内容区（与 `flow_child_size` 夹取时同一基准）。
+            constraint_base_width: available_width,
+            constraint_base_height: available_height,
         };
         
         let mut child_result = locate_component(child, &child_context, i, depth);
@@ -2291,6 +2507,8 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
                 parent_height: 0.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
                 slot_resolved: false,
+                constraint_base_width: available_width,
+                constraint_base_height: 0.0,
             };
             let r = locate_component(child, &ctx, results.len(), depth);
             let (rw, rh) = (r.width, r.height);
@@ -2337,6 +2555,8 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
                 parent_height: fh,
                 parent_padding: get_padding(f),
                 slot_resolved: false,
+                constraint_base_width: available_width,
+                constraint_base_height: fh,
             };
             child_results.push(locate_component(f, &fctx, 0, depth));
         }
@@ -2408,6 +2628,9 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
         let child_height = get_dimension(child, "height",
             available_width,
             available_height);
+        // 通用尺寸约束：叠放族子件测量结果同样按 min/max 夹取。
+        let (child_width, child_height) =
+            clamp_to_size_constraints(child, child_width, child_height, available_width, available_height);
         
         child_sizes.push((child_width, child_height));
         _total_child_width += child_width + child_margins.0 + child_margins.2;
@@ -2468,6 +2691,8 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
             // （GridLayout 的 `box_w` / Form 的字段区 / PathLayout 的步长都不是「本件声明的解」，
             // 故它们保持 false）——见 。
             slot_resolved: true,
+            constraint_base_width: available_width,
+            constraint_base_height: available_height,
         };
         
         let child_result = locate_component(child, &child_context, i, depth);
@@ -2687,6 +2912,8 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             parent_height: box_h,
             parent_padding: get_padding(child),
             slot_resolved: false,
+            constraint_base_width: box_w,
+            constraint_base_height: box_h,
         };
 
         let mut child_result = locate_component(child, &child_context, grid_index, depth);
@@ -2794,6 +3021,8 @@ fn calculate_grid_view_layout(parent: &Component, context: &LayoutContext, depth
             parent_height: ch,
             parent_padding: get_padding(child),
             slot_resolved: false,
+            constraint_base_width: cw,
+            constraint_base_height: ch,
         };
         let (kids, _) = calculate_children_layout(child, &cell_context, depth + 1);
         results.push(LayoutResult {
@@ -2899,6 +3128,8 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
             parent_height: child_h,
             parent_padding: (0.0, 0.0, 0.0, 0.0),
             slot_resolved: false,
+            constraint_base_width: avail_w,
+            constraint_base_height: avail_h,
         };
         let r = locate_component(child, &child_ctx, results.len(), depth);
         results.push(r);
@@ -2948,6 +3179,18 @@ fn calculate_position_and_size(component: &Component, context: &LayoutContext) -
     } else {
         get_dimension(component, "height", available_width, available_height - margins.1 - margins.3)
     };
+    // 通用尺寸约束（min/max）：非浮层组件在测量/分配出口统一夹取，覆盖显式 px / 百分比 /
+    // wrap_content / match_parent / weight（weight 的槽位已由调用方求出并放入 slot）。
+    //
+    // 百分比约束一律按 `constraint_base_*`（父容器内容区）换算：`slot_resolved` 入口的
+    // `available_width` 是本件槽位而非容器内容区，用它会解错基准（见字段文档）。
+    let (width, height) = clamp_to_size_constraints(
+        component,
+        width,
+        height,
+        context.constraint_base_width,
+        context.constraint_base_height,
+    );
     
     (x, y, width, height)
 }
@@ -3933,6 +4176,143 @@ mod tests {
 
     fn approx_eq(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.5
+    }
+
+    fn layout_geom(n: &LayoutResult) -> (f32, f32, f32, f32) {
+        (n.x, n.y, n.width, n.height)
+    }
+
+    /// P1-5：容器 `scale` 以容器左上角为基准缩放子树几何（位置/尺寸），容器自身占位盒不变；
+    /// 命中索引基于同一份缩放后布局结果（命中区域与绘制区域一致）。
+    #[test]
+    fn p1_5_container_scale_scales_children_geometry_and_hit() {
+        let make = |scale: &str| {
+            let d = format!(
+                r#"
+Window {{
+    width: 800
+    height: 600
+    VLayout {{
+        x: 100
+        y: 60
+        width: 400
+        height: 300
+        {scale}
+        Label {{
+            width: 200
+            height: 80
+            text: "child"
+        }}
+    }}
+}}
+"#
+            );
+            parse_layout(&d)
+        };
+        let base_tree = make("");
+        let base = locate(&base_tree);
+        let scaled_tree = make("scale: 0.5");
+        let scaled = locate(&scaled_tree);
+
+        let (c0, c1) = (&base[0].children[0], &scaled[0].children[0]);
+        // 容器自身占位盒不变（transform 不回流）
+        assert!(approx_eq(c0.x, c1.x) && approx_eq(c0.y, c1.y), "容器位置不应变");
+        assert!(approx_eq(c0.width, c1.width) && approx_eq(c0.height, c1.height), "容器自身盒不应变");
+
+        let (orig_x, orig_y) = (c0.x, c0.y);
+        let (b, s) = (&c0.children[0], &c1.children[0]);
+        let expect_x = orig_x + (b.x - orig_x) * 0.5;
+        let expect_y = orig_y + (b.y - orig_y) * 0.5;
+        assert!(approx_eq(s.x, expect_x), "子件 x 应按 0.5 缩放: {} vs {}", s.x, expect_x);
+        assert!(approx_eq(s.y, expect_y), "子件 y 应按 0.5 缩放: {} vs {}", s.y, expect_y);
+        assert!(approx_eq(s.width, b.width * 0.5), "子件宽应缩放: {} vs {}", s.width, b.width * 0.5);
+        assert!(approx_eq(s.height, b.height * 0.5), "子件高应缩放: {} vs {}", s.height, b.height * 0.5);
+
+        // 命中与布局同口径：缩放后矩形中心命中子件；原未缩放矩形中心（已移出）不再命中子件
+        use crate::tree::hitmap::hit_test;
+        let cx = s.x + s.width / 2.0;
+        let cy = s.y + s.height / 2.0;
+        assert_eq!(hit_test(&scaled, cx, cy), Some(s.id), "缩放后中心应命中子件");
+        let old_cx = b.x + b.width / 2.0;
+        let old_cy = b.y + b.height / 2.0;
+        assert_ne!(hit_test(&scaled, old_cx, old_cy), Some(s.id), "未缩放旧中心不应再命中子件");
+    }
+
+    /// P1-5：嵌套容器 `scale` 沿树连乘叠加。
+    #[test]
+    fn p1_5_nested_container_scale_multiplies() {
+        let tree = parse_layout(
+            r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        x: 0
+        y: 0
+        width: 400
+        height: 300
+        scale: 2
+        VLayout {
+            x: 0
+            y: 0
+            width: 200
+            height: 150
+            scale: 0.5
+            Label {
+                width: 100
+                height: 50
+                text: "leaf"
+            }
+        }
+    }
+}
+"#,
+        );
+        let layouts = locate(&tree);
+        let outer = &layouts[0].children[0];
+        let inner = &outer.children[0];
+        let leaf = &inner.children[0];
+        // 外层 scale=2：内层自身盒翻倍
+        assert!(approx_eq(inner.width, 400.0), "inner width got {}", inner.width);
+        assert!(approx_eq(inner.height, 300.0), "inner height got {}", inner.height);
+        // 内层 scale=0.5 先缩 leaf，再由外层 ×2 放大 ⇒ 净倍率 1.0
+        assert!(approx_eq(leaf.width, 100.0), "leaf width got {}", leaf.width);
+        assert!(approx_eq(leaf.height, 50.0), "leaf height got {}", leaf.height);
+    }
+
+    /// P1-5：百分比 scale 与非法值回退（≤0 / 非数值 ⇒ 1.0，子树几何不变）。
+    #[test]
+    fn p1_5_scale_percent_and_invalid_fallback() {
+        let make = |scale: &str| {
+            let d = format!(
+                r#"
+Window {{
+    width: 800
+    height: 600
+    VLayout {{
+        width: 400
+        height: 300
+        {scale}
+        Label {{
+            width: 100
+            height: 40
+            text: "x"
+        }}
+    }}
+}}
+"#
+            );
+            let layouts = locate(&parse_layout(&d));
+            layout_geom(&layouts[0].children[0].children[0])
+        };
+        let base = make("");
+        let pct = make("scale: 150%");
+        assert!(approx_eq(pct.2, base.2 * 1.5), "150% 应等价 1.5: {} vs {}", pct.2, base.2 * 1.5);
+        assert!(approx_eq(pct.3, base.3 * 1.5), "150% 高应缩放: {} vs {}", pct.3, base.3 * 1.5);
+        for bad in ["scale: 0", "scale: -2", "scale: \"oops\""] {
+            let g = make(bad);
+            assert!(approx_eq(g.2, base.2) && approx_eq(g.3, base.3), "非法 {bad} 应回退 1.0: {:?} vs {:?}", g, base);
+        }
     }
 
     /// 真实件档 GridView：注入单元的矩形**只来自 `grid-cell` 字面量**，模板母版让位为零尺寸占位。
@@ -5828,5 +6208,163 @@ mod grid_content_fit_tests {
         let layout = locate_with_size(&tree, 400, 600);
         assert_eq!(layout[0].children[0].height, 170.0);
         assert_eq!(layout[0].children[1].y, 170.0);
+    }
+}
+
+#[cfg(test)]
+mod size_constraint_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+
+    fn approx_eq(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    /// 顺序流（VLayout/HLayout）：子件显式尺寸被 min/max 约束夹取，且游标跟随夹后尺寸。
+    #[test]
+    fn vlayout_and_hlayout_clamp_child_min_max() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        width: 400
+        height: 300
+        Label { width: 100 height: 30 min-width: 150 }
+        Label { width: 300 height: 40 max-width: 200 }
+        Label { width: 100 height: 50 min-height: 80 }
+        Label { width: 100 height: 20 }
+    }
+    HLayout {
+        width: 400
+        height: 100
+        Label { width: 100 height: 20 max-height: 10 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let v = &layouts[0].children[0];
+        assert!(approx_eq(v.children[0].width, 150.0), "min-width 应夹到 150，got {}", v.children[0].width);
+        assert!(approx_eq(v.children[1].width, 200.0), "max-width 应夹到 200，got {}", v.children[1].width);
+        assert!(approx_eq(v.children[2].height, 80.0), "min-height 应夹到 80，got {}", v.children[2].height);
+        // 游标跟随夹后高度：第四件 y = 30 + 40 + 80 = 150（第三件若未夹取则是 120）
+        assert!(approx_eq(v.children[3].y, 150.0), "后续子件 y 应跟随夹后尺寸，got {}", v.children[3].y);
+        let h = &layouts[0].children[1];
+        assert!(approx_eq(h.children[0].height, 10.0), "max-height 应夹到 10，got {}", h.children[0].height);
+    }
+
+    /// 叠放族（BoxLayout）：子件自身尺寸受 min/max 夹取。
+    #[test]
+    fn box_layout_clamps_child_min_max() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    BoxLayout {
+        width: 400
+        height: 300
+        Label { width: 100 height: 40 min-width: 220 max-height: 20 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let box_node = &layouts[0].children[0];
+        let leaf = &box_node.children[0];
+        assert!(approx_eq(leaf.width, 220.0), "min-width 应夹到 220，got {}", leaf.width);
+        assert!(approx_eq(leaf.height, 20.0), "max-height 应夹到 20，got {}", leaf.height);
+    }
+
+    /// 网格（GridLayout）：单元格内的子件同样被约束夹取。
+    #[test]
+    fn grid_layout_clamps_child_min_max() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    GridLayout {
+        width: 400
+        height: 200
+        columns: 2
+        Label { width: 50 height: 40 min-width: 120 max-height: 30 }
+        Label { width: 300 height: 40 max-width: 150 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let grid = &layouts[0].children[0];
+        let first = &grid.children[0];
+        let second = &grid.children[1];
+        assert!(approx_eq(first.width, 120.0), "grid 子件 min-width 应夹到 120，got {}", first.width);
+        assert!(approx_eq(first.height, 30.0), "grid 子件 max-height 应夹到 30，got {}", first.height);
+        assert!(approx_eq(second.width, 150.0), "grid 子件 max-width 应夹到 150，got {}", second.width);
+    }
+
+    /// min > max 的非法组合按 max 优先；百分比约束按可用尺寸换算；未声明属性保持原状。
+    #[test]
+    fn constraint_conflict_prefers_max_and_supports_percent() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        width: 400
+        height: 300
+        Label { width: 100 height: 30 min-width: 300 max-width: 180 }
+        Label { width: 100 height: 30 min-width: 50% }
+        Label { width: 100 height: 30 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let v = &layouts[0].children[0];
+        assert!(approx_eq(v.children[0].width, 180.0), "min>max 应按 max 优先，got {}", v.children[0].width);
+        // 百分比基准 = 容器内容区宽 400 ⇒ min-width: 50% = 200
+        assert!(approx_eq(v.children[1].width, 200.0), "百分比 min-width 应按可用宽 400 换算出 200，got {}", v.children[1].width);
+        assert!(approx_eq(v.children[2].width, 100.0), "未声明约束不应改变尺寸，got {}", v.children[2].width);
+        assert!(approx_eq(v.children[2].height, 30.0), "未声明约束不应改变尺寸，got {}", v.children[2].height);
+    }
+
+    /// 浮层组件（如 FloatLayout）：自身尺寸同样受 min/max 约束。
+    #[test]
+    fn floating_component_clamps_own_size() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    FloatLayout {
+        x: 20
+        y: 30
+        width: 100
+        height: 300
+        min-width: 260
+        max-height: 150
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let floating = &layouts[0].children[0];
+        assert!(approx_eq(floating.width, 260.0), "浮层 min-width 应夹到 260，got {}", floating.width);
+        assert!(approx_eq(floating.height, 150.0), "浮层 max-height 应夹到 150，got {}", floating.height);
+    }
+
+    /// 约束解析纯函数：未声明给缺省值；非法值告警一次并忽略（几何不变、不 panic）。
+    #[test]
+    fn constraints_parse_defaults_and_bad_value_warns_once() {
+        let tree = parse_layout(r#"Label { text: "x" width: 100 height: 20 }"#);
+        let leaf = &tree[0];
+        let (min_w, min_h, max_w, max_h) = resolve_size_constraints_in(leaf, 400.0, 300.0);
+        assert_eq!((min_w, min_h, max_w, max_h), (0.0, 0.0, f32::INFINITY, f32::INFINITY));
+
+        let bad = parse_layout(r#"Label { text: "x" min-width: "abc" max-width: "oops" }"#);
+        let bad_leaf = &bad[0];
+        let _ = resolve_size_constraints_in(bad_leaf, 400.0, 300.0);
+        let _ = resolve_size_constraints_in(bad_leaf, 400.0, 300.0);
+        let guard = CONSTRAINT_WARNED.read().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(
+            guard.iter().filter(|k| k.starts_with("Label:min-width:")).count(),
+            1,
+            "同一非法约束只应告警一次，当前表项: {:?}",
+            *guard
+        );
     }
 }

@@ -131,17 +131,21 @@ return to the opener when it closes.
 ## 8. Known boundaries and non-goals
 
 - Criterion 5 (keyboard reachability regression = scripted key sequences + headless assertions)
-  depends on the `test_driver` facade, which was **decided as explicitly not doing** on
-  2026-11-20. The criterion is therefore **closed as a registered non-goal**, no longer "postponed
-  to a later phase". Evidence this milestone actually has: headless unit tests covering traversal
-  skeleton, modal stack and focus-ring decisions (`focus_chain_tests` / `focus_modal_tests`), plus
-  real key readings on desktop via `scripts/hy_gui_probe.ps1` (historical script, not present in the repo) with `pkey enter` (a control group
-  where synthetic `@click` works and the same key produces no log during modal confinement).
-  **Explicitly not done**: scripted key sequences + headless assertion baselines for all example
-  pages; real-device screen-reader evidence (Windows development machine, VoiceOver / Narrator
-  unavailable locally, and UIA / AX / ATK native bridges explicitly out of scope). The decision and
-  impact are archived in `roadmap/RoadmapFinished.md` under "Network and ecosystem (explicit
-  non-goals)".
+  no longer depends on a standalone `test_driver` facade: it was **decided as explicitly not doing**
+  on 2026-11-20 (the decision and impact are archived in `roadmap/RoadmapFinished.md` under
+  "Network and ecosystem (explicit non-goals)"). Two replacement paths:
+  1. **Headless regression**: reuse existing focus unit tests (`focus_chain_tests` / `focus_modal_tests`
+     / `a11y_tests` table-driven and scripted-key-sequence cases) and the example page tests that
+     assert the focus chain / Tab order / accessibility projection of the real `.ui`; `global_api`
+     provides accessibility query (`query_accessibility_tree`) and event injection
+     (`trigger_widget_event(_by_id)`); `focus_next` / `focus_prev` / `focused_widget_id` require a
+     live current window, and headless tests drive the same `WidgetRegistry` methods (helpers live
+     only in `#[cfg(test)]` or example test modules, no new public API).
+  2. **Real key scripts**: use OS-level input injection tools (Windows `SendInput` / macOS `CGEvent`
+     / automation scripts; the historical `scripts/hy_gui_probe.ps1` `pkey enter` readings, not
+     present in the repo, remain a desktop evidence reference). No in-framework driver facade.
+- **Explicitly not done**: real-device screen-reader evidence (Windows development machine,
+  VoiceOver / Narrator unavailable locally, and UIA / AX / ATK native bridges explicitly out of scope).
 - No focus animation, no generic arrow-key grid navigation (Table / Tree keep their local
   behaviour), and no visual focus editing.
 
@@ -155,9 +159,12 @@ return to the opener when it closes.
 - Facade: `huiyu-gui-core/src/common/global_api.rs` (`focus_next`, `focus_prev`,
   `focused_widget_id`).
 - Standing tests: `focus_chain_tests` in `widget_trait.rs` (mixed-container walk, tab-index,
-  filtering by each state, hidden subtree truncation, `advance_focus` wrap / dropped id, text
-  widget pass-through) and `focus_modal_tests` (modal stack LIFO, `sync_modal_frames`,
-  confinement, `focusable_inner_ids` hook).
+  filter table, hidden subtree truncation, `advance_focus` wrap / dropped id, text widget
+  pass-through, scripted Tab / Shift-Tab / Enter sequences), `focus_modal_tests` (modal stack LIFO,
+  `sync_modal_frames`, confinement and restore, `focusable_inner_ids` hook, scripted focus moves
+  inside nested modals), `a11y_tests` (accessibility projection and `query_accessibility_tree`),
+  and example `focus_accessibility.rs` tests (Tab chain order and accessibility projection of the
+  real `.ui`).
 
 ---
 

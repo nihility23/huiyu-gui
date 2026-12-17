@@ -120,7 +120,14 @@ pub fn template_text(tag: &str) -> String {
 /// - 纵向系容器（`VLayout` / `ScrollView` / `Splitter`）：子件 `width: match_parent`（撑满整行宽）；
 /// - 横向布局 `HLayout`：子件 `height: match_parent`（撑满整列高）；
 /// - 其余（`GridLayout` / `BoxLayout` / 空串=画布根无上下文）：保留 catalog 默认定尺，不强行拉伸。
+#[allow(dead_code)] // 无落点兼容入口（测试与后续无坐标模板调用），拖入画布现走 placed 版
 pub fn template_text_in_layout(tag: &str, parent_tag: &str) -> String {
+    template_text_in_layout_placed(tag, parent_tag, None)
+}
+
+/// [`template_text_in_layout`] 的**落点定位版**：拖入 `FloatLayout` 时额外把落点坐标写成
+/// `x`/`y` px（相对父容器），新件一落地就在松手处而不再叠在左上角；其余布局忽略 `pos`。
+pub fn template_text_in_layout_placed(tag: &str, parent_tag: &str, pos: Option<(u32, u32)>) -> String {
     let main = catalog::canonical(tag);
     let mut node = if let Some(spec) = catalog::template(main) {
         build_node(main, spec.props, spec.children)
@@ -135,6 +142,12 @@ pub fn template_text_in_layout(tag: &str, parent_tag: &str) -> String {
     match parent_tag {
         "VLayout" | "ScrollView" | "Splitter" => node.set_attr_raw("width", "match_parent"),
         "HLayout" => node.set_attr_raw("height", "match_parent"),
+        "FloatLayout" => {
+            if let Some((x, y)) = pos {
+                node.set_attr_raw("x", &format!("{x}px"));
+                node.set_attr_raw("y", &format!("{y}px"));
+            }
+        }
         _ => {}
     }
     node.to_styled(0)
@@ -188,6 +201,21 @@ mod tests {
         let in_grid = template_text_in_layout("Button", "GridLayout");
         assert!(in_grid.contains("width: 120px") && !in_grid.contains("match_parent"), "网格子件不应被拉伸: {in_grid}");
         assert_eq!(template_text("Button"), in_grid, "空上下文 template_text 应等同不受控");
+    }
+
+    /// 拖入 FloatLayout 时按落点写 x/y px（新件落在松手处）；无落点/其他容器不写。
+    #[test]
+    fn template_text_in_layout_placed_writes_xy_only_for_float_layout() {
+        let placed = template_text_in_layout_placed("Button", "FloatLayout", Some((36, 48)));
+        assert!(placed.contains("x: 36px"), "{placed}");
+        assert!(placed.contains("y: 48px"), "{placed}");
+        assert!(placed.contains("width: 120px"), "FloatLayout 不应被拉伸: {placed}");
+        // 无落点：不额外写 x/y
+        let no_pos = template_text_in_layout_placed("Button", "FloatLayout", None);
+        assert!(!no_pos.contains("x: 36px"), "{no_pos}");
+        // 顺序布局容器忽略落点位置
+        let in_v = template_text_in_layout_placed("Button", "VLayout", Some((36, 48)));
+        assert!(!in_v.contains("x: 36px"), "VLayout 子件位置归布局器，不应写 x: {in_v}");
     }
 
     /// catalog 工具箱每个组件都应经框架 CST 渲染出「单根可解析、含默认属性」的模板 DSL

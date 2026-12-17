@@ -28,7 +28,7 @@
 //! 「宿主页未预取」（如直接用 wasm-pack 产物自写页面）的部署形态。
 
 use huiyu_gui_common::asset::AssetProvider;
-use huiyu_gui_common::util::font_util::FONT_CANDIDATE_PATHS;
+use huiyu_gui_common::util::font_util::{FONT_CANDIDATE_PATHS, font_storage_matches};
 use js_sys::{Reflect, Uint8Array};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -106,27 +106,30 @@ fn prefetched_keys() -> Vec<String> {
 /// 字体资源预检——在首个渲染器构造（cosmic-text shaping）之前，把「宿主页
 /// 没给字体」这一真实原因说清楚。
 ///
-/// 触发条件：取数函数缺失（自写宿主页未接契约），或清单为空，或清单里没有任何候选字体。
+/// 触发条件：取数函数缺失（自写宿主页未接契约），或清单为空，或清单里没有任何候选字体
+/// （含其压缩存储形式 `.br` / `.gz`）。
 fn preflight_fonts() {
     let keys = prefetched_keys();
     let host_ready = global_fn(GETTER).is_some();
+    // 压缩字体（候选路径 + `.br` / `.gz`）与原始文件同等有效：判据与字体加载同源
+    // （`font_util::font_storage_variants`），不能只认原始路径否则误报缺失。
     let hit = FONT_CANDIDATE_PATHS
         .iter()
-        .any(|p| keys.iter().any(|k| k == p));
+        .any(|p| keys.iter().any(|k| font_storage_matches(p, k)));
     if host_ready && hit {
         return;
     }
     let msg = if keys.is_empty() {
         format!(
             "[huiyu-gui] Web 字体资源缺失：宿主页预取表为空（或取数函数 window.{GETTER} 未定义）。\
-             候选路径 {FONT_CANDIDATE_PATHS:?}；请用 `cargo hygui web` 打包，并把 \
+             候选路径 {FONT_CANDIDATE_PATHS:?}（或其 .br/.gz 压缩形式）；请用 `cargo hygui web` 打包，并把 \
              target/web/<crate>/ 整个目录（index.html + assets/fonts/ + assets/hygui-assets.json）\
              作为静态服务根。字体未内嵌进 .wasm，缺失时文本 shaping 会 panic（no default font found）。"
         )
     } else {
         format!(
             "[huiyu-gui] Web 字体资源缺失：预取清单 {} 项 {keys:?} 中没有候选字体 \
-             {FONT_CANDIDATE_PATHS:?}；请确认 assets/fonts/ 随产物分发且 \
+             {FONT_CANDIDATE_PATHS:?}（或其 .br/.gz 压缩形式）；请确认 assets/fonts/ 随产物分发且 \
              assets/hygui-assets.json 列出了它。",
             keys.len()
         )

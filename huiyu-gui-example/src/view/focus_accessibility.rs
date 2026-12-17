@@ -16,9 +16,13 @@
 //! 根为 `VLayout`（非 `Window`）：进入本页为原地替换，「← 返回首页」走
 //! `navigate_to_view_in_place("ui/ac/launcher")` 复用当前窗口。UI 见 `assets/ui/ac/focus_accessibility.ui`。
 //!
-//! 诚实边界：判据 5（脚本化按键序列 + 无头断言）依赖 `test_driver` 门面（当前未实现），故
-//! ①②的实机走查为**手动按键演示**、无头测试只钉住页面装配正确（各标签/回调齐备、纯函数格式化单测），
-//! 未做全示例页脚本回归、未做屏幕阅读器取证（见各文档 §已知边界）。
+//! 诚实边界：按 2026-11-20 定案，框架不提供独立的 `test_driver` 门面（见
+//! `documents/zh/focus_navigation.md` §8 与 `roadmap/RoadmapFinished.md`）。判据 5 改用既有无头能力取证：
+//! 无头断言复用既有焦点单测（`focus_chain_tests` / `focus_modal_tests` / `a11y_tests` 的表驱动与脚本化
+//! 按键序列用例）及本页测试（对真实 `.ui` 的焦点链 / Tab 顺序 / 无障碍树投影断言）；`global_api`
+//! 提供无障碍查询与事件注入 API，`focus_next/prev` 需真实窗口、无头侧驱动同实现的 `WidgetRegistry`
+//! 方法。真按键脚本走平台级输入注入工具（Windows `SendInput` / macOS `CGEvent` / 自动化脚本），
+//! 框架内不开门面；实机走查仍可手动按键演示。未做屏幕阅读器实机取证（UIA/AX/ATK 原生桥显式不做）。
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
@@ -175,5 +179,151 @@ mod tests {
         };
         assert!(dump.contains("generic [hidden]"), "root 应标 hidden: {dump}");
         assert!(dump.contains("  button “保存” [disabled]"), "子节点缩进 + disabled 标记: {dump}");
+    }
+
+    /// 解析示例页 `.ui` 为源组件树（与运行期同一份 DSL 文本）。
+    fn page_components() -> Vec<huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
+        let v = global_api::create_view("ui/ac/focus_accessibility")
+            .expect("view 'ac/focus_accessibility' not registered");
+        let ui = v.get_ui_content();
+        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+            .unwrap_or_else(|e| panic!("focus_accessibility DSL 解析失败：{e}"));
+        huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&ui)
+    }
+
+    /// 按 widget id 在源树里前序查组件。
+    fn find<'a>(
+        nodes: &'a [huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component],
+        id: u64,
+    ) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
+        for n in nodes {
+            if n.id == id {
+                return Some(n);
+            }
+            if let Some(hit) = find(&n.children, id) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    /// 组件用于快照断言的语义标签：`text` 优先、回退 `placeholder`（均无则空串）。
+    fn label_of(c: &huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component) -> String {
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::AttrValue;
+        ["text", "placeholder"]
+            .iter()
+            .find_map(|k| match c.attributes.get(*k) {
+                Some(AttrValue::String(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// 无头焦点回归（①）：对真实示例页 `.ui` 解析出的源组件树收集 Tab 链，并在控件注册表层用
+    /// 脚本化 Tab / Shift-Tab / Enter 走一遍，钉住焦点顺序（tab-index>0 优先升序、focusable:false
+    /// 与 enabled:false 跳过）与环绕 / 反向 / Enter 合成 Click。
+    #[test]
+    fn focus_chain_and_scripted_keys_on_example_page() {
+        use huiyu_gui::core::component::widget::button::Button;
+        use huiyu_gui::core::component::widget::widget_trait::{
+            collect_focus_chain, Widget, WidgetRegistry,
+        };
+        use huiyu_gui::core::event::{EventType, KeyMods};
+        use std::sync::{Arc, Mutex};
+
+        let comps = page_components();
+        let chain = collect_focus_chain(&comps, &|_| true);
+        let labels: Vec<String> = chain
+            .iter()
+            .map(|&id| {
+                let c = find(&comps, id).expect("链上的 id 必来自源树");
+                format!("{}:{}", c.tag, label_of(c))
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Button:tab-index 1",
+                "Button:tab-index 2",
+                "Button:← 返回首页",
+                "Input:输入框",
+                "CheckBox:复选",
+                "Link:链接(可聚焦)",
+                "Switch:",
+                "Button:打开外层 Dialog",
+                "Button:", // ③ Action 引用的 Button（源树里只有 action:"save"，无 text）
+                "Button:刷新无障碍树",
+                "Button:自定义角色/名称",
+                "Input:外层内输入框",
+                "Button:打开内层 Dialog",
+                "Input:内层内输入框",
+                "Button:确定",
+            ],
+            "示例页 Tab 链语义顺序不符（新增/删除可聚焦件或改了 tab-index/focusable/enabled？）"
+        );
+
+        // 控件注册表层脚本化按键：为链上每个 id 插入实建件（Button 可作为通用可点击实建件）。
+        let mut reg = WidgetRegistry::new();
+        for &id in &chain {
+            let b = Button::new(0.0, 0.0, 10.0, 10.0, "x");
+            reg.insert(id, Arc::new(Mutex::new(Box::new(b) as Box<dyn Widget>)));
+        }
+        reg.set_focus_source(&comps);
+        assert_eq!(reg.current_focus_chain(), chain, "注册表现算链应与纯函数一致");
+
+        let mods = KeyMods::default();
+        let mut visited = Vec::new();
+        for _ in 0..chain.len() {
+            reg.handle_key_event("Tab", mods);
+            visited.push(reg.focused_widget_id().expect("Tab 后应有焦点"));
+        }
+        assert_eq!(visited, chain, "脚本化 Tab 序列应逐件走完整条链");
+        reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(chain[0]), "链尾 Tab 应环绕至链首");
+
+        // Shift-Tab 反向：链首 → 链尾。
+        let mut shift = KeyMods::default();
+        shift.shift = true;
+        reg.handle_key_event("Tab", shift);
+        assert_eq!(reg.focused_widget_id(), Some(chain[chain.len() - 1]), "Shift-Tab 应反向环绕");
+
+        // Enter 键盘激活：回到链首（tab-index 1 的 Button）按 Enter 应合成 Click。
+        reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(chain[0]));
+        let evs = reg.handle_key_event("Enter", mods);
+        assert_eq!(evs.len(), 1, "Enter 激活 Button 应合成一条事件: {evs:?}");
+        assert_eq!(evs[0].event_type, EventType::Click);
+        assert_eq!(evs[0].widget_id, chain[0]);
+    }
+
+    /// 无头无障碍回归（④）：对同一示例页源树做无障碍投影快照——`accessible-role/name` 覆盖、
+    /// `disabled` 状态位、`accessible-hidden` 整子树剔除都按文档口径落地。
+    #[test]
+    fn accessibility_projection_of_example_page() {
+        use huiyu_gui::core::component::widget::widget_trait::build_a11y_nodes;
+
+        let comps = page_components();
+        let tree = build_a11y_nodes(&comps);
+        assert_eq!(tree.len(), 1, "示例页根为单个 VLayout");
+        assert_eq!(tree[0].role, "generic");
+        let mut dump = String::new();
+        super::render_nodes(&tree, 0, &mut dump);
+        assert!(
+            dump.contains("button “提交按钮”"),
+            "accessible-role/name 应覆盖默认映射:\n{dump}"
+        );
+        assert!(
+            dump.contains("button “禁用(disabled)” [disabled]"),
+            "enabled:false 应带 disabled 状态位:\n{dump}"
+        );
+        assert!(
+            !dump.contains("对辅助技术隐藏"),
+            "accessible-hidden 子树不应进树:\n{dump}"
+        );
+        assert!(
+            dump.contains("text “键盘导航 · 声明式动作 · 无障碍（M33）”"),
+            "正常文本节点应保留:\n{dump}"
+        );
+        assert!(super::count_nodes(&tree) > 20, "示例页无障碍树不应为空壳");
     }
 }

@@ -1726,6 +1726,100 @@ impl WidgetFactory {
         }
     }
 
+    // ==================== P1-4 单节点增量更新（patch_widget_attrs） ====================
+
+    /// P1-4：按 widget id 反查其所属视图（只查主注册表；多视图并存时取首个命中）。
+    ///
+    /// 锁序：先短读 `VIEW_REGISTRY` 快照各视图注册表 Arc 并释放，再逐个锁 `widget_registry`
+    /// （遵守 `VIEW_REGISTRY → widget_registry` 的全局锁序，不持 VIEW 锁取 widget 锁）。
+    pub(crate) fn find_view_id_for_widget(widget_id: u64) -> Option<ViewId> {
+        let snapshot: Vec<(ViewId, Arc<Mutex<WidgetRegistry>>)> = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            registry
+                .views
+                .iter()
+                .map(|(id, v)| (*id, v.widget_registry.clone()))
+                .collect()
+        };
+        for (view_id, reg) in snapshot {
+            if reg.lock().map(|r| r.contains(widget_id)).unwrap_or(false) {
+                return Some(view_id);
+            }
+        }
+        None
+    }
+
+    /// P1-4 单节点增量更新门面：直接在当前 widget 实例上应用几何/显示类属性
+    /// （`x`/`y`/`width`/`height`/`visible`/`opacity`），不走 `update_region` 文本重解析。
+    ///
+    /// 成功（返回 `true`）时已标脏并请求所属视图重绘；任一属性不受支持、值非法或
+    /// widget id 无效则返回 `false` 且不改树，调用方应回退整篇重建。
+    pub(crate) fn patch_widget_attrs(widget_id: u64, attrs: &[(&str, &str)]) -> bool {
+        let Some(view_id) = Self::find_view_id_for_widget(widget_id) else {
+            return false;
+        };
+        let Some(reg) = Self::get_widget_registry_sync(view_id) else {
+            return false;
+        };
+        let ok = reg
+            .lock()
+            .map(|mut r| r.patch_widget_attrs(widget_id, attrs))
+            .unwrap_or(false);
+        if ok {
+            crate::app::app::Application::request_redraw_for_view(view_id);
+        }
+        ok
+    }
+
+    /// P1-4 配套：按「DSL `id:` 根节点 + 子索引路径」在指定视图中查出对应 widget id。
+    ///
+    /// 供 designer 预览插槽这类「运行期 `update_region` 解析出的组件树」把模型侧的
+    /// 节点路径映射回真实 widget id，再交给 [`Self::patch_widget_attrs`] 局部更新。
+    /// 路径每一段是父节点 `children` 的下标；查不到/该件未进主注册表返回 `None`。
+    pub(crate) fn widget_id_at_dsl_path(
+        view_id: ViewId,
+        root_dsl_id: &str,
+        path: &[usize],
+    ) -> Option<u64> {
+        fn find_root<'a>(comps: &'a [Component], dsl_id: &str) -> Option<&'a Component> {
+            for c in comps {
+                if matches!(c.attributes.get("id"), Some(AttrValue::String(s)) if s == dsl_id) {
+                    return Some(c);
+                }
+                if let Some(found) = find_root(&c.children, dsl_id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        // 直接持 VIEW_REGISTRY 读锁定位组件 id 并快照注册表 Arc（不克隆整棵组件树，拖拽帧高频调用）。
+        let (id, reg) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let view = registry.get(view_id)?;
+            let mut node = find_root(&view.components, root_dsl_id)?;
+            for &idx in path {
+                node = node.children.get(idx)?;
+            }
+            (node.id, view.widget_registry.clone())
+        };
+        let exists = reg.lock().map(|r| r.contains(id)).unwrap_or(false);
+        if exists { Some(id) } else { None }
+    }
+
+    /// P1-4 配套：按「DSL `id:` 根节点 + 子索引路径」取该 widget 当前绝对几何
+    /// `(x, y, width, height)`。供 designer 拖拽帧以按下基准 + 增量换算目标几何
+    /// （抹平布局偏移/缩放差异），再交给 [`Self::patch_widget_attrs`] 局部更新。
+    pub(crate) fn widget_geometry_at_dsl_path(
+        view_id: ViewId,
+        root_dsl_id: &str,
+        path: &[usize],
+    ) -> Option<(f32, f32, f32, f32)> {
+        let id = Self::widget_id_at_dsl_path(view_id, root_dsl_id, path)?;
+        let reg = Self::get_widget_registry_sync(view_id)?;
+        let geo = reg.lock().ok()?.widget_geometry(id);
+        geo
+    }
+
     // ====================  冒泡阻断（回调体内即时阻断，运行期标志） ====================
 
     /// 置位「当前正在派发的这条事件不再向父链上抛」。供 `#[callback]` 处理体内按条件调用
@@ -11653,6 +11747,10 @@ impl WidgetFactory {
             // hidden 组件：跳过渲染。若不跳过，因其控件未创建会落入下面 else 分支的
             // render_layout_component→render_default，把零尺寸块连同 tag 文字画在左上角。
             if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
+                continue;
+            }
+            // P1-4：单节点 patch 置隐藏的件整棵子树跳过渲染（与 hidden 语义同口径）。
+            if registry.is_widget_hidden(layout.id) {
                 continue;
             }
 

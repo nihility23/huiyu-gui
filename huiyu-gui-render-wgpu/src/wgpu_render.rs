@@ -51,10 +51,14 @@ use lyon::tessellation::{
 // 文字：cosmic-text 负责 CPU shaping + SwashCache 字形灰度光栅（经其 re-export 拿
 // SwashImage/CacheKey/SubpixelBin/SwashContent，无需直接依赖 swash）；load_msyh_font 内嵌中文字体。
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, Style, SubpixelBin,
-    SwashCache, SwashContent, Weight,
+    Attrs, Buffer, CacheKey, CacheKeyFlags, Fallback, Family, FontSystem, Metrics, PlatformFallback,
+    Shaping, Style, SubpixelBin, SwashCache, SwashContent, Weight,
 };
-use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
+use huiyu_gui_common::util::font_util::{
+    fallback_font_families, family_chain, load_fallback_font_data, load_msyh_font,
+    load_registered_font_data,
+};
+use unicode_script::Script as UnicodeScript;
 
 use crate::gpu_context::GpuContext;
 use crate::gpu_perf::{self, GpuBatchPerf};
@@ -509,6 +513,9 @@ pub struct WgpuRender {
     swash_cache: Mutex<SwashCache>,
     /// 当前字体库**实际存在**的倾斜样式集合；缺失时 [`WgpuRender::style_attrs`] 退化为合成斜体（避 panic）。
     slant_styles: Vec<Style>,
+    /// 自定义字体注册名（全小写）→ 库内真实族名（`font_util::register_font` 登记）。
+    /// [`WgpuRender::family_for`] 先查本表换成真实族名。
+    font_aliases: HashMap<String, String>,
     /// 字形 atlas 落位缓存：`CacheKey`（bin 归零，位置无关）→ 落位 + side-bearing。命中即复用、不重栅。
     glyph_cache: HashMap<CacheKey, GlyphInfo>,
     /// 本帧文字顶点/索引（NDC pos + atlas uv + 预乘色），与图元/图像顶点分开（三管线布局不同）。
@@ -681,13 +688,66 @@ impl WgpuRender {
             })
         };
 
-        // —— 文字：字体系统（内嵌 msyh + 探测斜体字面）+ atlas 采样管线 + R8 字形图集 ——
-        let mut font_system = FontSystem::new();
+        // —— 文字：字体系统（内嵌 msyh + P2-9 回退族 + 注册字体别名 + 探测斜体字面）+ atlas 采样管线 + R8 字形图集 ——
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_monospace_family("Noto Sans Mono");
+        db.set_sans_serif_family("Open Sans");
+        db.set_serif_family("DejaVu Serif");
         if let Ok(font_data) = load_msyh_font() {
-            font_system.db_mut().load_font_data(font_data);
+            db.load_font_data(font_data);
         } else {
             tracing::error!("Failed to load font for wgpu cosmic-text");
         }
+        // P2-9：加载符号/图标/彩色 emoji 回退字体（库里已有同族则跳过）。
+        for (family, data) in load_fallback_font_data() {
+            let fam_lower = family.to_ascii_lowercase();
+            let already = db
+                .faces()
+                .flat_map(|face| face.families.iter())
+                .any(|(name, _)| name.to_ascii_lowercase() == fam_lower);
+            if !already {
+                db.load_font_data(data);
+            }
+        }
+        // 自定义字体（`font_util::register_font`）：加载并按注册名建别名映射。
+        let mut font_aliases: HashMap<String, String> = HashMap::new();
+        let mut registered_path_family: HashMap<String, String> = HashMap::new();
+        for (alias, path, data) in load_registered_font_data() {
+            if let Some(actual) = registered_path_family.get(&path) {
+                font_aliases.insert(alias.to_ascii_lowercase(), actual.clone());
+                continue;
+            }
+            let before: std::collections::HashSet<cosmic_text::fontdb::ID> =
+                db.faces().map(|face| face.id).collect();
+            db.load_font_data(data);
+            let actual = db
+                .faces()
+                .find(|face| !before.contains(&face.id))
+                .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
+            match actual {
+                Some(actual) => {
+                    tracing::debug!(
+                        "wgpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
+                        alias,
+                        path,
+                        actual
+                    );
+                    registered_path_family.insert(path, actual.clone());
+                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
+                }
+                None => tracing::warn!(
+                    "wgpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                    alias,
+                    path
+                ),
+            }
+        }
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            "zh-CN".to_string(),
+            db,
+            HuiyuFallback,
+        );
         // 登记库里实际存在的倾斜样式：请求库中没有的字面会令 cosmic 候选为空、shaping panic；
         // 据此在 [`style_attrs`] 里退化为 Normal 字面 + FAKE_ITALIC 合成斜体（探测一次，对齐 tiny-skia）。
         let mut slant_styles: Vec<Style> = Vec::with_capacity(3);
@@ -775,6 +835,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             font_system: Mutex::new(font_system),
             swash_cache: Mutex::new(swash_cache),
             slant_styles,
+            font_aliases,
             glyph_cache: HashMap::new(),
             text_vertices: Vec::new(),
             text_indices: Vec::new(),
@@ -1900,6 +1961,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
+    /// 把请求的字体族解析为库中实际存在的族（wgpu 版简化：无 known_families 探测）。
+    ///
+    /// 逗号回退链取链首，若链首命中 `font_aliases`（`font_util::register_font` 登记的自定义
+    /// 字体注册名）则换成库内真实族名；缺失字形的逐字形回退仍由 cosmic-text `FontFallbackIter`
+    /// （含 [`HuiyuFallback`]）自动完成。
+    fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
+        let primary = family_chain(requested).into_iter().next().unwrap_or(requested);
+        if let Some(actual) = self.font_aliases.get(&primary.to_ascii_lowercase()) {
+            return Family::Name(actual.as_str());
+        }
+        Family::Name(primary)
+    }
+
     /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
     /// 带 `(text, size, bold, italic, family)` 缓存，避免重复 shaping（移植自 tiny-skia）。
     fn measure_text_width(&self, text: &str, font_size: f32, bold: bool, italic: bool, family: Option<&str>) -> f32 {
@@ -1928,10 +2002,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
             }
             if let Some(fam) = family {
-                // 逗号回退链取首选族（wgpu 无 known_families 探测，取链首后靠 cosmic-text
-                // 逐字形 FontFallbackIter 回退缺字形，避免把整串 "A, B, sans-serif" 当一个族名）。
-                let primary = family_chain(fam).into_iter().next().unwrap_or(fam);
-                attrs = attrs.family(Family::Name(primary));
+                // 逗号回退链取首选族，自定义字体注册名经 family_for 换成真实族名；缺字回退靠 FontFallbackIter。
+                attrs = attrs.family(self.family_for(fam));
             }
             buffer.set_text(text, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(true);
@@ -1981,14 +2053,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let max_width = text.max_width.map(|w| w as f32 * sf);
             buffer.set_size(max_width, None);
             let (style, flags) = self.style_attrs(text.font.style);
-            // `font-family` 声明为逗号回退链时取首选族（整串会被 cosmic-text 误当单一族名）；
+            // `font-family` 声明为逗号回退链时取首选族（链首经 family_for 消解自定义字体别名）；
             // 缺失字形（emoji / 图标字体）的跨 face 回退仍由 cosmic-text `FontFallbackIter` 自动完成。
-            let primary_family = family_chain(&text.font.family)
-                .into_iter()
-                .next()
-                .unwrap_or(text.font.family.as_str());
             let attrs = Attrs::new()
-                .family(Family::Name(primary_family))
+                .family(self.family_for(&text.font.family))
                 .weight(map_weight(text.font.weight))
                 .style(style)
                 .cache_key_flags(flags);
@@ -2108,6 +2176,24 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 self.add_damage(sx, sy, ex - sx, ey - sy);
             }
         }
+    }
+}
+
+/// P2-9 字体回退实现（三个后端同构）：`common_fallback` 返回 [`fallback_font_families`]
+/// （CJK → 彩色 emoji → 符号/图标），其余委派平台默认实现。
+struct HuiyuFallback;
+
+impl Fallback for HuiyuFallback {
+    fn common_fallback(&self) -> &'static [&'static str] {
+        fallback_font_families()
+    }
+
+    fn forbidden_fallback(&self) -> &'static [&'static str] {
+        PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: UnicodeScript, locale: &str) -> &'static [&'static str] {
+        PlatformFallback.script_fallback(script, locale)
     }
 }
 

@@ -1043,6 +1043,9 @@ impl Application {
                     };
                     
                     if let Some(current_view_id) = current_view_id {
+                        // P0-3：原地切换视图前先向旧视图中仍处于按下/拖拽态的组件补发一次
+                        // 收尾（@mouseup，与窗口失焦同口径），避免拖拽批次跨页残留。
+                        Self::finish_dangling_gestures(actual_window_id, Some(current_view_id)).await;
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
                             if is_new_window {
                                 // 新窗诞生即兑现模态意图——DSL
@@ -2140,6 +2143,24 @@ impl Application {
         crate::common::global_api::set_default_window_icon(path);
     }
 
+    /// 登记一个自定义字体别名（`font-family` 可写注册名），转发 [`global_api::register_font`](crate::common::global_api::register_font)。
+    ///
+    /// 通常在应用装配阶段（`configure`）调用：名称忽略 ASCII 大小写、重复登记覆盖；
+    /// 路径经资源提供者解析（支持相对资源根）。返回 `Err` 为入参非法或文件不可读。
+    pub fn register_font(name: &str, path: &str) -> Result<(), String> {
+        crate::common::global_api::register_font(name, path)
+    }
+
+    /// 注销一个自定义字体别名（返回是否确实移除了）。
+    pub fn unregister_font(name: &str) -> bool {
+        crate::common::global_api::unregister_font(name)
+    }
+
+    /// 当前已登记的自定义字体（按登记顺序）。
+    pub fn registered_fonts() -> Vec<crate::common::global_api::RegisteredFont> {
+        crate::common::global_api::registered_fonts()
+    }
+
     /// 导航到指定名称的视图（**目标界面是 `Window` 根则新开一个顶层窗口**）。
     ///
     /// 走哪条路径由目标视图的根标签自动判定，调用方无需区分：
@@ -2927,6 +2948,35 @@ impl Application {
         fired
     }
 
+    /// 失配收尾：向窗口当前视图及收件常驻层中仍处于按下/拖拽态的组件补发一次 `@mouseup`
+    /// （计划 P0-3）。正常抬起路径已复位相关状态，故不会双发。
+    async fn finish_dangling_gestures(window_id: u64, view_id: Option<u64>) {
+        let Some(view_id) = view_id else { return; };
+        let mut targets: Vec<(u64, Vec<Event>)> = Vec::new();
+        if let Some(reg) = WidgetFactory::get_widget_registry_sync(view_id) {
+            let events = { reg.lock().unwrap().finish_dangling_mouse_gesture() };
+            if !events.is_empty() {
+                targets.push((view_id, events));
+            }
+        }
+        for rail_id in WidgetFactory::event_recipient_ids_for(Some(window_id), view_id) {
+            if rail_id == view_id {
+                continue;
+            }
+            if let Some(reg) = WidgetFactory::get_widget_registry_sync(rail_id) {
+                let events = { reg.lock().unwrap().finish_dangling_mouse_gesture() };
+                if !events.is_empty() {
+                    targets.push((rail_id, events));
+                }
+            }
+        }
+        for (target_view_id, events) in targets {
+            for ev in events {
+                WidgetFactory::dispatch_event(target_view_id, ev).await;
+            }
+        }
+    }
+
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
         // **advice §8.2**：应用级全局热键先于模态挡板处理——全局键不是「某个窗口的键盘正文输入」，
@@ -3184,6 +3234,19 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
                 }
                 }
+            }
+            InnerEvent::MouseCancelEvent(_) => {
+                // 窗口失焦/被遮挡/视图切换导致抬起丢失：清拖拽广播标志，并向当前视图与收件
+                // 常驻层中仍处于按下/拖拽态的组件补发一次收尾（@mouseup），避免拖拽批次残留。
+                Self::get_instance()
+                    .pointer_drag_active
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                let view_id = {
+                    let windows_read = windows.read().await;
+                    windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                };
+                Self::finish_dangling_gestures(window_id, view_id).await;
+                Self::render_dirty_window(windows, window_id).await;
             }
             InnerEvent::MouseReleaseEvent(_, _mouse, pos) => {
                 // 一次按下-拖动-抬起序列结束，清除拖拽态广播标志

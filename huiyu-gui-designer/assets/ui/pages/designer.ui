@@ -191,6 +191,24 @@ HLayout {
                     Label { text: "Y" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
                     Input { value: {{pe_y}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_y_edit" @confirm: "pe_y_edit" }
                 }
+                # 布局属性：容器剩余的权重（weight）与盒模型（padding/margin/space），对任意组件可写；
+                # 值按 DSL 字面量原样往返（如 1 / 8px），不写父布局语义校验，避免误伤未支持的属性写法。
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "权重" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_weight}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_weight_edit" @confirm: "pe_weight_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "内边距" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_padding}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_padding_edit" @confirm: "pe_padding_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "外边距" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_margin}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_margin_edit" @confirm: "pe_margin_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "间距" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_space}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_space_edit" @confirm: "pe_space_edit" }
+                }
                 HLayout { width: match_parent height: 26px space: 6px v-align: center
                     Label { text: "文字色" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
                     Input { value: {{pe_color}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_color_edit" @confirm: "pe_color_edit" }

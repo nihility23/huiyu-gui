@@ -1999,6 +1999,8 @@ impl Tree {
     /// 解析模板文本中的变量插值（支持数据项字段值）
     /// 支持 $index/$key/$name 与 {{field_name}} 从 TreeItemData::get_value 获取字段值
     fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, node_data: &dyn TreeItemData) -> String {
+        // 行模板里写 `{{...}}` 时告警一次（不改写文本，保持兼容），引导改用 `$field`/`$row.field`。
+        super::list::warn_braces_in_row_template(&self.id, text);
         let mut result = text.to_string();
         result = result.replace("$index", &index.to_string());
         result = result.replace("{{index}}", &index.to_string());
@@ -2006,6 +2008,9 @@ impl Tree {
         result = result.replace("{{key}}", key);
         result = result.replace("$name", display_value);
         result = result.replace("{{name}}", display_value);
+        // `$row.field`：显式行作用域前缀（Tree 既有只认内置 token，未引入裸 `$field` 以保旧语义；
+        // 未命中字段时保留原文）。
+        result = super::list::resolve_row_prefixed_fields(&result, |name| node_data.get_value(name));
 
         // 处理 {{field_name}} 形式的字段插值
         while let Some(start) = result.find("{{") {

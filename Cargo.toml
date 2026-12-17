@@ -117,6 +117,8 @@ quote = "1.0.40"
 syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
 proc-macro2 = "1.0"
 cosmic-text = "0.14"
+# cosmic-text 回退接口 `Fallback::script_fallback` 的 `unicode_script::Script` 类型（版本与其一致）。
+unicode-script = "0.5"
 # 字体查询（cosmic-text 内部依赖的同一份 crate）。render-vello-cpu 需要按 fontdb::ID
 # 取回字体原始字节来构造 peniko::FontData（vello 的 peniko 0.6 与 cosmic-text 0.14
 # 依赖的 peniko 0.3 不同源，`Font::as_peniko()` 无法跨版本复用）。cosmic-text 已把
@@ -244,3 +246,9 @@ docboss-render = { version = "0.3.0", git = "https://github.com/4thel00z/docboss
 betteroffice-xlsx = "0.6"
 # Markdown：pulldown-cmark 解析 CommonMark 事件流，由后端自绘分页（纯 Rust、全 target 可编译）。
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# 压缩字体支持（huiyu-gui-common 字体库）：字体资产可压缩存放（.br / .gz），加载时按需解压。
+# 两者均纯 Rust、无 C/FFI：flate2 显式走 rust_backend（miniz_oxide），brotli-decompressor 仅取 std。
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = { version = "4", default-features = false, features = ["std"] }
+# 仅供 huiyu-gui-common 单测生成 brotli 压缩样张（dev-dependencies，不进运行期依赖图）。
+brotli = { version = "5", default-features = false, features = ["std"] }

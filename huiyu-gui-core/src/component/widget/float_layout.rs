@@ -74,6 +74,9 @@ pub struct FloatLayout {
     /// 最小宽 / 最小高（resize 下限）
     pub min_width: f32,
     pub min_height: f32,
+    /// 最大宽 / 最大高（resize / 布局上限；`None` = 未声明，无上限）
+    pub max_width: Option<f32>,
+    pub max_height: Option<f32>,
 
     // 外观
     pub background_color: Option<ColorStyle>,
@@ -136,6 +139,8 @@ impl FloatLayout {
             is_visible: false,
             min_width: 160.0,
             min_height: 120.0,
+            max_width: None,
+            max_height: None,
             background_color: None,
             border_color: None,
             border_width: None,
@@ -372,8 +377,15 @@ impl FloatLayout {
             return false;
         }
         if self.is_resizing {
-            let nw = (mx - self.x).max(self.min_width).max(BALL_SIZE);
-            let nh = (my - self.y).max(self.min_height).max(BALL_SIZE);
+            let mut nw = (mx - self.x).max(self.min_width).max(BALL_SIZE);
+            let mut nh = (my - self.y).max(self.min_height).max(BALL_SIZE);
+            // 上限约束：与主布局引擎同口径——非法组合（min > max）按 max 优先。
+            if let Some(mw) = self.max_width {
+                nw = nw.min(mw.max(BALL_SIZE));
+            }
+            if let Some(mh) = self.max_height {
+                nh = nh.min(mh.max(BALL_SIZE));
+            }
             let changed = (nw - self.width).abs() > 0.5 || (nh - self.height).abs() > 0.5;
             if changed {
                 self.width = nw;
@@ -617,6 +629,25 @@ impl FloatLayout {
             // 隐式竖排：space 默认 8，容器级声明取宿主节点
             self.emit_vertical(host, children, cx, cy, cw, ch, 8.0, &mut Vec::new());
         }
+        // P1-5 容器级缩放：FloatLayout 子件不进主布局引擎，缩放在此按内容区左上角为基准
+        // 施加到已排定的子件几何上（与主布局 `locate::scale_result_about` 同口径）。
+        let s = huiyu_gui_ui::tree::locate::component_scale(host);
+        if (s - 1.0).abs() > 1e-4 {
+            let (ox, oy) = (cx, cy);
+            for fc in self.children.iter_mut() {
+                let abs_x = self.x + fc.base_x;
+                let abs_y = self.y + fc.base_y;
+                let nx = ox + (abs_x - ox) * s;
+                let ny = oy + (abs_y - oy) * s;
+                fc.base_x = nx - self.x;
+                fc.base_y = ny - self.y;
+                fc.w *= s;
+                fc.h *= s;
+                if let Ok(mut w) = fc.widget.lock() {
+                    w.set_size(fc.w, fc.h);
+                }
+            }
+        }
         self.position_children();
     }
 
@@ -644,6 +675,7 @@ impl FloatLayout {
             // 子件再按主引擎 `locate::calculate_box_layout` 的同一套叠放几何递归落位。
             let box_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
             let box_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };
+            let (box_w, box_h) = layout_util::clamp_size(c, box_w, box_h, w, h);
             self.create_and_push(c, x, y, box_w, box_h);
             let kids = layout_util::stack_child_positions(c, x, y, box_w, box_h,
                 |kid, _cw| layout_util::size_or(kid, "height", box_h));
@@ -653,6 +685,7 @@ impl FloatLayout {
         } else {
             let leaf_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
             let leaf_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };
+            let (leaf_w, leaf_h) = layout_util::clamp_size(c, leaf_w, leaf_h, w, h);
             self.create_and_push(c, x, y, leaf_w, leaf_h);
         }
     }
@@ -692,6 +725,7 @@ impl FloatLayout {
                 layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
+            let (child_w, child_h) = layout_util::clamp_size(kid, child_w, child_h, w, h);
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
             // `justify-content` 追加的余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
@@ -739,6 +773,7 @@ impl FloatLayout {
                 layout_util::size_or(kid, "width", 80.0)
             };
             let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
+            let (child_w, child_h) = layout_util::clamp_size(kid, child_w, child_h, w, h);
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_x += space + extra_gap;
@@ -1434,5 +1469,55 @@ mod tests {
         let mut f2 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
         f2.build_content_children(&bare, 0.0, 0.0, 320.0, 220.0);
         assert_eq!(bg_of(&f2, 862), (3, 0, 0, 0, 0), "无底浮动面板里的 Label 应按主题浮层底色播种");
+    }
+
+    /// 面板自身 resize 受 `max-width`/`max-height` 与 `min-width`/`min-height` 约束夹取。
+    #[test]
+    fn panel_resize_respects_min_and_max_constraints() {
+        let mut f = visible_float();
+        f.min_width = 160.0;
+        f.min_height = 120.0;
+        f.max_width = Some(280.0);
+        f.max_height = Some(180.0);
+
+        f.is_resizing = true;
+        f.handle_mouse_move(1000.0, 1000.0);
+        assert_eq!((f.width, f.height), (280.0, 180.0), "resize 上限应夹到 max-width/max-height");
+
+        f.handle_mouse_move(20.0, 20.0);
+        assert_eq!((f.width, f.height), (160.0, 120.0), "resize 下限应夹到 min-width/min-height");
+
+        // 非法组合 min > max 时按 max 优先（与主布局引擎同口径）。
+        f.min_width = 300.0;
+        f.max_width = Some(240.0);
+        f.handle_mouse_move(1000.0, 1000.0);
+        assert_eq!(f.width, 240.0, "min > max 时宽度按 max 优先夹到 240，实际 {}", f.width);
+    }
+
+    /// 面板内容子件同样受 min/max 约束：`emit_vertical` 夹取后写入控件尺寸。
+    #[test]
+    fn content_children_respect_size_constraints() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        let mut label = Component::new("Label".to_string());
+        label.id = 951;
+        label.attributes.insert("width".to_string(), px(100.0));
+        label.attributes.insert("min-width".to_string(), px(150.0));
+        label.attributes.insert("height".to_string(), px(40.0));
+        label.attributes.insert("max-height".to_string(), px(20.0));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 950;
+        v.children.push(label);
+        let mut host = Component::new("FloatLayout".to_string());
+        host.children.push(v);
+
+        let mut f = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f.build_content_children(&host, 0.0, 0.0, 320.0, 220.0);
+        let w = f.find_widget_by_id(951).expect("内容子件应已建件");
+        let w = w.lock().unwrap();
+        let (sw, sh) = w.get_size();
+        assert_eq!((sw, sh), (150.0, 20.0), "内容子件应按 min-width/max-height 夹取，实际 ({sw},{sh})");
     }
 }

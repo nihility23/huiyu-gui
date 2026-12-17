@@ -99,14 +99,17 @@
 
 ## 8. 已知边界与不做
 
-- **判据 5（键盘可达性回归 = 脚本化按键序列 + 无头断言）依赖 `test_driver` 门面**⇒ **该门面已于
-  2026-11-20 整体拍板「明确不做」**，故本判据**结清为登记不做**，不再挂「拆期待补」。
-  本里程碑实际有的取证：无头单测覆盖遍历骨架 / 模态栈 / 焦点环判定（`focus_chain_tests` / `focus_modal_tests`），
-  另有桌面侧用 `scripts/hy_gui_probe.ps1`（历史脚本，当前仓未含）的 `pkey enter` 取到的**真实按键**读数
-  （对照组按键合成 `@click` 生效、模态期间同键零日志）。
-  **明确未做**：全示例页的脚本化按键序列 + 无头断言基线；屏幕阅读器实机取证（Windows 开发机，
-  VoiceOver/讲述人无法本机取证，且 UIA/AX/ATK 原生桥显式不做）。
-  决策与影响面存档见 `roadmap/RoadmapFinished.md` 的「网络与生态（明确不做）」节。
+- **判据 5（键盘可达性回归 = 脚本化按键序列 + 无头断言）不再依赖独立 `test_driver` 门面**：
+  该门面已于 2026-11-20 整体拍板「明确不做」（决策与影响面存档见 `roadmap/RoadmapFinished.md` 的
+  「网络与生态（明确不做）」节）。替代路径有两条：
+  1. **无头回归**：复用既有焦点单测（`focus_chain_tests` / `focus_modal_tests` / `a11y_tests` 的表驱动与
+     脚本化按键序列用例）与示例页测试对真实 `.ui` 的焦点链 / Tab 顺序 / 无障碍树投影断言；`global_api`
+     提供无障碍查询（`query_accessibility_tree`）与事件注入（`trigger_widget_event(_by_id)`）；
+     `focus_next` / `focus_prev` / `focused_widget_id` 需当前真实窗口，无头侧驱动同实现的
+     `WidgetRegistry` 方法（辅助函数仅放 `#[cfg(test)]` 或示例测试模块，不新增公开 API）。
+  2. **真按键脚本**：走平台级输入注入工具（Windows `SendInput` / macOS `CGEvent` / 自动化脚本；历史脚本
+     `scripts/hy_gui_probe.ps1` 当前仓未含的 `pkey enter` 读数可作真机取证参考），框架内不内置驱动门面。
+- **明确未做**：屏幕阅读器实机取证（Windows 开发机，VoiceOver/讲述人无法本机取证，且 UIA/AX/ATK 原生桥显式不做）。
 - 不做焦点动画、不做方向键通用网格导航（Table/Tree 局部行为维持既有）、不做可视化焦点编辑。
 
 ## 9. 实现位置
@@ -115,9 +118,10 @@
 - 链收集 / 推进 / 拦截 / 焦点环 / 模态栈：`huiyu-gui-core/src/component/widget/widget_trait.rs`。
 - 源树快照写入：`WidgetRegistry::set_focus_source`（由 `widget_factory::register_view_with_box` 顶层建表后调用）。
 - 门面：`huiyu-gui-core/src/common/global_api.rs`（`focus_next` / `focus_prev` / `focused_widget_id`）。
-- 常驻测试：`widget_trait.rs` 的 `focus_chain_tests`（混合容器走查、tab-index、各状态过滤、hidden 子树截断、
-  `advance_focus` 环绕/脱链、文本件放行）+ `focus_modal_tests`（模态栈 LIFO、`sync_modal_frames`、
-  封闭、`focusable_inner_ids` 钩子）。
+- 常驻测试：`widget_trait.rs` 的 `focus_chain_tests`（混合容器走查、tab-index、过滤表驱动、hidden 子树截断、
+  `advance_focus` 环绕/脱链、文本件放行、脚本化 Tab/Shift-Tab/Enter 序列）+ `focus_modal_tests`（模态栈 LIFO、
+  `sync_modal_frames`、封闭与归还、`focusable_inner_ids` 钩子、嵌套模态内脚本化移焦）+ `a11y_tests`
+  （无障碍投影与 `query_accessibility_tree`）+ 示例 `focus_accessibility.rs` 测试（真实 `.ui` 的 Tab 链顺序与无障碍树投影）。
 
 ---
 

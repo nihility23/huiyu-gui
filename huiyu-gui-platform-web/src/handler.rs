@@ -584,6 +584,11 @@ impl ApplicationHandler<UserEvent> for WebApp {
             // pointerup，需补发一次抬起把按钮等组件从按下态放回去。
             WindowEvent::Occluded(true) | WindowEvent::Focused(false) => {
                 release_stuck_press(wid);
+                // 统一失配收尾（P0-3）：向仍处于按下/拖拽态的 MouseArea/Canvas 补发 @mouseup，
+                // 并清掉在途拖拽会话（release_stuck_press 已覆盖的按下态此臂为空操作、不会双发）。
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseCancelEvent(wid)));
+                }
             }
             WindowEvent::Occluded(false)
             | WindowEvent::Focused(true)

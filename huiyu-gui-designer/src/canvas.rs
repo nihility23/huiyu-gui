@@ -15,7 +15,7 @@
 //! 实机走查项（见末尾 `hit_select` 的接线说明）。
 
 use huiyu_gui::huiyu_gui_ui::tree::ast::{UiDocument, UiNode};
-use huiyu_gui::huiyu_gui_ui::tree::edit::Editor;
+use huiyu_gui::huiyu_gui_ui::tree::edit::{reparent_coord_for, Editor};
 use huiyu_gui::huiyu_gui_ui::tree::hitmap::{build_hitmap_from_fragment, HitMap};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
 
@@ -375,6 +375,74 @@ pub fn unify_size_rects(rects: &[(f32, f32, f32, f32)], anchor: usize, width: bo
         .collect()
 }
 
+/// **落点插入下标**：给定目标容器标签与其直接子件渲染矩形（须与光标同一坐标系），
+/// 返回新件应插入的子位（`0..=rects.len()`）。纯几何、无文档依赖，可无头验证。
+///
+/// 语义按容器布局类型分支：
+/// - `FloatLayout`（自由定位）：没有顺序可言，恒追加末尾（返回 `len`，落点位置由 x/y 表达）；
+/// - `HLayout`：子件中心 x 在光标左侧的件数（横向顺序）；
+/// - `GridLayout`：按行主序——先把子件按中心 y 聚成行，选离光标最近的行，计其前各行件数 +
+///   本行中心 x 在光标左侧的件数；
+/// - 其余（`VLayout` / `BoxLayout` / 空串等纵向顺序）：子件中心 y 在光标上方的件数。
+pub fn insertion_index(parent_tag: &str, rects: &[(f32, f32, f32, f32)], cursor: (f32, f32)) -> usize {
+    let n = rects.len();
+    if n == 0 {
+        return 0;
+    }
+    match parent_tag {
+        "FloatLayout" => n,
+        "HLayout" => rects.iter().filter(|r| r.0 + r.2 / 2.0 < cursor.0).count(),
+        "GridLayout" => {
+            // 子件按行主序给出：中心 y 相近（半行高以内）的归为同一行。
+            let mut rows: Vec<Vec<(f32, f32, f32, f32)>> = Vec::new();
+            for r in rects {
+                let cy = r.1 + r.3 / 2.0;
+                let same_row = rows
+                    .last()
+                    .and_then(|row| row.first())
+                    .map(|f| (cy - (f.1 + f.3 / 2.0)).abs() <= f.3.max(r.3).max(1.0) / 2.0)
+                    .unwrap_or(false);
+                if same_row {
+                    rows.last_mut().expect("non-empty").push(*r);
+                } else {
+                    rows.push(vec![*r]);
+                }
+            }
+            // 光标落在所有行下方/上方：分别追加末尾 / 插最前（不按行内 x 夹在中间）。
+            let top_all = rects.iter().map(|r| r.1).fold(f32::MAX, f32::min);
+            if cursor.1 < top_all {
+                return 0;
+            }
+            let bottom_all = rects.iter().map(|r| r.1 + r.3).fold(f32::MIN, f32::max);
+            if cursor.1 > bottom_all {
+                return n;
+            }
+            // 选行：垂直区间含光标的行距离为 0，否则取距离最近的行。
+            let mut chosen = 0usize;
+            let mut best = f32::MAX;
+            for (ri, row) in rows.iter().enumerate() {
+                let top = row.iter().map(|r| r.1).fold(f32::MAX, f32::min);
+                let bottom = row.iter().map(|r| r.1 + r.3).fold(f32::MIN, f32::max);
+                let d = if cursor.1 < top {
+                    top - cursor.1
+                } else if cursor.1 > bottom {
+                    cursor.1 - bottom
+                } else {
+                    0.0
+                };
+                if d < best {
+                    best = d;
+                    chosen = ri;
+                }
+            }
+            let before: usize = rows[..chosen].iter().map(|r| r.len()).sum();
+            let in_row = rows[chosen].iter().filter(|r| r.0 + r.2 / 2.0 < cursor.0).count();
+            before + in_row
+        }
+        _ => rects.iter().filter(|r| r.1 + r.3 / 2.0 < cursor.1).count(),
+    }
+}
+
 /// CST 路径（`Vec<usize>`，首元素为根索引）↔ 点分字符串（`"0.2.1"`）互转。
 /// UI 侧点分串表示「画布顶层子节点」路径（不含包裹层根前缀），此处补齐根索引 `0`。
 pub fn ui_path_to_node(ui_path: &str) -> Vec<usize> {
@@ -469,6 +537,7 @@ impl DesignCanvas {
 
     /// 把新节点作为**指定 ui 路径节点**的子件追加到其末尾（`ui_path=""` 即画布根包裹层）。
     /// 与 [`Self::add_node`] 的区别：本函数可插入到任意选中的容器**内部**（解决「VLayout 里加不进子件」）。
+    #[allow(dead_code)] // 按容器末尾追加入口（拖入落位现走 insert_child_at 精确下标；保留本 API 供测试/后续）
     pub fn add_child_to(&mut self, ui_path: &str, node_text: &str) -> bool {
         let parent_path = ui_path_to_node(ui_path);
         let idx = self.editor.doc.node_at(&parent_path).map(|n| n.child_count()).unwrap_or(0);
@@ -495,6 +564,38 @@ impl DesignCanvas {
     pub fn move_child_at(&mut self, parent_ui: &str, from: usize, to: usize) -> bool {
         let parent_path = ui_path_to_node(parent_ui);
         self.editor.move_child(&parent_path, from, to)
+    }
+
+    /// **P2-7 跨父移动**：把 `from_ui` 节点移到 `to_parent_ui`（空串=画布根）第 `idx` 子位，
+    /// 走 [`Editor::reparent_with_coord`] 的原子复合命令，**整次移动一步撤销**；同父时等价于重排。
+    /// `idx` 为节点从原父移除后的插入下标（与 [`Self::move_child_at`] 的 `to` 同义，越界夹到末尾）。
+    ///
+    /// `x`/`y` 换算由两端父容器标签自动决定（[`reparent_coord_for`]）：FloatLayout → 顺序布局丢弃
+    /// 死属性；顺序布局 → FloatLayout 用 `new_xy`（应用侧按渲染几何换算出的新父内局部坐标，缺省
+    /// `(0,0)`）；同类布局保持原样。目标父不存在 / 移入自身子树返回 false 且不改文档。
+    pub fn reparent_at(
+        &mut self,
+        from_ui: &str,
+        to_parent_ui: &str,
+        idx: usize,
+        new_xy: Option<(f32, f32)>,
+    ) -> bool {
+        if from_ui.is_empty() {
+            return false;
+        }
+        let src_parent_tag = self.parent_tag(from_ui);
+        let dst_parent_tag = if to_parent_ui.is_empty() {
+            self.wrapper_tag().unwrap_or_default()
+        } else {
+            self.tag_at(to_parent_ui)
+        };
+        let coord = reparent_coord_for(&src_parent_tag, &dst_parent_tag, new_xy);
+        self.editor.reparent_with_coord(
+            &ui_path_to_node(from_ui),
+            &ui_path_to_node(to_parent_ui),
+            idx,
+            coord,
+        )
     }
 
     /// 取某 ui 路径节点在其父子列表中的下标（点分路径末段）；顶层/无法解析返回 0。
@@ -627,19 +728,54 @@ impl DesignCanvas {
 
     /// **在布局中包裹**：把节点原位换成 `wrap_text`（其中 `{child}` 占位符填入该节点原文）。
     ///
-    /// 如实交代成本：本实现是 **两条 B4 命令**（RemoveNode 再 InsertNode），故撤销要按**两下**
-    /// 才回到包裹前。要做到「一次撤销一个复合动作」需 B4 新增 compound command（已登记 roadmap
-    /// 后续项）；先把语义做对，不走「一条命令改写整档」的捷径。
+    /// 内部以复合命令批（[`Editor::begin_batch`]）包住「删原件 + 插容器」两条编辑，故**一步撤销**
+    /// 即回到包裹前；插入失败时 `abort_batch` 逆序回滚，文档不留半成品。
     pub fn wrap_node(&mut self, ui_path: &str, wrap_text: &str) -> bool {
         let Some(text) = self.node_text(ui_path) else {
             return false;
         };
         let parent = Self::parent_ui_path(ui_path);
         let idx = Self::index_in_parent(ui_path);
-        if !self.remove_node(ui_path) {
-            return false;
+        self.editor.begin_batch();
+        let removed = self.remove_node(ui_path);
+        let inserted = removed && self.insert_child_at(&parent, idx, &wrap_text.replace("{child}", &text));
+        if inserted {
+            self.editor.end_batch();
+            true
+        } else {
+            self.editor.abort_batch();
+            false
         }
-        self.insert_child_at(&parent, idx, &wrap_text.replace("{child}", &text))
+    }
+
+    /// **批处理透传**：把接下来的一连串编辑合并为「一步撤销」（用于一次拖拽会话 / 批量写回）。
+    /// 支持嵌套；批内命令即时生效，最外层 `end_batch` 时压入 undo 栈。
+    pub fn begin_batch(&mut self) {
+        self.editor.begin_batch();
+    }
+
+    /// 结束当前批（空批不入栈）。返回 true 表示确实提交了一条撤销命令。
+    pub fn end_batch(&mut self) -> bool {
+        self.editor.end_batch()
+    }
+
+    /// 放弃当前批：逆序回滚批内已应用的改动且不入 undo 栈。
+    #[allow(dead_code)] // 与 begin/end 成对的对外批处理入口（当前生产路径失败由内部 wrap_node 自行回滚）
+    pub fn abort_batch(&mut self) -> bool {
+        self.editor.abort_batch()
+    }
+
+    /// **绝对落位（自由定位件）**：把 `x`/`y` 直接设为给定文档单位坐标（走 B4，可撤销；同值跳过）。
+    /// 多选整体平移用：位移在基准件上吸附一次后，其余件按同一位移平移，组内相对间距不被各自吸附扭曲。
+    pub fn place_at(&mut self, ui_path: &str, x: f32, y: f32) -> Option<(u32, u32)> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let nx = x.max(0.0).round() as u32;
+        let ny = y.max(0.0).round() as u32;
+        put_px(self, ui_path, "x", nx);
+        put_px(self, ui_path, "y", ny);
+        Some((nx, ny))
     }
 
     /// 撤销一步。
@@ -665,14 +801,24 @@ impl DesignCanvas {
         self.editor.doc.to_styled()
     }
 
-    /// **画布缩放**的预览片段：把 [`Self::preview_fragment`] 里所有 px 量按 `zoom/100` 等比重写。
+    /// **画布缩放**的预览片段（P1-5）：把缩放因子写到预览根容器的通用 `scale` 属性上
+    /// （`scale: <zoom/100>`），由框架布局按左上角基准等比缩放整棵子树几何；命中索引与绘制
+    /// 共用同一份缩放后布局结果，无需在调用侧再按倍率反算。
     ///
-    /// 框架无容器级 transform/scale 属性（catalog 内 ScrollView/Box 仅有尺寸/边框/滚动类属性），
-    /// 故等比缩放以「片段文本级 px 重算」实现：产物仍是合法 DSL，交框架按新尺寸真实布局。
-    /// 该重写**只作用于预览产物**，不回写 CST（`save_text`/`set_attr` 仍按原始文档），
-    /// 故缩放不进 undo 栈、不污染被编辑的 `.ui` 源。
+    /// 该注入**只作用于预览产物**，不回写 CST（`save_text`/`set_attr` 仍按原始文档），
+    /// 故缩放不进 undo 栈、不污染被编辑的 `.ui` 源；产物仍是 C1 规范化不动点。
+    ///
+    /// [`Self::scale_fragment_px`] 保留作兜底（框架不支持 `scale` 属性时以文本级 px 重算缩放）。
     pub fn preview_fragment_at(&self, zoom: usize) -> String {
-        scale_fragment_px(&self.preview_fragment(), zoom)
+        if zoom == 0 || zoom == 100 {
+            return self.preview_fragment();
+        }
+        let factor = zoom as f64 / 100.0;
+        let mut doc = UiDocument::parse(&self.preview_fragment());
+        if let Some(root) = doc.roots.first_mut() {
+            root.set_attr_raw("scale", &format!("{factor}"));
+        }
+        doc.to_styled()
     }
 
     /// 保存文本：同预览片段（统一风格落盘）。往返无损由 CST 门禁保证。
@@ -897,11 +1043,11 @@ impl DesignCanvas {
     /// 返回**真正被改动**的节点数。不存在的节点跳过；值已与目标相同（比较前统一 `trim`）的
     /// 节点也跳过——否则多选下对着未改动的字段失一次焦就会往撤销栈塞进 N 条同值 SetAttr。
     ///
-    /// **每改一个节点占一条撤销命令**（撤 N 下才回到批量前）：B4 的 [`Edit`](huiyu_gui::huiyu_gui_ui::tree::edit::Edit)
-    /// 只有单节点粒度，把一批合并成「一步撤销」需**复合命令**，属更深改造（已登记 roadmap 顺延项，
-    /// 与 T3「包裹」同因），故调用侧的提示语必须如实报出件数。
+    /// **整批一步撤销**：内部用复合命令批（`begin_batch`/`end_batch`）把这一批写回合并成一条撤销命令，
+    /// Ctrl+Z 一次即回到批量前；零改动时批为空、不入栈。
     pub fn set_attr_many(&mut self, ui_paths: &[String], key: &str, value_raw: &str) -> usize {
         let mut changed = 0usize;
+        self.begin_batch();
         for ui_path in ui_paths {
             if !self.node_exists(ui_path) {
                 continue;
@@ -913,6 +1059,7 @@ impl DesignCanvas {
                 changed += 1;
             }
         }
+        self.end_batch();
         changed
     }
 
@@ -922,8 +1069,11 @@ impl DesignCanvas {
     /// 已在基准线上的件不入栈——否则「点一次左对齐」会往撤销栈塞进 N 件 × 4 条同值 SetAttr。
     /// `with_pos=false` 不写 x/y：顺序布局子件的位置归布局器，写进去只留下骗人的死属性（同
     /// [`Self::set_rect`]），等宽/等高也不该把件推离原位。
+    ///
+    /// **整批一步撤销**：整组落位合并为一条撤销命令（零改动时批为空、不入栈）。
     pub fn set_rect_many(&mut self, items: &[(String, (f32, f32, f32, f32))], with_pos: bool) -> usize {
         let mut changed = 0usize;
+        self.begin_batch();
         for (ui_path, rect) in items {
             if !self.node_exists(ui_path) {
                 continue;
@@ -943,6 +1093,7 @@ impl DesignCanvas {
             self.set_rect(ui_path, *rect, with_pos);
             changed += 1;
         }
+        self.end_batch();
         changed
     }
 
@@ -958,13 +1109,17 @@ impl DesignCanvas {
     }
 }
 
-/// **片段级等比缩放**：把 DSL 片段中所有 px 量按 `zoom/100` 重算并四舍五入取整（至少 1px）。
+/// **片段级等比缩放（兜底）**：把 DSL 片段中所有 px 量按 `zoom/100` 重算并四舍五入取整（至少 1px）。
+///
+/// P1-5 起画布缩放主路径已改为给预览根容器写 `scale`（见 [`DesignCanvas::preview_fragment_at`]），
+/// 本函数保留作兜底（例如需以文本级 px 重算模拟缩放时）。
 ///
 /// - `zoom` 为 `0`（未设置）或 `100`（原尺寸）时原样返回，不产生任何文本改动；
 /// - 双引号字符串字面量（如 `text: "宽 100px 的按钮"`）整体跳过——串内 px 属用户文本内容；
 /// - 只识别「数字 + px」形态，`match_parent`/`wrap_content`/颜色/百分比等一律原样保留。
 ///
 /// 之所以可以安全地整体缩放：注入预览的片段由 C1 规范化产出，px 只出现在尺寸/间距/字号处。
+#[allow(dead_code)] // P1-5 后主路径改走根容器 scale；保留作兜底与既有无头测试入口
 pub fn scale_fragment_px(fragment: &str, zoom: usize) -> String {
     if zoom == 0 || zoom == 100 {
         return fragment.to_string();
@@ -1144,6 +1299,25 @@ mod tests {
         assert!(scale_fragment_px("Divider { height: 1px }", 50).contains("height: 1px"));
     }
 
+    /// P1-5 门禁：画布缩放走预览根容器 `scale` 属性（不再重写 px），且不改 CST/保存文本。
+    #[test]
+    fn p1_5_zoom_uses_root_scale_without_touching_cst() {
+        let c = DesignCanvas::with_seed(DEMO_SEED);
+        let before = c.save_text();
+        let frag = c.preview_fragment_at(150);
+        // 根容器注入 scale: 1.5（非原尺寸）、仍是合法 DSL 不动点
+        assert!(frag.starts_with("VLayout {"), "{frag}");
+        assert!(frag.contains("scale: 1.5"), "缩放应写到根容器 scale: {frag}");
+        assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "缩放片段应仍为 C1 不动点");
+        // 原 px 不被文本改写（如需兜底仍可显式调 scale_fragment_px）
+        assert!(!frag.contains("font-size: 33px"), "不应再逐 px 重写: {frag}");
+        // 不变更 CST：保存文本逐字一致
+        assert_eq!(c.save_text(), before, "缩放不应污染 CST/落盘文本");
+        // 恒等倍率（100% / 未设置）不注入 scale 属性
+        assert_eq!(c.preview_fragment_at(100), c.preview_fragment());
+        assert_eq!(c.preview_fragment_at(0), c.preview_fragment());
+    }
+
     #[test]
     fn zoom_preview_stays_valid_and_geometry_follows() {
         let c = DesignCanvas::with_seed(DEMO_SEED);
@@ -1226,7 +1400,7 @@ mod tests {
         assert!(!nested.nudge_node("0", false), "已在首位不能再前移");
         assert_eq!(nested.editor.undo_depth(), depth + 1, "越界拒绝不得新增命令");
 
-        // ④ 包裹：节点原位换成容器，其子即原节点；**如实固定「两下才撤销完」**
+        // ④ 包裹：节点原位换成容器，其子即原节点；复合命令批 → **一步撤销**回到包裹前
         let mut w = DesignCanvas::with_seed("Label { text: \"a\" }\n");
         assert!(w.wrap_node("0", "VLayout {\n    {child}\n}"));
         assert_eq!(w.tag_at("0"), "VLayout", "包裹层应占据原位");
@@ -1234,10 +1408,11 @@ mod tests {
         assert_eq!(w.tag_at("0.0"), "Label");
         assert_eq!(w.child_count(), 1);
         assert!(w.undo());
-        assert_eq!(w.child_count(), 0, "第一下只撤掉新插的容器（原件仍被删着）");
-        assert!(w.undo());
-        assert_eq!(w.tag_at("0"), "Label", "第二下才真回到包裹前");
-        assert_eq!(w.child_count(), 1);
+        assert_eq!(w.tag_at("0"), "Label", "一步撤销即回到包裹前的原节点");
+        assert_eq!(w.child_count(), 1, "原件应被恢复而非丢失");
+        assert!(w.redo());
+        assert_eq!(w.tag_at("0"), "VLayout");
+        assert_eq!(w.tag_at("0.0"), "Label");
 
         // ⑤ D3 往返无损底线：结构编辑后的文本重解析→规范化仍为不动点
         let text = nested.save_text();
@@ -1350,6 +1525,38 @@ mod tests {
         // 只有 0 个子件，index 5 越界
         assert!(!c.move_child(5, 0));
         assert!(!c.can_undo(), "失败的移动不应入撤销栈");
+    }
+
+    /// P2-7 门禁：跨容器 reparent（一步撤销）+ 坐标换算（Float→顺序丢 x/y，顺序→Float 写新坐标）。
+    #[test]
+    fn reparent_at_moves_across_containers_with_coord_hook() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("FloatLayout {\n    Label { text: \"A\" x: 10px y: 20px }\n}"); // ui "0"
+        c.add_node("VLayout {\n    Button { text: \"B\" }\n}"); // ui "1"
+        let start = c.save_text();
+
+        // FloatLayout 子 "0.0" → VLayout 子列表首位（"1"）：x/y 死属性应被丢弃。
+        assert!(c.reparent_at("0.0", "1", 0, None));
+        assert_eq!(c.parent_tag("1.0"), "VLayout");
+        assert_eq!(c.tag_at("1.0"), "Label");
+        assert_eq!(c.attr_value("1.0", "x"), None, "Float→顺序应丢弃 x");
+        assert_eq!(c.attr_value("1.0", "y"), None, "Float→顺序应丢弃 y");
+        assert_eq!(c.child_count_at("0"), 0);
+        assert_eq!(c.child_count_at("1"), 2);
+        assert_eq!(c.save_text().matches("Label").count(), 1, "节点只搬不复制");
+        assert!(c.undo(), "一次撤销回到搬前");
+        assert_eq!(c.save_text(), start, "撤销后文本应精确还原");
+        assert!(c.redo());
+
+        // 反向：顺序布局子 "1.0" → FloatLayout "0" 末尾，带新父局部坐标 (12,34)。
+        assert!(c.reparent_at("1.0", "0", 0, Some((12.0, 34.0))));
+        assert_eq!(c.parent_tag("0.0"), "FloatLayout");
+        assert_eq!(c.attr_value("0.0", "x").as_deref(), Some("12px"));
+        assert_eq!(c.attr_value("0.0", "y").as_deref(), Some("34px"));
+
+        // 非法目标（移入自身子树 / 父不存在）返回 false 且不新增撤销条目。
+        assert!(!c.reparent_at("0.0", "0.0", 0, None), "不得移入自身");
+        assert!(!c.reparent_at("0.0", "9.9", 0, None), "不存在的父");
     }
 
     /// B2 门禁：包裹层容器规则校验——默认 VLayout 为容器，允许重排。
@@ -1706,8 +1913,8 @@ mod tests {
         assert_eq!(marquee_select(&groups, (500.0, 500.0, 10.0, 10.0)), None);
     }
 
-    /// ** 门禁**：批量改属性——只改动「值确实不同」的节点、每改一件占一条撤销命令、
-    /// 逐条撤销后文本精确还原（D3 无损）；失效路径静默跳过。
+    /// ** 门禁**：批量改属性——只改动「值确实不同」的节点、整批合并为**一步撤销**、
+    /// 一次撤销后文本精确还原（D3 无损）；失效路径静默跳过。
     #[test]
     fn set_attr_many_batches_only_changed_nodes() {
         let mut c = DesignCanvas::with_seed("");
@@ -1722,12 +1929,14 @@ mod tests {
         assert!(c.undo());
         assert_eq!(c.attr_px("2", "width"), Some(120.0), "同值跳过的那件不得被牵连入栈");
 
-        // ② 全改成 140px：3 件各占一条命令（无复合命令，故需撤 3 下）
+        // ② 全改成 140px：3 件合成一条复合命令（整批一步撤销：Ctrl+Z 一次回到批量前）
+        let depth = c.editor.undo_depth();
         assert_eq!(c.set_attr_many(&paths, "width", "140px"), 3);
         assert_eq!(c.attr_px("0", "width"), Some(140.0));
         assert_eq!(c.attr_px("1", "width"), Some(140.0));
-        assert!(c.undo() && c.undo() && c.undo());
-        assert_eq!(c.save_text(), base, "批量改动逐条撤销后应精确回到原文（D3 无损）");
+        assert_eq!(c.editor.undo_depth(), depth + 1, "整批只占一步撤销");
+        assert!(c.undo());
+        assert_eq!(c.save_text(), base, "批量改动一步撤销后应精确回到原文（D3 无损）");
 
         // ③ 空集合 / 全为失效路径 = 零入栈：撤一步仍应直接撤掉建画布时的 add_node
         assert_eq!(c.set_attr_many(&[], "width", "1px"), 0);
@@ -1834,8 +2043,8 @@ mod tests {
         assert!(unify_size_rects(&[], 0, true, true).is_empty());
     }
 
-    /// ** 门禁**：批量落位——已在基准线的件零入栈、每改一件占一条命令、逐条撤回后
-    /// 文本精确还原（D3 无损）、`with_pos=false` 不写 x/y、失效路径静默跳过。
+    /// ** 门禁**：批量落位——已在基准线的件零入栈、整批合并为一步撤销、
+    /// 一次撤销后文本精确还原（D3 无损）、`with_pos=false` 不写 x/y、失效路径静默跳过。
     #[test]
     fn set_rect_many_batches_geometry_counting_only_changed() {
         let mut c = DesignCanvas::with_seed("");
@@ -1848,7 +2057,18 @@ mod tests {
         assert_eq!(c.attr_px("1", "x"), Some(0.0));
         assert!(c.undo());
         assert_eq!(c.attr_px("1", "x"), Some(20.0), "同值的那件不得被牵连入栈：撤销应直接回到本件旧值");
-        assert_eq!(c.save_text(), base, "批量落位逐条撤销后应精确回到原文（D3 无损）");
+        assert_eq!(c.save_text(), base, "批量落位一步撤销后应精确回到原文（D3 无损）");
+
+        // ①b 两件都改：合成一条复合命令，一步撤销还原
+        let both = vec![
+            ("0".to_string(), (3.0, 0.0, 40.0, 20.0)),
+            ("1".to_string(), (0.0, 5.0, 60.0, 20.0)),
+        ];
+        let depth = c.editor.undo_depth();
+        assert_eq!(c.set_rect_many(&both, true), 2, "两件实际改动");
+        assert_eq!(c.editor.undo_depth(), depth + 1, "整批只占一步撤销");
+        assert!(c.undo());
+        assert_eq!(c.save_text(), base, "一次撤销回到批量前");
 
         // ② with_pos=false（等宽/等高、或顺序布局子件）：只改尺寸，x/y 不得被写成骗人的死属性
         assert_eq!(c.set_rect_many(&[("0".to_string(), (999.0, 999.0, 40.0, 30.0))], false), 1);
@@ -1863,5 +2083,69 @@ mod tests {
         assert_eq!(c.set_rect_many(&[("9".to_string(), (0.0, 0.0, 10.0, 10.0))], true), 0);
         assert!(c.undo());
         assert_eq!(c.top_count(), 1, "③ 零改动不得往撤销栈里塞东西");
+    }
+
+    /// ** 门禁**：落点插入下标——四种布局语义（FloatLayout 恒末尾、HLayout 按 x、VLayout 按 y、
+    /// GridLayout 行主序）、光标在首件前/末尾/空表边界。
+    #[test]
+    fn insertion_index_follows_container_layout_type() {
+        // 纵向两件上下排（中心 y = 20 / 60）
+        let v = vec![(0.0, 0.0, 100.0, 40.0), (0.0, 40.0, 100.0, 40.0)];
+        assert_eq!(insertion_index("VLayout", &v, (50.0, 5.0)), 0, "光标在第一件上方");
+        assert_eq!(insertion_index("VLayout", &v, (50.0, 45.0)), 1, "光标在第二件内");
+        assert_eq!(insertion_index("VLayout", &v, (50.0, 200.0)), 2, "光标在两件下方");
+
+        // 横向两件左右排（中心 x = 50 / 150）
+        let h = vec![(0.0, 0.0, 100.0, 40.0), (100.0, 0.0, 100.0, 40.0)];
+        assert_eq!(insertion_index("HLayout", &h, (10.0, 20.0)), 0);
+        assert_eq!(insertion_index("HLayout", &h, (120.0, 20.0)), 1);
+        assert_eq!(insertion_index("HLayout", &h, (500.0, 20.0)), 2);
+
+        // FloatLayout：无顺序，恒追加末尾（位置由 x/y 表达）
+        assert_eq!(insertion_index("FloatLayout", &v, (10.0, 10.0)), 2);
+        assert_eq!(insertion_index("FloatLayout", &[], (10.0, 10.0)), 0);
+
+        // GridLayout：2 列 2 行（行主序：[0,0] [1,0] / [0,1] [1,1]）
+        let g = vec![
+            (0.0, 0.0, 100.0, 40.0),
+            (100.0, 0.0, 100.0, 40.0),
+            (0.0, 40.0, 100.0, 40.0),
+            (100.0, 40.0, 100.0, 40.0),
+        ];
+        assert_eq!(insertion_index("GridLayout", &g, (10.0, 10.0)), 0, "首行最左");
+        assert_eq!(insertion_index("GridLayout", &g, (150.0, 10.0)), 1, "首行最右之后");
+        assert_eq!(insertion_index("GridLayout", &g, (10.0, 50.0)), 2, "第二行最左");
+        assert_eq!(insertion_index("GridLayout", &g, (150.0, 50.0)), 3, "第二行最右之后");
+        assert_eq!(insertion_index("GridLayout", &g, (150.0, 300.0)), 4, "所有行下方");
+
+        // 空表与未知父标签
+        assert_eq!(insertion_index("VLayout", &[], (0.0, 0.0)), 0);
+        assert_eq!(insertion_index("BoxLayout", &v, (50.0, 45.0)), 1);
+    }
+
+    /// ** 门禁**：拖拽会话批处理——一次「打开批 → 多次写回 → 关闭批」只占一步撤销；
+    /// `place_at` 同值零入栈、组平移不各自吸附。
+    #[test]
+    fn drag_session_batch_is_one_undo_step_and_place_at_is_guarded() {
+        let mut c = DesignCanvas::with_seed("FloatLayout {\n    Button { text: \"A\" x: 0px y: 0px width: 40px height: 20px }\n    Button { text: \"B\" x: 50px y: 10px width: 40px height: 20px }\n}\n");
+        let base = c.save_text();
+        let depth = c.editor.undo_depth();
+
+        // 模拟一次拖拽：逐帧 move_from 多次 → 整段合并为一步撤销
+        c.begin_batch();
+        assert_eq!(c.move_from("0.0", (0.0, 0.0), 5.0, 5.0), Some((5, 5)));
+        assert_eq!(c.move_from("0.0", (0.0, 0.0), 15.0, 15.0), Some((15, 15)));
+        assert_eq!(c.move_from("0.0", (0.0, 0.0), 30.0, 30.0), Some((30, 30)));
+        // 多选整体平移：同一位移套到两件上
+        assert_eq!(c.place_at("0.0", 10.0, 10.0), Some((10, 10)));
+        assert_eq!(c.place_at("0.1", 60.0, 20.0), Some((60, 20)));
+        // place_at 同值零命令
+        assert_eq!(c.place_at("0.1", 60.0, 20.0), Some((60, 20)));
+        assert!(c.end_batch(), "拖拽批应提交一条命令");
+        assert_eq!(c.editor.undo_depth(), depth + 1, "整段拖拽只占一步撤销");
+        assert_eq!(c.attr_value("0.0", "x").as_deref(), Some("10px"));
+        assert_eq!(c.attr_value("0.1", "x").as_deref(), Some("60px"));
+        assert!(c.undo());
+        assert_eq!(c.save_text(), base, "一步撤销回到拖拽前");
     }
 }

@@ -97,6 +97,24 @@ impl DragData {
     }
 }
 
+/// P1-6 `@drop` 落点语义快照：由框架按源组件树（布局树）与落点坐标计算，随 Drop 事件非破坏式携带。
+///
+/// 全部字段在无命中/无法定位时保持 `None`（旧消费方读旧字段的行为逐字不变）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropSemantics {
+    /// 落点所在容器组件 id（通常即落点组件自身）。
+    pub container_id: Option<u64>,
+    /// 源树中从根到落点容器的 id 路径（`"a/b/c"`；非主树件退化为 `widget_parents` 父链）。
+    pub container_path: Option<String>,
+    /// 落点容器的标签/布局类型（如 `"VLayout"`/`"List"`/`"FloatLayout"`）。
+    pub layout: Option<String>,
+    /// 落点坐标命中的容器直接子件下标（按源树 `children` 顺序，面积最小者优先）。
+    pub child_index: Option<usize>,
+    /// 最近插入候选矩形（窗口逻辑像素）：
+    /// 行级插入位（`resolve_drop_hint`）优先，其次命中子件矩形，再次容器自身矩形。
+    pub candidate_rect: Option<(f32, f32, f32, f32)>,
+}
+
 /// 事件类型枚举
 /// 定义了 GUI 系统中支持的所有事件类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -335,6 +353,16 @@ pub struct Event {
     /// `with_*_by_id_in_view(view_id, …)` 的精确版：同一 `.ui` 开两扇时，事件不会再被
     /// 注册表里先命中的那份视程抢走。`None` = 非派发链构造（单测/手工构造）。
     pub view_id: Option<u64>,
+    /// P1-6 `@drop` 语义：落点所在容器组件 id（无命中为 `None`）。
+    pub drop_container_id: Option<u64>,
+    /// P1-6 `@drop` 语义：源树中从根到落点容器的 id 路径（`"a/b/c"`）。
+    pub drop_container_path: Option<String>,
+    /// P1-6 `@drop` 语义：落点容器标签/布局类型（如 `"VLayout"`/`"List"`）。
+    pub drop_layout: Option<String>,
+    /// P1-6 `@drop` 语义：落点坐标命中的容器直接子件下标。
+    pub drop_child_index: Option<usize>,
+    /// P1-6 `@drop` 语义：最近插入候选矩形（窗口逻辑像素 `(x, y, w, h)`）。
+    pub drop_candidate_rect: Option<(f32, f32, f32, f32)>,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -352,6 +380,11 @@ impl Clone for Event {
             stop_propagation: self.stop_propagation,
             child_handler: self.child_handler.clone(),
             view_id: self.view_id,
+            drop_container_id: self.drop_container_id,
+            drop_container_path: self.drop_container_path.clone(),
+            drop_layout: self.drop_layout.clone(),
+            drop_child_index: self.drop_child_index,
+            drop_candidate_rect: self.drop_candidate_rect,
         }
     }
 }
@@ -375,6 +408,11 @@ impl Event {
             stop_propagation: false,
             child_handler: None,
             view_id: None,
+            drop_container_id: None,
+            drop_container_path: None,
+            drop_layout: None,
+            drop_child_index: None,
+            drop_candidate_rect: None,
         }
     }
 
@@ -468,6 +506,16 @@ impl Event {
         self
     }
 
+    /// 写入 P1-6 `@drop` 落点语义快照（链式调用）：按 [`DropSemantics`] 各字段覆盖到事件上。
+    pub fn with_drop_semantics(mut self, sem: DropSemantics) -> Self {
+        self.drop_container_id = sem.container_id;
+        self.drop_container_path = sem.container_path;
+        self.drop_layout = sem.layout;
+        self.drop_child_index = sem.child_index;
+        self.drop_candidate_rect = sem.candidate_rect;
+        self
+    }
+
     /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
@@ -482,6 +530,11 @@ impl Event {
             stop_propagation: self.stop_propagation,
             child_handler: self.child_handler.clone(),
             view_id: self.view_id,
+            drop_container_id: self.drop_container_id,
+            drop_container_path: self.drop_container_path.clone(),
+            drop_layout: self.drop_layout.clone(),
+            drop_child_index: self.drop_child_index,
+            drop_candidate_rect: self.drop_candidate_rect,
         }
     }
 
@@ -539,6 +592,9 @@ pub enum InnerEvent {
     MousePressedEvent(WindowId, Mouse, Pos),
     /// 鼠标释放事件（窗口ID，鼠标按钮，位置）
     MouseReleaseEvent(WindowId, Mouse, Pos),
+    /// 鼠标会话取消事件（窗口ID）：窗口失焦/被遮挡/视图切换导致抬起丢失时由平台层或框架投递，
+    /// 向仍处于按下/拖拽态的组件补发一次 `@mouseup` 收尾（使用最后一次已知指针位置）。
+    MouseCancelEvent(WindowId),
     /// 鼠标移动事件（窗口ID，位置）
     MouseMoveEvent(WindowId, Pos),
     /// 鼠标进入事件（窗口ID，位置）
