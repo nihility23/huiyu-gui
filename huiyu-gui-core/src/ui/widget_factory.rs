@@ -5226,8 +5226,8 @@ impl WidgetFactory {
                 Self::plan_created_roots(components, &created_set, &|id| reg.contains(id), None, false, &mut roots);
                 if host_widget.is_some() {
                     // M106·X1：只补登记，不重造。口径逐字照抄全量档 `build_widgets_recursive` 走到
-                    // ScrollView 时止步做的那两件事（内层绑定 + DnD 能力位）；它同时也不做别的事
-                    // （`register_form_item`、宿主自身的 `apply_dnd_caps`）——那就是两档的共同项。
+                    // ScrollView 时止步做的那三件事（内层绑定 + DnD 能力位 + FormItem 深登记）；
+                    // 宿主自身的 `apply_dnd_caps` 仍由宿主那档负责，不是这里的活。
                     // ⚠ 不记 `view_info.baked_fingerprints`：宿主的复用臂不读那张表，它每轮从
                     //   **上一轮那棵旧宿主子树**现算烘值（见 2c），记了也不会被读到。
                     for (root_id, _) in roots {
@@ -5245,6 +5245,9 @@ impl WidgetFactory {
                             &mut view_info.layout_bindings,
                         );
                         Self::register_dnd_caps_tree(std::slice::from_ref(node), &mut reg);
+                        // 与全量档同口径补 FormItem 深登记：经 update_region 增量注入的 ScrollView
+                        // 表单页若漏这一腿，数据回灌后 validate/reset 又变静默 no-op（BUG-001/002）。
+                        Self::register_form_items_deep(std::slice::from_ref(node), &mut reg);
                         // 同非宿主分支：只能**并**入新行那张，整表覆盖会抹掉其它区域早已登记的反向绑定。
                         reg.extend_reverse_bindings(reverse);
                     }
@@ -11200,6 +11203,10 @@ impl WidgetFactory {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings);
                     // 内层子件的 DnD 能力位同样要登记（主递归到不了它们）
                     Self::register_dnd_caps_tree(&component.children, registry);
+                    // FormItem 在 ScrollView 内容模板里时主递归止步于宿主，走到不到下面的 FormItem 臂 ⇒
+                    // 表单字段关联（form_fields/form_initial_values）从未登记，validate/reset 静默 no-op。
+                    // 经 update_region 注入 content_slot 的表单页正是此路径，补一条深登记（BUG-001/002）。
+                    Self::register_form_items_deep(&component.children, registry);
                 }
             } else if component.tag == "Badge" {
                 // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
@@ -11330,6 +11337,30 @@ impl WidgetFactory {
     /// 的 `hidden` 恒为 `AttrValue::Expression`，`is_hidden_component` 判不出 ⇒ 互斥分支全显。
     /// 故这里按 `is_layout_attr` 分流到 layout_bindings（该表不随重建清空，是布局绑定唯一真源，
     /// 反应式跨重建保留）。示例中此前无「ScrollView 内动态布局属性」用例，此分流对存量页面零回归。
+    /// 递归登记 ScrollView（及嵌套容器）内容子树里的 FormItem↔字段关联。
+    ///
+    /// 主递归 [`Self::build_widgets_recursive`] 走到 ScrollView 就止步（内容子件由宿主自持、
+    /// 不进主注册表），因此其 FormItem 臂（见 build_widgets_recursive 末尾）覆盖不到
+    /// "表单页经 update_region 注入 content_slot ScrollView" 这一路径——`form_fields` 恒空，
+    /// `validate_form_by_ui_name`/`reset_form_fields_by_ui_name` 静默 no-op（BUG-001/002）。
+    /// 本函数只补登记关联（字段 id 用 component.id，与 ScrollView 内件的 template_id 同源），
+    /// 不建件、不碰绑定表；运行期读写统一走 WidgetRegistry 的 deep 变体（下钻 inner cache）。
+    fn register_form_items_deep(components: &[Component], registry: &mut WidgetRegistry) {
+        for component in components {
+            if component.tag == "FormItem" {
+                if let Some(field) = component.children.iter().find(|c| {
+                    c.tag != "Popup" && c.tag != "Dialog" && c.tag != "Drawer"
+                        && !huiyu_gui_ui::tree::locate::is_hidden_component(c)
+                }) {
+                    registry.register_form_item(component.id, field.id);
+                }
+            }
+            if !component.children.is_empty() {
+                Self::register_form_items_deep(&component.children, registry);
+            }
+        }
+    }
+
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,

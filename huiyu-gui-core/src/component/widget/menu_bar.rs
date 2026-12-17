@@ -135,6 +135,10 @@ pub struct MenuBar {
     open_menu_index: Option<usize>,
     /// 当前悬停的菜单索引（可选）
     hovered_menu_index: Option<usize>,
+    /// 当前展开是否由「鼠标滑过」触发（而非点击）。
+    /// 滑过已展开后用户紧跟着点击同一菜单时，这一下是「确认展开」，不能当成「再点收起」，
+    /// 否则「移到文件→点击」会变成只高亮、面板瞬间消失（缺陷 BUG-003）。
+    opened_by_hover: bool,
     /// 当前悬停的子菜单项索引 (menu_index, item_index)
     hovered_item_index: Option<(usize, usize)>,
     /// 菜单栏是否获得焦点
@@ -220,6 +224,7 @@ impl MenuBar {
             menus: Vec::new(),
             open_menu_index: None,
             hovered_menu_index: None,
+            opened_by_hover: false,
             hovered_item_index: None,
             is_focused: false,
             scroll_offset: 0.0,
@@ -254,12 +259,21 @@ impl MenuBar {
 
     pub fn open_menu_at_index(&mut self, index: usize) {
         self.open_menu_index = Some(index);
+        self.opened_by_hover = false;
         self.open_sub_index = None;
         self.sub_hover_shared.store(-1, Ordering::Relaxed);
     }
 
+    /// 悬停展开专用入口：与点击展开同源，但标记来源为 hover，
+    /// 供紧随其后的同项点击判定为「确认展开」而非「再次点击收起」（BUG-003）。
+    fn open_menu_by_hover(&mut self, index: usize) {
+        self.open_menu_at_index(index);
+        self.opened_by_hover = true;
+    }
+
     pub fn close_menu(&mut self) {
         self.open_menu_index = None;
+        self.opened_by_hover = false;
         self.open_sub_index = None;
         self.hovered_item_index = None;
         self.hovered_item_shared.store(-1, Ordering::Relaxed);
@@ -362,7 +376,15 @@ impl MenuBar {
         // 1. 顶级菜单栏区域点击
         if let Some(i) = self.hit_top_menu(mx, my) {
             if self.open_menu_index == Some(i) {
-                // 再次点击同一菜单 → 收起
+                // 滑过展开后紧跟着的这一下点击是「确认展开」，不是「再次点击收起」。
+                // 确认后清标记：此后再点同一项才按切换语义收起（BUG-003）。
+                if self.opened_by_hover {
+                    self.opened_by_hover = false;
+                    self.hovered_item_index = None;
+                    self.hovered_item_shared.store(-1, Ordering::Relaxed);
+                    return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
+                }
+                // 点击展开的菜单，再次点击同一菜单 → 收起
                 self.close_menu();
                 return MenuBarClickAction::Collapse(None);
             }
@@ -481,7 +503,7 @@ impl MenuBar {
                 .map_or(false, |s| !s.is_empty());
             if has_submenu {
                 if self.open_menu_index != Some(i) {
-                    self.open_menu_at_index(i);
+                    self.open_menu_by_hover(i);
                     self.hovered_item_index = None;
                     self.hovered_item_shared.store(-1, Ordering::Relaxed);
                     base_changed = true;
@@ -642,14 +664,19 @@ impl MenuBar {
                 in_panel || in_bar || in_sub
             });
 
-        // bounds 覆盖一级下拉面板与级联二级面板的并集；顶级菜单栏本身留在基础层处理
-        // （点击另一菜单走基础层切换）
-        let bounds = match sub_rect {
-            Some((sx, sy, sw, sh)) => {
-                (px, py, (px + pw).max(sx + sw) - px, (py + ph).max(sy + sh) - py)
-            }
-            None => (px, py, pw, ph),
-        };
+        // bounds 必须与 click_fn 同口径覆盖「面板 ∪ 级联面板 ∪ 菜单栏本体」：
+        // overlay_hit_test 先用 bounds 粗筛再调 click_fn，若把菜单栏排除在 bounds 外，
+        // 点菜单列会在 2.7「点击非 Overlay 区域时收起」分支被无条件 close_menu，
+        // 表现为「移到文件→点击」只留 hover 高亮、面板秒收（BUG-003）。
+        // 顶栏也交给 Overlay 命中路径，由同一个 handle_click 统一做切换/确认/收起。
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (px.min(bx), py.min(by), (px + pw).max(bx + bw), (py + ph).max(by + bh));
+        if let Some((sx, sy, sw, sh)) = sub_rect {
+            min_x = min_x.min(sx);
+            min_y = min_y.min(sy);
+            max_x = max_x.max(sx + sw);
+            max_y = max_y.max(sy + sh);
+        }
+        let bounds = (min_x, min_y, max_x - min_x, max_y - min_y);
 
         OverlayEntry { source_id, render_fn, click_fn, bounds }
     }
@@ -921,5 +948,62 @@ mod tests {
         let (_base, _panel, action) = mb.handle_mouse_move(80.0, 15.0, 1);
         assert!(matches!(action, MenuBarHoverAction::Unregister), "滑过无子菜单项应收起当前展开");
         assert!(!mb.is_open());
+    }
+
+    /// BUG-003 旁证：示例页 `menu_toolbar_api.ui` 的三个顶级菜单必须都带子项，
+    /// 且逐项悬停都能展开。此测试钉住「首项 submenu 未丢」——真正的 BUG-003 根因在
+    /// registry 的 overlay bounds / 点击路由（见 widget_trait 的同名回归测试）。
+    #[test]
+    fn dsl_menu_toolbar_first_menu_has_submenu_and_expands() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+
+        let dsl = r#"MenuBar { id: "main_menu" width: match_parent height: 30px
+            Menu { label: "文件"
+                MenuItem { label: "新建" shortcut: "Ctrl+N" @click: "on_menu_new" }
+                MenuItem { label: "打开" shortcut: "Ctrl+O" @click: "on_menu_open" }
+                MenuSeparator { }
+                MenuItem { label: "退出" shortcut: "Alt+F4" @click: "on_menu_exit" }
+            }
+            Menu { label: "编辑"
+                MenuItem { label: "复制" @click: "on_menu_copy" }
+                MenuItem { label: "粘贴" @click: "on_menu_paste" }
+                MenuSeparator { }
+                MenuItem { label: "高级查找" enabled: false }
+            }
+            Menu { label: "视图" }
+        }"#;
+        let comps = parse_layout(dsl);
+        let layout = LayoutResult {
+            id: comps[0].id, name: comps[0].tag.clone(),
+            x: 0.0, y: 0.0, width: 600.0, height: 30.0, children: Vec::new(),
+        };
+        let ptr = create_widget(&comps[0], &layout, 1.0).expect("应建出 MenuBar");
+
+        // 三个顶级菜单；文件/编辑各有 4 个子项，视图无子项。
+        {
+            let g = ptr.lock().unwrap();
+            let mb = g.as_any().downcast_ref::<MenuBar>().unwrap();
+            assert_eq!(mb.get_menu_count(), 3, "应解析出三个顶级菜单");
+            let subs: Vec<usize> = mb.get_menus().iter().map(|m| m.submenu.as_ref().map(|s| s.len()).unwrap_or(0)).collect();
+            assert_eq!(subs, vec![4, 4, 0], "首项「文件」不得丢子菜单: {:?}", subs);
+        }
+
+        // 逐一滑过「文件」「编辑」都应展开；视图无子项则保持收起。
+        for idx in 0..2 {
+            let mut g = ptr.lock().unwrap();
+            let mb = g.as_any_mut().downcast_mut::<MenuBar>().unwrap();
+            mb.close_menu();
+            // 首项 x∈[0, w0]，次项从 w0 起；取各列中点的屏幕 y=15。
+            let (mx, w0) = {
+                let w_file = mb.menu_width("文件");
+                (if idx == 0 { w_file / 2.0 } else { w_file + mb.menu_width("编辑") / 2.0 }, w_file)
+            };
+            let _ = w0;
+            let (_base, _panel, action) = mb.handle_mouse_move(mx, 15.0, 1);
+            assert!(matches!(action, MenuBarHoverAction::Register(_)), "菜单 {} 滑过应展开", idx);
+            assert_eq!(mb.open_menu_index, Some(idx), "菜单 {} 应处于展开态", idx);
+        }
     }
 }

@@ -3329,6 +3329,11 @@ impl WidgetRegistry {
     /// 读取字段控件当前值（支持 Input/TextArea/Select/CheckBox/Switch）
     fn read_widget_value(widgets: &HashMap<u64, WidgetPtr>, id: u64) -> Option<String> {
         let ptr = widgets.get(&id).cloned()?;
+        Self::read_value_from_widget_ptr(&ptr)
+    }
+
+    /// 从任意 widget 指针读取字段值，供顶层与 ScrollView 内层共用同一口径。
+    fn read_value_from_widget_ptr(ptr: &WidgetPtr) -> Option<String> {
         let w = ptr.lock().ok()?;
         if let Some(i) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
             return Some(i.text.clone());
@@ -3348,27 +3353,80 @@ impl WidgetRegistry {
         None
     }
 
-    /// 写回字段控件值（resetFields 用），支持 Input/TextArea/CheckBox/Switch
-    fn write_widget_value(widgets: &HashMap<u64, WidgetPtr>, id: u64, value: &str) {
-        if let Some(ptr) = widgets.get(&id).cloned() {
-            if let Ok(mut w) = ptr.lock() {
-                if let Some(i) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    i.set_text(value);
-                    return;
-                }
-                if let Some(t) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    t.set_text(value);
-                    return;
-                }
-                if let Some(c) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
-                    c.checked = value == "true";
-                    return;
-                }
-                if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
-                    s.checked = value == "true";
-                    return;
-                }
+    /// 深查字段控件当前值：先查顶层主注册表，再下钻 ScrollView/Tab/Splitter 等宿主内件。
+    /// 表单片段经 `update_region` 注入 `content_slot` ScrollView 时，其 FormItem/Input 不进主注册表，
+    /// 只在宿主 inner cache 中；没有这一腿，校验/重置读到的恒为空值。
+    fn read_field_value_deep(&self, id: u64) -> Option<String> {
+        if let Some(v) = Self::read_widget_value(&self.widgets, id) {
+            return Some(v);
+        }
+        let ptr = self.locate_inner_widget(id)?;
+        Self::read_value_from_widget_ptr(&ptr)
+    }
+
+    /// 向任意 widget 指针写回字段值，供顶层与内层共用。
+    fn write_value_to_widget_ptr(ptr: &WidgetPtr, value: &str) {
+        if let Ok(mut w) = ptr.lock() {
+            if let Some(i) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                i.set_text(value);
+                return;
             }
+            if let Some(t) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                t.set_text(value);
+                return;
+            }
+            if let Some(c) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                c.checked = value == "true";
+                return;
+            }
+            if let Some(s) = w.as_any_mut().downcast_mut::<crate::component::widget::switch::Switch>() {
+                s.checked = value == "true";
+                return;
+            }
+        }
+    }
+
+    /// 深写字段值：顶层优先，未命中再下钻宿主内件。写的是 widget 对象自身（Arc<Mutex>），
+    /// 内容不变时 ScrollView 的 `reuse_or_build` 会复用同一实例 ⇒ 重置值在后续帧保持。
+    fn write_field_value_deep(&mut self, id: u64, value: &str) {
+        if let Some(ptr) = self.widgets.get(&id).cloned() {
+            if Self::ptr_is_field_widget(&ptr) {
+                Self::write_value_to_widget_ptr(&ptr, value);
+                return;
+            }
+        }
+        if let Some(ptr) = self.locate_inner_widget(id) {
+            Self::write_value_to_widget_ptr(&ptr, value);
+        }
+    }
+
+    fn ptr_is_field_widget(ptr: &WidgetPtr) -> bool {
+        match ptr.lock() {
+            Ok(w) => {
+                w.as_any().is::<crate::component::widget::input::Input>()
+                    || w.as_any().is::<crate::component::widget::textarea::TextArea>()
+                    || w.as_any().is::<crate::component::widget::check_box::CheckBox>()
+                    || w.as_any().is::<crate::component::widget::switch::Switch>()
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 深查 FormItem 指针：返回 (指针, 是否宿主内件)。内件需整帧重绘才能刷掉旧错误文字。
+    fn find_form_item_widget(&self, id: u64) -> Option<(WidgetPtr, bool)> {
+        let is_fi = |ptr: &WidgetPtr| -> bool {
+            ptr.lock().map(|w| w.as_any().is::<crate::component::widget::form::FormItem>()).unwrap_or(false)
+        };
+        if let Some(ptr) = self.widgets.get(&id).cloned() {
+            if is_fi(&ptr) {
+                return Some((ptr, false));
+            }
+        }
+        let ptr = self.locate_inner_widget(id)?;
+        if is_fi(&ptr) {
+            Some((ptr, true))
+        } else {
+            None
         }
     }
 
@@ -3379,11 +3437,11 @@ impl WidgetRegistry {
             Some(f) => f,
             None => return (true, String::new(), String::new()),
         };
-        let value = Self::read_widget_value(&self.widgets, field_id).unwrap_or_default();
+        let value = self.read_field_value_deep(field_id).unwrap_or_default();
         let mut ok = true;
         let mut message = String::new();
         let mut prop = String::new();
-        if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+        if let Some((ptr, is_inner)) = self.find_form_item_widget(form_item_id) {
             if let Ok(mut w) = ptr.lock() {
                 if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
                     prop = fi.prop.clone();
@@ -3395,6 +3453,10 @@ impl WidgetRegistry {
                 }
             }
             self.dirty_widgets.insert(form_item_id);
+            // 内件不进主注册表，增量脏区触不到 ⇒ 必须整帧重绘才能显示/擦除错误文字。
+            if is_inner {
+                self.needs_full_render = true;
+            }
         }
         (ok, message, prop)
     }
@@ -3447,10 +3509,10 @@ impl WidgetRegistry {
         let entries: Vec<(u64, u64)> = self.form_fields.iter().map(|(f, i)| (*f, *i)).collect();
         for (field_id, form_item_id) in entries {
             if let Some(init) = self.form_initial_values.get(&field_id).cloned() {
-                Self::write_widget_value(&self.widgets, field_id, &init);
+                self.write_field_value_deep(field_id, &init);
             }
             self.dirty_widgets.insert(field_id);
-            if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+            if let Some((ptr, _is_inner)) = self.find_form_item_widget(form_item_id) {
                 if let Ok(mut w) = ptr.lock() {
                     if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
                         fi.clear_error();
@@ -3459,6 +3521,7 @@ impl WidgetRegistry {
                 self.dirty_widgets.insert(form_item_id);
             }
         }
+        // 表单片段多在 ScrollView 内件里，整帧重绘擦除旧值/旧错误文字（见 validate_single_field）。
         self.needs_full_render = true;
     }
 
@@ -3466,7 +3529,7 @@ impl WidgetRegistry {
     pub fn clear_all_form_validate(&mut self) {
         let items: Vec<u64> = self.form_item_ids.clone();
         for form_item_id in items {
-            if let Some(ptr) = self.widgets.get(&form_item_id).cloned() {
+            if let Some((ptr, _is_inner)) = self.find_form_item_widget(form_item_id) {
                 if let Ok(mut w) = ptr.lock() {
                     if let Some(fi) = w.as_any_mut().downcast_mut::<crate::component::widget::form::FormItem>() {
                         fi.clear_error();
@@ -27236,6 +27299,40 @@ mod dropdown_m43_tests {
             events.iter().any(|e| e.event_type == EventType::VisibleChange && e.widget_id == 1),
             "展开须派发 @visible-change"
         );
+    }
+
+    /// BUG-003 回归：报告「点『文件』只高亮、无子菜单；点『编辑』正常」。
+    /// 根因不是 DSL/子菜单解析（已由 menu_bar::tests 证明三项都在），而是注册表
+    /// **hover 先展开 → 点击同一项走 Overlay 命中路径 → `handle_click` 判「再点同项收起」**，
+    /// 于是用户搬动鼠标到「文件」的那一拍 hover 开了，紧接着的点击又把它关了，
+    /// 停在仅 hover 高亮、面板消失态。此测试钉住「hover 展开后同项点击不应被当收起」。
+    #[test]
+    fn menubar_hover_then_click_same_keeps_open() {
+        use crate::component::widget::menu_bar::{MenuBar, MenuItem};
+        let mut mb = MenuBar::new(10.0, 10.0, 400.0);
+        mb.add_menu(MenuItem::new("文件").with_submenu(vec![MenuItem::new("新建"), MenuItem::new("退出")]));
+        mb.add_menu(MenuItem::new("编辑").with_submenu(vec![MenuItem::new("复制"), MenuItem::new("粘贴")]));
+        let mbp = ptr(mb);
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(7, mbp.clone());
+
+        // hover 落在「文件」列 → 展开并注册 Overlay（模拟用户把鼠标移过去）
+        let _ = reg.handle_mouse_move(20.0, 25.0);
+        assert!(read::<MenuBar, _>(&mbp, |m| m.is_open()), "hover 应已展开「文件」");
+        assert!(reg.overlay_entries.iter().any(|e| e.source_id == 7), "hover 展开须注册 Overlay");
+
+        // 用户点击同一项「文件」：期望仍展开（不因 hover 已开而误判成「再点收起」）
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let _ = reg.handle_mouse_click(20.0, 25.0, &mut render);
+        assert!(read::<MenuBar, _>(&mbp, |m| m.is_open()), "hover 后的同项点击须保持展开");
+        assert!(reg.overlay_entries.iter().any(|e| e.source_id == 7), "同项点击须保留 Overlay");
+
+        // 已由点击确认过，再点同一项才按切换语义收起（防止把菜单变成永远关不掉）
+        let _ = reg.handle_mouse_click(20.0, 25.0, &mut render);
+        assert!(!read::<MenuBar, _>(&mbp, |m| m.is_open()), "确认后的再次同项点击应收起");
+        assert!(!reg.overlay_entries.iter().any(|e| e.source_id == 7), "收起须注销 Overlay");
     }
 
     /// X2：光标落在展开的面板上时滚轮只滚面板，不外泄给背后的列表。
