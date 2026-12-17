@@ -7,7 +7,7 @@
 //! 子组件的鼠标交互（Button 按下/hover/释放、Label hover）通过 Badge 的
 //! handle_content_* 方法转发，事件以子组件自身 id 派发。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -71,6 +71,16 @@ pub struct Badge {
     pub offset_y: f32,
     /// 背景色（用于增量重绘时清除自身区域残影，可选）
     pub background_color: Option<ColorStyle>,
+    /// 继承底色（构建期注入）：局部擦除溢出标记时使用，避免在非白父容器上留下色块。
+    #[bind(skip)]
+    inherited_bg: Option<crate::component::widget::label::BgSource>,
+    /// 上一帧实际绘制的标记矩形（屏幕坐标）。标记隐藏、移动或尺寸变化时，
+    /// 增量帧只需擦除这块盒外足迹，不必请求整帧重绘。
+    #[bind(skip)]
+    last_mark_rect: Cell<Option<(f32, f32, f32, f32)>>,
+    /// 当前是否处于增量渲染帧（由注册表在脏件渲染前注入）。
+    #[bind(skip)]
+    render_incremental: Cell<bool>,
     /// 布局空间里的徽标原点（构建期由布局引擎给出），用于算出「当前渲染原点相对布局原点的位移」。
     ///
     /// 内容子件的坐标由布局引擎按此原点算出，而滚动容器（ScrollView）每帧只平移徽标本身
@@ -116,6 +126,9 @@ impl Badge {
             offset_x: 0.0,
             offset_y: 0.0,
             background_color: None,
+            inherited_bg: None,
+            last_mark_rect: Cell::new(None),
+            render_incremental: Cell::new(false),
             base_x: x,
             base_y: y,
             content_widgets: RefCell::new(Vec::new()),
@@ -139,14 +152,21 @@ impl Badge {
         self.content_widgets.borrow().len()
     }
 
-    /// 沿祖先链为 Badge 内部**无显式底色**的子 Label 注入继承底色（构建期调用）。
+    /// 沿祖先链为 Badge 自身及内部**无显式底色**的子 Label 注入继承底色（构建期调用）。
     ///
     /// Badge 的内容子件由工厂内部创建、不进全局 registry，故主树注入够不到它们；
     /// 这里按 `bg_map[component.id]` 命中后下转 Label 并写入 `inherited_bg`。
+    /// Badge 自身也消费同一来源：增量帧隐藏/缩小标记时，用它擦除盒外旧足迹，
+    /// 避免在非白父容器上留下主题面色块。
     /// 该 `bg_map` 由 `compute_inherited_bg_map` 沿完整组件树（含 Badge 后代）算出，
     /// 因而子 Label 能正确继承 Badge 所在容器的底色，而非恒铺主题 surface（浅色＝白框）。
-    pub fn inject_inherited_bg(&mut self, bg_map: &std::collections::HashMap<u64, crate::component::widget::label::BgSource>) {
+    pub fn inject_inherited_bg(
+        &mut self,
+        own_id: u64,
+        bg_map: &std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
+    ) {
         use crate::component::widget::label::Label;
+        self.inherited_bg = bg_map.get(&own_id).copied();
         for (id, widget) in self.content_widgets.borrow().iter() {
             if let Some(&bgs) = bg_map.get(id) {
                 if let Ok(mut w) = widget.lock() {
@@ -265,6 +285,38 @@ impl Badge {
         }
     }
 
+    /// 标记的实际像素足迹：在绘制矩形外再包含居中描边的半个线宽。
+    /// 局部擦除与裁剪扩展都必须使用这一范围，避免留下描边残影。
+    fn mark_footprint(&self, render: &dyn Render) -> (f32, f32, f32, f32) {
+        self.expanded_mark_rect(self.mark_rect(render))
+    }
+
+    fn expanded_mark_rect(&self, rect: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        let (mx, my, mw, mh) = rect;
+        let bw = if self.border_color.is_some() { self.border_width.max(1.0) } else { self.border_width };
+        let bleed = (bw.max(0.0) / 2.0).ceil();
+        (mx - bleed, my - bleed, mw + bleed * 2.0, mh + bleed * 2.0)
+    }
+
+    /// `dirty_region_hint` 没有渲染上下文，用「每个字符最多 1em」估算新标记宽度。
+    /// 这是保守上界，只扩大局部脏区，不会漏画新标记。
+    fn estimated_mark_footprint(&self) -> Option<(f32, f32, f32, f32)> {
+        if !self.is_mark_visible() {
+            return None;
+        }
+        let (cx, cy) = self.mark_anchor();
+        let rect = if self.is_dot {
+            let s = 8.0f32;
+            (cx - s / 2.0, cy - s / 2.0, s, s)
+        } else {
+            let tw = self.display_text().chars().count() as f32 * self.font_size.max(0.0);
+            let h = self.font_size + 6.0;
+            let w = (tw + 12.0).max(h);
+            (cx - w / 2.0, cy - h / 2.0, w, h)
+        };
+        Some(self.expanded_mark_rect(rect))
+    }
+
     /// 标记相对组件矩形的溢出包围盒（供父容器局部重绘时扩展裁剪区）。
     /// 标记中心对齐组件右上角，会向上/向右溢出组件边界；若容器把重绘
     /// 裁剪在组件矩形内，增量重绘后标记顶部会被裁掉（表现为数字上半缺失）。
@@ -273,7 +325,7 @@ impl Badge {
         if !self.is_mark_visible() {
             return None;
         }
-        let (mx, my, mw, mh) = self.mark_rect(render);
+        let (mx, my, mw, mh) = self.mark_footprint(render);
         let x1 = mx.min(self.x);
         let y1 = my.min(self.y);
         let x2 = (mx + mw).max(self.x + self.width);
@@ -285,7 +337,50 @@ impl Badge {
         }
     }
 
+    /// 局部擦除旧标记时可用的不透明底色。
+    /// 显式透明/半透明底色不能真正清掉旧像素，因此回退到继承色，最后回退主题 surface。
+    fn opaque_clear_color(&self) -> ColorStyle {
+        use crate::component::widget::label::BgSource;
+        let theme = crate::theme::get_theme();
+        let inherited = match self.inherited_bg {
+            Some(BgSource::Explicit(c)) => ColorStyle::Color(c),
+            Some(BgSource::ThemeBackground) => ColorStyle::Color(theme.background_color),
+            Some(BgSource::ThemeDialogBg) => ColorStyle::Color(theme.dialog_bg_color),
+            Some(BgSource::ThemeSurface) | None => ColorStyle::Color(theme.surface_color),
+        };
+        let is_opaque = |style: &ColorStyle| style.solid_color().map(|c| c.alpha == 255).unwrap_or(false);
+        if let Some(bg) = &self.background_color {
+            if is_opaque(bg) {
+                return bg.clone();
+            }
+        }
+        inherited
+    }
+
+    /// 擦除上一帧标记的盒外足迹。只在增量帧调用；整帧会先清屏，无需重复擦除。
+    fn erase_last_mark(&self, render: &mut dyn Render) {
+        let Some((x, y, w, h)) = self.last_mark_rect.get() else { return };
+        if w <= 0.0 || h <= 0.0 {
+            self.last_mark_rect.set(None);
+            return;
+        }
+        let left = x.floor() as i32;
+        let top = y.floor() as i32;
+        let right = (x + w).ceil() as i32;
+        let bottom = (y + h).ceil() as i32;
+        let rect = Rectangle::new(left, top, (right - left).max(1), (bottom - top).max(1));
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(self.opaque_clear_color()));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+        self.last_mark_rect.set(None);
+    }
+
     pub fn render(&self, render: &mut dyn Render) {
+        // 0. 增量帧先局部擦除上一帧标记（含盒外足迹），再重画内容与新标记。
+        // 不设置 needs_full_render：脏区由 dirty_region_hint 精确扩展到旧/新标记足迹。
+        if self.render_incremental.get() {
+            self.erase_last_mark(render);
+        }
+
         // 1. 可选背景填充整个"内容区 ∪ 标记区"，清除增量重绘残影
         if let Some(bg) = self.background_color.clone() {
             let (mx, my, mw, mh) = self.mark_rect(render);
@@ -331,6 +426,11 @@ impl Badge {
     /// [`Badge::render`] 内仍内联调用它，故各渲染路径的首次绘制行为逐字节不变。
     pub fn render_mark(&self, render: &mut dyn Render) {
         if !self.is_mark_visible() {
+            // 整帧重绘已由清屏移除旧标记；增量帧若直接调用本方法，也须清掉盒外足迹。
+            if self.render_incremental.get() {
+                self.erase_last_mark(render);
+            }
+            self.last_mark_rect.set(None);
             return;
         }
         let (mx, my, mw, mh) = self.mark_rect(render);
@@ -359,6 +459,7 @@ impl Badge {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(mark_text, text_attr)));
         }
+        self.last_mark_rect.set(Some(self.mark_footprint(render)));
     }
 
     // ===== 子组件事件转发 =====
@@ -494,6 +595,33 @@ impl Widget for Badge {
         Badge::render(self, render);
     }
 
+    fn set_render_incremental(&mut self, incremental: bool) {
+        self.render_incremental.set(incremental);
+    }
+
+    /// 把增量脏区从控件盒扩展到「旧标记足迹 ∪ 新标记足迹」。
+    /// 注册表只在这一局部窗口内裁剪/提交，既不会裁掉盒外徽标，也不牵连整页。
+    fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        if !self.render_incremental.get() {
+            return None;
+        }
+        let mut region = (self.x, self.y, self.width, self.height);
+        let mut extend = |r: (f32, f32, f32, f32)| {
+            let x1 = region.0.min(r.0);
+            let y1 = region.1.min(r.1);
+            let x2 = (region.0 + region.2).max(r.0 + r.2);
+            let y2 = (region.1 + region.3).max(r.1 + r.3);
+            region = (x1, y1, x2 - x1, y2 - y1);
+        };
+        if let Some(old) = self.last_mark_rect.get() {
+            extend(old);
+        }
+        if let Some(new) = self.estimated_mark_footprint() {
+            extend(new);
+        }
+        Some(vec![region])
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
@@ -552,6 +680,66 @@ mod tests {
 
     fn badge() -> Badge {
         Badge::new(10.0, 20.0, 100.0, 50.0)
+    }
+
+    /// 徽标视觉属性变化只标脏本体，不再请求整帧重绘。
+    #[test]
+    fn visual_attr_change_does_not_request_full_render() {
+        use crate::component::widget::widget_trait::WidgetRegistry;
+        let mut reg = WidgetRegistry::new();
+        reg.insert(7, std::sync::Arc::new(std::sync::Mutex::new(
+            Box::new(badge()) as Box<dyn Widget>,
+        )));
+
+        reg.set_widget_attr(7, "value", "3");
+        assert!(!reg.needs_full_render(), "盒外旧足迹由 Badge 局部擦除，不应牵连整页");
+
+        reg.set_widget_attr(7, "value", "3");
+        assert!(!reg.needs_full_render(), "绑定重放同值也不应请求整帧");
+    }
+
+    /// 增量帧隐藏标记时，只画一块旧足迹的底色擦除，并清空记录。
+    #[test]
+    fn incremental_hidden_mark_erases_only_previous_footprint() {
+        use crate::component::widget::label::BgSource;
+        let bg = Color::rgb(17, 18, 19);
+        let mut b = badge();
+        b.value = "5".to_string();
+        b.inherited_bg = Some(BgSource::Explicit(bg));
+        assert_eq!(b.opaque_clear_color(), ColorStyle::Color(bg));
+
+        let mut noop = NoopRender;
+        b.render_mark(&mut noop);
+        let old = b.last_mark_rect.get().expect("首次绘制应记录足迹");
+
+        b.value = "0".to_string();
+        b.show_zero = true;
+        b.set_render_incremental(true);
+        let mut counter = DrawCounter::new();
+        b.render(&mut counter);
+
+        assert_eq!(counter.count(), 1, "隐藏帧只应擦除旧标记，不画新标记");
+        assert!(b.last_mark_rect.get().is_none(), "擦除后必须清空旧足迹");
+        assert!(old.2 > 0.0 && old.3 > 0.0);
+    }
+
+    /// 标记变化时，局部脏区必须同时覆盖旧足迹与新足迹。
+    #[test]
+    fn incremental_dirty_region_covers_old_and_new_mark() {
+        let mut b = badge();
+        b.value = "1".to_string();
+        let mut noop = NoopRender;
+        b.render_mark(&mut noop);
+        let old = b.last_mark_rect.get().unwrap();
+
+        b.value = "123456789".to_string();
+        b.set_render_incremental(true);
+        let hint = b.dirty_region_hint().unwrap();
+        assert_eq!(hint.len(), 1);
+        let r = hint[0];
+        assert!(r.0 <= old.0 && r.1 <= old.1, "脏区必须包含旧足迹左上角");
+        assert!(r.0 + r.2 >= old.0 + old.2 && r.1 + r.3 >= old.1 + old.3, "脏区必须包含旧足迹右下角");
+        assert!(r.0 + r.2 >= b.x + b.width, "新标记变宽后也不能被裁掉");
     }
 
     /// 默认不再强塞 max=99：value 数字原样显示；显式设 max 且超过才出 "{max}+"。

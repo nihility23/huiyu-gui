@@ -125,6 +125,7 @@ size is injected automatically by the registry on the mouse chain, no declaratio
 |-----------|-------------|------|-----------------|---------|
 | `name` | Component name for name-based show / hide / toggle | string | — | empty |
 | `label` | Trigger button text | string | — | empty |
+| `show-trigger` | Draw the built-in trigger. `false` keeps the menu host, panel and command events while hiding its background, border, text and arrow | boolean | `true` |
 | `icon` | Trigger glyph (emoji / unicode symbol) | string | — | none |
 | `trigger` | Trigger mode | string | `click` / `hover` | `click` |
 | `placement` | Panel placement | string | `bottom` / `bottom-start` / `bottom-end` / `top` / `top-start` / `top-end` | `bottom` |

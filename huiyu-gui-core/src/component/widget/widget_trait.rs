@@ -6813,6 +6813,10 @@ impl WidgetRegistry {
                             if !was_focused {
                                 events.push(Event::new(EventType::Focus, *id));
                             }
+                            // Input 主体每次鼠标按下都派发 @click；@focus 仍只负责“首次获焦”。
+                            // 二者语义分离后，已聚焦输入框也能在再次点击时打开候选面板（如登录页历史账号）。
+                            // 步进、清除、密码显隐等专用子区域走上方分支，不重复派发主体 @click。
+                            events.push(Event::new(EventType::Click, *id));
                         }
                     } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         let was_focused = textarea.is_focused;
@@ -22549,7 +22553,7 @@ pub(crate) fn apply_inherited_bg(
     if component.tag == "Badge" {
         if let Ok(mut w) = widget.lock() {
             if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
-                badge.inject_inherited_bg(bg_map);
+                badge.inject_inherited_bg(component.id, bg_map);
             }
         }
         return;
@@ -27798,6 +27802,59 @@ mod table_selected_row_tests {
             let t = guard.as_any().downcast_ref::<Table>().unwrap();
             assert!(t.selected_row.is_some(), "演示页写下的 selected-row 必须真的落进组件");
         }
+    }
+}
+
+/// `Input` 主体点击事件：`@click` 每次点击都触发，不依赖焦点状态。
+#[cfg(test)]
+mod input_click_tests {
+    use super::*;
+    use crate::component::widget::input::Input;
+
+    fn input_registry(input: Input) -> (WidgetRegistry, u64) {
+        let mut reg = WidgetRegistry::new();
+        reg.insert(7, Arc::new(Mutex::new(Box::new(input) as Box<dyn Widget>)));
+        (reg, 7)
+    }
+
+    fn input_at(x: f32, y: f32, width: f32, height: f32) -> Input {
+        let mut input = Input::new();
+        input.x = x;
+        input.y = y;
+        input.width = width;
+        input.height = height;
+        input
+    }
+
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn body_click_fires_every_time_regardless_of_focus_reset() {
+        let (mut reg, id) = input_registry(input_at(10.0, 10.0, 300.0, 36.0));
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        let first = reg.handle_mouse_click(30.0, 20.0, &mut render);
+        assert_eq!(first.iter().filter(|e| e.event_type == EventType::Click && e.widget_id == id).count(), 1);
+
+        // 通用点击入口会先清焦点；无论 Focus 是否随之重发，Click 都必须稳定触发。
+        let second = reg.handle_mouse_click(30.0, 20.0, &mut render);
+        assert_eq!(second.iter().filter(|e| e.event_type == EventType::Click && e.widget_id == id).count(), 1);
+    }
+
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn readonly_body_still_clicks_but_disabled_does_not() {
+        let mut readonly = input_at(10.0, 10.0, 300.0, 36.0);
+        readonly.is_readonly = true;
+        let (mut reg, id) = input_registry(readonly);
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(30.0, 20.0, &mut render);
+        assert!(events.iter().any(|e| e.event_type == EventType::Click && e.widget_id == id));
+
+        let mut disabled = input_at(10.0, 10.0, 300.0, 36.0);
+        disabled.is_disabled = true;
+        let (mut reg, id) = input_registry(disabled);
+        let events = reg.handle_mouse_click(30.0, 20.0, &mut render);
+        assert!(!events.iter().any(|e| e.widget_id == id), "禁用输入框不应派发点击/聚焦事件");
     }
 }
 

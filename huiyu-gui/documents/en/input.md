@@ -215,10 +215,11 @@ Normalising in the `@input` callback and writing the result back to the model (s
 
 ## Input Events
 
-`Input` actually dispatches these 9 events (per the source `WidgetRegistry` emission logic):
+`Input` actually dispatches these 10 events (per the source `WidgetRegistry` emission logic):
 
 | Event | When | Callback |
 |--------|----------|----------|
+| @click | Every click on the input **body**, including repeated clicks while already focused. Dedicated step/clear/password-toggle sub-areas do not fire it | no value; `event.widget_id` is the component id |
 | @focus | Click focuses the input and it was **not** focused before | no value; `event.widget_id` is the component id |
 | @blur | Input loses focus (clicking elsewhere, intercepted by an overlay, etc.) | no value |
 | @keydown | While focused, **any key press** fires (independent of text change; one keystroke fires once) | `event.value` = key name with modifier prefix (e.g. `"a"`/`"Enter"`/`"Ctrl+c"`/`"Shift+ArrowUp"`) |
@@ -233,6 +234,7 @@ Normalising in the `@input` callback and writing the result back to the model (s
 Input {
     placeholder: "Type here"
     clearable: true
+    @click: "on_input_click"
     @focus: "on_input_focus"
     @blur:  "on_input_blur"
     @keydown: "on_input_keydown"
@@ -267,7 +269,7 @@ async fn on_input_keydown(&mut self, event: &Event) {
     }
 }
 
-// Events without value (@focus / @blur / @clear) may omit the parameter
+// Events without value (@click / @focus / @blur / @clear) may omit the parameter
 #[callback]
 async fn on_input_focus(&mut self) {
     info!("[zoo] Input focused");
@@ -290,12 +292,12 @@ async fn on_input_focus(&mut self) {
 ::: warning Notes
 - Enter (@confirm) fires only when **not readonly, not disabled** and focused; `readonly`/`disabled` inputs intercept the keyboard, never producing `@confirm`.
 - `@keydown`/`@keyup` fire whenever the widget is focused and **not disabled** (`readonly` still fires — they're raw key events, unaffected by readonly interception).
-- `@focus` / `@blur` / `@clear` carry no `value`.
+- `@click` / `@focus` / `@blur` / `@clear` carry no `value`.
 :::
 
 ::: tip disabled / readonly behaviour
-- `disabled: true`: no click response, **does not** fire `@focus`.
-- `readonly: true`: clicking still focuses (fires `@focus`), but keyboard input is intercepted, never producing `@input` / `@change`.
+- `disabled: true`: no click response, **does not** fire `@click` / `@focus`.
+- `readonly: true`: clicking still focuses and fires `@click` / `@focus`, but keyboard input is intercepted, never producing `@input` / `@change`.
 :::
 
 ## Runtime methods (imperative)
@@ -306,7 +308,7 @@ async fn on_input_focus(&mut self) {
 | `select_all()` | Select all current text |
 | `insert_char(c)` / `backspace()` / `delete()` | Text editing; with a non-empty selection, deletes the selection first |
 | `is_editing()` | Whether the box is "focused and being edited" (read-only; see "Three framework guarantees on binding write-back" above) |
-| `is_readonly` / `is_disabled` | Readonly still focuses but intercepts input; disabled ignores clicks and never fires `@focus` |
+| `is_readonly` / `is_disabled` | Readonly still focuses and fires `@click` but intercepts input; disabled ignores clicks and never fires `@click` / `@focus` |
 
 ## Text-selection dragging (framework-managed)
 

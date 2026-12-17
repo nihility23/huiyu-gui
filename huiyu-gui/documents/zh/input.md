@@ -224,10 +224,11 @@ let editing = global_api::peek_widget_by_id::<Input, _, _>("nick", |i| i.is_edit
 
 ## Input Events
 
-`Input` 实际派发以下 9 种事件（对照源码 `WidgetRegistry` 的事件发射逻辑）：
+`Input` 实际派发以下 10 种事件（对照源码 `WidgetRegistry` 的事件发射逻辑）：
 
 | 事件名 | 触发时机 | 回调参数 |
 |--------|----------|----------|
+| @click | 每次点击输入框**主体区域**时触发；已聚焦时再次点击也会触发。步进、清除、密码显隐等专用子区域不触发 | 无 value；`event.widget_id` 为组件 ID |
 | @focus | 点击输入框使其获得焦点，且此前**未**聚焦时 | 无 value；`event.widget_id` 为组件 ID |
 | @blur | 输入框失去焦点时（点击到别处、被浮层拦截等） | 无 value |
 | @keydown | 聚焦时**任意键按下**都触发（与文本是否改变无关，一次按键只触发一次） | `event.value` = 按键名，含组合键前缀（如 `"a"`/`"Enter"`/`"Ctrl+c"`/`"Shift+ArrowUp"`） |
@@ -242,6 +243,7 @@ let editing = global_api::peek_widget_by_id::<Input, _, _>("nick", |i| i.is_edit
 Input {
     placeholder: "Type here"
     clearable: true
+    @click: "on_input_click"
     @focus: "on_input_focus"
     @blur:  "on_input_blur"
     @keydown: "on_input_keydown"
@@ -276,7 +278,7 @@ async fn on_input_keydown(&mut self, event: &Event) {
     }
 }
 
-// 不带 value 的事件（@focus / @blur / @clear）可省略参数
+// 不带 value 的事件（@click / @focus / @blur / @clear）可省略参数
 #[callback]
 async fn on_input_focus(&mut self) {
     info!("[zoo] Input focused");
@@ -299,12 +301,12 @@ async fn on_input_focus(&mut self) {
 ::: warning 注意
 - 回车（@confirm）仅在**非只读、非禁用**且已聚焦时触发；`readonly`/`disabled` 输入框拦截键盘，不会产生 `@confirm`。
 - `@keydown`/`@keyup` 只要组件聚焦且**非禁用**即触发（`readonly` 仍会触发，因为它们是原始按键事件，不受只读拦截）。
-- `@focus` / `@blur` / `@clear` 事件不携带 `value`。
+- `@click` / `@focus` / `@blur` / `@clear` 事件不携带 `value`。
 :::
 
 ::: tip disabled / readonly 行为
-- `disabled: true`：不响应点击，**不会**触发 `@focus`。
-- `readonly: true`：点击仍会聚焦（触发 `@focus`），但键盘输入被拦截，不会产生 `@input` / `@change`。
+- `disabled: true`：不响应点击，**不会**触发 `@click` / `@focus`。
+- `readonly: true`：点击仍会聚焦并触发 `@click` / `@focus`，但键盘输入被拦截，不会产生 `@input` / `@change`。
 :::
 
 ## 运行时方法（命令式）
@@ -315,7 +317,7 @@ async fn on_input_focus(&mut self) {
 | `select_all()` | 全选当前文本 |
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区 |
 | `is_editing()` | 是否「焦点内且用户正在编辑」（只读；口径见上文「绑定回写的三条框架保证」） |
-| `is_readonly` / `is_disabled` | 只读仍聚焦但拦截输入；禁用不响应点击、不触发 `@focus` |
+| `is_readonly` / `is_disabled` | 只读仍聚焦并触发 `@click`、但拦截输入；禁用不响应点击、不触发 `@click` / `@focus` |
 
 ## 文字选区拖拽（框架自动接管， 残余）
 

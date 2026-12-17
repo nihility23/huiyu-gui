@@ -109,6 +109,7 @@ Dropdown {
 |------|------|------|--------|--------|
 | name | 组件名，供按名 show / hide / toggle | string | — | 空 |
 | label | 触发按钮文本 | string | — | 空 |
+| show-trigger | 是否绘制内置触发器；`false` 时仅作为菜单宿主，仍可展开面板并派发命令 | boolean | `true` |
 | icon | 触发按钮图标字形（emoji / unicode 符号） | string | — | 无 |
 | trigger | 触发方式 | string | `click` / `hover` | `click` |
 | placement | 弹出方位 | string | `bottom` / `bottom-start` / `bottom-end` / `top` / `top-start` / `top-end` | `bottom` |

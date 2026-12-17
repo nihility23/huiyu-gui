@@ -167,6 +167,9 @@ pub struct Dropdown {
     pub icon: Option<String>,
     /// 触发按钮文本
     pub label: String,
+    /// 是否绘制内置触发器（默认 `true`）。设为 `false` 时仅作为菜单定位/事件宿主，
+    /// 背景、边框、图标、文字与箭头均不绘制；展开后的菜单面板仍正常显示。
+    pub show_trigger: bool,
 
     // ===== 内部态（跳过 BindableWidget 绑定）=====
     /// 菜单项数据（复用 ContextMenuItem，由工厂臂 `collect_dropdown_items` 解析子节点填充）
@@ -244,6 +247,7 @@ impl Dropdown {
             size: "default".to_string(),
             icon: None,
             label: String::new(),
+            show_trigger: true,
             items: Vec::new(),
             is_expanded: false,
             is_hovered: false,
@@ -1049,8 +1053,10 @@ impl Dropdown {
 
 impl Widget for Dropdown {
     fn render(&self, render: &mut dyn Render) {
-        self.render_trigger(render);
-        // 面板渲染由 Overlay 层负责（D4 实现 create_overlay_entry 后补充）
+        if self.show_trigger {
+            self.render_trigger(render);
+        }
+        // 面板渲染由 Overlay 层负责；隐藏触发器不影响面板与命令事件。
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -1413,6 +1419,14 @@ mod tests {
 
         assert!(d.set_bound_attr("label", "操作"));
         assert_eq!(d.label, "操作");
+
+        assert!(d.show_trigger, "默认仍绘制触发器，保持既有组件行为");
+        assert!(d.set_bound_attr("show-trigger", "false"));
+        assert!(!d.show_trigger, "隐藏触发器只影响绘制，不改变菜单能力");
+        d.is_disabled = false;
+        d.add_item(ContextMenuItem::leaf("测试项"));
+        d.show();
+        assert!(d.is_expanded, "隐藏触发器后仍可展开菜单");
     }
 
     #[test]
