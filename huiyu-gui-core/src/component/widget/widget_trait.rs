@@ -22433,6 +22433,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // （`icon: "★"` 这类带引号字面量是 AttrValue::String，原 `get_attr_url` 只是碰巧也收 String）
             if let Some(v) = get_attr_string(component, "icon") { dd.icon = Some(v); }
             if let Some(v) = get_attr_bool(component, "disabled") { dd.is_disabled = v; }
+            // `show-trigger: false` ⇒ 仅作菜单宿主：触发器背景/边框/图标/文字/箭头全不绘制。
+            // 静态属性只在建件期由本臂消费，漏读会让 DSL 写法静默失效（只在本字段上补了
+            // `set_bound_attr` 通道是不够的：无 `{{}}` 绑定的页面永远走不到绑定重放）。
+            if let Some(v) = get_attr_bool(component, "show-trigger") { dd.show_trigger = v; }
             // 子节点解析：DropdownItem → ContextMenuItem 数据项
             dd.set_items(collect_dropdown_items(&component.children));
             tracing::debug!("Created Dropdown at ({},{}) size ({},{}) with {} items",
@@ -23729,6 +23733,28 @@ mod with_widget_by_id_tests {
             "重建后的新 id 应可命中"
         );
         assert_eq!(text, "第二次");
+    }
+
+    /// 工厂臂须消费 Dropdown 的 `show-trigger:`：DSL 写 `show-trigger: false` 时
+    /// `create_widget` 必须把它落到 `Dropdown::show_trigger`，否则触发器（主题底色+箭头）
+    /// 会照画，把「隐形菜单宿主」的布局打回原样；未声明时保持默认 `true` 零回归。
+    #[test]
+    fn create_widget_reads_dropdown_show_trigger() {
+        use crate::component::widget::dropdown::Dropdown;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"Dropdown { label: "" show-trigger: false width: 300px height: 38px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let w = ptr.lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dropdown>().expect("应建出 Dropdown");
+        assert!(!d.show_trigger, "DSL show-trigger: false 应落到 Dropdown.show_trigger");
+
+        let comps2 = parse_layout(r#"Dropdown { label: "操作" width: 300px height: 38px }"#);
+        let layouts2 = huiyu_gui_ui::tree::locate::locate(&comps2);
+        let ptr2 = crate::component::widget::widget_trait::create_widget(&comps2[0], &layouts2[0], 1.0).unwrap();
+        let w2 = ptr2.lock().unwrap();
+        assert!(w2.as_any().downcast_ref::<Dropdown>().unwrap().show_trigger, "未声明时默认仍绘制触发器");
     }
 
     /// 工厂臂应消费 Dialog 的 `name:`：DSL 写 `name: "xxx"` 后 `create_widget` 把它落到
