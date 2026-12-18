@@ -3608,6 +3608,31 @@ impl WidgetRegistry {
         self.needs_full_render
     }
 
+    /// 脏集合里出现 Badge ⇒ 必须走整帧重合成（渲染入口把本值并入 `needs_full_render` 读数）。
+    ///
+    /// Badge 标记浮在包裹内容、父容器与兄弟件之上，属覆盖层；其盒外足迹会压到蓝色顶栏、
+    /// 选中灰底按钮等**不同色**的像素上。增量帧只重画脏件本身，既画不出被遮住的兄弟件，
+    /// 也没有任何「透明补底」能恢复它们（普通透明绘制是 no-op；`punch_transparent` 只打洞露出
+    /// 窗口/3D 下层；铺单色底必然留下色块，即真机截图里的白框）。因此 Badge 一旦进脏集合，
+    /// 就由整帧 `clear()` + 按声明顺序重合成统一收口，与 Label 文本压到后续兄弟件同属 C8 判据。
+    /// 仅 `dirty_widgets` 非空时遍历，且 Badge 件数很少，常态零成本。
+    pub fn dirty_badge_needs_full_render(&self) -> bool {
+        if self.dirty_widgets.is_empty() {
+            return false;
+        }
+        self.dirty_widgets.iter().any(|id| {
+            self.widgets
+                .get(id)
+                .and_then(|ptr| ptr.lock().ok())
+                .map(|w| {
+                    w.as_any()
+                        .downcast_ref::<crate::component::widget::badge::Badge>()
+                        .is_some()
+                })
+                .unwrap_or(false)
+        })
+    }
+
     pub fn set_needs_full_render(&mut self, value: bool) {
         self.needs_full_render = value;
     }
@@ -22824,6 +22849,7 @@ pub(crate) fn compute_inherited_bg_map(
 ///
 /// 特例 `Badge`：其内容子件（Label）由工厂内部创建、不进 registry，主树注入够不到，
 /// 故这里下转 Badge 并把 `bg_map` 转交 [`Badge::inject_inherited_bg`]，沿完整祖先链为其子 Label 播种继承色。
+/// Badge 自身不铺底：标记是覆盖层，增量擦除交回整帧重合成（见 `dirty_badge_needs_full_render`）。
 pub(crate) fn apply_inherited_bg(
     widget: &WidgetPtr,
     component: &Component,
@@ -22832,7 +22858,7 @@ pub(crate) fn apply_inherited_bg(
     if component.tag == "Badge" {
         if let Ok(mut w) = widget.lock() {
             if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
-                badge.inject_inherited_bg(component.id, bg_map);
+                badge.inject_inherited_bg(bg_map);
             }
         }
         return;
@@ -23712,6 +23738,28 @@ mod with_widget_by_id_tests {
             !reg.with_widget_by_id::<Label, _>("absent_label", |_| {}),
             "未声明的 id 不得误命中内容子件"
         );
+    }
+
+    /// 脏集合里的 Badge 必须折算成整帧：覆盖层标记在增量帧没有可用的透明/单色补底。
+    ///
+    /// 真机现场：徽标计数变化后在蓝色顶栏与选中灰底按钮上留下一块白框。增量帧只重画
+    /// 脏件本身，铺单一底色擦旧足迹必然与父容器/兄弟件不同色 ⇒ 由渲染入口把本判据并入
+    /// `needs_full_render`，走 `clear()` + 按声明顺序重合成。
+    #[test]
+    fn dirty_badge_forces_full_render() {
+        use crate::component::widget::badge::Badge;
+        let mut reg = WidgetRegistry::new();
+        reg.insert(
+            1,
+            Arc::new(Mutex::new(Box::new(Badge::new(0.0, 0.0, 88.0, 40.0)) as Box<dyn Widget>)),
+        );
+        assert!(!reg.dirty_badge_needs_full_render(), "无脏件时零成本短路");
+        reg.dirty_widgets.insert(9);
+        assert!(!reg.dirty_badge_needs_full_render(), "脏的非徽标件不牵连整帧");
+        reg.dirty_widgets.insert(1);
+        assert!(reg.dirty_badge_needs_full_render(), "徽标进脏集合必须请求整帧");
+        reg.clear_dirty();
+        assert!(!reg.dirty_badge_needs_full_render(), "清脏后不得持续整帧");
     }
 
     /// 生命周期：宿主重建内容后旧 id 必须失效。Dialog 每次 `build_content_children` 都会

@@ -1580,7 +1580,9 @@ impl Application {
                             no_dirty, no_overlay_dirty, no_overlay_change,
                             registry.overlay_just_changed(),
                             registry.overlay_just_removed(),
-                            registry.needs_full_render(),
+                            // Badge 进脏集合时折算成整帧：覆盖层标记无法在增量帧用透明/单色补底
+                            // 恢复被它遮住的父容器与兄弟件（真机白框），必须 clear + 重合成。
+                            registry.needs_full_render() || registry.dirty_badge_needs_full_render(),
                             registry.has_overlay(),
                             registry.is_overlay_dirty(),
                             registry.has_notifications(),

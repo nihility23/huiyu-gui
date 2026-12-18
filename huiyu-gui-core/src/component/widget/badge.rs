@@ -71,11 +71,8 @@ pub struct Badge {
     pub offset_y: f32,
     /// 背景色（用于增量重绘时清除自身区域残影，可选）
     pub background_color: Option<ColorStyle>,
-    /// 继承底色（构建期注入）：局部擦除溢出标记时使用，避免在非白父容器上留下色块。
-    #[bind(skip)]
-    inherited_bg: Option<crate::component::widget::label::BgSource>,
     /// 上一帧实际绘制的标记矩形（屏幕坐标）。标记隐藏、移动或尺寸变化时，
-    /// 增量帧只需擦除这块盒外足迹，不必请求整帧重绘。
+    /// 增量帧不再自行擦除，改由整帧 clear + 重合成恢复被覆盖的内容。
     #[bind(skip)]
     last_mark_rect: Cell<Option<(f32, f32, f32, f32)>>,
     /// 当前是否处于增量渲染帧（由注册表在脏件渲染前注入）。
@@ -126,7 +123,6 @@ impl Badge {
             offset_x: 0.0,
             offset_y: 0.0,
             background_color: None,
-            inherited_bg: None,
             last_mark_rect: Cell::new(None),
             render_incremental: Cell::new(false),
             base_x: x,
@@ -152,21 +148,19 @@ impl Badge {
         self.content_widgets.borrow().len()
     }
 
-    /// 沿祖先链为 Badge 自身及内部**无显式底色**的子 Label 注入继承底色（构建期调用）。
+    /// 沿祖先链为内部**无显式底色**的子 Label 注入继承底色（构建期调用）。
     ///
     /// Badge 的内容子件由工厂内部创建、不进全局 registry，故主树注入够不到它们；
     /// 这里按 `bg_map[component.id]` 命中后下转 Label 并写入 `inherited_bg`。
-    /// Badge 自身也消费同一来源：增量帧隐藏/缩小标记时，用它擦除盒外旧足迹，
-    /// 避免在非白父容器上留下主题面色块。
     /// 该 `bg_map` 由 `compute_inherited_bg_map` 沿完整组件树（含 Badge 后代）算出，
     /// 因而子 Label 能正确继承 Badge 所在容器的底色，而非恒铺主题 surface（浅色＝白框）。
+    /// Badge 自身不铺底色：标记是覆盖层，擦除旧足迹必须交回整帧重合成
+    /// （见 [`crate::component::widget::widget_trait::WidgetRegistry::dirty_badge_needs_full_render`]）。
     pub fn inject_inherited_bg(
         &mut self,
-        own_id: u64,
         bg_map: &std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     ) {
         use crate::component::widget::label::Label;
-        self.inherited_bg = bg_map.get(&own_id).copied();
         for (id, widget) in self.content_widgets.borrow().iter() {
             if let Some(&bgs) = bg_map.get(id) {
                 if let Ok(mut w) = widget.lock() {
@@ -337,46 +331,22 @@ impl Badge {
         }
     }
 
-    /// 局部擦除旧标记时可用的不透明底色。
-    /// 显式透明/半透明底色不能真正清掉旧像素，因此回退到继承色，最后回退主题 surface。
-    fn opaque_clear_color(&self) -> ColorStyle {
-        use crate::component::widget::label::BgSource;
-        let theme = crate::theme::get_theme();
-        let inherited = match self.inherited_bg {
-            Some(BgSource::Explicit(c)) => ColorStyle::Color(c),
-            Some(BgSource::ThemeBackground) => ColorStyle::Color(theme.background_color),
-            Some(BgSource::ThemeDialogBg) => ColorStyle::Color(theme.dialog_bg_color),
-            Some(BgSource::ThemeSurface) | None => ColorStyle::Color(theme.surface_color),
-        };
-        let is_opaque = |style: &ColorStyle| style.solid_color().map(|c| c.alpha == 255).unwrap_or(false);
-        if let Some(bg) = &self.background_color {
-            if is_opaque(bg) {
-                return bg.clone();
-            }
-        }
-        inherited
-    }
-
-    /// 擦除上一帧标记的盒外足迹。只在增量帧调用；整帧会先清屏，无需重复擦除。
-    fn erase_last_mark(&self, render: &mut dyn Render) {
-        let Some((x, y, w, h)) = self.last_mark_rect.get() else { return };
-        if w <= 0.0 || h <= 0.0 {
-            self.last_mark_rect.set(None);
-            return;
-        }
-        let left = x.floor() as i32;
-        let top = y.floor() as i32;
-        let right = (x + w).ceil() as i32;
-        let bottom = (y + h).ceil() as i32;
-        let rect = Rectangle::new(left, top, (right - left).max(1), (bottom - top).max(1));
-        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(self.opaque_clear_color()));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+    /// 丢弃上一帧标记的盒外足迹记录（**不再画任何擦除底色**）。
+    ///
+    /// 标记浮在包裹内容、父容器与兄弟件之上，属覆盖层：增量帧里没有「透明补底」能恢复
+    /// 被它遮住的像素——普通透明绘制是 no-op，`punch_transparent` 只打洞露出窗口/3D 下层，
+    /// 而旧实现用祖先底色铺一块不透明矩形，父容器（蓝色顶栏）或兄弟件（选中灰底按钮）
+    /// 与它不同色时就留下白框。真正擦除由整帧 `clear()` + 按声明顺序重合成完成：
+    /// 注册表把「脏集合里有 Badge」折算为 `needs_full_render`（`dirty_badge_needs_full_render`），
+    /// 渲染入口因此走全量分支，本方法在 `render_incremental=false` 时不会被调用。
+    fn erase_last_mark(&self, _render: &mut dyn Render) {
         self.last_mark_rect.set(None);
     }
 
     pub fn render(&self, render: &mut dyn Render) {
-        // 0. 增量帧先局部擦除上一帧标记（含盒外足迹），再重画内容与新标记。
-        // 不设置 needs_full_render：脏区由 dirty_region_hint 精确扩展到旧/新标记足迹。
+        // 0. 增量帧只清掉上一帧标记的盒外足迹记账，不画任何擦除底色。
+        // 真要擦掉旧标记一律走整帧重合成（dirty_badge_needs_full_render），否则必然在
+        // 父容器/兄弟件上留下一块与它们不同色的「白框」。
         if self.render_incremental.get() {
             self.erase_last_mark(render);
         }
@@ -426,7 +396,7 @@ impl Badge {
     /// [`Badge::render`] 内仍内联调用它，故各渲染路径的首次绘制行为逐字节不变。
     pub fn render_mark(&self, render: &mut dyn Render) {
         if !self.is_mark_visible() {
-            // 整帧重绘已由清屏移除旧标记；增量帧若直接调用本方法，也须清掉盒外足迹。
+            // 整帧重绘已由清屏移除旧标记；增量帧若直接调用本方法，也只清掉盒外足迹记账。
             if self.render_incremental.get() {
                 self.erase_last_mark(render);
             }
@@ -699,15 +669,13 @@ mod tests {
         assert!(!reg.needs_full_render(), "绑定重放同值不应重复请求整帧");
     }
 
-    /// 增量帧隐藏标记时，只画一块旧足迹的底色擦除，并清空记录。
+    /// 增量帧隐藏标记时**不画任何擦除底色**，只清空足迹记账。
+    /// 旧实现用祖先底色铺一块不透明矩形，在蓝色顶栏/选中灰底按钮上留下白框；
+    /// 真擦除交回整帧重合成（见 `dirty_badge_needs_full_render`）。
     #[test]
-    fn incremental_hidden_mark_erases_only_previous_footprint() {
-        use crate::component::widget::label::BgSource;
-        let bg = Color::rgb(17, 18, 19);
+    fn incremental_hidden_mark_does_not_paint_opaque_eraser() {
         let mut b = badge();
         b.value = "5".to_string();
-        b.inherited_bg = Some(BgSource::Explicit(bg));
-        assert_eq!(b.opaque_clear_color(), ColorStyle::Color(bg));
 
         let mut noop = NoopRender;
         b.render_mark(&mut noop);
@@ -719,8 +687,8 @@ mod tests {
         let mut counter = DrawCounter::new();
         b.render(&mut counter);
 
-        assert_eq!(counter.count(), 1, "隐藏帧只应擦除旧标记，不画新标记");
-        assert!(b.last_mark_rect.get().is_none(), "擦除后必须清空旧足迹");
+        assert_eq!(counter.count(), 0, "隐藏帧不得画擦除底色，也不画新标记");
+        assert!(b.last_mark_rect.get().is_none(), "隐藏后必须清空旧足迹记账");
         assert!(old.2 > 0.0 && old.3 > 0.0);
     }
 
