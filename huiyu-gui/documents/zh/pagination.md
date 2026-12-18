@@ -187,6 +187,7 @@ Pagination {
 | show-next | 是否显示下一页按钮 | boolean | true / false | false |
 | show-jumper | 是否显示跳转输入框 | boolean | true / false | true |
 | show-size-changer | 是否显示每页条数选择 | boolean | true / false | true |
+| background-color | 分页条自身区域底色（铺满组件矩形，用于清除增量重绘残影；与卡片白底融合可设 `#ffffff`） | string | 色值（`#rgb` / `#rrggbb` / `#rrggbbaa` / `rgb()` 等），省略则回落主题背景色 | theme |
 
 ::: tip 布局与省略号
 - 各功能块按「总条数 → 首页 → 上一页 → **页数卡片** → 下一页 → 尾页 → 每页条数 → 跳转」顺序从左到右排布，垂直居中。
@@ -275,6 +276,7 @@ Pagination {
 | `"pager-count"` | 页码区槽位数（`[5, 21]` 奇数，越界自动修正） |
 | `"page-size-options"` | 逗号分隔的每页条数选项 |
 | `"show-total"` / `"show-first"` / `"show-last"` / `"show-prev"` / `"show-next"` / `"show-jumper"` / `"show-size-changer"` | 各功能块显隐（`true`/`false`/`1`/`0`） |
+| `"background-color"` | 自身区域底色（色值字符串，非法值保持原值） |
 
 ## 空数据与越界页码
 

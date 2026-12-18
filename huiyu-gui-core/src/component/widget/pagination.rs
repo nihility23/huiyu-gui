@@ -209,6 +209,16 @@ pub struct Pagination {
     pub show_next: bool,
     /// 是否显示跳转输入框
     pub show_jumper: bool,
+    /// 控件自身区域的底色（`background-color`）。
+    ///
+    /// `None`（默认）= 沿用主题 `theme.background_color`，与历史行为一致；
+    /// `Some(color)` = 用 DSL 显式声明的底色铺满自身矩形。存在的意义：
+    /// `render()` 必须先用不透明底色覆盖自身区域以清除增量渲染残影，而主题背景色
+    /// （浅灰）在白色卡片里会露出一条与卡片不齐的底色带；业务侧需要用
+    /// `background-color: #ffffff` 把这块底色对齐到卡片色。
+    /// 静态样式属性，不参与 `{{}}` 标量绑定与整树重建快照。
+    #[bind(skip)]
+    pub background_color: Option<Color>,
     /// 是否显示每页条数选择
     #[bind("show-size-changer", "show-size")]
     pub show_size: bool,
@@ -257,6 +267,7 @@ impl Pagination {
             show_prev: false,
             show_next: false,
             show_jumper: true,
+            background_color: None,
             show_size: true,
             size_dropdown: true,
             size_expanded: false,
@@ -838,7 +849,8 @@ impl Pagination {
         // 先用不透明背景填充自身区域，清除旧内容（避免增量渲染残影）
         // 矩形取整对齐像素：宽度/坐标可能是小数，直接截断会在右/下缘留下 1px 未清除的旧像素
         let (bx, by, bw, bh) = pixel_rect(self.x, self.y, self.width, self.height);
-        let bg_draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.background_color)));
+        let bg_color = self.background_color.unwrap_or(theme.background_color);
+        let bg_draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(
             Rectangle::new(bx, by, bw, bh),
             bg_draw,
@@ -1049,6 +1061,13 @@ impl Widget for Pagination {
                 self.size_expanded = false;
                 return;
             }
+            "background-color" => {
+                // 自身区域底色：解析失败保持原值，不静默塌成黑色（与其余组件的色值口径一致）
+                if let Ok(color) = Color::parse(value.trim()) {
+                    self.background_color = Some(color);
+                }
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -1075,6 +1094,28 @@ mod tests {
         assert!(pg.size_dropdown);
         assert!(!pg.size_expanded);
         assert!(!pg.is_size_expanded());
+    }
+
+    /// 背景色默认回落主题（None），显式设置后按色值解析；非法值不塌成黑色
+    #[test]
+    fn background_color_defaults_to_theme_and_parses_dsl_value() {
+        let mut pg = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        assert!(pg.background_color.is_none(), "默认应回落主题背景色");
+
+        pg.set_attr("background-color", "#ffffff");
+        assert_eq!(pg.background_color, Some(Color::rgb(255, 255, 255)));
+
+        pg.set_attr("background-color", "#102030");
+        assert_eq!(pg.background_color, Some(Color::rgb(0x10, 0x20, 0x30)));
+
+        // 带 alpha 的 8 位 HEX 也要吃下
+        pg.set_attr("background-color", "#ffffff80");
+        assert_eq!(pg.background_color, Some(Color::rgba(255, 255, 255, 0x80)));
+
+        // 非法值保持原值，不能塌成 Color::default()（黑）
+        let before = pg.background_color;
+        pg.set_attr("background-color", "not-a-color");
+        assert_eq!(pg.background_color, before, "非法色值应保持原值");
     }
 
     /// set_attr size-mode 在下拉/内联 chips 间切换

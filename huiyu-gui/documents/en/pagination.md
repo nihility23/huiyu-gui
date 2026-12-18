@@ -187,6 +187,7 @@ Pagination {
 | show-next | Show next-page button | boolean | true / false | false |
 | show-jumper | Show jumper input | boolean | true / false | true |
 | show-size-changer | Show page size select | boolean | true / false | true |
+| background-color | Pagination's own area background (fills the widget rect to clear incremental-repaint residue; use `#ffffff` to blend into a white card). Also a universal attribute. | string | colour value (`#rgb` / `#rrggbb` / `#rrggbbaa` / `rgb()` …), omitted = theme background | theme |
 
 ::: tip Layout and ellipsis
 - Blocks lay left-to-right as "total → first → prev → **page cards** → next → last → page size → jumper", vertically centred.
@@ -267,6 +268,7 @@ Update dynamically via the widget registry's `set_widget_attr(id, name, value)`;
 | `"pager-count"` | Page-area slot count (odd within `[5, 21]`, out-of-range auto-corrected) |
 | `"page-size-options"` | Comma-separated page size options |
 | `"show-total"` / `"show-first"` / `"show-last"` / `"show-prev"` / `"show-next"` / `"show-jumper"` / `"show-size-changer"` | Block visibility (`true`/`false`/`1`/`0`) |
+| `"background-color"` | Own area background (colour string; invalid values are ignored) |
 
 ## Empty data and out-of-range pages
 

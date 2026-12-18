@@ -22102,7 +22102,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             };
             for key in ["total", "page-size", "current", "pager-count", "page-size-options",
                 "show-total", "show-first", "show-last", "show-prev", "show-next",
-                "show-jumper", "show-size-changer", "size-mode"] {
+                "show-jumper", "show-size-changer", "size-mode", "background-color"] {
                 if let Some(v) = component.attributes.get(key).and_then(attr_text) {
                     pg.set_attr(key, &v);
                 }
