@@ -355,7 +355,6 @@ pub const TB_COLOR: usize = 7;
 pub const TB_HILITE: usize = 8;
 pub const TB_LIST_BULLET: usize = 9;
 pub const TB_LIST_ORDERED: usize = 10;
-pub const TB_LIST_TODO: usize = 11;
 pub const TB_ALIGN_LEFT: usize = 12;
 pub const TB_ALIGN_CENTER: usize = 13;
 pub const TB_ALIGN_RIGHT: usize = 14;
@@ -367,7 +366,6 @@ pub const TB_CODE: usize = 19;
 pub const TB_QUOTE: usize = 20;
 pub const TB_UNDO: usize = 21;
 pub const TB_REDO: usize = 22;
-pub const TB_FULL: usize = 23;
 
 /// 工具栏行数（用于把 toolbar_height 均分成行带）
 const TB_ROWS: usize = 2;
@@ -2372,7 +2370,6 @@ impl RichEditor {
                     rect(render, bx + 9.0, ly - 0.75, bw - 14.0, 1.5, fg);
                 }
             }
-            TB_LIST_TODO => {}
             TB_ALIGN_LEFT | TB_ALIGN_CENTER | TB_ALIGN_RIGHT | TB_ALIGN_JUSTIFY => {
                 let fractions = [1.0, 0.6, 1.0, 0.7];
                 let full = bw - 10.0;
@@ -2438,7 +2435,6 @@ impl RichEditor {
                 line(render, end, cy + 3.0, end, cy - 3.0, 1.5, col);
                 line(render, end, cy - 3.0, end - dir * 4.0, cy - 3.0, 1.5, col);
             }
-            TB_FULL => {}
             _ => {}
         }
     }
@@ -3177,6 +3173,26 @@ impl Widget for RichEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §76 回归：TB_SPECS 里的每个按钮索引都必须指向一个真实存在的 TB_* 常量；
+    /// 且不存在「声明了常量却不在工具栏表里」的死按钮（防止再留 TB_LIST_TODO/TB_FULL 这类空壳）。
+    #[test]
+    fn toolbar_specs_and_constants_are_consistent() {
+        let declared = [
+            TB_H1, TB_FONTSIZE, TB_FONTFAM, TB_BOLD, TB_ITALIC, TB_UNDERLINE, TB_STRIKE,
+            TB_COLOR, TB_HILITE, TB_LIST_BULLET, TB_LIST_ORDERED, TB_ALIGN_LEFT,
+            TB_ALIGN_CENTER, TB_ALIGN_RIGHT, TB_ALIGN_JUSTIFY, TB_LINK, TB_IMAGE, TB_TABLE,
+            TB_CODE, TB_QUOTE, TB_UNDO, TB_REDO,
+        ];
+        // 表内索引全部是已声明常量
+        for spec in TB_SPECS {
+            assert!(declared.contains(&spec.idx), "TB_SPECS 含未声明的按钮索引 {}", spec.idx);
+        }
+        // 已声明常量全部出现在表里（无死按钮）
+        for idx in declared {
+            assert!(TB_SPECS.iter().any(|s| s.idx == idx), "TB_* 常量 {} 未出现在工具栏表", idx);
+        }
+    }
 
     #[test]
     fn m41_rich_rebuild_keeps_document_style_and_undo() {

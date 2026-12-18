@@ -13,3 +13,5 @@ pub mod layout;
 pub mod style;
 pub mod tree;
 pub mod construct;
+/// 统一降级诊断出口（advice §85）：把「写了 DSL 却不生效」的静默失效收敛到单一出口 + 去重。
+pub mod degrade;

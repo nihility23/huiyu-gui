@@ -5,12 +5,11 @@
 //! 
 //! # 主要组件
 //! - `render`: TinySkia 渲染器实现
-//! - `renderer`: TinySkia 画布实现
+//! - `renderer`: TinySkia 渲染工具函数
 
 pub mod perf;
 pub mod render;
 pub mod renderer;
 
-/// 导出 TinySkia 渲染器和画布类型
+/// 导出 TinySkia 渲染器
 pub use render::tiny_skia_render::TinySkiaRender;
-pub use renderer::canvas::TinySkiaCanvas;

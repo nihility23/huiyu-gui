@@ -16,6 +16,7 @@ use logos::Lexer;
 use logos::Logos;
 
 use super::interp;
+use crate::degrade::{DegradeDomain, degrade_warn as unified_degrade_warn};
 
 /// 全局组件 ID 计数器
 static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -505,7 +506,13 @@ fn warn_lex_once(bad: &str) {
         .unwrap_or_else(|p| p.into_inner())
         .insert(bad.to_string());
     if need_warn {
-        tracing::warn!("UI 文件含无法识别的文本 {:?}，已跳过（不再 panic）", bad);
+        // 统一诊断出口（advice §85）：本表保留以兼容原去重口径，实际输出收敛到单一出口。
+        unified_degrade_warn(
+            DegradeDomain::Lex,
+            &format!("lex={bad}"),
+            "UI 文件含无法识别的文本，已跳过（不再 panic）",
+            "检查该处是否有拼写错误或非法字符",
+        );
     }
 }
 
@@ -520,7 +527,13 @@ fn warn_parse_once(tok: Option<&Token>) {
         .unwrap_or_else(|p| p.into_inner())
         .insert(key);
     if need_warn {
-        tracing::warn!("UI 文件结构异常，遇到意外 token {tok:?}，已跳过该处（不再 panic）");
+        // 统一诊断出口（advice §85）：本表保留以兼容原去重口径，实际输出收敛到单一出口。
+        unified_degrade_warn(
+            DegradeDomain::Parse,
+            &format!("parse={tok:?}"),
+            "UI 文件结构异常，遇到意外 token，已跳过该处（不再 panic）",
+            "检查该处的括号配对与属性分隔（; 或空白）",
+        );
     }
 }
 
@@ -544,10 +557,13 @@ fn warn_quoted_interp(key: &str, value: &AttrValue) {
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(format!("{key}={sample}"));
             if need_warn {
-                tracing::warn!("属性 {key} 的双引号串内含 {{…}} 占位符（{sample}）——\n                      \
-                    双引号是字面量，既不登记绑定也不做模板替换，屏上会原样显示这串文本；\n                      \
-                    需要反应式取值请改用反引号模板（`` `{{field}}` ``）或去掉引号裸写 `{{field}}`。\n                      \
-                    仅当该属性由组件自行解析占位符（Table/Repeater 的行模板）或本就是展示花括号的说明文字时，可忽略本告警");
+                // 统一诊断出口（advice §85）：本表保留以兼容原去重口径与单测，实际输出收敛到单一出口。
+                unified_degrade_warn(
+                    DegradeDomain::Binding,
+                    &format!("{key}={sample}"),
+                    &format!("属性 {key} 的双引号串内含 {{{{…}}}} 占位符（{sample}）：双引号是字面量，既不登记绑定也不做模板替换，屏上会原样显示这串文本"),
+                    "需反应式取值请改用反引号模板（`{{field}}`）或去掉引号裸写 {{field}}；若由组件自行解析占位符或本就是展示花括号的说明文字可忽略",
+                );
             }
         }
         // 复合值下钻：`Values` 来自多值简写，`Border` 来自 border 三段简写

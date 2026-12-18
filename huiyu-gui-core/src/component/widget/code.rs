@@ -71,6 +71,18 @@ impl CodeLang {
         CodeLang::from_str(ext)
     }
 
+    /// 该文本是否是**已知**的语言键 / 别名（advice §85：`Code` 未知 `language` 静默退化 plain）。
+    ///
+    /// 与 [`Self::from_str`] 用同一张别名表：未知值仍由 `from_str` 回退 `Plain`（语义不变），
+    /// 但绑定层可据本方法在退化时发一条统一诊断，避免「写错语言名→整行不着色却毫无提示」。
+    pub fn is_known_key(s: &str) -> bool {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "rust" | "rs" | "ui" | "huiyu" | "dsl" | "toml" | "cargo" | "json" | "c" | "cpp"
+                | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "plain"
+        )
+    }
+
     /// 语言键文本（对应 DSL `language` 属性取值：rust/ui/toml/json/cpp/plain）。
     pub fn key(self) -> &'static str {
         match self {
@@ -1805,7 +1817,19 @@ impl Widget for Code {
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
             "text" | "value" | "code" => self.set_text(value),
-            "language" | "lang" => self.set_language(CodeLang::from_str(value)),
+            "language" | "lang" => {
+                // advice §85：未知 language 过去静默退化 plain（整行不着色、无任何提示）。
+                // 语义照旧回退 Plain，仅补一条统一降级诊断（按原值去重，正确写法不误报）。
+                if !CodeLang::is_known_key(value) {
+                    huiyu_gui_ui::degrade::degrade_warn(
+                        huiyu_gui_ui::degrade::DegradeDomain::AttrValue,
+                        &format!("Code.language={}", value.trim()),
+                        &format!("未知代码语言 {:?}，已静默退化为 plain（整行不着色）", value.trim()),
+                        "language 可用值：rust / ui / toml / json / cpp / plain",
+                    );
+                }
+                self.set_language(CodeLang::from_str(value))
+            }
             // 直接交文件路径：由框架按扩展名定语言（应用侧无需自维护映射表）。
             "path" | "file" | "source-file" => self.set_language(CodeLang::from_path(value)),
             "font-size" => {
@@ -1988,6 +2012,23 @@ mod tests {
         assert_eq!(CodeLang::from_str("C++"), CodeLang::CCpp);
         assert_eq!(CodeLang::from_str("hpp"), CodeLang::CCpp);
         assert_eq!(CodeLang::from_str("unknown"), CodeLang::Plain);
+    }
+
+    /// advice §85：未知 language 退化 plain 必须可诊断——`is_known_key` 要与 `from_str`
+    /// 的别名表**完全同口径**：所有回退到 Plain 的已知值（plain 本身）判已知，真未知值判未知。
+    /// 否则要么正确写法误报、要么错误写法漏报，统一诊断出口就失去意义。
+    #[test]
+    fn is_known_key_matches_from_str_alias_table() {
+        for key in [
+            "rust", "rs", "ui", "huiyu", "dsl", "toml", "cargo", "json", "c", "cpp", "cc",
+            "cxx", "c++", "h", "hpp", "hh", "plain", "  C++  ", "JSON",
+        ] {
+            assert!(CodeLang::is_known_key(key), "已知别名 {key:?} 不得误报降级诊断");
+        }
+        for unknown in ["", "go", "python", "java", "unknown", "rustt", "jsoon"] {
+            assert!(!CodeLang::is_known_key(unknown), "未知语言 {unknown:?} 必须被识别以发诊断");
+            assert_eq!(CodeLang::from_str(unknown), CodeLang::Plain, "未知值语义仍回退 plain（零回归）");
+        }
     }
 
     // ====================  smart Home / 折叠 / 换行 纯函数 ====================
