@@ -528,7 +528,7 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   frame by frame (same binary). Treat the switch as a correctness guard and rollback lever, not as a win that
   is live yet — see [RoadmapFinished · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) (the delivery
   record, the ten gate conditions and the explicit non-goals live there; Roadmap.md keeps only the three
-  boundary leftovers X1–X3) and CpuPerfReport §8.4.
+  boundary leftovers X1–X3).
 - `await`-ing one of the four view-locking framework services of your own view inside a callback
   (`sync_view_data`, `apply_attr_bindings`, `apply_layout_bindings`, `apply_attr_bindings_min`) is
   auto-downgraded to "post a message, takes effect next frame" instead of self-deadlocking

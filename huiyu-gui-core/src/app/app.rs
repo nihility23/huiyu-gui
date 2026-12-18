@@ -1715,7 +1715,7 @@ impl Application {
                         // 先恢复干净背景再叠画当前 overlay，否则悬停切换 Tooltip 或
                         // 多 overlay 共存时会漏画/残影。
                         //
-                        // ── C8 同批补的插桩（关掉 CpuPerfReport.md §5.4 可观测性缺口①）──
+                        // ── C8 同批补的插桩（补齐 overlay 分支此前零计时的可观测性缺口）──
                         // 下面四条 overlay 腿此前完全不在 `perf|render.*` 覆盖内（只有全量支与
                         // 增量支有），导致 G0 取证时 `overlay_toggle` 段 40 tick 一条 render.* 都取不到，
                         // 「浮层开合到底贵不贵」无法判读。节点名按分支语义分列，便于 grep 直接分层：

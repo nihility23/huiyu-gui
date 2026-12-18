@@ -1,6 +1,6 @@
 # Huiyu GUI Roadmap
 
-> 仅维护未完成项。全部交付记录见 [RoadmapFinished.md](RoadmapFinished.md)，性能读数见 [CpuPerfReport.md](CpuPerfReport.md)。
+> 仅维护未完成项。全部交付记录见 [RoadmapFinished.md](RoadmapFinished.md)。
 > 2026-12-09：M103 实现归档，M31/M40/M101 仅留剩余验收；历史授权结清不等于新增真机验证。
 > 2026-12-10~11：M106（Repeater 行集变化的增量建件）已按用户裁决结清归档：四期 A–D 交付并接线、E 真机复采、F 落
 > 判据⑧，结论是宿主内层列表整体不在收益面内。A–F 的交付回顾与「明确不做」正文只住在
@@ -31,7 +31,7 @@
 ## M102 · 提交面优化（P1）
 
 > 来源：M101·C6 的 macOS 提交段瓶颈。台账来源：advice §82（2026-12-18 并入）。目标：2160×1440 下局部上传的提交成本不随窗口面积线性增长，目标 <1–3ms。
-> 实现记录见 [完成归档](RoadmapFinished.md#m102)，性能基线见 [CpuPerfReport.md](CpuPerfReport.md)。
+> 实现记录见 [完成归档](RoadmapFinished.md#m102)。
 
 - [ ] **提交耗时**：macOS / iOS 真机记录拖拽缩放与小脏帧的 `perf|present.surface`，核对 `buffer_mut/raster_copy/alpha_fixup/wait_drawable/upload/submit`、`regions`、`path`；判定提交段是否摆脱面积线性增长。
 - [ ] **观感**：拖拽窗口、快速 hover、浮层开合无撕裂、闪烁或残影；覆盖 vsync / ProMotion 与多窗。
@@ -40,13 +40,13 @@
 
 **关键约束**：默认关闭 `HYGUI_METAL_RESIDENT`；驻留纹理三缓冲以避免 CPU 改写在飞帧。drawable 内容未定义，上传可局部、blit 必须整幅。resize 重建纹理池后的抖动仍需取证。Windows 开发机不能代替上述验收。
 
-**另待评估**：~~`HYGUI_PAR_RASTER` 是否改为自适应默认档~~ ✅ 已落地（D2，`4272f5a` 起未设 env = 按页面工作量自适应定带数；`=0` 一键串行、`=1` 满带强切、`HYGUI_PAR_RASTER_BANDS=n` 覆写保留）；Windows CPU 的 T1.2 DXGI 暂缓，依据见性能报告。
+**另待评估**：~~`HYGUI_PAR_RASTER` 是否改为自适应默认档~~ ✅ 已落地（D2，`4272f5a` 起未设 env = 按页面工作量自适应定带数；`=0` 一键串行、`=1` 满带强切、`HYGUI_PAR_RASTER_BANDS=n` 覆写保留）；Windows CPU 的 T1.2 DXGI 暂缓。
 
 ---
 
 ## M101 · GPU 性能优化与工装（P1）
 
-实现与已通过判据见 [完成归档](RoadmapFinished.md#m101)，读数见 [CpuPerfReport.md](CpuPerfReport.md)。仅保留下列未闭环验收。台账来源：advice §82（2026-12-18 并入）。
+实现与已通过判据见 [完成归档](RoadmapFinished.md#m101)。仅保留下列未闭环验收。台账来源：advice §82（2026-12-18 并入）。
 
 - [~] **G3 · GL 3D 兼容矩阵**：DX12/Vulkan 各 109 通过；GL 的 12 个 PBR 测试失败于深度纹理 textureLoad 的 GLSL 转换（本轮未改 Scene3D）。修复兼容或明确后端降级，再跑完整矩阵，不能用 2D 像素测试代替。
 - [~] **G5 · 4K 视频页端到端**：300 帧新 Arc 上传探针已完成且稳态 tex_created=0；仍需真实视频页的整帧 ≤12ms、scale 2.00 和延迟分布。CPU 编码/提交墙钟不能当 GPU 时间或帧间隔。
@@ -229,7 +229,7 @@
 ## M106 · Repeater 增量建件（P1，已结清 —— 只剩三条边界余项）
 
 > A–F 的交付记录、十条拒因、阶段偏差、根因取证、门禁数字与**明确不做**的边界已整体入
-> [完成归档 · M106](RoadmapFinished.md#m106)，真机读数与复现命令见 [CpuPerfReport · §8](CpuPerfReport.md)；
+> [完成归档 · M106](RoadmapFinished.md#m106)；
 > 回退旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`，每进程只读一次）。下面三条是结清时按用户裁决留下的
 > **边界余项**，不是未做的交付，各自开工前须单独评审。
 
@@ -251,7 +251,7 @@
 ## 维护规则
 
 1. 本文件只保留未完成项与必要验收；完成项、明确不做和历史结清移入 [RoadmapFinished.md](RoadmapFinished.md)，不另留已关闭清单。
-2. 新条目标明来源、优先级和可验证判据；组件用法回写 documents，性能数字只在 CpuPerfReport 维护。
+2. 新条目标明来源、优先级和可验证判据；组件用法回写 documents，性能数字随对应里程碑条目记录。
 3. [ ] 表示未做，[~] 表示部分交付或待验；实现完成不能代替 OS 真机、性能或跨端证据。
 4. 用户授权结清须注明未执行的验收，不得改写为通过；已证伪缺陷必须另留待办。
 5. 改标题同步入站锚点，ReadMe 摘要与当前在册状态一致。

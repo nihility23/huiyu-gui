@@ -1,6 +1,6 @@
 # Huiyu GUI Roadmap · 完成归档
 
-> 当前待办见 [Roadmap.md](Roadmap.md)，性能读数统一见 [CpuPerfReport.md](CpuPerfReport.md)。2026-12-09 按里程碑合并重复批次，保留交付结果、验证口径与边界。
+> 当前待办见 [Roadmap.md](Roadmap.md)。2026-12-09 按里程碑合并重复批次，保留交付结果、验证口径与边界。
 > 历史授权结清不等于真机验证；本次新增测试也不替代未执行的跨端验收。
 
 <a id="baseline"></a>
@@ -8,7 +8,7 @@
 
 2026-10 基线已交付桌面/Web 入口、Android debug APK、iOS 两段式打包、主题、绑定、快捷键、脏区提交、组件库和文档站。触摸映射与平台能力槽已接通；具体平台支持与降级以组件文档为准。
 
-2026-11-09、2026-11-26、2026-12-05、2026-12-08 的批量结清沿用当时用户授权，未执行的真机或跨端测试不能引用为通过。复现的新缺陷继续进入 Roadmap。M101 CPU 中未达标、不可归因和明确不做的结论保留在性能报告。
+2026-11-09、2026-11-26、2026-12-05、2026-12-08 的批量结清沿用当时用户授权，未执行的真机或跨端测试不能引用为通过。复现的新缺陷继续进入 Roadmap。
 
 <a id="history-gaps"></a>
 ## 历史记录缺口
@@ -88,7 +88,7 @@
 <a id="m19"></a>
 ## M19 · macOS 高分屏
 
-交付既有 CPU 光栅、增量与呈现优化；桌面默认 tiny-skia，wgpu 显式开启。历史性能口径、收益及限制见性能报告，M102 的真机呈现验收仍在册。
+交付既有 CPU 光栅、增量与呈现优化；桌面默认 tiny-skia，wgpu 显式开启。M102 的真机呈现验收仍在册。
 
 <a id="m20"></a>
 ## M20 · 设计区域
@@ -290,10 +290,10 @@ advice §57：提交/复位泵按 host_content_children 下钻，修复浮层 Li
 <a id="m101"></a>
 ## M101 · CPU / GPU 已交付部分
 
-- 保留既有 CPU 优化、G0 分相插桩与 C8 Label 动态文本增量。CPU 结清不代表所有性能目标达成；收益和未达结论统一在性能报告。
+- 保留既有 CPU 优化、G0 分相插桩与 C8 Label 动态文本增量。CPU 结清不代表所有性能目标达成。
 - GPU 连续同状态合批保持 z-order，夹具 draws 46→2 且像素一致；完整文本布局缓存让静态 60 帧不再 shape。可用 HYGUI_GPU_BATCH / HYGUI_GPU_TEXT_CACHE=0 回退。
 - 增加 1×/4× MSAA 策略、实际 pass 计数与 damage 合成 scissor；局部多槽背景快照恢复覆盖多浮层与 rail。默认 4×，HYGUI_GPU_MSAA_1X=1 显式切换。
-- 上传预乘改为整数 compute shader，能力不足自动 CPU 回退，HYGUI_GPU_PREMULTIPLY=0 可对照；RGBA/alpha/缩放 A/B 像素一致。新 Arc 的 4K 300 帧探针稳态零纹理创建，数据及计时限制见性能报告。
+- 上传预乘改为整数 compute shader，能力不足自动 CPU 回退，HYGUI_GPU_PREMULTIPLY=0 可对照；RGBA/alpha/缩放 A/B 像素一致。新 Arc 的 4K 300 帧探针稳态零纹理创建。
 - HYGUI_GPU_PRESENT_SAMPLE=1 提供采样 framebuffer 的单 swapchain pass 实验；默认 copy 和 Scene3D 合成链保持原策略。tiny-skia 的 cpu.burden 单行补齐负担计数。
 - DX12/Vulkan 3D 矩阵各 109 通过；GL 为 97 通过、12 个 PBR 深度纹理 shader 失败，2D 新测试通过。GL 3D、真实视频页端到端与单 pass 呈现实测保留 Roadmap，不宣称全矩阵完成。
 
@@ -352,15 +352,15 @@ A、B 两件但**均未接线**（零行为变更），2026-12-11 交付 C、D �
   `repeater_signature`（行数 + 模板引用字段的值），只看结构差会漏掉「行数没变、文本变了」。对照旋钮 `HYGUI_REPEATER_STRICT=1`（`OnceLock`
   每进程只读一次，不是 TriKnob）把闸门短路成「恒不过」。随 C/D 新增 `repeater_incremental_tests` 17 例（当时
   core 1447 / ui 156 全绿），运行期自此真正走增量档。
-- **E · 真机复采**：`HYGUI_PERF` 两页×两档同 exe A/B + 逐帧像素差分（见性能报告 §8）。**做成率 0/7**：示例
+- **E · 真机复采**：`HYGUI_PERF` 两页×两档同 exe A/B + 逐帧像素差分。**做成率 0/7**：示例
   项目仅有的两个 Repeater 页，其行都住在宿主 `ScrollView` 内层，五轮放行全落空 `survivor-unbuilt`；十帧
   像素全等，但绿得平凡（两档跑的是同一条全量路）。取证过程本身又抓出一处会错画的存量危险（见下）。
 - **F · 判据⑧（用户裁决）**：锚点的祖先链上有宿主 tag（`ScrollView`/`Badge`/`Dialog`/`Drawer`/`FloatLayout`/
   `Splitter`/`MenuBar`/`ToolBar`/`SpeedDial`/`Dropdown`/`Tab`，名单逐条对齐 `build_widgets_recursive` 的止步臂）
   ⇒ 闸门显式拒。根因两条：宿主内容子件不进主注册表 ⇒ C 的前置复核恒判「没建过件」；而宿主的
-  `content_template` 只是建件期快照 ⇒ 侥幸只剩 created 时新行建进主表却不上屏。修后复采（§8.4）：两页共
+  `content_template` 只是建件期快照 ⇒ 侥幸只剩 created 时新行建进主表却不上屏。修后复采：两页共
   10 轮全改由 ⑧ 拦下、`bail` 行消失、像素跨批次仍逐帧全等。
-- **归档后再确认（第三轮，§8.5）**：同 exe 重跑双档，七帧像素仍逐位全等且 sha 与 §8.1/§8.4 逐帧相同、三行
+- **归档后再确认（第三轮）**：同 exe 重跑双档，七帧像素仍逐位全等且 sha 与首轮/复采逐帧相同、三行
   判词仍是 ⑧；顺带修掉一处**取证工装**缺陷（后台进程拿不到前台 ⇒ 首次注入点击被窗口激活吞掉、整列交互滞后
   一格，前两次复跑因此假性差到 28 万像素）。工装现带 LogonUI 拒跑、前台校验、光标回读与「点击必产生一行
   repeater」的落地判据，12 次交互全部一次落地——像素 A/B 自此带输入可达性证明。本轮零运行时代码改动。
@@ -375,7 +375,7 @@ A、B 两件但**均未接线**（零行为变更），2026-12-11 交付 C、D �
 整树 `locate`（`locate.rs` 的 `pub fn` 只吃整棵树，无子树重排入口，另立项再议）；不覆盖 resize / 热重载 / 绑定重放 /
 Table 变高；**不拆 `C` 收尾那句 `request_full_render()`**——成因是新实例防残影态归零 ⇒ 增量渲染不刷父底 ⇒ 文字
 变短留残影，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动须附残影复现用例；本批次**只省建件、不省重绘**
-（`changed_widgets` 不该降——判据 4 的结论见 [CpuPerfReport · §8](CpuPerfReport.md)）。
+（`changed_widgets` 不该降——判据 4 的结论同批归档）。
 
 在册余项（X1 宿主内层扩面、X2 布局族/伪类烘值覆盖、X3 判据 3 靶页）见 [Roadmap · M106](Roadmap.md)。
 
@@ -384,4 +384,4 @@ Table 变高；**不拆 `C` 收尾那句 `request_full_render()`**——成因�
 
 cargo test --workspace --lib：1867 passed、0 failed、14 ignored（core 1387、example 124、UI 156）。cargo check --workspace --all-targets 通过；example/designer 构建通过。rail 脚本单/多窗和浮层几何脚本 PASS；G2/G3 禁用负对照各失败，恢复后测试通过；Python 语法、导入和解析样例通过，A/B 驱动 smoke 真实运行输出 SMOKE_PASS，Grid 采样区实测高 98px。
 
-日志位于 target/m103-evidence（本地产物，不纳入版本）；各后端验证与读数见 M101 和 CpuPerfReport。
+日志位于 target/m103-evidence（本地产物，不纳入版本）；各后端验证与读数见 M101。
