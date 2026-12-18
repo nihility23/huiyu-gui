@@ -240,7 +240,9 @@ enum RawToken {
     Color8,
     #[regex(r"#[0-9a-fA-F]{3}")]
     Color3,
-    #[regex(r#""[^"]*""#)]
+    // 支持 `\"` 转义（advice §84）：`\"` 不终止字符串，`\\` 表示一个字面反斜杠。
+    // 写成 `(\\.|[^"\\])*` —— 转义对优先，其余任意非引号/非反斜杠字符（含换行）照收。
+    #[regex(r#""(\\.|[^"\\])*""#)]
     DoubleString,
     #[regex(r#"'[^']*'"#)]
     SingleString,
@@ -267,6 +269,29 @@ enum RawToken {
 fn parse_number(lex: &mut Lexer<RawToken>) -> Option<f32> {
     let slice = lex.slice();
     slice.parse().ok()
+}
+
+/// 反转义双引号串里的 `\"` 与 `\\`（advice §84）。
+///
+/// 词法正则已把 `\"` / `\\` 当作转义整体吞入，这里还原为字面字符。
+/// 只处理这两种转义：`\n`、`\t` 等**不**转换——与 `Code` 组件的既有口径一致
+/// （`Code::set_text` 不做 `\n` 换行反转义，多行代码靠真实跨行字符串）。
+/// 因此本改动只新增「串内可写双引号」，不改变任何既有转义序列的语义。
+fn unescape_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.peek().copied() {
+                Some('"') => { chars.next(); out.push('"'); }
+                Some('\\') => { chars.next(); out.push('\\'); }
+                _ => out.push('\\'), // `\n` 等保持原样（连同反斜杠）
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// 将 logos 的 RawToken 转换为高级 Token
@@ -306,7 +331,7 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
         }
         RawToken::DoubleString => {
             let s = lex.slice();
-            let content = s[1..s.len()-1].to_string();
+            let content = unescape_double_quoted(&s[1..s.len()-1]);
             Some(Token::StringLit(content))
         }
         RawToken::SingleString => {
@@ -537,6 +562,24 @@ fn warn_parse_once(tok: Option<&Token>) {
     }
 }
 
+/// 伪类块（`:hover` / `:clicked` / `:pressed` / `:active`）里写了却不被消费的属性。
+///
+/// 工厂侧伪类只解析颜色三件套（`background-color` / `border-color` / `color`，见
+/// `pseudo_color`），`border-width` 等尺寸属性在伪类块里写了会被静默忽略（`button.md` 已
+/// 明示）。这类误写构建期即可判定，纳入 §85「静态前置」诊断：按 `tag + 伪类 + 属性名`
+/// 去重，报一次「写了不响」并给出改法（写到组件常态属性上）。
+fn warn_pseudo_unsupported(tag: &str, pseudo: &str, key: &str) {
+    if !matches!(key, "border-width") {
+        return;
+    }
+    unified_degrade_warn(
+        DegradeDomain::AttrValue,
+        &format!("pseudo:{tag}:{pseudo}.{key}"),
+        &format!("{tag} 的 :{pseudo} 块里写了 {key}，但伪类只支持颜色（background-color/border-color/color），border-width 被忽略"),
+        "把 border-width 写到组件的常态属性上（边框粗细只有常态一个值）",
+    );
+}
+
 /// 双引号串内含 `{{…}}` 的**进程级去重告警**表（口径同 [`warn_lex_once`]）。
 /// 键 = 「属性名 + 截断后的字面量内容」：属性名必须入键，否则不同属性上的同类误写会互相压制；
 /// 内容也入键，否则同一属性下的多处误写只报第一条。
@@ -570,6 +613,33 @@ fn warn_quoted_interp(key: &str, value: &AttrValue) {
         AttrValue::Values(items) => items.iter().for_each(|v| warn_quoted_interp(key, v)),
         AttrValue::Border(a, b, c) => [a, b, c].iter().for_each(|v| warn_quoted_interp(key, v)),
         _ => {}
+    }
+}
+
+/// 文字色 `color` 写渐变时的解析期兜底诊断（advice §84/§85）。
+///
+/// 文字走单色字形光栅化，`ColorStyle::Gradient` 在文字路径只会取首色，写渐变不会报错；
+/// 这里只报一次诊断、不改语义（值仍按既有逻辑解析）。渐变用于 `background-color` /
+/// `border-color` 是合法写法，故只匹配精确键 `color`，不误伤这两个属性。
+fn warn_unsupported_text_gradient(key: &str, value: &AttrValue) {
+    if key != "color" {
+        return;
+    }
+    fn gradient_str(v: &AttrValue) -> Option<&str> {
+        match v {
+            AttrValue::String(s) if s.contains("gradient(") => Some(s),
+            AttrValue::Values(items) => items.iter().find_map(gradient_str),
+            _ => None,
+        }
+    }
+    if let Some(s) = gradient_str(value) {
+        let sample: String = s.chars().take(48).collect();
+        unified_degrade_warn(
+            DegradeDomain::AttrValue,
+            "text-color=gradient",
+            &format!("属性 color 写了渐变（{sample}），但文字色仅支持纯色：字形光栅按单色取首色标，渐变不会生效"),
+            "改用 color: #RRGGBB；渐变请写在 background-color / border-color 上",
+        );
     }
 }
 
@@ -662,6 +732,8 @@ impl Parser {
                 break;
             }
             let (key, value) = self.parse_attribute();
+            // advice §85 静态诊断：伪类块不支持的属性（如 border-width）写了会被忽略，报一次。
+            warn_pseudo_unsupported(&component.tag, pseudo, &key);
             let map = match bucket {
                 1 => &mut component.clicked_attributes,
                 2 => &mut component.pressed_attributes,
@@ -757,6 +829,7 @@ impl Parser {
         // 双引号内的 `{{}}` 是最难查的一类误写（不报错、不告警，直接把占位符画上屏）
         // ⇒ 在此统一提示。伪类块（`:hover` 等）同样经本函数，一并覆盖；只告警，不改上面已算好的 value。
         warn_quoted_interp(&key, &value);
+        warn_unsupported_text_gradient(&key, &value);
 
         (key, value)
     }
@@ -1205,6 +1278,22 @@ mod tests {
     }
 
     #[test]
+    fn per_item_at_select_survives_as_attribute() {
+        // §84 逐项 @select：菜单项级 `@select: "handler"` 必须作为普通属性留在 attributes，
+        // 供 core 的 build_context_menu_items 读出来烘进 command（再经 child_handler 直投）。
+        let input = r#"ContextMenu {
+            ContextMenuItem { label: "复制" @select: "on_copy" }
+            ContextMenuItem { label: "粘贴" command: "on_paste" }
+        }"#;
+        let comps = parse_layout(input);
+        assert_eq!(comps.len(), 1);
+        let items = &comps[0].children;
+        assert_eq!(items.len(), 2);
+        assert!(matches!(items[0].attributes.get("@select"), Some(AttrValue::String(s)) if s == "on_copy"));
+        assert!(matches!(items[1].attributes.get("command"), Some(AttrValue::String(s)) if s == "on_paste"));
+    }
+
+    #[test]
     fn validate_structure_rejects_extra_brace_with_line() {
         let bad = "Window { Button { text: \"hi\" }\n} }";
         let err = validate_layout_structure(bad).unwrap_err();
@@ -1255,6 +1344,46 @@ mod tests {
         let comps = parse_layout(input);
         assert_eq!(comps.len(), 1, "expected exactly one root component");
         comps[0].attributes.clone()
+    }
+
+    #[test]
+    fn pseudo_border_width_emits_degrade_diagnostic() {
+        // advice §85 静态前置：伪类块里写 border-width（写了被忽略）应经统一出口报一次，
+        // 且只诊断不改语义——属性仍照原样进 hover_attributes。
+        let subject = "pseudo:Button:hover.border-width";
+        assert!(!crate::degrade::is_degrade_warned(DegradeDomain::AttrValue, subject));
+        let comps = parse_layout(
+            r#"Button { :hover { border-width: 4px background-color: #fff } }"#,
+        );
+        assert_eq!(comps.len(), 1);
+        assert!(
+            comps[0].hover_attributes.contains_key("border-width"),
+            "诊断不得改变语义：border-width 仍进伪类属性表"
+        );
+        assert!(
+            crate::degrade::is_degrade_warned(DegradeDomain::AttrValue, subject),
+            "伪类 border-width 应命中统一降级诊断出口"
+        );
+        // 支持项不应误报。
+        assert!(!crate::degrade::is_degrade_warned(
+            DegradeDomain::AttrValue,
+            "pseudo:Button:hover.background-color"
+        ));
+    }
+
+    #[test]
+    fn text_color_gradient_emits_degrade_diagnostic() {
+        // advice §84：文字色渐变走单色光栅，按建议的降级分支报一次诊断，但不改解析结果。
+        let subject = "text-color=gradient";
+        assert!(!crate::degrade::is_degrade_warned(DegradeDomain::AttrValue, subject));
+        let a = attrs_of(
+            r#"Label { color: "linear-gradient(to right, #f00, #00f)" background-color: "linear-gradient(to right, #fff, #000)" }"#,
+        );
+        assert!(matches!(a.get("color"), Some(AttrValue::String(s)) if s.contains("linear-gradient")));
+        assert!(
+            crate::degrade::is_degrade_warned(DegradeDomain::AttrValue, subject),
+            "文字色渐变应命中统一降级诊断"
+        );
     }
 
     #[test]
@@ -1408,6 +1537,24 @@ mod tests {
         // 双引号：字面量，{{}} 不拆分为插值 token
         let a = attrs_of(r#"Label { text: "count: {{n}}" }"#);
         assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "count: {{n}}"));
+    }
+
+    /// §84：双引号串内支持 `\"` 转义——`\"` 不再提前终止字符串，反解为字面双引号。
+    #[test]
+    fn double_quote_string_supports_escaped_quote() {
+        // DSL 源里写 \" ，解析结果应是字面 `"`。
+        let a = attrs_of(r#"Label { text: "say \"hi\" now" }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "say \"hi\" now"),
+            "串内 \\\" 必须反解为字面双引号，实得 {:?}", a.get("text"));
+    }
+
+    /// 只反转义 `\"` / `\\`，`\n` 等保持原样（与 Code 组件口径一致）。
+    #[test]
+    fn double_quote_escape_keeps_other_backslash_sequences() {
+        let a = attrs_of(r#"Label { text: "a\nb\\c\"d" }"#);
+        // 期望：a\nb\c"d —— `\n` 原样两字符，`\\`→`\`，`\"`→`"`
+        assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "a\\nb\\c\"d"),
+            "只反转义 \\\" 与 \\\\，其余反斜杠序列原样，实得 {:?}", a.get("text"));
     }
 
     /// 双引号里的 `{{}}` 过去**全程静默**——既不成 `Interpolation` 也不成

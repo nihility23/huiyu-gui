@@ -45,7 +45,7 @@ Input  { border-color: "linear-gradient(to bottom, #6496fa, #ec6fed)" border-wid
 
 ::: tip 范围说明
 - 本期渐变仅支持**背景色** `background-color` 与**边框色** `border-color`。
-- **文字色 `color` 暂不支持渐变**（文字走单色字形光栅化，需另建遮罩填充路径，列为后续阶段）。
+- **文字色 `color` 暂不支持渐变**（文字走单色字形光栅化，需另建遮罩填充路径）。`color` 写 `linear-gradient(...)` 不会静默忽略：解析期经统一诊断出口报一条降级告警并提示改用纯色；渐变只用于 `background-color` / `border-color`。
 :::
 
 ## 主题核心色板（深灰默认主题）

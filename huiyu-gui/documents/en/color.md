@@ -52,7 +52,9 @@ Input  { border-color: "linear-gradient(to bottom, #6496fa, #ec6fed)" border-wid
 ::: tip Scope
 - Gradients currently apply only to `background-color` and `border-color`.
 - Text colour `color` **does not** accept gradients (glyphs are rasterised as a single colour; a
-  mask-fill path would be needed — planned for a later stage).
+  mask-fill path would be needed). Writing `linear-gradient(...)` in `color` is no longer silent:
+  parsing emits one unified degradation warning suggesting a solid colour. Use gradients only in
+  `background-color` / `border-color`.
 :::
 
 ## Core theme palette (default DarkGray theme)

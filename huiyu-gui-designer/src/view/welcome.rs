@@ -12,6 +12,7 @@
 
 use tracing::debug;
 use huiyu_gui::core::app::app::Application;
+use huiyu_gui::core::event::Event;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::common::value;
 use huiyu_gui::huiyu_gui_macros::view;
@@ -90,10 +91,27 @@ impl WelcomeView {
     async fn on_menu_about(&mut self) {
         self.home_status = "Huiyu-gui-designer · 基于 Huiyu GUI 的跨平台界面设计器 · 版本 1.0".to_string();
     }
-    /// 占位：编辑 / 视图 / 构建 / 调试等菜单项在欢迎页暂无实际动作，仅提示进入工作台后可用。
+    /// 仅工作台可用的菜单项在欢迎页已一律 `enabled: false`（见 welcome.ui），点击被菜单拦截、
+    /// 不进回调。此函数仅作为 DSL `@click` 的兜底存档（若将来某项漏配 enabled 也不刷
+    /// Unhandled callback），只写 debug 日志、不再改状态栏摆出「点了却像能用的样子」。
     #[callback]
     async fn on_menu_todo(&mut self) {
-        self.home_status = "该操作需在工作台中使用（新建 / 打开项目后进入）。".to_string();
+        debug!("[Welcome] 已禁用菜单项被触发（应检查 welcome.ui 的 enabled:false）");
+    }
+
+    /// 欢迎页快捷键统一入口（`@globalkeydown` 在 welcome.ui 根容器）：只处理菜单里仍启用并
+    /// 承诺了 `shortcut:` 的 5 项，编码沿用框架 `combo_key_label` 口径，由
+    /// `menu_shortcut_hints_are_all_bound_in_key_handlers` 门禁钉住两侧一致。
+    #[callback]
+    async fn on_welcome_key(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+        match k {
+            "Ctrl+n" | "3" => self.on_menu_new().await,
+            "Ctrl+o" => self.on_menu_open().await,
+            "Ctrl+q" => self.on_menu_exit().await,
+            "5" => self.wl_welcome().await,
+            _ => {}
+        }
     }
 
     // ===== 左导航栏：欢迎 / 项目管理 / 示例与教程 / 更新与公告 / 社区与文档 =====
@@ -113,15 +131,19 @@ impl WelcomeView {
     async fn wl_examples(&mut self) {
         self.goto_workbench("huiyu-gui-example");
     }
-    /// 「更新与公告」：更新检查（占位）。
+    /// 「更新与公告」：报告构建期注入的真实 crate 版本（不发起在线更新检查、不谎报「最新」）。
     #[callback]
     async fn wl_updates(&mut self) {
-        self.home_status = "更新与公告 · 当前已是最新版本 Huiyu-gui-designer 1.0（文档与更新可用）。".to_string();
+        self.home_status = format!(
+            "更新与公告 · Huiyu-gui-designer v{}（构建版本；在线更新检查未接入）。",
+            env!("CARGO_PKG_VERSION")
+        );
     }
-    /// 「社区与文档」：社区与文档入口（占位）。
+    /// 「社区与文档」：给出本仓内可读的真实文档入口路径（当前平台无 open_url，不做伪跳转）。
     #[callback]
     async fn wl_community(&mut self) {
-        self.home_status = "社区与文档 · 官方文档 / 开发者论坛 / 开源仓库（后续接入在线文档）。".to_string();
+        self.home_status =
+            "社区与文档 · 离线文档见工作区 ReadMe.md 与 documents/zh/；在线入口待平台提供 open_url 后接入。".to_string();
     }
 
     // ===== 列表 / 卡片点击 =====

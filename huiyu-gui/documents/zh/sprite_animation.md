@@ -121,8 +121,9 @@ SpriteAnimation {
 `Stopped`（停止，回到第一帧）/ `Playing`（播放中）/ `Paused`（暂停）。
 
 ::: warning 注意
-- **当前渲染为占位实现**：以随帧渐变的色块 + 左下角 `F{帧号}` 文本呈现，真正的精灵图裁剪/翻转渲染尚未接入（源码中标记为 TODO）。`flip-*`、`src`、`frame-paths` 会被正确解析并影响帧推进逻辑，但暂不改变实际图像输出。
-- 序列模式下 `add_frame_path` 会以列表长度覆盖 `total_frames`。
+- **渲染取帧优先级**：`frame-paths` 非空时取 `frame-paths[current-frame]`（越界回落 `sprite-sheet`）；否则按 `frame-columns × frame-rows` 从 `sprite-sheet` 切格取当前帧；两者都无或解码失败时退化为占位色块并输出一次降级诊断（不再显示 `F{帧号}` 调试文本）。解码与 `Image` 共用同一缓存与热替换口径。
+- `flip-horizontal` / `flip-vertical` 对**实际输出**生效（裁剪后的子图按控件中心镜像），不再只影响状态。
+- 序列模式下 `add_frame_path` 会以列表长度覆盖 `total_frames`；切格时 `total_frames` 会被 clamp 到 `columns × rows`。
 - 非循环播放到达末帧后自动进入 `Stopped`。
 :::
 

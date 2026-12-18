@@ -145,7 +145,7 @@ async fn on_ctx_menu_select(&mut self, event: &Event) {
 | font-family | 字体 | string | 主题字体 |
 | font-weight / bold | 加粗（`bold` / `true` / `700`） | boolean | false |
 
-事件属性 `@select` 声明在 **ContextMenu 菜单级**（所有叶子共用一个回调），不支持逐项声明。
+事件属性 `@select` 可声明在 **ContextMenu 菜单级**（所有叶子共用一个回调），也**支持逐项声明**：在 `ContextMenuItem` 上写 `@select: "回调名"`（或等价的 `command: "回调名"`），命中该项时优先直投这个回调；未声明的项回落菜单级 `@select`。逐项回调通过事件 `child_handler` 直投，要求视图存在同名 `#[callback]` 方法。
 
 **级联分支**：`ContextMenuItem` 内再嵌套 `ContextMenuItem` 子节点即子分支；父项 label 为空且有子节点时，子节点被提升为平级项。
 

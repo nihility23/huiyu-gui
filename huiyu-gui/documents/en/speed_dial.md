@@ -144,7 +144,7 @@ redraws.
 - Overlay components must be declared at the `Window` root; inside a ScrollView fragment in an
   `update_region` slot, name-based lookup will miss them.
 - Items are self-drawn data items and cannot contain child widgets; item colours other than
-  `background-color` are built in (light-blue hover, grey disabled text).
+  item colours can be overridden via attributes: `item-bg-color`, `item-fg-color`, `item-hover-bg-color` (light-blue hover), `item-disabled-fg-color` (grey disabled text); individual items can still use `background-color`. Undeclared attributes keep their built-in defaults.
 - A dragged FAB position and runtime visibility **survive whole-tree rebuilds** (resize /
   maximise): the framework captures `(name, visibility, coordinates)` before rebuilding and
   reinjects / re-registers by `name` afterwards. **Requirement:** the component must declare

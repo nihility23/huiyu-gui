@@ -132,7 +132,7 @@ dlg.render(render);
   is `rgba(100,150,250,80)`.
 - `confirm()` writes a result only when an item is selected; otherwise it is a no-op. Button click
   event dispatch must be wired by external interaction logic.
-- Colours are a built-in dark scheme and cannot be customised through attributes yet.
+- Colours default to the built-in dark scheme and can be overridden via attributes: `bg-color` (panel), `border-color`, `title-color`, `item-color`, `accent-color` (alternate-row tint). Undeclared attributes keep their built-in defaults.
 :::
 
 ## Related components

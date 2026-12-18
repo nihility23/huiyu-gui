@@ -178,7 +178,7 @@ fn apply_category(&mut self, index: usize) {
 
 ::: warning 注意
 - 浮层组件须声明在 `Window` 根部，放进 `update_region` 插槽的 ScrollView 片段内将无法被按名命中。
-- 子项为数据项自绘，不支持在 `SpeedDialItem` 内再声明子组件；子项配色除 `background-color` 外为内置硬编码（悬停淡蓝、禁用灰字）。
+- 子项为数据项自绘，不支持在 `SpeedDialItem` 内再声明子组件；子项配色可覆写：`item-bg-color`（默认底）、`item-fg-color`（默认文字）、`item-hover-bg-color`（悬停淡蓝）、`item-disabled-fg-color`（禁用灰字），单项另可用 `background-color` 覆写。未声明的属性保持内置默认值。
 - 拖动 FAB 的新位置与运行期显隐**跨整树重建（resize / 最大化）保留**：框架在重建前采集 `(name, 可见态, 坐标)`、建树后按 `name` 回注并重注册浮层。**前提**是组件声明了 `name`；无名实例不参与持久化，重建后回到声明坐标与 DSL 默认显隐。
 :::
 

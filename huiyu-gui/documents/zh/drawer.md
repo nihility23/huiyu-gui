@@ -208,11 +208,11 @@ async fn on_drawer_submit(&mut self) {
 面板开着时按 `Esc` 先收面板、**不会**穿透去关抽屉；抽屉关闭（✕ / 遮罩 / `hide_drawer` / `visible` 绑定置 `false`）
 都会连带回收其子件留下的浮层，不留孤儿。
 
-::: warning 已知限制
-- 抽屉内子件的 `draggable` / `drop-target` 不生效：这两个集合是**建树期**按主注册表登记的，子件不入主表。
-- 焦点不在抽屉内子件时，`@keydown` / `@keyup` 仍归顶层件（作用域按焦点指针定位宿主）。
-- 内容子件不进入主 `WidgetRegistry`（临时换表只存活于单次派发期间），故依赖全局遍历的编排（如表单校验）对其静默不生效。
-- 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
+::: tip 内容子件交互（原「已知限制」四项已收口，与 Dialog 同口径）
+- `draggable` / `drop-target`：内容子件声明后经宿主 `host_dnd_child_caps` 参与拖拽坐标命中，按 `id:` 取件走 `dnd_inner_find`。
+- `@keydown` / `@keyup`：焦点在抽屉内子件时经 `focused_host_id` 进入宿主作用域派发。
+- 表单校验等全局编排：深读写沿 `child_widget_entries` 递归下钻，抽屉内字段可被校验/收集。
+- 窗口 resize 整树重建：内容子件运行期态（草稿、选中项）经 `runtime_state_snapshot`/`restore_runtime_state` 回注；纯 UI 焦点环不跨重建保留。
 :::
 
 ::: tip 隐式容错：建树期绑定取到空串不报错

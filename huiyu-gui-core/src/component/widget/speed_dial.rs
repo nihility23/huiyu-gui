@@ -152,14 +152,14 @@ pub struct SpeedDial {
     pub panel_bg_color: Color,
     /// 面板圆角半径
     pub panel_radius: f32,
-    /// 子项背景默认色
-    item_bg: Color,
-    /// 子项图标/文字默认色
-    item_fg: Color,
-    /// 子项禁用文字色
-    item_disabled_fg: Color,
-    /// 子项悬停覆盖色
-    item_hover_bg: Color,
+    /// 子项背景默认色（DSL `item-bg-color` 可覆写）
+    pub item_bg: Color,
+    /// 子项图标/文字默认色（DSL `item-fg-color` 可覆写）
+    pub item_fg: Color,
+    /// 子项禁用文字色（DSL `item-disabled-fg-color` 可覆写）
+    pub item_disabled_fg: Color,
+    /// 子项悬停覆盖色（DSL `item-hover-bg-color` 可覆写）
+    pub item_hover_bg: Color,
     /// 数据子项
     items: Vec<SpeedDialItem>,
     /// 当前是否展开
@@ -217,6 +217,7 @@ impl SpeedDial {
             item_fg: Color::rgb(48, 49, 51),
             item_disabled_fg: Color::rgb(192, 196, 199),
             item_hover_bg: Color::rgb(225, 236, 250),
+
             items: Vec::new(),
             is_open: false,
             hovered_item_index: None,

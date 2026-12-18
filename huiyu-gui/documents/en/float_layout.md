@@ -142,15 +142,16 @@ Same as Dialog:
 - display: `Label`, `Image`
 - containers: `VLayout`, `HLayout`, `Box` (multiple children stack vertically by default)
 
-::: warning Limits (same as Dialog)
+::: warning Limits
 - Floating windows **cannot nest self-drawn overlays** (`Select`, `DatePicker`, `ContextMenu`, etc.).
-- Content children are not in the main `WidgetRegistry`, so orchestration relying on global walks
-  (such as form validation) silently skips them.
-- After a window resize triggers a whole-tree rebuild, the panel returns to declared coordinates
-  and all runtime interaction state (dragged position, collapsed state, focus, temporary input) is
-  reset.
 - Must be declared at the `Window` root: inside a ScrollView fragment in an `update_region` slot,
   name-based visibility APIs will miss it.
+:::
+
+::: tip Content-child interaction (the former three Dialog-shared limits are closed)
+- Form orchestration: deep read/write recurses via `child_widget_entries`, so content fields are validated/collected.
+- `draggable` / `drop-target`: reported via `host_dnd_child_caps` and included in drag hit-testing.
+- Window-resize rebuild: content children's runtime state (drafts, selections) is restored via `runtime_state_snapshot`/`restore_runtime_state`; panel position and collapsed state still return to declared values (panel geometry is not part of the generic runtime-state snapshot).
 :::
 
 ## Addressing content children by id

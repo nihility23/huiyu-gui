@@ -85,7 +85,7 @@ up.render(render);
 ::: warning 注意
 - `max_file_size` 与 `allowed_extensions` 仅作为字段存储，`add_file` **不会**校验大小或扩展名，校验逻辑需调用方自行实现。
 - 仅当 `status == Uploading` 时才绘制进度条与百分比文本。
-- 背景随交互态变化：拖放 `rgb(70,100,150)`、悬停 `rgb(60,60,70)`、常态 `rgb(50,50,55)`；聚焦或拖放时边框为蓝色 `rgb(100,150,250)`。配色为内置方案，暂不支持属性自定义。
+- 背景随交互态变化：悬停/拖放 `rgb(60,60,70)`、常态 `rgb(50,50,55)`；已选图边框蓝色 `rgb(100,150,250)`。配色可覆写：`bg-color` / `bg-hover-color`（背景两态）、`border-color` / `border-active-color`（边框两态）、`icon-color` / `icon-hover-color`（图标两态）、`hint-color`（提示文字）。未声明的属性保持内置默认值。
 :::
 
 ## 相关组件

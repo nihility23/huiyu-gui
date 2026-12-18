@@ -31,10 +31,12 @@ Dynamic `set_attr` names (also replayed by `{{}}` bindings): `value`, `color`, `
 - **Hue slider** (204×12): rainbow gradient, cursor position maps to `h ∈ [0,360)`
 - **Alpha slider** (204×12, when `show-alpha`): checkerboard background + gradient from transparent to opaque current colour
 - **Preview swatch**: 28px wide to the right of the sliders, live rgba (checkerboard behind semi-transparent colours)
-- **Numeric row**: format button (click cycles HEX/HSB/RGB) + read-only value box + alpha percentage box
+- **Numeric row**: format button (click cycles HEX/HSB/RGB) + editable value box + alpha percentage box
 
-The numeric boxes are display-only (keyboard editing is not supported yet); colour selection uses
-press-and-drag inside the panel.
+Clicking a numeric box enters edit mode (the active box gets a primary-colour border). Type a HEX value,
+an RGB channel (0–255), an HSB hue (0–360) / saturation / brightness percentage, or alpha (0–100%);
+`←`/`→` move the caret, `Backspace` deletes, `Enter` parses and writes back (emitting `@change`), and
+`Esc` cancels. Press-and-drag colour selection still works — both paths coexist.
 
 ## Events
 

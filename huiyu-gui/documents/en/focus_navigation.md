@@ -132,7 +132,7 @@ return to the opener when it closes.
 
 - Criterion 5 (keyboard reachability regression = scripted key sequences + headless assertions)
   no longer depends on a standalone `test_driver` facade: it was **decided as explicitly not doing**
-  on 2026-11-20 (the decision and impact are archived in `roadmap/RoadmapFinished.md` under
+  on 2026-11-20 (the decision and impact are archived in `docs/roadmap/RoadmapFinished.md` under
   "Network and ecosystem (explicit non-goals)"). Two replacement paths:
   1. **Headless regression**: reuse existing focus unit tests (`focus_chain_tests` / `focus_modal_tests`
      / `a11y_tests` table-driven and scripted-key-sequence cases) and the example page tests that

@@ -95,7 +95,7 @@ up.render(render);
 - The progress bar and percentage text are drawn only when `status == Uploading`.
 - Background changes with interaction state: dragging `rgb(70,100,150)`, hover
   `rgb(60,60,70)`, normal `rgb(50,50,55)`; the border is blue `rgb(100,150,250)` when focused or
-  dragging. Colours are built in and cannot be customised through attributes yet.
+  dragging. Colours can be overridden via attributes: `bg-color` / `bg-hover-color` (backgrounds), `border-color` / `border-active-color` (borders), `icon-color` / `icon-hover-color` (icons), `hint-color` (hint text). Undeclared attributes keep their built-in defaults.
 :::
 
 ## Related components

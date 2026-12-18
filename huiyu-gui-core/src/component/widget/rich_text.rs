@@ -152,6 +152,22 @@ pub struct ImageBlock {
     pub nat_h: u32,
 }
 
+/// 合并单元格区域：左上角 (row,col) 起，跨 rowspan 行、colspan 列。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableMerge {
+    pub row: usize,
+    pub col: usize,
+    pub rowspan: usize,
+    pub colspan: usize,
+}
+
+impl TableMerge {
+    fn covers(self, r: usize, c: usize) -> bool {
+        r >= self.row && r < self.row + self.rowspan
+            && c >= self.col && c < self.col + self.colspan
+    }
+}
+
 /// 内联表格块：占一个 TABLE_MARK 行，独立于主文本光标流，单元格各自可编辑。
 #[derive(Clone)]
 pub struct TableBlock {
@@ -163,12 +179,21 @@ pub struct TableBlock {
     pub cells: Vec<String>,
     /// 单行像素高
     pub row_h: f32,
+    /// 列宽权重（长度 = ncols，渲染时按比例折算总宽），可拖拽调整
+    pub col_widths: Vec<f32>,
+    /// 合并区域列表（被覆盖格不可单独编辑，焦点回落到左上角锚点）
+    pub merges: Vec<TableMerge>,
 }
 
 impl TableBlock {
     /// 新建 nrows×ncols 空表
     pub fn new(anchor: usize, nrows: usize, ncols: usize, row_h: f32) -> Self {
-        Self { anchor, nrows, ncols, cells: vec![String::new(); nrows * ncols], row_h }
+        Self {
+            anchor, nrows, ncols,
+            cells: vec![String::new(); nrows * ncols], row_h,
+            col_widths: vec![1.0; ncols],
+            merges: Vec::new(),
+        }
     }
     fn cell(&self, r: usize, c: usize) -> &str {
         self.cells.get(r * self.ncols + c).map(|s| s.as_str()).unwrap_or("")
@@ -176,6 +201,51 @@ impl TableBlock {
     fn cell_mut(&mut self, r: usize, c: usize) -> Option<&mut String> {
         let i = r * self.ncols + c;
         self.cells.get_mut(i)
+    }
+    /// 合并区域是否合法（越界 / 与既有合并区重叠均拒绝）。
+    pub fn can_merge_cells(&self, r: usize, c: usize, rowspan: usize, colspan: usize) -> bool {
+        if rowspan == 0 || colspan == 0 || r + rowspan > self.nrows || c + colspan > self.ncols {
+            return false;
+        }
+        let m = TableMerge { row: r, col: c, rowspan, colspan };
+        !self.merges.iter().any(|o| o.covers(r, c) || m.covers(o.row, o.col))
+    }
+
+    /// 合并 (r,c) 起 rowspan×colspan 区域；越界或与其他合并区重叠时拒绝。
+    pub fn merge_cells(&mut self, r: usize, c: usize, rowspan: usize, colspan: usize) -> bool {
+        if !self.can_merge_cells(r, c, rowspan, colspan) { return false; }
+        // 锚点保留自身文本，被吞并格的非空文本以换行追加（与单元格内换行同口径）。
+        let extra: String = (r..r + rowspan).flat_map(|rr| (c..c + colspan).map(move |cc| (rr, cc)))
+            .filter(|(rr, cc)| *rr != r || *cc != c)
+            .map(|(rr, cc)| self.cell(rr, cc))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>().join("\n");
+        if !extra.is_empty() {
+            if let Some(anchor) = self.cell_mut(r, c) {
+                if !anchor.is_empty() { anchor.push('\n'); }
+                anchor.push_str(&extra);
+            }
+        }
+        self.merges.push(TableMerge { row: r, col: c, rowspan, colspan });
+        true
+    }
+    /// 给定格若被合并覆盖，返回其合并锚点；否则返回自身。
+    pub fn resolve_cell(&self, r: usize, c: usize) -> (usize, usize) {
+        self.merges.iter().find(|m| m.covers(r, c)).map(|m| (m.row, m.col)).unwrap_or((r, c))
+    }
+    /// 列边界 idx（1..ncols-1）的权重调整；保持正数并归一化到当前总宽不变。
+    pub fn set_col_boundary(&mut self, idx: usize, left: f32, right: f32) -> bool {
+        if idx == 0 || idx >= self.ncols || self.col_widths.len() != self.ncols { return false; }
+        let (l, r) = (left.max(8.0), right.max(8.0));
+        self.col_widths[idx - 1] = l;
+        self.col_widths[idx] = r;
+        true
+    }
+    /// 按权重折算每列实际像素宽度。
+    pub fn col_pixel_widths(&self, full_w: f32) -> Vec<f32> {
+        let total: f32 = self.col_widths.iter().copied().fold(0.0, |a, b| a + b.max(0.001));
+        if total <= 0.0 { return vec![full_w / self.ncols as f32; self.ncols]; }
+        self.col_widths.iter().map(|w| full_w * w.max(0.001) / total).collect()
     }
 }
 
@@ -322,6 +392,8 @@ pub struct RichEditor {
     pub table_focus: Option<(usize, usize, usize)>,
     /// 表格下拉网格悬停位置 (rows, cols)，仅 open_menu==Some(TB_TABLE) 时有意义
     pub table_grid_hot: Option<(usize, usize)>,
+    /// 正在拖拽的列边界 (anchor, boundary index)，供 registry 拖拽链续传
+    pub table_col_drag: Option<(usize, usize)>,
     /// 撤销历史栈（每次内容/样式变更前压入变更前快照）
     undo_stack: Vec<EditorSnapshot>,
     /// 重做历史栈
@@ -490,6 +562,7 @@ impl Default for RichEditor {
             tables: Vec::new(),
             table_focus: None,
             table_grid_hot: None,
+            table_col_drag: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             cursor_visible: Cell::new(true),
@@ -1303,6 +1376,15 @@ impl RichEditor {
         self.table_focus = Some((mark_pos, 0, 0));
     }
 
+    /// 合并指定表格的单元格区域（宿主/视图可通过表格块的 anchor 调用）。
+    pub fn merge_table_cells(&mut self, anchor: usize, r: usize, c: usize, rowspan: usize, colspan: usize) -> bool {
+        if !self.table_at(anchor).map(|tb| tb.can_merge_cells(r, c, rowspan, colspan)).unwrap_or(false) {
+            return false;
+        }
+        self.push_history();
+        self.table_at_mut(anchor).unwrap().merge_cells(r, c, rowspan, colspan)
+    }
+
     /// 命中表格单元格 → (anchor, row, col)。
     pub fn table_cell_at(&self, x: f32, y: f32, render: &dyn Render) -> Option<(usize, usize, usize)> {
         let layout = self.build_layout(render);
@@ -1314,13 +1396,21 @@ impl RichEditor {
                 let top = acc + 4.0;
                 if y >= acc && y < acc + l.height {
                     if let Some(tb) = self.table_at(*anchor) {
-                        let cell_w = self.content_width() / tb.ncols as f32;
+                        let widths = tb.col_pixel_widths(self.content_width());
                         let rel_x = x - text_x;
                         if rel_x >= 0.0 {
-                            let c = ((rel_x / cell_w).floor() as usize).min(tb.ncols - 1);
+                            let mut acc_x = 0.0;
+                            let mut c = tb.ncols - 1;
+                            for (i, w) in widths.iter().enumerate() {
+                                if rel_x < acc_x + *w { c = i; break; }
+                                acc_x += *w;
+                            }
                             if y >= top {
                                 let r = ((y - top) / tb.row_h).floor() as usize;
-                                if r < tb.nrows { return Some((*anchor, r, c)); }
+                                if r < tb.nrows {
+                                    let (ar, ac) = tb.resolve_cell(r, c);
+                                    return Some((*anchor, ar, ac));
+                                }
                             }
                         }
                     }
@@ -1331,22 +1421,93 @@ impl RichEditor {
         None
     }
 
+    /// 命中表格列边界（±4px），返回 (anchor, 边界序号 1..ncols-1)。
+    pub fn table_col_border_at(&self, x: f32, y: f32, render: &dyn Render) -> Option<(usize, usize)> {
+        let layout = self.build_layout(render);
+        let text_x = self.content_text_x();
+        let base_y = self.content_top() + self.padding_top - self.scroll_y;
+        let mut acc = base_y;
+        for l in &layout {
+            if let LineKind::Table(anchor) = &l.kind {
+                let top = acc + 4.0;
+                if y >= acc && y < acc + l.height {
+                    if let Some(tb) = self.table_at(*anchor) {
+                        if y <= top + tb.nrows as f32 * tb.row_h {
+                            let widths = tb.col_pixel_widths(self.content_width());
+                            let mut bx = text_x;
+                            for b in 1..tb.ncols {
+                                bx += widths[b - 1];
+                                if (x - bx).abs() <= 4.0 { return Some((*anchor, b)); }
+                            }
+                        }
+                    }
+                }
+            }
+            acc += l.height;
+        }
+        None
+    }
+
+    pub fn begin_col_drag(&mut self, anchor: usize, boundary: usize) {
+        self.table_col_drag = Some((anchor, boundary));
+        self.table_focus = None;
+    }
+
+    /// 拖拽续传：按鼠标 x 重算相邻两列权重（相邻两列总宽不变，各列最小 8px）。
+    pub fn update_col_drag(&mut self, x: f32, render: &dyn Render) -> bool {
+        let Some((anchor, b)) = self.table_col_drag else { return false };
+        let (pair, table_x) = {
+            let layout = self.build_layout(render);
+            let text_x = self.content_text_x();
+            let mut found = None;
+            for l in &layout {
+                if let LineKind::Table(a) = &l.kind {
+                    if *a == anchor {
+                        let tb = self.table_at(anchor);
+                        let widths = tb.map(|t| t.col_pixel_widths(self.content_width())).unwrap_or_default();
+                        if b < widths.len() {
+                            let pair = widths[b - 1] + widths[b];
+                            let prefix: f32 = widths[..b - 1].iter().sum();
+                            found = Some((pair, text_x + prefix));
+                        }
+                        break;
+                    }
+                }
+            }
+            match found { Some(v) => v, None => return false }
+        };
+        let new_left = (x - table_x).clamp(8.0, pair - 8.0);
+        self.table_at_mut(anchor).map(|tb| tb.set_col_boundary(b, new_left, pair - new_left)).unwrap_or(false)
+    }
+
+    pub fn end_col_drag(&mut self) -> bool {
+        self.table_col_drag.take().is_some()
+    }
+
     fn table_move_focus(&mut self, dr: isize, dc: isize) {
         let Some((anchor, r, c)) = self.table_focus else { return };
         let (nrows, ncols) = match self.table_at(anchor) { Some(t) => (t.nrows, t.ncols), None => { self.table_focus = None; return } };
         let nr = (r as isize + dr).clamp(0, nrows as isize - 1) as usize;
         let nc = (c as isize + dc).clamp(0, ncols as isize - 1) as usize;
-        self.table_focus = Some((anchor, nr, nc));
+        let resolved = self.table_at(anchor).map(|t| t.resolve_cell(nr, nc)).unwrap_or((nr, nc));
+        self.table_focus = Some((anchor, resolved.0, resolved.1));
     }
 
-    /// Tab 循环到下一/上一单元格（末尾回到首格）。
+    /// Tab 循环到下一/上一可编辑格（被合并覆盖的格跳过；末尾回到首格）。
     fn table_cycle_focus(&mut self, forward: bool) {
         let Some((anchor, r, c)) = self.table_focus else { return };
-        let (nrows, ncols) = match self.table_at(anchor) { Some(t) => (t.nrows, t.ncols), None => { self.table_focus = None; return } };
-        let total = nrows * ncols;
-        let cur = r * ncols + c;
-        let next = if forward { (cur + 1) % total } else { (cur + total - 1) % total };
-        self.table_focus = Some((anchor, next / ncols, next % ncols));
+        let Some(tb) = self.table_at(anchor) else { self.table_focus = None; return };
+        let total = tb.nrows * tb.ncols;
+        let cur = r * tb.ncols + c;
+        for step in 1..=total {
+            let idx = if forward { (cur + step) % total } else { (cur + total - step % total) % total };
+            let (rr, cc) = (idx / tb.ncols, idx % tb.ncols);
+            let (ar, ac) = tb.resolve_cell(rr, cc);
+            if ar == rr && ac == cc {
+                self.table_focus = Some((anchor, rr, cc));
+                return;
+            }
+        }
     }
 
     fn table_insert_char(&mut self, c: char) {
@@ -1379,16 +1540,22 @@ impl RichEditor {
             "ArrowUp" => { self.table_move_focus(-1, 0); true }
             "ArrowDown" => { self.table_move_focus(1, 0); true }
             "Backspace" => self.table_backspace(),
+            // 单元格内换行（§84）：Enter 写 \n 到当前格，不再移动文档光标。
+            "Enter" => { self.table_insert_char('\n'); true }
             // 表格聚焦时屏蔽会移动文档光标的键
-            "Home" | "End" | "Enter" => true,
+            "Home" | "End" => true,
             _ => false,
         }
     }
 
     /// 绘制一个表格块：外框 + 网格线 + 单元格文本 + 焦点格高亮/光标。
+    /// 绘制一个表格块：列宽权重 + 合并区 + 单元格内换行 + 焦点格高亮/光标。
     fn render_table(&self, render: &mut dyn Render, tb: &TableBlock, gx0: f32, top: f32, clip: Rect) {
         let full_w = self.content_width();
-        let cell_w = full_w / tb.ncols as f32;
+        let widths = tb.col_pixel_widths(full_w);
+        let mut xs = Vec::with_capacity(tb.ncols + 1);
+        xs.push(gx0);
+        for w in &widths { xs.push(xs.last().copied().unwrap_or(gx0) + *w); }
         let total_h = tb.nrows as f32 * tb.row_h;
         let border = Color::rgb(200, 204, 210);
         let outer = Rectangle::new(gx0 as i32, top as i32, full_w as i32, total_h as i32);
@@ -1397,41 +1564,58 @@ impl RichEditor {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))))
                 .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border)))
                 .clip_mask(clip.clone()))));
-        for c in 1..tb.ncols {
-            let x = gx0 + c as f32 * cell_w;
-            let r = Rectangle::new(x as i32, top as i32, 1, total_h as i32);
+        // 竖线：按实际列宽累计位置。
+        for x in xs.iter().skip(1).take(tb.ncols.saturating_sub(1)) {
+            let r = Rectangle::new(*x as i32, top as i32, 1, total_h as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(r,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border))).clip_mask(clip.clone()))));
         }
+        // 横线：合并区内部不画（跨行合并的两格之间属于同一逻辑格）。
         for ri in 1..tb.nrows {
             let y = top + ri as f32 * tb.row_h;
-            let r = Rectangle::new(gx0 as i32, y as i32, full_w as i32, 1);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(r,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border))).clip_mask(clip.clone()))));
-        }
-        for ri in 0..tb.nrows {
             for c in 0..tb.ncols {
-                let cx0 = gx0 + c as f32 * cell_w;
+                let inside_merge = tb.merges.iter().any(|m| m.covers(ri - 1, c) && m.covers(ri, c));
+                if inside_merge { continue; }
+                let r = Rectangle::new(xs[c] as i32, y as i32, widths[c] as i32, 1);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(r,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border))).clip_mask(clip.clone()))));
+            }
+        }
+        let line_h = (self.font_size * 1.3).max(8.0);
+        for ri in 0..tb.nrows {
+            for ci in 0..tb.ncols {
+                let (ar, ac) = tb.resolve_cell(ri, ci);
+                if ar != ri || ac != ci { continue; } // 被合并覆盖的格由锚点统一绘制
+                let merge = tb.merges.iter().find(|m| m.row == ri && m.col == ci);
+                let (rows, cols) = merge.map(|m| (m.rowspan, m.colspan)).unwrap_or((1, 1));
+                let cx0 = xs[ci];
                 let cy0 = top + ri as f32 * tb.row_h;
-                let focused = self.table_focus == Some((tb.anchor, ri, c));
+                let cw: f32 = widths[ci..ci + cols].iter().sum();
+                let ch = rows as f32 * tb.row_h;
+                let focused = self.table_focus == Some((tb.anchor, ri, ci));
                 if focused {
-                    let hr = Rectangle::new(cx0 as i32, cy0 as i32, cell_w as i32, tb.row_h as i32);
+                    let hr = Rectangle::new(cx0 as i32, cy0 as i32, cw as i32, ch as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(hr,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(66, 133, 244, 30))))
                             .clip_mask(clip.clone()))));
                 }
-                let txt = tb.cell(ri, c);
-                if !txt.is_empty() {
-                    let mut t = Text::new((cx0 + 4.0) as i32, (cy0 + 4.0) as i32, txt.to_string());
+                let txt = tb.cell(ri, ci);
+                for (li, line) in txt.lines().enumerate() {
+                    let ly = cy0 + 4.0 + li as f32 * line_h;
+                    if ly + line_h > cy0 + ch { break; }
+                    if line.is_empty() { continue; }
+                    let mut t = Text::new((cx0 + 4.0) as i32, ly as i32, line.to_string());
                     t.font = Font::new(self.font_family.clone(), self.font_size);
                     render.draw_shape(Shape::Text(ShapeAttr(t,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
                             .clip_mask(clip.clone()))));
                 }
                 if focused && self.cursor_visible.get() {
-                    let tw = if txt.is_empty() { 0.0 } else { render.get_text_width(txt, self.font_size) };
+                    let last = txt.lines().last().unwrap_or("");
+                    let tw = if last.is_empty() { 0.0 } else { render.get_text_width(last, self.font_size) };
+                    let ly = cy0 + 4.0 + txt.lines().count().saturating_sub(1) as f32 * line_h;
                     let caret_x = cx0 + 4.0 + tw;
-                    let cr = Rectangle::new(caret_x as i32, (cy0 + 4.0) as i32, 2, (tb.row_h - 8.0).max(1.0) as i32);
+                    let cr = Rectangle::new(caret_x as i32, ly as i32, 2, (line_h - 1.0).max(1.0) as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(cr,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.cursor_color)))
                             .clip_mask(clip.clone()))));
@@ -3332,5 +3516,56 @@ mod tests {
         assert!(!ta.dnd_insert_text("zz", 9.0, y));
         assert_eq!(ta.text, "abcde");
     }
+
+    #[test]
+    fn table_merge_resolves_anchor_and_rejects_overlap() {
+        let mut tb = TableBlock::new(0, 3, 3, 20.0);
+        *tb.cell_mut(1, 1).unwrap() = "附注".into();
+        assert!(tb.merge_cells(0, 0, 2, 2), "合法合并应成功");
+        assert_eq!(tb.resolve_cell(1, 1), (0, 0), "被覆盖格焦点回落到锚点");
+        assert_eq!(tb.cell(0, 0), "附注", "被吞并格文本以换行并入锚点");
+        assert!(!tb.merge_cells(1, 1, 2, 2), "与既有合并区重叠应拒绝");
+        assert!(!tb.merge_cells(2, 2, 2, 2), "越界合并应拒绝");
+        assert_eq!(tb.resolve_cell(2, 2), (2, 2));
+    }
+
+    #[test]
+    fn table_column_weights_drive_pixel_widths() {
+        let mut tb = TableBlock::new(0, 1, 3, 20.0);
+        assert!(tb.set_col_boundary(1, 60.0, 40.0));
+        assert!(tb.set_col_boundary(2, 40.0, 100.0));
+        let w = tb.col_pixel_widths(200.0);
+        assert_eq!(w.len(), 3);
+        assert!((w[0] - 60.0).abs() < 0.01);
+        assert!((w[1] - 40.0).abs() < 0.01);
+        assert!((w[2] - 100.0).abs() < 0.01);
+        assert!(!tb.set_col_boundary(0, 1.0, 1.0), "边界 0 不是可拖拽竖线");
+    }
+
+    #[test]
+    fn cell_enter_inserts_newline_without_moving_document_cursor() {
+        let mut ed = RichEditor::new();
+        ed.insert_table(2, 2);
+        let anchor = ed.table_focus.unwrap().0;
+        let doc_cursor = ed.cursor;
+        ed.handle_char_input('a');
+        ed.handle_key("Enter", Default::default());
+        ed.handle_char_input('b');
+        assert_eq!(ed.table_at(anchor).unwrap().cell(0, 0), "a\nb", "单元格内应支持换行");
+        assert_eq!(ed.cursor, doc_cursor, "单元格编辑不得移动主文档光标");
+    }
+
+    #[test]
+    fn column_drag_state_can_begin_and_end() {
+        let mut ed = RichEditor::new();
+        ed.insert_table(2, 2);
+        let anchor = ed.table_focus.unwrap().0;
+        ed.begin_col_drag(anchor, 1);
+        assert_eq!(ed.table_col_drag, Some((anchor, 1)));
+        assert!(ed.end_col_drag());
+        assert!(ed.table_col_drag.is_none());
+        assert!(!ed.end_col_drag());
+    }
+
 }
 

@@ -137,8 +137,11 @@ async fn on_ctx_menu_select(&mut self, event: &Event) {
 | `font-family` | Font family | string | theme font |
 | `font-weight` / `bold` | Bold (`bold` / `true` / `700`) | boolean | false |
 
-The `@select` event is declared at **ContextMenu level** (all leaves share one callback); per-item
-declaration is not supported.
+The `@select` event may be declared at **ContextMenu level** (all leaves share one callback), or
+**per item**: write `@select: "handler"` (equivalently `command: "handler"`) on a `ContextMenuItem`;
+clicking that leaf dispatches straight to that handler, while items without it fall back to the
+menu-level `@select`. Per-item handlers are dispatched via the event's `child_handler`, so the view
+must implement a `#[callback]` of that name.
 
 **Cascading branches**: nesting a `ContextMenuItem` inside another creates a sub-branch. When a
 parent has an empty label and children, the children are promoted to peer items.

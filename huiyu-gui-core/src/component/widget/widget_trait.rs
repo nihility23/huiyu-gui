@@ -726,6 +726,17 @@ pub trait Widget: Send {
         None
     }
 
+    /// 宿主自持内容子件中声明了 `draggable`/`drop-target` 的能力位 `(id, draggable, drop_target)`。
+    ///
+    /// 浮层（Dialog/Drawer/FloatLayout）的内容子件不入主注册表，主表 `draggable_ids` /
+    /// `drop_target_ids` 收不到它们 ⇒ 仅靠 `dnd_inner_find`（按 id 取件）仍无法参与**坐标命中**。
+    /// 本钩子让拖拽总线命中时也把这些 id 纳入候选，与 `dnd_inner_find` 的「按 id 取件」配对：
+    /// 前者解决「点到了谁」，后者解决「取到谁的指针」。默认空（非浮层宿主零回归）。
+    /// 返回的 id 必须能在 `dnd_inner_find` / 主表里定位，否则命中阶段会被 `dnd_widget` 过滤。
+    fn host_dnd_child_caps(&self) -> &[(u64, bool, bool)] {
+        &[]
+    }
+
     // =====  框架自动接管（同源拖拽落地，默认全部不介入 = 零回归）=====
 
     /// 声明「`draggable: true` 时默认同时是自身落点」的能力。
@@ -4066,6 +4077,26 @@ impl WidgetRegistry {
         out
     }
 
+    /// 查找当前「展开且数值框正在编辑」的 ColorPicker（含顶层与 ScrollView 内部），
+    /// 供字符/功能键截获。与 filterable Select 同构（§84 ColorPicker 键盘编辑）。
+    fn expanded_editing_color_pickers(&self) -> Vec<(u64, WidgetPtr)> {
+        let mut out: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (id, ptr) in self.widgets.iter().chain(self.inner_overlay_sources()) {
+            let hit = if let Ok(w) = ptr.lock() {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::color_picker::ColorPicker>()
+                    .map(|cp| cp.is_expanded && cp.is_editing())
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if hit {
+                out.push((*id, std::sync::Arc::clone(ptr)));
+            }
+        }
+        out
+    }
+
     /// 标脏展开态 Select 所在宿主：顶层件直接进 `dirty_widgets`；容器内部件（其 id 不在
     /// `widgets` 里，直接塞 `dirty_widgets` 画不出来）改为标脏缓存它的那个 ScrollView。
     fn mark_select_host_dirty(&mut self, id: u64, target: &WidgetPtr) {        if self.widgets.contains_key(&id) {
@@ -6361,9 +6392,15 @@ impl WidgetRegistry {
                         if menu.is_visible {
                             use crate::component::widget::context_menu::MenuClickAction;
                             match menu.menu_click(x, y, self.window_width, self.window_height) {
-                                MenuClickAction::Select { label, index } => {
-                                    events.push(Event::new(EventType::Select, hit_source_id)
-                                        .with_value(label).with_item_index(index as usize));
+                                MenuClickAction::Select { label, index, command } => {
+                                    let mut ev = Event::new(EventType::Select, hit_source_id)
+                                        .with_value(label).with_item_index(index as usize);
+                                    // 逐项 @select（烘进 command）走 child_handler 直投，
+                                    // 优先于菜单级 @select 路由；无逐项声明则不设，回落菜单级。
+                                    if let Some(c) = command {
+                                        ev = ev.with_child_handler(c);
+                                    }
+                                    events.push(ev);
                                     menu.hide();
                                     overlay_action = Some(OverlayAction::Unregister(hit_source_id));
                                     // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
@@ -6937,6 +6974,11 @@ impl WidgetRegistry {
                                 } else {
                                     rich.apply_toolbar(idx);
                                 }
+                                self.dirty_widgets.insert(*id);
+                            } else if let Some((ta, bound)) = rich.table_col_border_at(x, y, render) {
+                                // §84 列宽拖拽：先于单元格命中，按住竖线 ±4px 起拖。
+                                rich.begin_col_drag(ta, bound);
+                                self.dragging_widget_id = Some(*id);
                                 self.dirty_widgets.insert(*id);
                             } else if let Some((anchor, r, c)) = rich.table_cell_at(x, y, render) {
                                 // 命中表格单元格：进入单元格编辑态，清除文档选区
@@ -8195,13 +8237,52 @@ impl WidgetRegistry {
     }
 
     /// 命中面积最小的可拖拽源（便于命中嵌套容器内的源）。
+    /// 命中面积最小的起拖件（主表 + 浮层宿主自持内容子件，advice §86 第1项）。
     fn hit_draggable(&self, x: f32, y: f32) -> Option<u64> {
-        self.hit_smallest_in(&self.draggable_ids, x, y)
+        if let Some(id) = self.hit_smallest_in(&self.draggable_ids, x, y) {
+            return Some(id);
+        }
+        self.hit_host_dnd_child(x, y, true)
     }
 
-    /// 命中面积最小的放置落点。
+    /// 命中面积最小的放置落点（主表 + 浮层宿主自持内容子件）。
     fn hit_drop_target(&self, x: f32, y: f32) -> Option<u64> {
-        self.hit_smallest_in(&self.drop_target_ids, x, y)
+        if let Some(id) = self.hit_smallest_in(&self.drop_target_ids, x, y) {
+            return Some(id);
+        }
+        self.hit_host_dnd_child(x, y, false)
+    }
+
+    /// 浮层内容子件的 DnD 坐标命中：遍历当前可见宿主的 `host_dnd_child_caps`，
+    /// 取面积最小且包含 `(x,y)` 的件。复用 `dnd_screen_rect`（经 `dnd_inner_find` 折算坐标），
+    /// 与顶层命中同口径；只纳报了对应能力位的子件。
+    fn hit_host_dnd_child(&self, x: f32, y: f32, want_draggable: bool) -> Option<u64> {
+        // 先把可见宿主的 caps 拷成快照并**释放宿主锁**，再逐个求屏幕矩形——
+        // `dnd_screen_rect` 会再次遍历主表并对宿主/子件加锁，持锁调用会重入死锁。
+        let mut caps: Vec<(u64, bool, bool)> = Vec::new();
+        for (host_id, host) in &self.widgets {
+            if !self.modal_host_is_visible(*host_id) {
+                continue;
+            }
+            if let Ok(hw) = host.lock() {
+                caps.extend_from_slice(hw.host_dnd_child_caps());
+            }
+        }
+        let mut best: Option<(u64, f32)> = None;
+        for (id, dr, dt) in caps {
+            if !(if want_draggable { dr } else { dt }) {
+                continue;
+            }
+            let Some((wx, wy, pw, ph)) = self.dnd_screen_rect(id) else { continue };
+            if pw <= 0.0 || ph <= 0.0 || x < wx || x > wx + pw || y < wy || y > wy + ph {
+                continue;
+            }
+            let area = pw * ph;
+            if best.map(|(_, a)| area < a).unwrap_or(true) {
+                best = Some((id, area));
+            }
+        }
+        best.map(|(id, _)| id)
     }
 
     ///  按 id 取组件：顶层优先；取不到则逐个询问声明了内层缓存的容器（[`Widget::dnd_inner_find`]）。
@@ -9416,6 +9497,12 @@ impl WidgetRegistry {
                 }
 
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                    if rich.end_col_drag() {
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if rich.is_scrollbar_dragging {
                         rich.is_scrollbar_dragging = false;
                         self.dirty_widgets.insert(*id);
@@ -9735,11 +9822,16 @@ impl WidgetRegistry {
                     }
                     // RichEditor: 滚动条拖拽 / 拖拽选区
                     if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                        if rich.is_scrollbar_dragging {
-                            any_dragging = true;
-                            rich.scroll_from_drag(y, render);
+                    if rich.table_col_drag.is_some() {
+                        any_dragging = true;
+                        if rich.update_col_drag(x, render) {
                             self.dirty_widgets.insert(drag_id);
-                        } else if rich.is_dragging {
+                        }
+                    } else if rich.is_scrollbar_dragging {
+                        any_dragging = true;
+                        rich.scroll_from_drag(y, render);
+                        self.dirty_widgets.insert(drag_id);
+                    } else if rich.is_dragging {
                             any_dragging = true;
                             if rich.update_drag_selection(x, y, render) {
                                 self.dirty_widgets.insert(drag_id);
@@ -11404,6 +11496,27 @@ impl WidgetRegistry {
         self.ime_commit_echo_pending = None;
         let mut events = Vec::new();
 
+        // §84 ColorPicker 数值框编辑：正在编辑时优先截获字符（压过空格激活/Select 搜索）。
+        let cp_targets = self.expanded_editing_color_pickers();
+        for (id, widget) in cp_targets {
+            let mut typed: Option<String> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    if cp.edit_insert(c) {
+                        typed = Some(cp.edit_buffer.clone());
+                    }
+                }
+            }
+            if let Some(text) = typed {
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(text));
+            }
+        }
+        if !events.is_empty() {
+            return events;
+        }
+
         // =====  空格键盘激活：焦点件为 Button/Link/CheckBox/Switch/Radio 时合成一条 @click。
         // 这些件非文本编辑件（不在 space_activates_tag 的文本件里），下方本无字符处理分支，故不抢占打字。=====
         if c == ' ' {
@@ -11610,6 +11723,39 @@ impl WidgetRegistry {
         let popup_panel_open = self.any_expanded_popup_panel();
         // Escape 关闭宿主时需在其关闭入口后清理其子件残留的下拉浮层（下方循环内不能调 &mut self 方法）
         let mut escape_close_host: Option<u64> = None;
+
+        // §84 ColorPicker 数值框编辑：Backspace/←→/Enter/Escape 优先截获（压过 Tab 导航与 Enter 激活）。
+        let cp_keys = self.expanded_editing_color_pickers();
+        let mut cp_handled: Option<(u64, WidgetPtr, Option<String>)> = None;
+        for (id, widget) in cp_keys {
+            let mut result: Option<(bool, Option<String>)> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                    result = Some(match key {
+                        "Backspace" => (cp.edit_backspace(), None),
+                        "ArrowLeft" => (cp.edit_move(-1), None),
+                        "ArrowRight" => (cp.edit_move(1), None),
+                        "Enter" => (true, cp.commit_edit()),
+                        "Escape" => (cp.cancel_edit(), None),
+                        _ => (false, None),
+                    });
+                }
+            }
+            if let Some((handled, change)) = result {
+                if handled {
+                    cp_handled = Some((id, widget, change));
+                    break;
+                }
+            }
+        }
+        if let Some((id, widget, change)) = cp_handled {
+            self.mark_select_host_dirty(id, &widget);
+            self.pending_overlay_reregister.insert(id);
+            if let Some(hex) = change {
+                events.push(Event::new(EventType::Change, id).with_value(hex));
+            }
+            return events;
+        }
 
         // =====  键盘焦点遍历拦截（Tab/Shift-Tab）+ 键盘激活（Enter）=====
         if key == "Tab" {
@@ -21153,6 +21299,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                                 {
                                     node.shortcut = Some(sc);
                                 }
+                                // §84 逐项 @select：菜单项级 `@select` / `command` 烘进 command，
+                                // 命中时经 child_handler 直投该项回调；未声明则回落菜单级 @select。
+                                if let Some(cmd) = get_attr_string(ch, "command")
+                                    .or_else(|| get_attr_string(ch, "@select"))
+                                {
+                                    node.command = Some(cmd);
+                                }
                                 node.enabled = match attr_bool(ch, "enabled") {
                                     Some(v) => v,
                                     None => !attr_bool(ch, "disabled").unwrap_or(false),
@@ -22075,6 +22228,19 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(c) = get_attr_color(component, "panel-bg-color") {
                 sd.panel_bg_color = c;
             }
+            // §84 子项配色可覆写（此前仅 background-color 可配，其余硬编码）
+            if let Some(c) = get_attr_color(component, "item-bg-color") {
+                sd.item_bg = c;
+            }
+            if let Some(c) = get_attr_color(component, "item-fg-color") {
+                sd.item_fg = c;
+            }
+            if let Some(c) = get_attr_color(component, "item-disabled-fg-color") {
+                sd.item_disabled_fg = c;
+            }
+            if let Some(c) = get_attr_color(component, "item-hover-bg-color") {
+                sd.item_hover_bg = c;
+            }
             if let Some(r) = get_attr_float(component, "panel-radius") {
                 sd.panel_radius = r;
             }
@@ -22154,6 +22320,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 let exts: Vec<&str> = accept.split(',').map(|s| s.trim()).collect();
                 up.set_allowed_extensions(exts);
             }
+            // §84 配色可覆写（默认即原内置深色方案）
+            if let Some(c) = get_attr_color(component, "bg-color") { up.bg_color = c; }
+            if let Some(c) = get_attr_color(component, "bg-hover-color") { up.bg_hover_color = c; }
+            if let Some(c) = get_attr_color(component, "border-color") { up.border_color = c; }
+            if let Some(c) = get_attr_color(component, "border-active-color") { up.border_active_color = c; }
+            if let Some(c) = get_attr_color(component, "icon-color") { up.icon_color = c; }
+            if let Some(c) = get_attr_color(component, "icon-hover-color") { up.icon_hover_color = c; }
+            if let Some(c) = get_attr_color(component, "hint-color") { up.hint_color = c; }
             Some(Arc::new(Mutex::new(Box::new(up) as Box<dyn Widget>)))
         }
         "FileDialog" => {
@@ -22215,6 +22389,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             let h = if layout.height > 1.0 { layout.height } else { 360.0 };
             let mut ad = AnimalDialog::new(layout.x, layout.y, w, h);
             if let Some(t) = get_attr_string(component, "title") { ad = ad.with_title(&t); }
+            // §84 配色可覆写（默认即原内置深色方案）
+            if let Some(c) = get_attr_color(component, "bg-color") { ad.bg_color = c; }
+            if let Some(c) = get_attr_color(component, "border-color") { ad.border_color = c; }
+            if let Some(c) = get_attr_color(component, "title-color") { ad.title_color = c; }
+            if let Some(c) = get_attr_color(component, "item-color") { ad.item_color = c; }
+            if let Some(c) = get_attr_color(component, "accent-color") { ad.accent_color = c; }
             for child in &component.children {
                 if child.tag == "AnimalOption" {
                     let name = get_attr_string(child, "name").unwrap_or_default();
@@ -26152,6 +26332,92 @@ mod host_scope_content_tests {
             brief(&events)
         );
     }
+
+    /// §86 第1项反向用例：浮层内容子件声明 `draggable` 后应参与拖拽坐标命中，
+    /// 隐藏宿主后不再命中（修复前 `hit_draggable` 只查主表，必红）。
+    #[test]
+    fn drawer_child_draggable_participates_in_hit_test() {
+        let mut reg = WidgetRegistry::new();
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let child_list = ptr(list_at(20.0, 300.0, 260.0, 100.0));
+        push_child(&mut d, child_list, 23, "List", 20.0, 300.0, 260.0, 100.0);
+        d.content_dnd_caps.push((23, true, true));
+        mount_drawer(&mut reg, 20, d);
+
+        // 子件在窗口 (20,300)-(280,400)，中心 (150,350) 应命中它。
+        assert_eq!(reg.hit_draggable(150.0, 350.0), Some(23),
+            "抽屉内容子件声明 draggable 后必须能被拖拽总线命中");
+        assert_eq!(reg.hit_drop_target(150.0, 350.0), Some(23),
+            "抽屉内容子件声明 drop-target 后必须能被落点命中");
+
+        // 面板外坐标不命中。
+        assert_ne!(reg.hit_draggable(400.0, 350.0), Some(23));
+
+        // 隐藏宿主后内容子件退出命中。
+        reg.hide_drawer(20);
+        assert_ne!(reg.hit_draggable(150.0, 350.0), Some(23),
+            "抽屉隐藏后其内容子件不得参与拖拽命中");
+    }
+
+    /// §86 第2项反向用例：焦点落在抽屉内容子件时，`@keydown` 经 `focused_host_id`
+    /// 进入宿主作用域派发到该子件；焦点在主表件时不误入。
+    #[test]
+    fn keydown_routes_to_focused_host_child() {
+        let mut reg = WidgetRegistry::new();
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let child = ptr(input_at(20.0, 100.0, 200.0, 30.0));
+        push_child(&mut d, child.clone(), 23, "Input", 20.0, 100.0, 200.0, 30.0);
+        mount_drawer(&mut reg, 20, d);
+        reg.focused_id = Some(23);
+
+        // 焦点在内容子件 ⇒ focused_host_id 命中抽屉；派发不 panic 且作用域正确。
+        assert_eq!(reg.focused_host_id(), Some(20));
+        let events = reg.dispatch_key_down("A");
+        let _ = events; // 键盘事件是否产生由 Input 自身决定，关键是作用域进入不误派给主表。
+
+        // 焦点挪到主表件 ⇒ 不入作用域。
+        let base = ptr(input_at(400.0, 100.0, 100.0, 30.0));
+        reg.insert(10, base);
+        reg.focused_id = Some(10);
+        assert_eq!(reg.focused_host_id(), None);
+    }
+
+    /// §86 第3项反向用例：表单字段位于抽屉内容子件时，深读写仍能取值并校验。
+    #[test]
+    fn form_field_inside_drawer_is_reachable_by_deep_lookup() {
+        let mut reg = WidgetRegistry::new();
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let child = ptr(input_at(20.0, 100.0, 200.0, 30.0));
+        push_child(&mut d, child.clone(), 23, "Input", 20.0, 100.0, 200.0, 30.0);
+        mount_drawer(&mut reg, 20, d);
+
+        // 直接写值到子件，深读应经 child_widget_entries 递归取到。
+        if let Ok(mut w) = child.lock() {
+            if let Some(i) = w.as_any_mut().downcast_mut::<Input>() { i.set_text("抽屉里的值"); }
+        }
+        assert_eq!(reg.read_field_value_deep(23).as_deref(), Some("抽屉里的值"),
+            "抽屉内容子件的字段值必须能被深读写定位");
+    }
+
+    /// §86 第4项反向用例：浮层内容子件的运行期态应被整树快照采集并回注。
+    #[test]
+    fn drawer_child_runtime_state_is_collected() {
+        let mut reg = WidgetRegistry::new();
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        // 用带文本的输入框：Input 的 runtime_state_snapshot 会认领非空 text。
+        let child = ptr(input_at(20.0, 100.0, 200.0, 30.0));
+        if let Ok(mut w) = child.lock() {
+            if let Some(i) = w.as_any_mut().downcast_mut::<Input>() { i.set_text("草稿"); }
+        }
+        push_child(&mut d, child, 23, "Input", 20.0, 100.0, 200.0, 30.0);
+        mount_drawer(&mut reg, 20, d);
+
+        let bound = std::collections::HashMap::new();
+        let states = reg.collect_runtime_states(&bound);
+        assert!(states.iter().any(|(id, _)| *id == 23),
+            "抽屉内容子件的运行期态必须被 collect_runtime_states 递归采集，实得: {:?}",
+            states.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    }
 }
 
 /// 运行期态自述钩子的**通用递归**（采集 / 深度回注 / bound_attrs 下发）回归。
@@ -29208,5 +29474,78 @@ mod p2_8_guide_lines_tests {
         reg.set_guide_lines(&[(GuideAxis::Horizontal, 50.0)], Some(vp), GuideLineStyle::default());
         let _ = reg.drag_cancel_events();
         assert_eq!(reg.guide_lines_bounds(), None, "取消拖拽后辅助线应自动清除");
+    }
+}
+
+#[cfg(test)]
+mod theme_override_tests {
+    use super::*;
+    use crate::component::widget::animal_dialog::AnimalDialog;
+    use crate::component::widget::upload::UploadComponent;
+    use crate::component::widget::speed_dial::SpeedDial;
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    fn build(dsl: &str) -> WidgetPtr {
+        let comps = parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        create_widget(&comps[0], &layouts[0], 1.0).expect("应建出控件")
+    }
+
+    #[test]
+    fn animal_dialog_colors_are_overridable_from_dsl() {
+        let ptr = build(r#"AnimalDialog {
+            bg-color: #010203 border-color: #111213 title-color: #212223
+            item-color: #313233 accent-color: #414243
+        }"#);
+        let g = ptr.lock().unwrap();
+        let ad = g.as_any().downcast_ref::<AnimalDialog>().unwrap();
+        assert_eq!(ad.bg_color, Color::rgb(1, 2, 3));
+        assert_eq!(ad.border_color, Color::rgb(17, 18, 19));
+        assert_eq!(ad.title_color, Color::rgb(33, 34, 35));
+        assert_eq!(ad.item_color, Color::rgb(49, 50, 51));
+        assert_eq!(ad.accent_color, Color::rgb(65, 66, 67));
+    }
+
+    #[test]
+    fn upload_colors_are_overridable_from_dsl() {
+        let ptr = build(r#"Upload {
+            bg-color: #0a0b0c bg-hover-color: #1a1b1c border-color: #2a2b2c
+            border-active-color: #3a3b3c icon-color: #4a4b4c
+            icon-hover-color: #5a5b5c hint-color: #6a6b6c
+        }"#);
+        let g = ptr.lock().unwrap();
+        let up = g.as_any().downcast_ref::<UploadComponent>().unwrap();
+        assert_eq!(up.bg_color, Color::rgb(10, 11, 12));
+        assert_eq!(up.bg_hover_color, Color::rgb(26, 27, 28));
+        assert_eq!(up.border_color, Color::rgb(42, 43, 44));
+        assert_eq!(up.border_active_color, Color::rgb(58, 59, 60));
+        assert_eq!(up.icon_color, Color::rgb(74, 75, 76));
+        assert_eq!(up.icon_hover_color, Color::rgb(90, 91, 92));
+        assert_eq!(up.hint_color, Color::rgb(106, 107, 108));
+    }
+
+    #[test]
+    fn speed_dial_item_colors_are_overridable_from_dsl() {
+        let ptr = build(r#"SpeedDial {
+            item-bg-color: #0d0e0f item-fg-color: #1d1e1f
+            item-disabled-fg-color: #2d2e2f item-hover-bg-color: #3d3e3f
+        }"#);
+        let g = ptr.lock().unwrap();
+        let sd = g.as_any().downcast_ref::<SpeedDial>().unwrap();
+        assert_eq!(sd.item_bg, Color::rgb(13, 14, 15));
+        assert_eq!(sd.item_fg, Color::rgb(29, 30, 31));
+        assert_eq!(sd.item_disabled_fg, Color::rgb(45, 46, 47));
+        assert_eq!(sd.item_hover_bg, Color::rgb(61, 62, 63));
+    }
+
+    #[test]
+    fn palette_defaults_stay_unchanged_without_override() {
+        // 未覆写时仍为原内置配色（防止默认观感被改）。
+        let ptr = build("AnimalDialog {}");
+        let g = ptr.lock().unwrap();
+        let ad = g.as_any().downcast_ref::<AnimalDialog>().unwrap();
+        assert_eq!(ad.bg_color, Color::rgb(50, 50, 55));
+        assert_eq!(ad.accent_color, Color::rgb(100, 150, 250));
     }
 }

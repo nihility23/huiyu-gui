@@ -202,11 +202,11 @@ When a child pops its own overlay panel (e.g. a `Select` dropdown): the open pan
 With a panel open, pressing `Esc` closes the panel first and **does not** pierce through to close the drawer; closing the drawer (✕ / mask / `hide_drawer` / `visible` bound to `false`)
 also reclaims any overlays its children left behind — no orphans.
 
-::: warning Known limits
-- `draggable` / `drop-target` of children inside a drawer don't work: those sets are registered at **tree-build time** against the main registry, and children don't enter it.
-- When focus is not on a drawer child, `@keydown` / `@keyup` still belong to the top-level widget (the scope locates the host by the focus pointer).
-- Content children don't enter the main `WidgetRegistry` (the temporary table swap only lives for one dispatch), so orchestration that relies on global traversal (e.g. form validation) silently doesn't apply to them.
-- After a window-resize-triggered full tree rebuild, content children's runtime interaction state (focus, temporary input, etc.) resets.
+::: tip Content-child interaction (former four "Known limits" closed, same as Dialog)
+- `draggable` / `drop-target` on drawer children is reported via `host_dnd_child_caps` and participates in drag hit-testing; by-id lookup uses `dnd_inner_find`.
+- `@keydown` / `@keyup` are dispatched inside the host scope via `focused_host_id` when focus is on a drawer child.
+- Form orchestration: deep read/write recurses via `child_widget_entries`, so drawer fields are validated/collected.
+- Window-resize rebuild: content children's runtime state (drafts, selections) is restored via `runtime_state_snapshot`/`restore_runtime_state`; the pure UI focus ring is not preserved.
 :::
 
 ::: tip Implicit tolerance: empty-string bindings at build time don't error

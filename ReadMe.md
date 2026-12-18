@@ -332,7 +332,7 @@ flowchart TD
   （`Application::request_redraw_dirty()`）——层里没有定时器。目前**只有 `GpuPresent` 实作**，其余呈现面走 trait 默认 `None` ⇒ 取不到就应
   自动回落 `Surface` 组件通路；`Camera` / `Video` 组件也**尚未**接线到流层（Roadmap M105·A3）。⚠ 这条**仍然不是硬件视频层**：
   swapchain 每次 acquire 内容未定义，只要提交就得整幅重建可见画面——「独立」只落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**
-  三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/roadmap/RoadmapFinished.md#m105)
+  三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/docs/roadmap/RoadmapFinished.md#m105)
   一节（原并列为出处的仓根流媒体建议文档已于 2026-12-08 删除，其载体选型结论已收进本节与 M105 归档章）。
 
 > 上表只对照了本框架内两个同名概念。与 Android 官方 `SurfaceView` 的**功能级差异**（是否走硬件合成、能否跨线程 `lockCanvas`、`z-order-on-top` 是否真实生效、尺寸变化时旧帧处理路径）见 [surface.md · 与 Android SurfaceView 的差异](huiyu-gui/documents/zh/surface.md#与-android-surfaceview-的差异)——本框架的 `Surface` **仿的是 API 语义、不是硬件模型**，同名不等于同机制。
@@ -575,7 +575,7 @@ RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致
 > **M102·T3（2026-12-08 落码）提供了第二条通路，但原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除、产品档位恒关**：
 > 通路实现为 CPU 只把本帧脏区 `replaceRegion` 进自建的**驻留三缓冲纹理**（`MTLStorageModeShared`），再 `nextDrawable` + 一条 blit **整幅**拷进 drawable——省掉的是「整幅 CPU→GPU 上传」那一段，blit 仍整幅（drawable 内容未定义这一点不会因为驻留纹理而改变，池化 drawable 上一轮的内容不能假设还是本 UI 的）。脏区→上传矩形的折算、damage 内 alpha 补齐两个决策都在 `huiyu-gui-graphics/src/render.rs`（`upload_regions` / `force_opaque_in_damage`，cfg-free + 常驻单测）。
 > ⚠ **该通路的收益与画面正确性只有 mac / iOS 真机能取证**（撕裂 / 闪烁 / vsync 对齐），四条判据在册未勾，
-> 故产品档位保持**关**；见 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md#m102--提交面优化p1)。
+> 故产品档位保持**关**；见 [Roadmap.md · M102](huiyu-gui/docs/roadmap/Roadmap.md#m102--提交面优化p1)。
 >
 > **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
 > `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
@@ -3773,7 +3773,7 @@ TEAM_ID=<你的AppleTeamID> bash scripts/ios/package_ios_mac.sh
 - **Metal 呈现的脏区收益只有驻留通路能拿，且未真机取证**：drawable 池化、内容未定义，故缺省的直写通路
   始终整幅 `replaceRegion`，仅靠 `Some(空)` 跳过无变化帧；M102·T3 的驻留纹理通路已落码但**缺省关**
   （真机判据四条在册未勾，本机只能过 `cargo check --target aarch64-apple-ios` 类型校验）。
-  详见 [§3.6](#36-2d-图层模型与渲染管线) 与 [Roadmap.md · M102](huiyu-gui/roadmap/Roadmap.md)。
+  详见 [§3.6](#36-2d-图层模型与渲染管线) 与 [Roadmap.md · M102](huiyu-gui/docs/roadmap/Roadmap.md)。
 - `Html` 叠加需显式开 `webview` feature 转发；真机若 wry 的 `build_as_child` 不被支持会
   warn 后退为占位底色，不 panic。
 - 模拟器目标是 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器产物。
@@ -4271,7 +4271,7 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 - `.ui` 文件在**编译期烤入**二进制（`#[view]` 生成 `include_str!`）：改了 `.ui` 而同轮未改该包任何 `.rs` 时，
   cargo 不会重编，须 `cargo clean -p <包名>` 强制重烤。
-- DSL 双引号字符串**不支持转义引号**（`"[^"]*"` 正则解析），属性值内不得内嵌 `"`。
+- DSL 双引号字符串支持 `\"`（字面双引号）与 `\\`（字面反斜杠）转义；`\n` / `\t` 等不反转义，按字面两字符处理。
 - **验证顺序**：`cargo build -p huiyu-gui-core` → `cargo test -p huiyu-gui-core`（含 catalog 一致性门禁）
   → 在 `huiyu-gui-example` 加样例页跑通显示/交互/绑定三态 → 纯逻辑（属性解析、状态机）补单元测试。
 - 已有无头门禁计数：A 通道 14 测（模板命中实例化 / 形参两级查找 / 默认值兜底 / 两次展开 id 不相交 /
@@ -4456,7 +4456,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 > 而 `shape_hit` / `blit_hoist` / `swizzle_px` / `damage_*` / `text_evict` 五项仅存在于 `Burden::snapshot()`
 > （其唯一消费方 `ab_m101_bench` 工装已于 2026-12-05 删除）⇒ 真机侧**复采不到**，做 A/B 时别把这些指标
 > 当成可用读数。缺口登记与结清依据见
-> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/roadmap/RoadmapFinished.md#m101)。
+> [RoadmapFinished · 2026-12-08 M101 CPU 侧结清批次](huiyu-gui/docs/roadmap/RoadmapFinished.md#m101)。
 
 **core 侧脏渲染分腿的日志节点（受 `HYGUI_PERF` 总门，CPU/GPU 两条链路共用）**——实现见
 [`huiyu-gui-core/src/common/perf.rs`](huiyu-gui-core/src/common/perf.rs) 模块头与 `app.rs::render_dirty_window`。
@@ -4484,13 +4484,13 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 已固化/删除项不再列入上表：`HYGUI_GPU_COMPOSITE_SCISSOR` / `HYGUI_GPU_BATCH` / `HYGUI_GPU_TEXT_CACHE` / `HYGUI_GPU_PREMULTIPLY` 已固化恒开（环境变量删除）；实验开关 `HYGUI_GPU_MSAA_1X` 与 `HYGUI_GPU_PRESENT_SAMPLE` 已删除（默认 4×，呈现恒走原 copy 通路）。
 
-完整口径见 [性能报告 §7](huiyu-gui/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
+完整口径见 [性能报告 §7](huiyu-gui/docs/roadmap/CpuPerfReport.md#7-2026-12-09-gpu-实现与本机验证)。
 
 **GPU 分相日志的两个节点（M101·G0，2026-12-08 落码、2026-12-09 取证销项，受 `HYGUI_PERF` 总门）**——实现集中在
 [`huiyu-gui-render-wgpu/src/gpu_perf.rs`](huiyu-gui-render-wgpu/src/gpu_perf.rs)。取数夹具为 example 侧压力页
 `ui/ac/m101_gpu_probe`（`--hy-start-view=ui/ac/m101_gpu_probe` 直达，五段扫描 dyn_text / video_frame /
 overlay_toggle / all_three / idle），真机读数与结论见
-[CpuPerfReport.md · §5.4](huiyu-gui/roadmap/CpuPerfReport.md)：
+[CpuPerfReport.md · §5.4](huiyu-gui/docs/roadmap/CpuPerfReport.md)：
 
 | 节点 | 触发边界 | 字段 |
 |---|---|---|
@@ -4518,7 +4518,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 ### A.6 DSL 语义与绑定重放的对照开关（正确性，不是性能）
 
-这四条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径：2026-12-11 真机复采两档逐帧像素全等、但增量做成率 0/7（宿主内层已被闸门判据⑧ 显式拒），见 [完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
+这四条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径：2026-12-11 真机复采两档逐帧像素全等、但增量做成率 0/7（宿主内层已被闸门判据⑧ 显式拒），见 [完成归档 · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
 ⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）；无 ⚑ 的三条 `*_STRICT` 都是 `OnceLock` **每进程只读一次**，运行中改环境变量不生效。
 绑定重放护栏 `HYGUI_INPUT_EDIT_GUARD` 已固化恒开（环境变量删除，进程内旁路 `WidgetFactory::set_input_edit_guard(false)` 保留），不再列入下表。
 
@@ -4527,7 +4527,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 | `HYGUI_STRICT_DSL` | DSL **严格档**：把「只可能是写错」的构建期形态（`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前。默认关的理由：既有页面里可能已躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的取舍 | ⚑ `TriKnob`，缺省**关**；进程内旁路 `WidgetFactory::set_strict_dsl(bool)`（跑完须复位）；详见 [conditional_branch](huiyu-gui/documents/zh/conditional_branch.md) |
 | `HYGUI_SYNC_STRICT` | 低频事件收尾（阶段 ③）一律退回**全量回灰**，忽略视图侧脏字段集——回归保险兼判据 6 的对照面 | 缺省**关**（走最小重放）；详见 [widget_factory](huiyu-gui/documents/zh/widget_factory.md) |
 | `HYGUI_REPLAY_STRICT` | 回调收尾的 ①② 两段（字段级最小重放 + 布局前置门）一律退回改造前的**全量**语义。与 ③ 的 `HYGUI_SYNC_STRICT` 配对，同一 exe 交叉跑两档即可量化降幅 | 缺省**关**；两档**终值恒等、只有成本不同**（由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住） |
-| `HYGUI_REPEATER_STRICT` | **M106·C/D**（2026-12-11 接线）：`Repeater` 行集变化时的展开收尾**一律整树重建**，把 `WidgetFactory::repeater_incremental_plan`（`huiyu-gui-core/src/ui/widget_factory.rs`）那十条分流闸门短路成「恒不过」⇒ 同一个 exe 退回改造前的全量剖面。只短路闸门、**不改** `RepeaterDelta` 的差分算法，关闭后与从未开启逐字等价。两个用途：① 判据 3（强开/强关像素 A/B）的对照面；② 增量档上线后的**运行期回退路径**——某页行集变化出现难以定位的偏差时，一行环境变量回到旧行为，无须改码重发版 | 缺省**关**（闸门照常分流，命中即走增量建件）；`=1` 强制整树重建。⚠ **非** `TriKnob`、无进程内切档旁路（与 `HYGUI_SYNC_STRICT` / `HYGUI_REPLAY_STRICT` 同范式）⇒ 两档得各起一个进程。读数配套 `HYGUI_PERF=1`：`perf\|repeater.incremental` / `perf\|repeater.full` 的 extra 为 `view=/admitted=/created=/removed=/survivor=/strict=/bail=`——`admitted=true` 却仍落在 `repeater.full` ⇒ 不是闸门拒的，而是增量入口中途对账落空，`bail=` 即落空阶段名（闸门自身的拒因另有不受总门的 `repeater.gate:` debug）。⚠ 该开关的缺省档（增量）**已于 2026-12-11 真机复采**：两个 Repeater 页的行全住在宿主 `ScrollView` 内层、被判据⑧ 显式拒 ⇒ 做成率 0/7，两档逐帧像素全等（同 exe，见 [CpuPerfReport · §8.4/§8.5](huiyu-gui/roadmap/CpuPerfReport.md)，第三轮已补上点击落地验证）⇒ 它当前是「行为等价保险 + 运行期回退路径」，不是已奏效的性能开关。见 [完成归档 · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106) |
+| `HYGUI_REPEATER_STRICT` | **M106·C/D**（2026-12-11 接线）：`Repeater` 行集变化时的展开收尾**一律整树重建**，把 `WidgetFactory::repeater_incremental_plan`（`huiyu-gui-core/src/ui/widget_factory.rs`）那十条分流闸门短路成「恒不过」⇒ 同一个 exe 退回改造前的全量剖面。只短路闸门、**不改** `RepeaterDelta` 的差分算法，关闭后与从未开启逐字等价。两个用途：① 判据 3（强开/强关像素 A/B）的对照面；② 增量档上线后的**运行期回退路径**——某页行集变化出现难以定位的偏差时，一行环境变量回到旧行为，无须改码重发版 | 缺省**关**（闸门照常分流，命中即走增量建件）；`=1` 强制整树重建。⚠ **非** `TriKnob`、无进程内切档旁路（与 `HYGUI_SYNC_STRICT` / `HYGUI_REPLAY_STRICT` 同范式）⇒ 两档得各起一个进程。读数配套 `HYGUI_PERF=1`：`perf\|repeater.incremental` / `perf\|repeater.full` 的 extra 为 `view=/admitted=/created=/removed=/survivor=/strict=/bail=`——`admitted=true` 却仍落在 `repeater.full` ⇒ 不是闸门拒的，而是增量入口中途对账落空，`bail=` 即落空阶段名（闸门自身的拒因另有不受总门的 `repeater.gate:` debug）。⚠ 该开关的缺省档（增量）**已于 2026-12-11 真机复采**：两个 Repeater 页的行全住在宿主 `ScrollView` 内层、被判据⑧ 显式拒 ⇒ 做成率 0/7，两档逐帧像素全等（同 exe，见 [CpuPerfReport · §8.4/§8.5](huiyu-gui/docs/roadmap/CpuPerfReport.md)，第三轮已补上点击落地验证）⇒ 它当前是「行为等价保险 + 运行期回退路径」，不是已奏效的性能开关。见 [完成归档 · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) |
 
 ### A.7 构建 / 打包工具用（`cargo hygui`，不是框架运行期开关）
 
@@ -4551,7 +4551,7 @@ overlay_toggle / all_three / idle），真机读数与结论见
 
 ### A.9 性能标定数据从哪来
 
-开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/roadmap/CpuPerfReport.md`](huiyu-gui/roadmap/CpuPerfReport.md)
+开关的标定依据（哪些开、哪些关、为什么）见 [`huiyu-gui/docs/roadmap/CpuPerfReport.md`](huiyu-gui/docs/roadmap/CpuPerfReport.md)
 （CPU 链路）与其中引用的 GPU 轮结论；采集方法：`HYGUI_PERF=1` + `scripts/parse_perf_v4.py` 按 ANGLE 分段聚合 p50/p95
 （⚠ 当前仓库 `scripts/` 只含 `README.md`：根 `.gitignore` 忽略 `*.py`/`*.ps1`/`*.mjs`，两支脚本已在提交 `ff9267d` 删除（删除前最后含它的提交为 `709abef`）；需从历史恢复或本地保存，恢复指引见 [scripts/README.md](scripts/README.md)，原命令见报告 §6）。
 仓内的隔离微基准工装（`#[ignore]` 的 `ab_m101_bench` / `diag_par_diff`）已于 2026-12-05 结清删除，

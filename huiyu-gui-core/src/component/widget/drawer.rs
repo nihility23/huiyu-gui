@@ -58,6 +58,8 @@ pub struct Drawer {
 
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
+    /// 内容子件声明的拖拽能力位 `(component.id, draggable, drop_target)`（advice §86 第1项）。
+    pub content_dnd_caps: Vec<(u64, bool, bool)>,
     /// 内容子树的继承底色映射（`component.id → BgSource`）。
     ///
     /// Drawer 的子件同样不走主递归，故继承底色必须在本层重建时算好；口径与
@@ -90,6 +92,7 @@ impl Drawer {
             border_color: None,
             border_width: None,
             content_children: Vec::new(),
+            content_dnd_caps: Vec::new(),
             content_bg_map: std::collections::HashMap::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
             drawer_id: 0,
@@ -445,6 +448,7 @@ impl Drawer {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
+        self.content_dnd_caps.clear();
         // 同 Dialog —— 子件不走主递归，重建时必须重算一次继承底色。
         // 放在 `is_empty` 早退之前，重建后旧 id 随之失效。
         self.content_bg_map =
@@ -612,6 +616,17 @@ impl Drawer {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
+            // §86 第1项：登记内容子件的 DnD 能力位（见 Widget::host_dnd_child_caps）。
+            let truthy = |k: &str| match c.attributes.get(k) {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
+                _ => false,
+            };
+            let dr = truthy("draggable");
+            let dt = truthy("drop-target");
+            if dr || dt {
+                self.content_dnd_caps.push((c.id, dr, dt));
+            }
             self.content_children.push(DialogChild {
                 widget,
                 id: c.id,
@@ -1017,6 +1032,10 @@ impl Widget for Drawer {
             }
         }
         None
+    }
+
+    fn host_dnd_child_caps(&self) -> &[(u64, bool, bool)] {
+        &self.content_dnd_caps
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

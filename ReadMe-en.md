@@ -526,7 +526,7 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   2026-12-11: both Repeater sample pages host their rows inside a `ScrollView`, which the new condition ⑧
   rejects outright, so the incremental path made **0 of 7** rounds while the two tiers stayed pixel-identical
   frame by frame (same binary). Treat the switch as a correctness guard and rollback lever, not as a win that
-  is live yet — see [RoadmapFinished · M106](huiyu-gui/roadmap/RoadmapFinished.md#m106) (the delivery
+  is live yet — see [RoadmapFinished · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) (the delivery
   record, the ten gate conditions and the explicit non-goals live there; Roadmap.md keeps only the three
   boundary leftovers X1–X3) and CpuPerfReport §8.4.
 - `await`-ing one of the four view-locking framework services of your own view inside a callback

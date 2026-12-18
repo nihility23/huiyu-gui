@@ -3313,8 +3313,8 @@ mod tests {
     /// 真按键由各视图根容器 `@globalkeydown` 的 match 分支处理。两侧不同步时编译与既有
     /// 测试都不响，只在实机表现为「菜单写着 Ctrl+S，按下去没反应」——本测把这类缺口提前钉住。
     ///
-    /// 欢迎页 `welcome.ui` **不纳入**：它的提示项全指向明确占位的 `on_menu_todo`（尚无键盘
-    /// 入口），属未立项能力而非接线漏项，跟进来只会把占位当成 bug 报。
+    /// 欢迎页 `welcome.ui` **已纳入**（先前因提示项全指向占位 `on_menu_todo` 而排除；现占位项
+    /// 一律 `enabled: false` 并去掉 `shortcut`，仅 5 个真实项保留提示，由 `on_welcome_key` 接键）。
     #[test]
     fn menu_shortcut_hints_are_all_bound_in_key_handlers() {
         // 归一化本身的边界
@@ -3327,9 +3327,11 @@ mod tests {
 
         // (DSL、视图源码、已承诺条数)：条数锁死是为了「新增菜单项忘了接键盘」先在这条上响。
         // designer.ui 那 16 = MenuBar 的 10 项 + 画布右键菜单的 6 项（两者都是行尾提示、都靠本视图接键）。
-        let cases: [(&str, &str, usize); 2] = [
+        // welcome.ui 那 5 = 禁用占位项后仅存真实项（Ctrl+N/Ctrl+O/Ctrl+Q/3/5），接在 on_welcome_key。
+        let cases: [(&str, &str, usize); 3] = [
             ("designer.ui", include_str!("designer.rs"), 16),
             ("main.ui", include_str!("workbench.rs"), 11),
+            ("welcome.ui", include_str!("welcome.rs"), 5),
         ];
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
         for (file, source, promised) in cases {
@@ -3359,6 +3361,44 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{file} 里承诺的快捷键在视图侧没有对应按键分支：{missing:?}");
         }
+    }
+
+    /// **门禁**（advice §77）：欢迎页所有占位菜单项必须 `enabled: false`，且视图侧不得再对用户
+    /// 摆出「点了却像能用」的占位状态文案。防的是占位项重新变回可点、或「后续接入」这类
+    /// 对用户可见的占位话术回流（这两者是 §77 登记的核心缺口）。
+    #[test]
+    fn welcome_placeholder_items_are_disabled_and_no_placeholder_wording() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
+        let ui = std::fs::read_to_string(dir.to_owned() + "welcome.ui").expect("读 welcome.ui");
+        let todo_lines: Vec<&str> = ui
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter(|line| line.contains("@click: \"on_menu_todo\""))
+            .collect();
+        assert!(!todo_lines.is_empty(), "welcome.ui 不应一个占位项都没有（门禁需有钉子可查）");
+        let enabled: Vec<&str> = todo_lines
+            .iter()
+            .copied()
+            .filter(|line| !line.contains("enabled: false"))
+            .collect();
+        assert!(enabled.is_empty(), "占位菜单项未禁用，点击后只会摆样子：{enabled:?}");
+
+        let home = std::fs::read_to_string(dir.to_owned() + "pages/home.ui").expect("读 pages/home.ui");
+        assert!(!home.contains("后续接入"), "对用户可见的占位话术不应出现在欢迎页导航");
+        let source = include_str!("welcome.rs");
+        assert!(
+            !source.contains("后续接入在线文档"),
+            "视图侧不应残留「后续接入在线文档」占位状态文案"
+        );
+        // 占位回调只写 debug，不再改状态栏（让用户以为操作成功了）。
+        let todo_body = source
+            .split("async fn on_menu_todo")
+            .nth(1)
+            .expect("缺 on_menu_todo 兜底回调")
+            .split('}')
+            .next()
+            .unwrap_or("");
+        assert!(!todo_body.contains("home_status"), "占位回调不应改用户可见状态栏");
     }
 
     /// 从 .ui 文本里判断某回调名是否真被挂上了 `@click`（DSL↔视图接线核对用）。

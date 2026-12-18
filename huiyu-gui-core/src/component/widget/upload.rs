@@ -45,6 +45,21 @@ pub struct UploadComponent {
     /// 已发起文件选择、等待 [`UiMessage::FilePicked`](crate::event::UiMessage::FilePicked)
     /// 按此 token 回投认领的标记（四端同走该异步回投通路）
     pub pick_token: Option<u64>,
+    // §84 配色可覆写（DSL 属性；默认即原内置方案）
+    /// 常态背景色
+    pub bg_color: Color,
+    /// 悬停 / 拖放背景色
+    pub bg_hover_color: Color,
+    /// 已选图边框主色
+    pub border_active_color: Color,
+    /// 未选边框中性色
+    pub border_color: Color,
+    /// 常态图标色
+    pub icon_color: Color,
+    /// 悬停 / 拖放图标色
+    pub icon_hover_color: Color,
+    /// 提示文字色
+    pub hint_color: Color,
 }
 
 impl UploadComponent {
@@ -66,6 +81,13 @@ impl UploadComponent {
             image_h: 0,
             image_path: None,
             pick_token: None,
+            bg_color: Color::rgb(50, 50, 55),
+            bg_hover_color: Color::rgb(60, 60, 70),
+            border_active_color: Color::rgb(100, 150, 250),
+            border_color: Color::rgb(120, 130, 150),
+            icon_color: Color::rgb(120, 130, 150),
+            icon_hover_color: Color::rgb(150, 170, 220),
+            hint_color: Color::rgb(170, 170, 180),
         }
     }
 
@@ -241,9 +263,9 @@ impl UploadComponent {
 impl UploadComponent {
     pub fn render(&self, render: &mut dyn Render) {
         let bg_color = if self.is_hovered || self.is_dragging {
-            Color::rgb(60, 60, 70)
+            self.bg_hover_color.clone()
         } else {
-            Color::rgb(50, 50, 55)
+            self.bg_color.clone()
         };
 
         // 背景
@@ -253,9 +275,9 @@ impl UploadComponent {
 
         // 边框：已选图用主色强调（表示可再次点击更换），未选为中性色
         let border_color = if self.image_data.is_some() {
-            Color::rgb(100, 150, 250)
+            self.border_active_color.clone()
         } else {
-            Color::rgb(120, 130, 150)
+            self.border_color.clone()
         };
         let border_width = 2.0;
         let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
@@ -281,9 +303,9 @@ impl UploadComponent {
 
         // 未选择：绘制居中的 "+" 图标 + 提示文字
         let icon_color = if self.is_hovered || self.is_dragging {
-            Color::rgb(150, 170, 220)
+            self.icon_hover_color.clone()
         } else {
-            Color::rgb(120, 130, 150)
+            self.icon_color.clone()
         };
         let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
         let cx = self.x + self.width / 2.0;
@@ -297,7 +319,7 @@ impl UploadComponent {
 
         let text_obj = Text::new((cx - 42.0) as i32, (self.y + self.height - 22.0) as i32, "点击选择图片".to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 13.0));
-        let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(170, 170, 180))));
+        let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.hint_color.clone())));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_attr)));
     }
 }

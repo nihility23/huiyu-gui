@@ -5,8 +5,11 @@
 > 2026-12-10~11：M106（Repeater 行集变化的增量建件）已按用户裁决结清归档：四期 A–D 交付并接线、E 真机复采、F 落
 > 判据⑧，结论是宿主内层列表整体不在收益面内。A–F 的交付回顾与「明确不做」正文只住在
 > [完成归档 · M106](RoadmapFinished.md#m106)，本章只留 X1–X3 三条边界余项。
+> 2026-12-18：原 ecg-mis `advice.md` 开放节 §79~§82 已并入本文件对应章节，不再单独立账：
+> §79→M32、§80→M34、§81→M35/M36、§82→M101/M102/M104/M105/M40；只补录原台账有而本文件缺的施工细节，
+> 与既有条目重复的描述不再另抄一份。
 
-**在册**：12 个章节，34 条待办、7 条部分交付或待验。
+**在册**：12 个章节，36 条待办、7 条部分交付或待验。
 
 | 章节 | 待办 | 部分/待验 |
 |---|---|---|
@@ -15,8 +18,8 @@
 | M31 · 数据密集视图基座（P1，剩余取数边界） | 0 | 1 |
 | M32 · 通用手势识别层（P1）——待开工 | 7 | 0 |
 | M34 · 样式与视觉能力补齐（P2）——待开工 | 6 | 0 |
-| M35 · RTL/bidi（P2） | 2 | 0 |
-| M36 · 系统托盘与通知（P3） | 1 | 0 |
+| M35 · RTL/bidi（P2） | 3 | 0 |
+| M36 · 系统托盘与通知（P3） | 2 | 0 |
 | M40 · 常驻层按窗口实例化（P2，待桌面验收） | 0 | 1 |
 | advice 驱动批次（P2） | 1 | 2 |
 | M104 · 流媒体接帧（P2） | 6 | 0 |
@@ -27,7 +30,7 @@
 
 ## M102 · 提交面优化（P1）
 
-> 来源：M101·C6 的 macOS 提交段瓶颈。目标：2160×1440 下局部上传的提交成本不随窗口面积线性增长，目标 <1–3ms。
+> 来源：M101·C6 的 macOS 提交段瓶颈。台账来源：advice §82（2026-12-18 并入）。目标：2160×1440 下局部上传的提交成本不随窗口面积线性增长，目标 <1–3ms。
 > 实现记录见 [完成归档](RoadmapFinished.md#m102)，性能基线见 [CpuPerfReport.md](CpuPerfReport.md)。
 
 - [ ] **提交耗时**：macOS / iOS 真机记录拖拽缩放与小脏帧的 `perf|present.surface`，核对 `buffer_mut/raster_copy/alpha_fixup/wait_drawable/upload/submit`、`regions`、`path`；判定提交段是否摆脱面积线性增长。
@@ -43,7 +46,7 @@
 
 ## M101 · GPU 性能优化与工装（P1）
 
-实现与已通过判据见 [完成归档](RoadmapFinished.md#m101)，读数见 [CpuPerfReport.md](CpuPerfReport.md)。仅保留下列未闭环验收。
+实现与已通过判据见 [完成归档](RoadmapFinished.md#m101)，读数见 [CpuPerfReport.md](CpuPerfReport.md)。仅保留下列未闭环验收。台账来源：advice §82（2026-12-18 并入）。
 
 - [~] **G3 · GL 3D 兼容矩阵**：DX12/Vulkan 各 109 通过；GL 的 12 个 PBR 测试失败于深度纹理 textureLoad 的 GLSL 转换（本轮未改 Scene3D）。修复兼容或明确后端降级，再跑完整矩阵，不能用 2D 像素测试代替。
 - [~] **G5 · 4K 视频页端到端**：300 帧新 Arc 上传探针已完成且稳态 tex_created=0；仍需真实视频页的整帧 ≤12ms、scale 2.00 和延迟分布。CPU 编码/提交墙钟不能当 GPU 时间或帧间隔。
@@ -62,6 +65,7 @@
 ## M32 · 通用手势识别层（P1）——待开工
 
 > **触发来源**：QML `TapHandler` / `PinchHandler` / `DragHandler` 等手势家族（盘点 P1 档）。
+> **台账来源**：advice §79（2026-12-16 框架全面测试登记，2026-12-18 并入）。
 
 - [ ] **H1 识别器**：新建 `huiyu-gui-core/src/input/gesture.rs`：`Tap{count}` / `DoubleTap` /
   `LongPress{duration}` / `Pan{axis}` / `Swipe{direction}` / `Pinch{scale, rotation}` / `Rotate`，
@@ -72,7 +76,8 @@
   `LongPress` / `Tap` 归低频 ⇒ 直接复用 M25·B4 的三档判据，不另立门。
 - [ ] **H4 互斥仲裁表**：同一触点在手势识别期间的事件归属规则**定死成表** ——
   长按触发后不再发 tap；Pan 移动超阈值则取消 LongPress；`Pan` 与 `ScrollView` 滚动竞争按轴向归属；
-  两指→一指降级为 Pan。此表是本条的正确性来源，先写文档再写实现。
+  两指→一指降级为 Pan。此表是本条的正确性来源，先写文档再写实现（落 `documents/zh/gesture.md`，
+  作为实现与测试的唯一正确性来源）。
 - [ ] **H5 DSL**：`on-tap` / `on-double-tap` / `on-long-press` / `on-swipe` / `on-pinch` +
   `gesture-enabled` / `gesture-threshold`（进 `UNIVERSAL_ATTRS`，同 `draggable` 先例）。
 - [ ] **H6 既有私有实现的迁移策略**：**不做大爆炸替换** —— `SwipeLayout` / `Slider` / `ScrollView`
@@ -96,11 +101,13 @@
 ## M34 · 样式与视觉能力补齐（P2）——待开工
 
 > **触发来源**：QML `Style` / 样式块、`ShaderEffect`（对照后排除）、Qt Quick 粒子（盘点 P2 档）。
+> **台账来源**：advice §80（2026-12-16 框架全面测试登记，2026-12-18 并入）。
 
 - [ ] **T1 样式块选择器**：`Style { selector: "Button.primary" background-color: ... }`，
   支持 **tag / `.class` / `#id` / 后代** 四类（**只做这四类**）；组件侧新增 `class` 属性（`UNIVERSAL_ATTRS`）。
 - [ ] **T2 层叠与优先级定死**：`inline 属性 > #id > .class > tag > theme`；冲突时高优先级覆盖，
-  同层后者胜。**这张表是 T1 的唯一正确性来源 ⇒ 先写文档再写实现**，否则样式命中不可推理。
+  同层后者胜。**这张表是 T1 的唯一正确性来源 ⇒ 先写文档再写实现**（落 `documents/zh/style.md` 作为金标基线），
+  否则样式命中不可推理。
 - [ ] **T3 跟随系统深浅色**：core 只出一个 `system_color_scheme()` 抽象，四端各自实现
   （Win / mac 平台层查询 + 变更推送，web `matchMedia`，Android / iOS platform API）；主题切换后
   **已建视图**要重放（复用既有 theme 应用路径，**禁止重建 widget**）。
@@ -130,9 +137,10 @@
 
 ## M35 · RTL/bidi（P2）
 
-> 来源：字体/文本能力盘点。只保留 RTL/bidi 余项。
+> 来源：字体/文本能力盘点。只保留 RTL/bidi 余项。台账来源：advice §81（2026-12-18 并入）。
 
-- [ ] **P3 · RTL/bidi**：先解决原登记的依赖限制与平台取证阻塞，再定镜像、hit-test、滚动边界方案；未拍板前不排期，不登记无人消费的 direction 属性。
+- [ ] **P3 · RTL/bidi**：先解决原登记的依赖限制与平台取证阻塞（重新核实字形整形库 / 双向算法能力与各端取证环境），再定镜像、hit-test、滚动边界方案；未拍板前不排期，不登记无人消费的 direction 属性。
+- [ ] **P3 · 方案与落地次序**：拍板前列出「镜像 / hit-test / 滚动边界」三项方案与影响面（布局方向属性、起点与对齐、滚动方向、箭头类图标）；落地按 文本成形接 Unicode Bidi Algorithm 分段 → 布局层方向属性与水平起点/对齐镜像 → hit-test 与滚动边界修正 推进。
 - [ ] **P3 配套同步**：本体可用后同步 catalog、组件文档与演示页，四端分别记录支持或降级结论。
 
 **验收**：RTL 页镜像后命中与滚动边界正确，各平台有证据。原依赖评估需开工时重新核实；不将未验证能力写作支持。
@@ -143,9 +151,10 @@
 
 ## M36 · 系统托盘与通知（P3）
 
-> 来源：应用级能力盘点。只保留系统托盘与通知。
+> 来源：应用级能力盘点。只保留系统托盘与通知。台账来源：advice §81（2026-12-18 并入）。
 
-- [ ] **N3 · 系统托盘与 OS 通知**：原生 API/依赖策略待拍板，按 N3-a Windows 托盘、N3-b Windows Toast、N3-c macOS 托盘/通知、N3-d Android 通知渠道及权限、N3-e Web 授权通知拆分推进。未获各端环境前不声称四端可用。
+- [ ] **N3 · 系统托盘与 OS 通知**：原生 API/依赖策略待拍板（是否引入平台 crate / 是否允许 FFI，与「零 C/FFI」现状对齐），按 N3-a Windows 托盘、N3-b Windows Toast、N3-c macOS 托盘/通知、N3-d Android 通知渠道及权限、N3-e Web 授权通知拆分推进。未获各端环境前不声称四端可用。
+- [ ] **N3 · 平台抽象与降级**：平台层新增 `Tray` / `Notification` ops trait，桌面三端先实现；未实现端提供显式降级 no-op 并在调用处一次性 `warn!`（不静默）；现有应用内 `MessageBox` 保持不动。
 
 **验收**：各端给出可用/降级/不适用三态与证据。依赖限制和原生桥未定前不排期。
 
@@ -154,6 +163,8 @@
 ---
 
 ## M40 · 常驻层按窗口实例化（P2，待桌面验收）
+
+> 台账来源：advice §82（2026-12-18 并入）。
 
 - [~] **OS 两窗观感与帧时**：实例隔离、真实 ensure/teardown 与双 renderer 像素测试已通过；仍需实际桌面双窗执行拖 A 改尺寸、核对 B 条带像素/高亮、关闭 A 后 B 继续工作，并采首帧与 resize 帧时。headless readback 不代替 OS presentation。
 
@@ -181,7 +192,7 @@
 
 ## M104 · 流媒体接帧（P2）
 
-> 来源：2026-12-05 应用拉流、解码上屏与摄像头推流需求。框架只接收解码后帧并合成上屏，提供采集帧出口；编解码与 RTMP/WebRTC/SRT 会话归应用。
+> 来源：2026-12-05 应用拉流、解码上屏与摄像头推流需求。台账来源：advice §82（2026-12-18 并入，S2~S7 与本文件逐条一致）。框架只接收解码后帧并合成上屏，提供采集帧出口；编解码与 RTMP/WebRTC/SRT 会话归应用。
 
 - [ ] **S2 · NV12 与 GPU 色转**：增加多平面纹理及 BT.601/709/2020、limited/full range uniform；按 adapter 能力申请 `TEXTURE_FORMAT_NV12`，保留 RGBA8 回退，wasm 不申请该 feature。覆盖桌面、render3d、render-wgpu 与 stream 的五处 device 创建入口。先在 vulkan/dx12/gl 上验证 create_texture/view/write_texture/sample_type 可行性。验收：4K 上传量 `w·h·1.5`（约 12.4MB）、相对同批 RGBA8 的 `upload_cpu` 中位下降 ≥40%、三后端与回退档截图通过。整帧 4K 达标另依赖 M101·G3/G4，不能用上传指标代替。
 - [ ] **S3 · 交帧即刷**：将 `Application::request_redraw_dirty_for_view` 正主提为 pub，统一活跃窗口、按视图路由与静态入口的文档；Video/Camera 从仅依赖 33ms tick 改为事件优先、tick 兜底。验收：高帧率源不再被 33ms 压住，连投 100 条 dirty 至多合并为一条。后台入口只发消息，不碰 GPU/窗口锁；保留权限等待期 tick，不增加轮询旋钮。
@@ -202,7 +213,7 @@
 
 ## M105 · 独立呈现面扩展（P1）
 
-> 来源：2026-12-06 PresentSurface 流层需求。独立指纹理所有权、更新相位和绕过 UI 光栅，不是硬件视频层；swapchain 内容未定义，提交时仍须重建完整可见画面。
+> 来源：2026-12-06 PresentSurface 流层需求。台账来源：advice §82（2026-12-18 并入，A1~A4 与本文件逐条一致）。独立指纹理所有权、更新相位和绕过 UI 光栅，不是硬件视频层；swapchain 内容未定义，提交时仍须重建完整可见画面。
 
 - [ ] **A1 · 生产者直写 GPU 纹理**：将 queue 安全交给生产者，定义跨线程 ring 所有权与回收；保留 CPU 槽回退。验收：4K stream 相对 P0 基线继续下降，直写与槽位同帧无撕裂。上传预乘归 M101·G5，NV12 归 M104·S2，不重复实现。
 - [ ] **A2 · below 自动打洞**：prepare 登记 punch 需求并由框架执行，或在缺洞时告警一次。验收：调用方不写 punch_transparent 也能透出 below 层，补像素断言。

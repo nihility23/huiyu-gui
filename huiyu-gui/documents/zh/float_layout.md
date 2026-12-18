@@ -173,11 +173,15 @@ FloatLayout {
 - 展示型：`Label`、`Image`
 - 容器型：`VLayout`、`HLayout`、`Box`（多个子节点隐式竖向堆叠）
 
-::: warning 限制（与 Dialog 相同）
+::: warning 限制
 - 悬浮窗内**不支持**再嵌套自绘 Overlay 组件（`Select` / `DatePicker` / `ContextMenu` 等）。
-- 内容子件不进入主 `WidgetRegistry`，故依赖全局遍历的编排（如表单校验）对其静默不生效。
-- 窗口 resize 触发整树重建后，面板回到声明坐标，运行期交互态（拖拽位置、收起态、焦点、临时输入）全部重置。
 - 必须声明在 `Window` 根部：若放进 `update_region` 插槽的 ScrollView 片段内，按名显隐 API 无法命中。
+:::
+
+::: tip 内容子件交互（原与 Dialog 相同的三项限制已收口）
+- 表单校验等全局编排：内容子件虽不进主表，但深读写沿 `child_widget_entries` 递归下钻，字段可被校验/收集。
+- `draggable` / `drop-target`：内容子件声明后经宿主 `host_dnd_child_caps` 参与拖拽坐标命中。
+- 窗口 resize 整树重建：内容子件的运行期态（草稿、选中项等）经 `runtime_state_snapshot`/`restore_runtime_state` 回注；**面板位置与收起态**仍回到声明值（属浮层几何，不纳入普通运行态快照）。
 :::
 
 ## 内容子件按 id 寻址

@@ -287,7 +287,7 @@ async fn on_ok(&mut self) {
 > 真机端到端走查（Windows 桌面 · 200% DPI）：`scripts/verify_window_modal.ps1`（历史脚本，当前仓未含，需从历史提交取回）+ 演示页
 > `ac/modal_window`（父）/ `ac/modal_child`、`ac/modal_child_wait`、`ac/modal_plain`（子），
 > **31 项全绿**；读数与未覆盖面见
-> [RoadmapFinished · 真机走查读数](../../roadmap/RoadmapFinished.md)。
+> [RoadmapFinished · 真机走查读数](../../docs/roadmap/RoadmapFinished.md)。
 
 ### 3.2 动态建窗的即时唤醒
 

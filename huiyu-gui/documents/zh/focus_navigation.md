@@ -100,7 +100,7 @@
 ## 8. 已知边界与不做
 
 - **判据 5（键盘可达性回归 = 脚本化按键序列 + 无头断言）不再依赖独立 `test_driver` 门面**：
-  该门面已于 2026-11-20 整体拍板「明确不做」（决策与影响面存档见 `roadmap/RoadmapFinished.md` 的
+  该门面已于 2026-11-20 整体拍板「明确不做」（决策与影响面存档见 `docs/roadmap/RoadmapFinished.md` 的
   「网络与生态（明确不做）」节）。替代路径有两条：
   1. **无头回归**：复用既有焦点单测（`focus_chain_tests` / `focus_modal_tests` / `a11y_tests` 的表驱动与
      脚本化按键序列用例）与示例页测试对真实 `.ui` 的焦点链 / Tab 顺序 / 无障碍树投影断言；`global_api`

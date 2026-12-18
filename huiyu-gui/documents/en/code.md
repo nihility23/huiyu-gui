@@ -11,7 +11,7 @@ content overflows. Source: `huiyu-gui-core/src/component/widget/code.rs`; DSL fa
 Code {
     width: 520px height: 110px
     language: rust                 # see "Supported languages" below
-    # Strings may span lines, but cannot contain double quotes (no \" escaping)
+    # Strings may span lines; use \" for a literal double quote
     text: "fn main() {
     let name = compute(2, 3);
     print(name);
@@ -135,15 +135,13 @@ font (such as the default Chinese font), Latin text may still roughly align, but
 characters shift globally (selection and caret appear misaligned). Specify a monospace family
 explicitly when mixing scripts.
 
-## Writing code in `.ui` (two hard limits)
+## Writing code in `.ui` (one hard limit)
 
-1. **No double quotes inside string values**: the DSL lexer swallows `"…"` as one token (internal
-   newlines and braces are preserved verbatim) but does **not** support `\"` escaping — an inner
-   `"` ends the string and the remainder is parsed as a new attribute. Avoid `"…"` when
-   demonstrating Rust / C snippets (use character literals or a different snippet).
-2. **`Code::set_text` does not unescape `\n` into newlines** (`TextArea` / `RichEditor` do):
+1. **`Code::set_text` does not unescape `\n` into newlines** (`TextArea` / `RichEditor` do):
    writing `"line1\nline2"` displays the backslash. For multiline demos use a **real multi-line
    string**:
+   (The old "no double quotes inside strings" limit is lifted: `\"` now yields a literal `"`
+   and `\\` a literal backslash. `\n` / `\t` are still **not** unescaped — kept as two literal chars.)
 
 ```qml
 Code {

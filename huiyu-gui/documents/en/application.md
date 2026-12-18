@@ -245,7 +245,7 @@ Contracts and boundaries (fixed here so each project does not have to rediscover
 > On-device end-to-end walkthrough (Windows desktop · 200% DPI): `scripts/verify_window_modal.ps1` (historical script, not present in the repo; recover from git history) + demo pages
 > `ac/modal_window` (parent) / `ac/modal_child`, `ac/modal_child_wait`, `ac/modal_plain` (children),
 > **31/31 green**; readings and coverage gaps see
-> [RoadmapFinished: On-Device Walkthrough Readings](../../roadmap/RoadmapFinished.md).
+> [RoadmapFinished: On-Device Walkthrough Readings](../../docs/roadmap/RoadmapFinished.md).
 
 ### 3.2 Immediate Wake-Up for Dynamically Created Windows
 

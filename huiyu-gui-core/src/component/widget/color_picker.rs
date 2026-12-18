@@ -145,8 +145,20 @@ pub struct ColorPicker {
     committed: (f32, f32, f32, f32),
     /// 与 overlay render_fn 共享的视觉状态
     visual: Arc<Mutex<CpVisual>>,
+    /// 与 overlay render_fn 共享的数值框编辑态（字段索引 + 缓冲区），保证键入即时可见
+    edit_state: Arc<Mutex<Option<(usize, String)>>>,
     /// 边框圆角
     pub border_radius: f32,
+    // ===== §84 数值框键盘编辑态 =====
+    /// 正在编辑的数值框索引；透明度格的编号见 [`Self::alpha_field_index`]。
+    #[bind(skip)]
+    pub editing_field: Option<usize>,
+    /// 编辑缓冲区（用户键入的原始文本，回车/失焦时解析回写）。
+    #[bind(skip)]
+    pub edit_buffer: String,
+    /// 编辑光标（按字符计）。
+    #[bind(skip)]
+    pub edit_cursor: usize,
 }
 
 impl ColorPicker {
@@ -190,7 +202,11 @@ impl ColorPicker {
             scroll_offset: 0.0,
             committed: (h, s, v, 1.0),
             visual: Arc::new(Mutex::new(CpVisual { h, s, v, a: 1.0, format: CpFormat::Hex })),
+            edit_state: Arc::new(Mutex::new(None)),
             border_radius: 4.0,
+            editing_field: None,
+            edit_buffer: String::new(),
+            edit_cursor: 0,
         }
     }
 
@@ -296,6 +312,174 @@ impl ColorPicker {
         Self::hsv_to_rgb(self.h, self.s, self.v)
     }
 
+    // ===== §84 数值框键盘编辑 =====
+
+    /// 数值框总数：HEX 1 格 + 透明度 1 格；HSB/RGB 3 格 + 透明度 1 格。
+    fn field_count(&self) -> usize {
+        let n = if self.format == CpFormat::Hex { 1 } else { 3 };
+        n + if self.show_alpha { 1 } else { 0 }
+    }
+
+    /// 透明度格索引：与 `value_box_rects` 的 push 顺序一致（Hex=1，RGB/HSB=3）。
+    fn alpha_field_index(&self) -> usize {
+        if self.format == CpFormat::Hex { 1 } else { 3 }
+    }
+
+    /// 某格的当前显示文本（与渲染同源，进入编辑时作为缓冲区初值）。
+    fn field_text(&self, field: usize) -> String {
+        let (r, g, b) = self.current_rgb();
+        if self.show_alpha && field == self.alpha_field_index() {
+            return format!("{}", (self.a * 100.0).round() as i32);
+        }
+        match self.format {
+            CpFormat::Hex => format!("#{:02X}{:02X}{:02X}", r, g, b),
+            CpFormat::Hsb => match field {
+                0 => format!("{}", self.h.round() as i32),
+                1 => format!("{}", (self.s * 100.0).round() as i32),
+                _ => format!("{}", (self.v * 100.0).round() as i32),
+            },
+            CpFormat::Rgb => match field {
+                0 => format!("{}", r),
+                1 => format!("{}", g),
+                _ => format!("{}", b),
+            },
+        }
+    }
+
+    /// 开始编辑某格（点击数值框时调用）。返回是否进入编辑。
+    pub fn begin_edit(&mut self, field: usize) -> bool {
+        if field >= self.field_count() {
+            return false;
+        }
+        self.editing_field = Some(field);
+        self.edit_buffer = self.field_text(field);
+        self.edit_cursor = self.edit_buffer.chars().count();
+        self.sync_visual();
+        true
+    }
+
+    #[inline]
+    pub fn is_editing(&self) -> bool { self.editing_field.is_some() }
+
+    /// 在光标处插入一个字符；返回是否发生了变化。
+    pub fn edit_insert(&mut self, c: char) -> bool {
+        if !self.is_editing() { return false; }
+        let idx = self.edit_cursor.min(self.edit_buffer.len());
+        self.edit_buffer.insert(idx, c);
+        self.edit_cursor = self.edit_cursor.saturating_add(1);
+        self.sync_visual();
+        true
+    }
+
+    /// 退格：删除光标前一个字符；返回是否发生变化。
+    pub fn edit_backspace(&mut self) -> bool {
+        if !self.is_editing() || self.edit_cursor == 0 { return false; }
+        let idx = self.edit_buffer.char_indices().nth(self.edit_cursor - 1).map(|(i, _)| i).unwrap_or(0);
+        self.edit_buffer.remove(idx);
+        self.edit_cursor -= 1;
+        self.sync_visual();
+        true
+    }
+
+    /// 光标左/右移动。
+    pub fn edit_move(&mut self, delta: i32) -> bool {
+        if !self.is_editing() { return false; }
+        let n = self.edit_buffer.chars().count() as i32;
+        let next = (self.edit_cursor as i32 + delta).clamp(0, n) as usize;
+        let changed = next != self.edit_cursor;
+        self.edit_cursor = next;
+        changed
+    }
+
+    /// 取消编辑：丢弃缓冲区，不回写颜色。
+    pub fn cancel_edit(&mut self) -> bool {
+        if !self.is_editing() { return false; }
+        self.editing_field = None;
+        self.edit_buffer.clear();
+        self.edit_cursor = 0;
+        self.sync_visual();
+        true
+    }
+
+    /// 提交编辑：把缓冲区解析回颜色；成功返回 `Some(hex)`（供派发 @change），失败返回 None 并保持原色。
+    pub fn commit_edit(&mut self) -> Option<String> {
+        let field = self.editing_field?;
+        let buf = self.edit_buffer.trim().to_string();
+        let (r, g, b) = self.current_rgb();
+        let clamp_u8 = |v: f32| v.clamp(0.0, 255.0).round() as u8;
+        let clamp_pct = |v: f32| v.clamp(0.0, 100.0) / 100.0;
+        let parsed = if self.show_alpha && field == self.alpha_field_index() {
+            // 透明度格：输入为 0~100 百分比，与滑条同一换算。
+            let num: f32 = buf.trim_end_matches('%').parse().ok()?;
+            Some((r, g, b, (clamp_pct(num) * 255.0).round() as u8))
+        } else {
+            match (self.format, field) {
+                (CpFormat::Hex, 0) => {
+                    let s = if buf.starts_with('#') { buf.clone() } else { format!("#{buf}") };
+                    Self::parse_hex(&s)
+                }
+                (CpFormat::Rgb, 0) => {
+                    let num: f32 = buf.parse().ok()?;
+                    Some((clamp_u8(num), g, b, (self.a * 255.0) as u8))
+                }
+                (CpFormat::Rgb, 1) => {
+                    let num: f32 = buf.parse().ok()?;
+                    Some((r, clamp_u8(num), b, (self.a * 255.0) as u8))
+                }
+                (CpFormat::Rgb, 2) => {
+                    let num: f32 = buf.parse().ok()?;
+                    Some((r, g, clamp_u8(num), (self.a * 255.0) as u8))
+                }
+                (CpFormat::Hsb, 0) => {
+                    let num: f32 = buf.parse().ok()?;
+                    let (nr, ng, nb) = Self::hsv_to_rgb(num.clamp(0.0, 360.0), self.s, self.v);
+                    Some((nr, ng, nb, (self.a * 255.0) as u8))
+                }
+                (CpFormat::Hsb, 1) => {
+                    let num: f32 = buf.trim_end_matches('%').parse().ok()?;
+                    let (nr, ng, nb) = Self::hsv_to_rgb(self.h, clamp_pct(num), self.v);
+                    Some((nr, ng, nb, (self.a * 255.0) as u8))
+                }
+                (CpFormat::Hsb, 2) => {
+                    let num: f32 = buf.trim_end_matches('%').parse().ok()?;
+                    let (nr, ng, nb) = Self::hsv_to_rgb(self.h, self.s, clamp_pct(num));
+                    Some((nr, ng, nb, (self.a * 255.0) as u8))
+                }
+                _ => None,
+            }
+        };
+        self.editing_field = None;
+        self.edit_buffer.clear();
+        self.edit_cursor = 0;
+        if let Some((nr, ng, nb, na)) = parsed {
+            let (nh, ns, nv) = Self::rgb_to_hsv(nr, ng, nb);
+            let na = na as f32 / 255.0;
+            let changed = (nh, ns, nv, na) != self.committed;
+            self.h = nh; self.s = ns; self.v = nv; self.a = na;
+            self.committed = (nh, ns, nv, na);
+            self.sync_visual();
+            if changed { Some(self.current_hex()) } else { None }
+        } else {
+            None
+        }
+    }
+
+    /// 数值框矩形（内容空间），供点击命中。与渲染布局同源。
+    fn value_box_rects(&self, panel_x: f32, panel_y: f32) -> Vec<CpRect> {
+        let fy = if self.show_alpha { Self::FIELDS_Y_A } else { Self::FIELDS_Y };
+        let box_y = panel_y + fy;
+        let start_x = panel_x + 72.0;
+        let nvals = if self.format == CpFormat::Hex { 1 } else { 3 };
+        let (bw, gap) = if nvals == 1 { (118.0, 0.0) } else { (38.0, 4.0) };
+        let mut rects: Vec<CpRect> = (0..nvals)
+            .map(|i| CpRect::new(start_x + i as f32 * (bw + gap), box_y, bw, Self::BOX_H))
+            .collect();
+        if self.show_alpha {
+            rects.push(CpRect::new(panel_x + 196.0, box_y, 56.0, Self::BOX_H));
+        }
+        rects
+    }
+
     /// 是否正在拖拽面板滑条（供 registry 做拖拽续传路由）
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
@@ -309,6 +493,9 @@ impl ColorPicker {
             vis.v = self.v;
             vis.a = self.a;
             vis.format = self.format;
+        }
+        if let Ok(mut st) = self.edit_state.lock() {
+            *st = self.editing_field.map(|f| (f, self.edit_buffer.clone()));
         }
     }
 
@@ -394,7 +581,19 @@ impl ColorPicker {
             return CpClickAction::Keep(None);
         }
 
-        // 数值框 / 预览块：只读展示，无动作
+        // 数值框：点击进入编辑（§84），光标落在框尾；再次点其它框切换编辑目标。
+        for (i, r) in self.value_box_rects(panel_x, panel_y).into_iter().enumerate() {
+            if r.contains(mx, my) {
+                self.begin_edit(i);
+                self.sync_visual();
+                return CpClickAction::Keep(None);
+            }
+        }
+
+        // 面板内其它区域（预览块等）：退出数值编辑
+        if self.cancel_edit() {
+            self.sync_visual();
+        }
         CpClickAction::Keep(None)
     }
 
@@ -478,8 +677,9 @@ impl ColorPicker {
         // bounds 覆盖色块与面板，保证两者区域内的点击都由 Overlay 接管
         let bounds = (panel_x, screen_y, Self::PANEL_W, self.height + Self::GAP + panel_h);
 
-        // 渲染所需状态：全部通过共享视觉态动态读取（值/格式变化无需重注册）
+        // 渲染所需状态：全部通过共享视觉态动态读取（值/格式/编辑缓冲变化无需重注册）
         let visual = Arc::clone(&self.visual);
+        let edit_state = Arc::clone(&self.edit_state);
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
@@ -487,7 +687,8 @@ impl ColorPicker {
                     Ok(g) => *g,
                     Err(_) => CpVisual { h: 0.0, s: 0.0, v: 1.0, a: 1.0, format: CpFormat::Hex },
                 };
-                ColorPicker::render_panel(render, panel_x, panel_y, show_alpha, &vis);
+                let edit = edit_state.lock().ok().and_then(|g| g.clone());
+                ColorPicker::render_panel(render, panel_x, panel_y, show_alpha, &vis, edit.as_ref());
             });
 
         let (sx, sw, sh) = (self.x, self.width, self.height);
@@ -510,6 +711,7 @@ impl ColorPicker {
         panel_y: f32,
         show_alpha: bool,
         vis: &CpVisual,
+        edit: Option<&(usize, String)>,
     ) {
         let theme = crate::theme::get_theme();
         let panel_h = if show_alpha { Self::PANEL_H_A } else { Self::PANEL_H };
@@ -623,9 +825,9 @@ impl ColorPicker {
         render.draw_shape(Shape::Text(ShapeAttr(chip_text_shape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
 
-        // 数值框（只读显示）
+        // 数值框：正在编辑的格子显示输入缓冲区（§84），否则显示当前颜色值。
         let (r, g, b) = (cr, cg, cb);
-        let value_texts: Vec<String> = match vis.format {
+        let mut value_texts: Vec<String> = match vis.format {
             CpFormat::Hex => vec![format!("#{:02X}{:02X}{:02X}", r, g, b)],
             CpFormat::Hsb => vec![
                 format!("{}", vis.h.round() as i32),
@@ -638,21 +840,32 @@ impl ColorPicker {
                 format!("{}", b),
             ],
         };
+        let alpha_idx = if vis.format == CpFormat::Hex { 1 } else { 3 };
+        if let Some((f, buf)) = edit {
+            if *f < value_texts.len() {
+                value_texts[*f] = buf.clone();
+            }
+        }
         let start_x = panel_x + 72.0;
         let (bw, gap) = if value_texts.len() == 1 { (118.0, 0.0) } else { (38.0, 4.0) };
         for (i, txt) in value_texts.iter().enumerate() {
             let bx = start_x + i as f32 * (bw + gap);
-            Self::render_value_box(render, bx, box_y, bw, txt, &theme, &font);
+            let editing = edit.map(|(f, _)| *f == i).unwrap_or(false);
+            Self::render_value_box(render, bx, box_y, bw, txt, &theme, &font, editing);
         }
 
         // 透明度百分比框
         if show_alpha {
-            let pct = format!("{}%", (vis.a * 100.0).round() as i32);
-            Self::render_value_box(render, panel_x + 196.0, box_y, 56.0, &pct, &theme, &font);
+            let pct = match edit {
+                Some((f, buf)) if *f == alpha_idx => buf.clone(),
+                _ => format!("{}%", (vis.a * 100.0).round() as i32),
+            };
+            let editing = edit.map(|(f, _)| *f == alpha_idx).unwrap_or(false);
+            Self::render_value_box(render, panel_x + 196.0, box_y, 56.0, &pct, &theme, &font, editing);
         }
     }
 
-    /// 渲染单个只读数值框
+    /// 渲染单个数值框（editing 时用主色边框标出当前输入目标）
     fn render_value_box(
         render: &mut dyn Render,
         x: f32,
@@ -661,6 +874,7 @@ impl ColorPicker {
         text: &str,
         theme: &crate::theme::Theme,
         font: &Font,
+        editing: bool,
     ) {
         let rect = Rectangle::new_with_radius(
             x as i32, y as i32, w as i32, Self::BOX_H as i32,
@@ -668,7 +882,8 @@ impl ColorPicker {
         );
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_bg_normal)))
-                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_border_normal))))));
+                .stroke_attr(StrokeAttr::new().line_width(if editing { 2 } else { 1 })
+                    .color_style(ColorStyle::Color(if editing { theme.primary_color } else { theme.input_border_normal }))))));
         let tw = render.get_text_width(text, 10.0);
         let tshape = Text::new(
             (x + (w - tw) / 2.0) as i32,
@@ -820,5 +1035,130 @@ impl Widget for ColorPicker {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod keyboard_edit_tests {
+    use super::*;
+    use crate::component::widget::widget_trait::{Widget, WidgetPtr, WidgetRegistry};
+
+    fn picker() -> ColorPicker { ColorPicker::new(0.0, 0.0, 48.0, 24.0) }
+
+    #[test]
+    fn hex_field_commit_rewrites_color_and_returns_hex() {
+        let mut p = picker();
+        assert!(p.begin_edit(0));
+        p.edit_buffer = "#FF0000".into();
+        p.edit_cursor = 7;
+        let hex = p.commit_edit().expect("合法 hex 应提交成功");
+        assert_eq!(hex, "#FF0000");
+        assert_eq!(p.current_hex(), "#FF0000");
+        assert!(!p.is_editing());
+    }
+
+    #[test]
+    fn rgb_field_commit_only_changes_selected_channel() {
+        let mut p = picker();
+        p.format = CpFormat::Rgb;
+        p.set_hex("#000000");
+        assert!(p.begin_edit(1));
+        p.edit_buffer = "128".into();
+        p.edit_cursor = 3;
+        assert!(p.commit_edit().is_some());
+        assert_eq!(p.current_rgb(), (0, 128, 0));
+    }
+
+    #[test]
+    fn alpha_field_commit_rewrites_alpha() {
+        let mut p = picker();
+        p.set_hex("#1677FF");
+        assert!(p.begin_edit(1)); // Hex：数值格 0 + 透明度格 1（与 value_box_rects 同序）
+        p.edit_buffer = "50".into();
+        p.edit_cursor = 2;
+        assert!(p.commit_edit().is_some());
+        assert!(p.current_hex().ends_with("80"), "50% ≈ 0x80，实得 {}", p.current_hex());
+
+        // RGB/HSB 的透明度格索引为 3，不能与数值格混用。
+        let mut p = picker();
+        p.format = CpFormat::Rgb;
+        assert!(p.begin_edit(3));
+        assert_eq!(p.edit_buffer, "100"); // 默认 a=1 → 100%
+    }
+
+    #[test]
+    fn cancel_edit_discards_input_and_rejects_out_of_range_field() {
+        let mut p = picker();
+        p.set_hex("#1677FF");
+        assert!(p.begin_edit(0));
+        p.edit_buffer = "#000000".into();
+        assert!(p.cancel_edit());
+        assert_eq!(p.current_hex(), "#1677FF");
+        assert!(!p.is_editing());
+        assert!(!p.begin_edit(99), "越界字段不得进入编辑");
+        assert!(!p.is_editing());
+    }
+
+    #[test]
+    fn cursor_editing_insert_backspace_and_move() {
+        let mut p = picker();
+        assert!(p.begin_edit(0));
+        p.edit_buffer.clear();
+        p.edit_cursor = 0;
+        assert!(p.edit_insert('a'));
+        assert!(p.edit_insert('b'));
+        assert_eq!(p.edit_buffer, "ab");
+        assert!(p.edit_backspace());
+        assert_eq!(p.edit_buffer, "a");
+        assert!(p.edit_move(-1));
+        assert_eq!(p.edit_cursor, 0);
+        assert!(!p.edit_move(-1), "左移越界应无变化");
+    }
+
+    #[test]
+    fn edit_buffer_is_shared_with_overlay_render_state() {
+        let mut p = picker();
+        assert!(p.begin_edit(0));
+        assert!(p.edit_insert('F'));
+        let st = p.edit_state.lock().unwrap();
+        assert_eq!(st.as_ref().map(|(f, b)| (*f, b.as_str())), Some((0, "#1677FFF")));
+    }
+
+    #[test]
+    fn registry_enter_commits_and_emits_change() {
+        let mut p = picker();
+        p.is_expanded = true;
+        assert!(p.begin_edit(0));
+        p.edit_buffer = "#00FF00".into();
+        p.edit_cursor = 7;
+        p.sync_visual();
+        let ptr: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(p) as Box<dyn Widget>));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(9, ptr.clone());
+
+        let events = reg.handle_key_event("Enter", Default::default());
+        assert_eq!(events.len(), 1, "Enter 应提交编辑并派发一条 Change");
+        let g = ptr.lock().unwrap();
+        let cp = g.as_any().downcast_ref::<ColorPicker>().unwrap();
+        assert_eq!(cp.current_hex(), "#00FF00");
+        assert!(!cp.is_editing());
+    }
+
+    #[test]
+    fn registry_routes_char_input_to_expanded_editing_picker() {
+        let mut p = picker();
+        p.is_expanded = true;
+        assert!(p.begin_edit(0));
+        let base_len = p.edit_buffer.len();
+        let ptr: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(p) as Box<dyn Widget>));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(7, ptr.clone());
+
+        let events = reg.handle_char_input('A');
+        assert_eq!(events.len(), 1, "编辑中字符应被截获，不再走空格激活/搜索");
+        let g = ptr.lock().unwrap();
+        let cp = g.as_any().downcast_ref::<ColorPicker>().unwrap();
+        assert_eq!(cp.edit_buffer.len(), base_len + 1);
+        assert!(cp.edit_buffer.ends_with('A'));
     }
 }

@@ -17,6 +17,10 @@ Window {
         height: match_parent
         space: 0
         background-color: #12141a
+        # 欢迎页快捷键统一入口（@globalkeydown 声明在本视图根容器，只命中欢迎页）：
+        # 与菜单仍启用的 5 项提示一一对应（Ctrl+N/O/Q、3、5），由 on_welcome_key 分发。
+        # 占位菜单项已 enabled:false 并去掉 shortcut，不再在此承诺按键。
+        @globalkeydown: "on_welcome_key"
 
         # ===== 品牌标题栏（目标稿：标题 + 菜单 + 搜索胶囊同行）=====
         HLayout {
@@ -42,82 +46,82 @@ Window {
                 background-color: #0d0f14
                 Menu { label: "文件"
                     MenuItem { label: "新建文件或项目…" shortcut: "Ctrl+N" @click: "on_menu_new" }
-                    MenuItem { label: "新建文件…" @click: "on_menu_todo" }
+                    MenuItem { label: "新建文件…" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
                     MenuItem { label: "打开文件或项目…" shortcut: "Ctrl+O" @click: "on_menu_open" }
                     Menu { label: "打开最近的文件"
-                        MenuItem { label: "huiyu-gui-designer · src/main.rs" @click: "on_menu_todo" }
-                        MenuItem { label: "huiyu-gui-example · assets/ui" @click: "on_menu_todo" }
-                        MenuItem { label: "huiyu-gui-core · Cargo.toml" @click: "on_menu_todo" }
+                        MenuItem { label: "huiyu-gui-designer · src/main.rs" enabled: false @click: "on_menu_todo" }
+                        MenuItem { label: "huiyu-gui-example · assets/ui" enabled: false @click: "on_menu_todo" }
+                        MenuItem { label: "huiyu-gui-core · Cargo.toml" enabled: false @click: "on_menu_todo" }
                     }
                     Menu { label: "打开最近的项目"
                         MenuItem { label: "huiyu-gui-designer（今天 10:24）" @click: "wl_projects" }
                         MenuItem { label: "huiyu-gui-example（昨天 18:02）" @click: "wl_examples" }
                     }
                     MenuSeparator { }
-                    MenuItem { label: "保存" shortcut: "Ctrl+S" @click: "on_menu_todo" }
-                    MenuItem { label: "全部保存" shortcut: "Ctrl+Shift+S" @click: "on_menu_todo" }
+                    MenuItem { label: "保存" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "全部保存" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "关闭项目" @click: "on_menu_todo" }
+                    MenuItem { label: "关闭项目" enabled: false @click: "on_menu_todo" }
                     MenuItem { label: "退出" shortcut: "Ctrl+Q" @click: "on_menu_exit" }
                 }
                 Menu { label: "编辑"
-                    MenuItem { label: "撤销" shortcut: "Ctrl+Z" @click: "on_menu_todo" }
-                    MenuItem { label: "重做" shortcut: "Ctrl+Shift+Z" @click: "on_menu_todo" }
+                    MenuItem { label: "撤销" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "重做" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "剪切" shortcut: "Ctrl+X" @click: "on_menu_todo" }
-                    MenuItem { label: "复制" shortcut: "Ctrl+C" @click: "on_menu_todo" }
-                    MenuItem { label: "粘贴" shortcut: "Ctrl+V" @click: "on_menu_todo" }
+                    MenuItem { label: "剪切" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "复制" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "粘贴" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "查找/替换" shortcut: "Ctrl+F" @click: "on_menu_todo" }
-                    MenuItem { label: "首选项…" @click: "on_menu_todo" }
+                    MenuItem { label: "查找/替换" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "首选项…" enabled: false @click: "on_menu_todo" }
                 }
                 Menu { label: "视图"
-                    MenuItem { label: "放大" shortcut: "Ctrl++" @click: "on_menu_todo" }
-                    MenuItem { label: "缩小" shortcut: "Ctrl+-" @click: "on_menu_todo" }
-                    MenuItem { label: "重置缩放" shortcut: "Ctrl+0" @click: "on_menu_todo" }
+                    MenuItem { label: "放大" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "缩小" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "重置缩放" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "显示侧边栏" shortcut: "Ctrl+B" checked: true @click: "on_menu_todo" }
-                    MenuItem { label: "全屏" shortcut: "F11" @click: "on_menu_todo" }
+                    MenuItem { label: "显示侧边栏" checked: true enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "全屏" enabled: false @click: "on_menu_todo" }
                     Menu { label: "视图(VIEWS)"
-                        MenuItem { label: "问题" checked: true @click: "on_menu_todo" }
-                        MenuItem { label: "编译输出" checked: true @click: "on_menu_todo" }
-                        MenuItem { label: "符号查找" checked: true @click: "on_menu_todo" }
+                        MenuItem { label: "问题" checked: true enabled: false @click: "on_menu_todo" }
+                        MenuItem { label: "编译输出" checked: true enabled: false @click: "on_menu_todo" }
+                        MenuItem { label: "符号查找" checked: true enabled: false @click: "on_menu_todo" }
                     }
                 }
                 Menu { label: "工具"
-                    MenuItem { label: "外部 → 配置…" @click: "on_menu_todo" }
+                    MenuItem { label: "外部 → 配置…" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "选项…" @click: "on_menu_todo" }
+                    MenuItem { label: "选项…" enabled: false @click: "on_menu_todo" }
                 }
                 Menu { label: "构建"
-                    MenuItem { label: "构建项目" shortcut: "Ctrl+B" @click: "on_menu_todo" }
-                    MenuItem { label: "重新构建所有项目" @click: "on_menu_todo" }
-                    MenuItem { label: "清理项目" @click: "on_menu_todo" }
+                    MenuItem { label: "构建项目" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "重新构建所有项目" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "清理项目" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "部署" @click: "on_menu_todo" }
-                    MenuItem { label: "运行" shortcut: "Ctrl+R" @click: "on_menu_todo" }
+                    MenuItem { label: "部署" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "运行" enabled: false @click: "on_menu_todo" }
                 }
                 Menu { label: "调试"
-                    MenuItem { label: "开始调试" shortcut: "F5" @click: "on_menu_todo" }
-                    MenuItem { label: "切换断点" shortcut: "F9" @click: "on_menu_todo" }
-                    MenuItem { label: "单步跳过" shortcut: "F10" @click: "on_menu_todo" }
-                    MenuItem { label: "停止" shortcut: "Shift+F5" @click: "on_menu_todo" }
+                    MenuItem { label: "开始调试" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "切换断点" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "单步跳过" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "停止" enabled: false @click: "on_menu_todo" }
                 }
                 Menu { label: "窗口"
-                    MenuItem { label: "重置窗口布局" @click: "on_menu_todo" }
+                    MenuItem { label: "重置窗口布局" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "主编辑工作区" shortcut: "1" @click: "on_menu_todo" }
-                    MenuItem { label: "设计模式" shortcut: "2" @click: "on_menu_todo" }
+                    MenuItem { label: "主编辑工作区" enabled: false @click: "on_menu_todo" }
+                    MenuItem { label: "设计模式" enabled: false @click: "on_menu_todo" }
                     MenuItem { label: "新建项目向导" shortcut: "3" @click: "on_menu_new" }
-                    MenuItem { label: "调试模式" shortcut: "4" @click: "on_menu_todo" }
+                    MenuItem { label: "调试模式" enabled: false @click: "on_menu_todo" }
                     MenuItem { label: "欢迎页" shortcut: "5" @click: "wl_welcome" }
                 }
                 Menu { label: "帮助"
                     MenuItem { label: "欢迎模式" @click: "wl_welcome" }
-                    MenuItem { label: "快捷键速查" shortcut: "Ctrl+Shift+K" @click: "on_menu_todo" }
+                    MenuItem { label: "快捷键速查" enabled: false @click: "on_menu_todo" }
                     MenuSeparator { }
-                    MenuItem { label: "报告 Bug…" @click: "on_menu_todo" }
+                    MenuItem { label: "报告 Bug…" enabled: false @click: "on_menu_todo" }
                     MenuItem { label: "关于 Huiyu-gui-designer…" @click: "on_menu_about" }
                 }
             }

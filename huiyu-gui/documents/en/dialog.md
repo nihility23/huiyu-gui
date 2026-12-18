@@ -170,7 +170,7 @@ Gate tests (`huiyu-gui-ui` · `tree::locate`): `floating_percent_size_and_center
 > **28/28 green**: eight overlays (single-axis words / custom / offset / illegal word / SpeedDial default) match the formulas above pixel-by-pixel at both
 > 1080×720 and 967×604 content areas (position tolerance 1.5px / size 0.5px); custom keeps coordinates fixed at both tiers, offset moves only the origin,
 > the illegal word warns exactly once throughout, and placement holds after `hide()`. **Not yet measured**: the visual stacking of the persistent nav layer's +50 inset with DSL explicit coordinates
-> (the demo page has no rail). Readings see [RoadmapFinished: On-Device E2E Walkthrough Readings](../../roadmap/RoadmapFinished.md).
+> (the demo page has no rail). Readings see [RoadmapFinished: On-Device E2E Walkthrough Readings](../../docs/roadmap/RoadmapFinished.md).
 
 ## Two Levels of Modality: In-Page Dialog vs Top-Level Window
 
@@ -475,13 +475,11 @@ stacked above the dialog; the next click landing on the panel does **not** enter
 "Overlay hit → source component" chain — fully isomorphic to items inside a `ScrollView`. Closing the dialog (`hide_dialog`,
 ✕, mask, `Esc`) or setting `visible: {{field}}` binding to false directly also reclaims any overlay left by its children — no orphans.
 
-::: warning Known Limitations
-- Content children's `draggable` / `drop-target` do not work: those two sets are registered **at tree build time** against the main registry (`set_draggable`);
-  children do not enter the main table ⇒ the drag bus cannot see them. The limitation only shows as "cannot drag-select / cannot drag in or out"; other interactions are unaffected.
-- When focus is not on a dialog child, `@keydown` / `@keyup` still belong to the top-level item (scope resolves the host via the focus pointer).
-- Content children do not enter the main `WidgetRegistry` (the temporary table swap survives only within a single dispatch), so orchestrations that rely on global traversal
-  (like form validation `register_form_item`) silently do not apply to them; address them via `id:` as in the next section.
-- After a window resize triggers a whole-tree rebuild, content children's runtime interaction state (focus, transient input, etc.) resets.
+::: tip Content-child interaction (the former four "Known Limitations" are closed)
+- `draggable` / `drop-target`: declared on a content child is reported to the drag bus via the host's `host_dnd_child_caps`, so it participates in coordinate hit-testing like a top-level item; by-id lookup goes through the host's `dnd_inner_find`.
+- `@keydown` / `@keyup`: when focus is on a dialog child they are dispatched inside the host scope via `focused_host_id`; with focus on a top-level item they still go to the top level.
+- Form orchestration: deep read/write recurses through `child_widget_entries`, so `register_form_item` fields on content children are validated/collected; `id:` addressing still works.
+- Window-resize rebuild: content children's runtime state (input drafts, selections, etc.) is captured/restored via `runtime_state_snapshot`/`restore_runtime_state`; the pure UI focus ring is not preserved across rebuilds.
 :::
 
 Gate tests (`widget_trait::host_scope_content_tests`): `dialog_child_button_click_goes_through_generic_chain`,

@@ -172,7 +172,7 @@ Dialog {
 > **28 项全绿**：八个浮层（单轴词 / custom / offset / 非法词 / SpeedDial 缺省）在 1080×720 与 967×604
 > 两档内容区下逐像素符合上表算式（位置容差 1.5px / 尺寸 0.5px）；custom 两档坐标不动、offset 只移原点、
 > 非法词告警全程 1 条、`hide()` 后落位保持。**尚未实测**：常驻导航层 +50 内缩与 DSL 显式坐标的叠合观感
-> （演示页未挂 rail）。读数见 [RoadmapFinished · 真机端到端走查读数](../../roadmap/RoadmapFinished.md)。
+> （演示页未挂 rail）。读数见 [RoadmapFinished · 真机端到端走查读数](../../docs/roadmap/RoadmapFinished.md)。
 
 ## 模态的两个层级：页内 Dialog vs 顶层窗
 
@@ -487,13 +487,11 @@ async fn on_dlg_inner_submit(&mut self) {
 「Overlay 命中 → 源组件处理」链路接手——与 `ScrollView` 内部件完全同构。关闭对话框（`hide_dialog`、
 ✕、遮罩、`Esc`）或经 `visible: {{字段}}` 绑定直接置 `false`，都会连带回收其子件留下的浮层，不留孤儿。
 
-::: warning 已知限制
-- 内容子件的 `draggable` / `drop-target` 不生效：这两个集合是**建树期**按主注册表登记的（`set_draggable`），
-  子件不入主表 ⇒ 拖拽总线认不到它。局限只表现为「拖不起选区 / 不能拖进拖出」，其余交互不受影响。
-- 焦点不在对话框内子件时，`@keydown` / `@keyup` 仍归顶层件（作用域按焦点指针定位宿主）。
-- 内容子件不进入主 `WidgetRegistry`（临时换表只存活于单次派发期间），故依赖全局遍历的编排
-  （如表单校验 `register_form_item`）对其静默不生效；请按下一节用 `id:` 寻址。
-- 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
+::: tip 内容子件交互（原「已知限制」四项已收口）
+- `draggable` / `drop-target`：内容子件声明后经宿主 `host_dnd_child_caps` 报给拖拽总线，与顶层件同等参与坐标命中；按 `id:` 取件走宿主 `dnd_inner_find`。
+- `@keydown` / `@keyup`：焦点在对话框内子件时经 `focused_host_id` 进入宿主作用域派发，焦点在主表件时仍归顶层。
+- 表单校验等全局编排：深读写沿 `child_widget_entries` 递归下钻，内容子件的 `register_form_item` 字段可被校验/收集；`id:` 寻址仍可用。
+- 窗口 resize 整树重建：内容子件的运行期态（文本框草稿、选中项等）经 `runtime_state_snapshot`/`restore_runtime_state` 采集回注；纯 UI 焦点环不跨重建保留。
 :::
 
 门禁测试（`widget_trait::host_scope_content_tests`）：`dialog_child_button_click_goes_through_generic_chain`、

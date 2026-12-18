@@ -239,9 +239,11 @@ fn items_at<'a>(root: &'a [ContextMenuItem], cur: &[i32], di: usize) -> &'a [Con
 }
 
 /// 上下文菜单点击结果。
+#[derive(Debug)]
 pub enum MenuClickAction {
     /// 命中叶子项：派发 `@select`（value=标签，item_index=根层序号），调用方随后关闭整个菜单。
-    Select { label: String, index: i32 },
+    /// `command`：逐项 `@select` / `command` 声明的回调名；`None` 时走菜单级 `@select` 路由。
+    Select { label: String, index: i32, command: Option<String> },
     /// 命中分支/分割线/面板留白：保持菜单展开（不关闭、不派发）。
     Branch,
     /// 点击落在所有已展开面板之外：关闭整个菜单。
@@ -405,7 +407,13 @@ impl ContextMenu {
         }
         // 叶子选中：item_index 取根层序号（兼容既有回调），根层以下取根首索引
         let root_index = if di == 0 { idx as i32 } else { cur.first().copied().unwrap_or(-1) };
-        MenuClickAction::Select { label: node.label.clone(), index: root_index }
+        MenuClickAction::Select {
+            label: node.label.clone(),
+            index: root_index,
+            // 逐项回调名：取该项显式声明的 `command`（DSL 逐项 `@select` 烘到这里）。
+            // 没有则派发处不设 child_handler，回落到菜单级 `@select` 路由。
+            command: node.command.clone(),
+        }
     }
 
     pub fn show(&mut self) {
@@ -626,6 +634,58 @@ impl Widget for ContextMenu {
     fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
         if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
             self.apply_overlay_host_state(h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod item_select_tests {
+    use super::*;
+
+    fn menu_with(items: Vec<ContextMenuItem>) -> ContextMenu {
+        let mut m = ContextMenu::new(0.0, 0.0, 160.0, MENU_ITEM_H * items.len() as f32);
+        m.set_items(items);
+        m.show();
+        m
+    }
+
+    #[test]
+    fn leaf_command_is_carried_in_select_action() {
+        // 逐项 @select 烘进 command：命中叶子时应随 Select 动作带出，供 child_handler 直投。
+        let m = menu_with(vec![
+            ContextMenuItem::leaf("复制").with_command("on_copy"),
+            ContextMenuItem::leaf("粘贴").with_command("on_paste"),
+        ]);
+        match m.menu_click(10.0, MENU_ITEM_H + 4.0, 800.0, 600.0) {
+            MenuClickAction::Select { label, index, command } => {
+                assert_eq!(label, "粘贴");
+                assert_eq!(index, 1);
+                assert_eq!(command.as_deref(), Some("on_paste"));
+            }
+            other => panic!("应命中叶子项，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leaf_without_command_falls_back_to_menu_level() {
+        // 未声明逐项 @select：command=None，派发处不设 child_handler → 回落菜单级路由。
+        let m = menu_with(vec![ContextMenuItem::leaf("仅菜单级")]);
+        match m.menu_click(10.0, 4.0, 800.0, 600.0) {
+            MenuClickAction::Select { command, .. } => assert!(command.is_none()),
+            other => panic!("应命中叶子项，实得 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn branch_click_does_not_select_even_with_command() {
+        // 分支项即使带了 command 也不派发（保持展开），command 只在叶子命中时带出。
+        let m = menu_with(vec![ContextMenuItem::branch(
+            "更多",
+            vec![ContextMenuItem::leaf("子项").with_command("on_child")],
+        )]);
+        match m.menu_click(10.0, 4.0, 800.0, 600.0) {
+            MenuClickAction::Branch => {}
+            other => panic!("分支项点击应保持展开，实得 {other:?}"),
         }
     }
 }
