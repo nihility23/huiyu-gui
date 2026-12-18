@@ -124,6 +124,8 @@ fn try_get_field_from_any(any: &dyn std::any::Any, field_name: &str) -> Option<S
 ///
 /// 只有这种「整串就是一个取值占位符」的写法才当作疑似写错的绑定来告警；散文里的
 /// `$100`、`降价 $5` 这类混合文本不匹配，避免误报。
+// 仅在 debug 构建的诊断分支与单测里使用；release 下调用点被 `cfg(debug_assertions)` 裁掉。
+#[cfg(any(debug_assertions, test))]
 fn is_bare_dollar_token(s: &str) -> bool {
     let mut chars = s.chars();
     match chars.next() {

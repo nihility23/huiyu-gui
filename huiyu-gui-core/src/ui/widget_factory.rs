@@ -7861,6 +7861,8 @@ impl WidgetFactory {
     /// 与「其中仍为未解析表达式（`Expression`/`Interpolation`）的那些」，返回 `(登记数, 未解析数)`。
     /// 二者不等即说明本轮整树重建没有把这些布局绑定解析回具体值（漏掉属性类别的直接信号），
     /// 由调用方据此发 `warn!`。`find` 按 id 深度优先命中首个含该属性名的组件，O(树)，仅 debug 构建使用。
+    // 调用点只在 `#[cfg(debug_assertions)]` 块内，函数同样门控，避免 release 下报 dead_code。
+    #[cfg(debug_assertions)]
     fn tally_unresolved_layout_bindings(
         components: &[Component],
         layout_bindings: &HashMap<u64, Vec<(String, String)>>,
