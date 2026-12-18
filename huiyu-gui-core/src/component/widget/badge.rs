@@ -682,9 +682,9 @@ mod tests {
         Badge::new(10.0, 20.0, 100.0, 50.0)
     }
 
-    /// 徽标视觉属性变化只标脏本体，不再请求整帧重绘。
+    /// 徽标视觉属性变化必须请求整帧：标记浮在包裹内容之上，增量擦除无法恢复被覆盖的兄弟件。
     #[test]
-    fn visual_attr_change_does_not_request_full_render() {
+    fn visual_attr_change_requests_full_render_to_repaint_overlapped_content() {
         use crate::component::widget::widget_trait::WidgetRegistry;
         let mut reg = WidgetRegistry::new();
         reg.insert(7, std::sync::Arc::new(std::sync::Mutex::new(
@@ -692,10 +692,11 @@ mod tests {
         )));
 
         reg.set_widget_attr(7, "value", "3");
-        assert!(!reg.needs_full_render(), "盒外旧足迹由 Badge 局部擦除，不应牵连整页");
+        assert!(reg.needs_full_render(), "徽标变化须交回整帧重合成被覆盖的内容");
 
+        reg.set_needs_full_render(false);
         reg.set_widget_attr(7, "value", "3");
-        assert!(!reg.needs_full_render(), "绑定重放同值也不应请求整帧");
+        assert!(!reg.needs_full_render(), "绑定重放同值不应重复请求整帧");
     }
 
     /// 增量帧隐藏标记时，只画一块旧足迹的底色擦除，并清空记录。

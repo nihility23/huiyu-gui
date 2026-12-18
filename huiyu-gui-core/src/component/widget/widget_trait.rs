@@ -3055,10 +3055,42 @@ impl WidgetRegistry {
                     .get(&memo_key)
                     .map(|prev| prev == value)
                     .unwrap_or(false);
+                // Badge 的标记是浮在包裹内容之上的覆盖层：增量帧既画不出被标记遮住的
+                // 兄弟件，也无法用「祖先底色」真正恢复它们（例如 BoxLayout 里 Badge 覆盖
+                // active Button 时，擦除会铺成父容器的白色，留下截图中的白框）。因此徽标
+                // 视觉属性一旦真变，必须交回整帧按声明顺序重合成；同值绑定重放仍走 memo 去重。
+                let badge_visual_changed = !attr_unchanged
+                    && w.as_any()
+                        .downcast_ref::<crate::component::widget::badge::Badge>()
+                        .is_some()
+                    && matches!(
+                        attr_name,
+                        "value"
+                            | "max"
+                            | "is-dot"
+                            | "hidden"
+                            | "show-zero"
+                            | "type"
+                            | "color"
+                            | "font-size"
+                            | "prefix"
+                            | "suffix"
+                            | "text-color"
+                            | "border-color"
+                            | "border-width"
+                            | "corner"
+                            | "offset-x"
+                            | "offset-y"
+                            | "width"
+                            | "height"
+                    );
                 w.set_attr(attr_name, value);
                 self.attr_value_memo.insert(memo_key, value.to_string());
                 if !attr_unchanged {
                     self.dirty_widgets.insert(id);
+                }
+                if badge_visual_changed {
+                    self.needs_full_render = true;
                 }
                 if text_changed {
                     // 文本真变了就必须标脏：`attr_value_memo` 可能因别的写入路径（宿主直改
