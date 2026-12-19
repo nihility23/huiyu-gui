@@ -41,7 +41,7 @@ render-wgpu = ["huiyu-gui-core/render-wgpu"]
 [dependencies]
 # core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
 # 需 default-features=false，不能走 workspace 继承（继承时禁止覆盖 default-features）。
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.1", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = ["tiny-skia"] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }

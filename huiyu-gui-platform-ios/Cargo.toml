@@ -22,7 +22,7 @@ repository = {workspace = true}
 #   host/wasm/android 构建不受影响（与 platform-web 同构）。
 [dependencies]
 # core 以最小特性集引入（软渲底座）；sys-* 等由最终应用侧 feature 合并开启。
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.1", default-features = false, features = ["tiny-skia"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = ["tiny-skia"] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
