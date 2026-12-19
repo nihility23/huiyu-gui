@@ -219,6 +219,12 @@ pub struct Pagination {
     /// 静态样式属性，不参与 `{{}}` 标量绑定与整树重建快照。
     #[bind(skip)]
     pub background_color: Option<Color>,
+    /// 控件内部元素的水平对齐（`h-align`）：`"right"` 把整条分页推到自身右缘，
+    /// 其余值（含缺省）保持历史左对齐。用于「外层用 weight:1 占位、分页贴卡片右缘」
+    /// 的布局——只靠外层 `h-align` 对齐的是 Pagination 的**矩形**，控件内部多余的宽度
+    /// 仍会空在右侧，视觉上分页没贴边。`#[bind(skip)]`：静态样式属性，不参与 `{{}}` 重放。
+    #[bind(skip)]
+    pub h_align: String,
     /// 是否显示每页条数选择
     #[bind("show-size-changer", "show-size")]
     pub show_size: bool,
@@ -268,6 +274,7 @@ impl Pagination {
             show_next: false,
             show_jumper: true,
             background_color: None,
+            h_align: String::new(),
             show_size: true,
             size_dropdown: true,
             size_expanded: false,
@@ -314,14 +321,25 @@ impl Pagination {
         // 页数卡片越过右边界后既不在自身清底矩形内、又会被相邻改动带着留残影，
         // 与其画出界不如按可用宽度少显几页。
         let mut slots = self.effective_slot_count();
-        loop {
+        let mut els = loop {
             let els = self.layout_elements(slots);
             let right = els.last().map(|e| e.x + e.w).unwrap_or(0.0);
             if slots <= MIN_SLOTS || self.width <= 1.0 || right <= self.x + self.width {
-                return els;
+                break els;
             }
             slots -= 2;
+        };
+        // `h-align: right`：把排版后的整条元素平移到控件右缘（左右各留 2px）。
+        // 渲染、点击、悬停、每页条数下拉定锚都经 elements()，平移一次四处同步；
+        // 内容本来就超宽时 shift 为负，夹到 0 保持左对齐（不越出自身矩形）。
+        if self.h_align.trim().eq_ignore_ascii_case("right") {
+            let right = els.last().map(|e| e.x + e.w).unwrap_or(self.x + 2.0);
+            let shift = (self.x + self.width - 2.0 - right).max(0.0);
+            for e in &mut els {
+                e.x += shift;
+            }
         }
+        els
     }
 
     /// 页码区期望的槽位数（含首尾页与省略号占位）
@@ -1068,6 +1086,11 @@ impl Widget for Pagination {
                 }
                 return;
             }
+            "h-align" | "h_align" => {
+                // 只认 right；left/空/拼写错误都回落历史左对齐（与 Button/Label 的容错口径一致）。
+                self.h_align = if value.trim().eq_ignore_ascii_case("right") { "right".to_string() } else { String::new() };
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -1116,6 +1139,39 @@ mod tests {
         let before = pg.background_color;
         pg.set_attr("background-color", "not-a-color");
         assert_eq!(pg.background_color, before, "非法色值应保持原值");
+    }
+
+    /// `h-align: right` 把整条分页推到控件右缘，空出的宽度留在左侧；
+    /// 命中/绘制/下拉定锚共用的 elements() 是唯一几何源，故只需平移一次。
+    #[test]
+    fn h_align_right_packs_elements_against_right_edge() {
+        let mut pg = Pagination::new(10.0, 20.0, 380.0, 36.0);
+        pg.total = 20;
+        pg.page_size = 20;
+        pg.show_total = false;
+        pg.show_first = false;
+        pg.show_last = false;
+        pg.show_prev = true;
+        pg.show_next = true;
+        pg.show_size = true;
+        pg.size_dropdown = true;
+        pg.page_size_options = vec![20, 30, 50];
+        pg.set_attr("h-align", "right");
+        let els = pg.elements();
+        assert!(els.len() > 1);
+        let right = els.last().map(|e| e.x + e.w).unwrap_or(0.0);
+        assert!((right - (pg.x + pg.width - 2.0)).abs() < 0.01,
+            "右对齐后末元素右缘 {} 应贴控件右缘 {}", right, pg.x + pg.width - 2.0);
+        assert!(els[0].x > pg.x + 2.0 + 50.0, "空白应留在左侧，而非右侧");
+
+        // 大小写/空白容错；拼错或空串一律回落历史左对齐
+        pg.set_attr("h-align", " RIGHT ");
+        let still_right = pg.elements().last().map(|e| e.x + e.w).unwrap_or(0.0);
+        assert!((still_right - (pg.x + pg.width - 2.0)).abs() < 0.01);
+        pg.set_attr("h-align", "rihgt");
+        assert!(pg.elements()[0].x <= pg.x + 2.01);
+        pg.set_attr("h-align", "");
+        assert!(pg.elements()[0].x <= pg.x + 2.01);
     }
 
     /// set_attr size-mode 在下拉/内联 chips 间切换

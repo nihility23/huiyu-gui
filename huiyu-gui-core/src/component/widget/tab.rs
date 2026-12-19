@@ -3263,6 +3263,51 @@ impl TabControl {
         consumed
     }
 
+    /// 当前选中页内是否仍有逐帧动画在跑（供 registry 的 `has_animation_widgets`
+    /// 判定是否保持 LoadingTick 节拍）。
+    ///
+    /// 与 `tick_animations()` 严格对应：只认页内 ScrollView 的动画状态。
+    /// 页内 ScrollView 不在主注册表（由本 Tab 持有），若此处不下钻，registry 的
+    /// `has_animation_widgets()` 只扫顶层 ⇒ app 直接跳过 LoadingTick ⇒
+    /// 下面 `tick_animations()` 即使写了也永远不会被调用（滚轮增量写入动画 target 后
+    /// offset 停在 0 的第三层根因）。
+    pub fn has_animation(&self) -> bool {
+        for pane in [TabPane::Main, TabPane::Split] {
+            for (_cid, w) in self.pane_page_entries(pane) {
+                if let Ok(w) = w.lock() {
+                    if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                        if scroll.has_animation() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// 逐帧推进**当前选中页**内 ScrollView 的滚动渐进/惯性动画。
+    ///
+    /// 页内 ScrollView 不在主注册表（由本 Tab 持有），registry 的 `tick_loading_widgets`
+    /// 只扫顶层 sv ⇒ 滚轮/触摸把增量并入动画 target 后无人推进，offset 永远停在 0
+    /// （统计页「拖滚动条有效但滚轮无效」的第二层根因：拖动走即时落位、不依赖动画）。
+    /// 返回 true 表示本帧确有偏移推进，需重绘宿主 Tab。
+    pub fn tick_animations(&self) -> bool {
+        let mut advanced = false;
+        for pane in [TabPane::Main, TabPane::Split] {
+            for (_cid, w) in self.pane_page_entries(pane) {
+                if let Ok(mut w) = w.lock() {
+                    if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                        if scroll.advance_scroll_anim() {
+                            advanced = true;
+                        }
+                    }
+                }
+            }
+        }
+        advanced
+    }
+
     /// 确保所有页面的缓存 widget 都已创建
     /// 暴露所有页面（主栏 + 分屏副栏）内的子组件（缓存与直接创建的），供跨重建滚动偏移递归下钻收集/恢复。
     /// 若缓存尚未创建，先触发全页构建。
@@ -4962,6 +5007,23 @@ impl Widget for TabControl {
                 ww > 0.0 && wh > 0.0 && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh
             }).unwrap_or(false)
         })
+    }
+
+    /// 滚轮/悬停派发的宿主命中：光标落在 Tab 内容面板内即进作用域，让页内子件
+    /// （ScrollView/Table/List 等）收到滚轮。
+    ///
+    /// 此前只覆写了 `host_content_children` / `host_content_hit`（按下用 content=true），
+    /// 漏了本钩子（滚轮/悬停用 content=false，走默认 false）⇒ 统计页 TabPage 内整页
+    /// ScrollView 永远进不了宿主作用域：滚轮只被 TabControl 自己收到，而
+    /// `TabControl::handle_content_wheel` 只转发页内 Code，页内 ScrollView 收不到 ⇒
+    /// 「统计页鼠标滚轮不好使，但拖动滚动条有效」（拖动走 content=true 的按下链）。
+    /// 与 `host_content_children` 同口径：页已滚动态（pane_scroll != 0）交 false 退回旧链路，
+    /// 避免与 Tab 自带滚动双路径；分屏副栏页内子件暂不入作用域，保持一致。
+    fn host_panel_contains(&self, x: f32, y: f32) -> bool {
+        if self.pane_scroll(TabPane::Main) != 0.0 {
+            return false;
+        }
+        self.pane_at_content(x, y) == Some(TabPane::Main)
     }
 
     /// 按数值 id 取页内子件必须走**当前可见页优先**的 `find_widget_by_id`。
@@ -6836,5 +6898,116 @@ mod scrolled_page_addressing_tests {
             "滚动后仍应命中——下钻走 child_widget_entries，不受 host_content_children 门控影响"
         );
         assert!(tab.find_widget_by_dsl_id("ops_total").is_some());
+    }
+}
+
+/// **滚轮/悬停必须能进 Tab 宿主作用域**：`scope_host_at(content=false)` 走的是
+/// `host_panel_contains`（滚轮/悬停），缺了它页内 ScrollView 收不到滚轮——统计页
+/// 「拖动滚动条有效但滚轮无效」的根因。按钮按下走 content=true 的 `host_content_hit`，
+/// 后者早已覆写，故按下/拖拽一直正常，掩盖了这个缺口。钉住：内容面板内命中、标签条
+/// 与面板外不命中、页已滚动态退回旧链路。
+#[cfg(test)]
+mod host_panel_contains_tests {
+    use super::*;
+
+    #[test]
+    fn wheel_scope_hits_content_panel_only() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page("A");
+        let (_cx, cy, _cw, ch) = tab.content_rect();
+        let strip_y = tab.y + tab.tab_height * 0.5;
+        let mid_y = cy + ch * 0.5;
+
+        // 内容面板内 → 进作用域（滚轮/悬停可下钻到页内 ScrollView）
+        assert!(
+            tab.host_panel_contains(200.0, mid_y),
+            "内容面板内必须命中，否则页内 ScrollView 收不到滚轮"
+        );
+        // 标签条 / 面板外 → 不进作用域（Tab 自带标签条横滚与外层判定不受干扰）
+        assert!(!tab.host_panel_contains(200.0, strip_y), "标签条不属于内容面板");
+        assert!(!tab.host_panel_contains(200.0, -10.0), "面板外不命中");
+
+        // 页已滚动态 → 退回旧链路（与 host_content_children 同口径，防双路径）
+        tab.set_pane_scroll(TabPane::Main, 60.0);
+        assert!(
+            !tab.host_panel_contains(200.0, mid_y),
+            "页已滚动时子件坐标是内容空间，不得再进作用域造成错位"
+        );
+    }
+}
+
+/// Tab 页内 ScrollView 的滚动动画必须由宿主下钻逐帧推进：registry 的动画 tick 只扫顶层
+/// widget，页内 SV 不在其中；滚轮把增量并入动画 target 后无人推进 ⇒ offset 停在 0、
+/// 画面不动（统计页「拖滚动条有效但滚轮无效」的第三层根因）。钉住：页内 SV 有在跑的
+/// 滚动动画时，Tab::tick_animations 必须真的把它往前推。
+#[cfg(test)]
+mod page_scroll_anim_tick_tests {
+    use super::*;
+    use crate::component::widget::scrollview::ScrollView;
+    use huiyu_gui_ui::tree::tokenizer::Component;
+
+    #[test]
+    fn tick_advances_page_scrollview_offset() {
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 8100;
+        sv.children = vec![];
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("运营监控", sv);
+
+        let ptr = tab.find_widget_by_id(8100).expect("页内 ScrollView 应可达");
+        {
+            let mut sv = ptr.lock().unwrap();
+            let sv = sv.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            sv.content_total_height.set(1200.0);
+            sv.set_size(600.0, 360.0);
+            // 滚轮注入一段向下增量（并入动画 target，不即时落位）
+            sv.handle_content_wheel(100.0, 100.0, 200.0);
+        }
+        let before = ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+
+        // 宿主下钻逐帧推进（一般需数帧才接近 target；这里只要比注入前前进即可）
+        let mut advanced = false;
+        for _ in 0..20 {
+            if tab.tick_animations() {
+                advanced = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let after = ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+        assert!(advanced, "页内 SV 有在跑动画时 Tab::tick_animations 应返回推进过");
+        assert!(after > before + 0.5, "页内 SV 偏移应被推进：before={before} after={after}");
+    }
+
+    /// 动画期间 must 让 registry 的 LoadingTick 保活，否则上面的 tick_animations 永远
+    /// 不会被调用；动画结束后必须及时回落，避免空闲统计页常驻 30fps 空转。
+    #[test]
+    fn has_animation_tracks_page_scroll_liveness() {
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 8101;
+        sv.children = vec![];
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("运营监控", sv);
+
+        assert!(!tab.has_animation(), "空闲页内 SV 不应要求逐帧驱动");
+
+        let ptr = tab.find_widget_by_id(8101).expect("页内 ScrollView 应可达");
+        {
+            let mut sv = ptr.lock().unwrap();
+            let sv = sv.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            sv.content_total_height.set(1200.0);
+            sv.set_size(600.0, 360.0);
+            sv.handle_content_wheel(100.0, 100.0, 200.0);
+        }
+        assert!(tab.has_animation(), "滚轮注入动画后 Tab 必须上报有动画，保住 LoadingTick 节拍");
+
+        // 推进到动画结束，liveness 必须回落
+        for _ in 0..400 {
+            if !tab.has_animation() {
+                break;
+            }
+            tab.tick_animations();
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        assert!(!tab.has_animation(), "动画结束后应回落，避免空闲常驻空转");
     }
 }

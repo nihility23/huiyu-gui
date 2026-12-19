@@ -2822,6 +2822,25 @@ impl TinySkiaRender {
         self.draw_path(&path, draw_attr, polyline.even_odd);
     }
 
+    /// 扇形弧边的角度采样点（含首尾），口径与 `draw_arc` / wgpu 后端 `arc_pts` 一致。
+    ///
+    /// 不能用 SVG 椭圆弧（`SvgArc`）画扇区：它靠 `large_arc`/`sweep` 两个标志
+    /// 从起终点反推画哪段，而扇区本身已明确给出 start→end 的角度跨度——占比
+    /// 过半的扇区（>180°）写死 `large_arc=false` 会被画成同起终点的短弧，
+    /// 饼图上就只剩两条窄边（诊断工作量环形图 69.2% 那一段实测症状）。
+    /// 逐段采样不依赖标志位，跨 0/2π 也天然正确。
+    fn sector_arc_points(cx: f32, cy: f32, r: f32, start: f32, end: f32) -> Vec<(f32, f32)> {
+        let total = end - start;
+        let segments = ((total.abs() * r / 2.0).ceil() as usize).max(8);
+        let step = total / segments as f32;
+        (0..=segments)
+            .map(|i| {
+                let a = start + step * i as f32;
+                (cx + r * a.cos(), cy - r * a.sin())
+            })
+            .collect()
+    }
+
     /// 绘制扇形
     fn draw_sector(&self, sector: &Sector, draw_attr: &DrawAttr) {
         let radius_f = sector.radius as f32;
@@ -2829,24 +2848,16 @@ impl TinySkiaRender {
         let center_y_f = sector.center.y as f32;
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(center_x_f, center_y_f);
-        let x_start = center_x_f + radius_f * (sector.start_angle.cos());
-        let y_start = center_y_f - radius_f * (sector.start_angle.sin());
-        let x_end = center_x_f + radius_f * (sector.end_angle.cos());
-        let y_end = center_y_f - radius_f * (sector.end_angle.sin());
-        path_builder.line_to(x_start, y_start);
-        Self::arc_to(
-            &mut path_builder,
-            x_start,
-            y_start,
-            x_end,
-            y_end,
-            sector.start_angle as f64,
+        for (x, y) in Self::sector_arc_points(
+            center_x_f,
+            center_y_f,
             radius_f,
-            radius_f,
-            false,
-            false,
-        );
-        path_builder.line_to(center_x_f, center_y_f);
+            sector.start_angle,
+            sector.end_angle,
+        ) {
+            path_builder.line_to(x, y);
+        }
+        path_builder.close();
         let path = path_builder.finish().unwrap();
         self.draw_path(&path, draw_attr, false);
     }
@@ -5330,6 +5341,49 @@ impl Render for TinySkiaRender {
         *self.damage.lock().unwrap() = saved_damage;
         self.full_damage.store(saved_full, Ordering::Relaxed);
         Some(out)
+    }
+}
+
+/// 扇形弧段逐点采样回归：占比过半的大扇区（>180°）不得退化成短弧。
+#[cfg(test)]
+mod sector_tests {
+    use super::*;
+
+    #[test]
+    fn large_sector_samples_full_sweep() {
+        // 诊断工作量环形图现场：本院 69.2%（≈249°）+ 会诊 30.8%（≈111°）。
+        // 首段从 π/2 起、扫过 0.692*2π，必须逐段覆盖到 249° 终点；
+        // 旧实现走 SVG 弧且 large_arc=false，只画短弧 → 只剩两条窄边。
+        let r = 100.0f32;
+        let start = std::f32::consts::FRAC_PI_2;
+        let end = start + 0.692 * 2.0 * std::f32::consts::PI;
+        let pts = TinySkiaRender::sector_arc_points(0.0, 0.0, r, start, end);
+        // 段数按 ceil(Δ*r/2) 且下限 8：249° * 100 / 2 ≈ 217 段，远大于 8。
+        assert!(pts.len() > 100, "大扇区采样段数不足: {}", pts.len());
+        // 首点 = 正上方 (0,-r)，终点应落在圆上、且离起点足够远（弦长 > 严重退化的短弧）。
+        let (fx, fy) = pts[0];
+        assert!((fx).abs() < 1e-3 && (fy + r).abs() < 1e-3, "起点不是 π/2: ({fx},{fy})");
+        let (lx, ly) = *pts.last().unwrap();
+        assert!(((lx * lx + ly * ly).sqrt() - r).abs() < 1e-2, "终点不在圆上");
+        // 采样中途必须扫过左侧（π，即 x≈-r），这是短弧方案做不到的。
+        assert!(
+            pts.iter().any(|&(x, _)| x < -r * 0.98),
+            "大扇区未扫过左侧半圆，疑似退化成短弧"
+        );
+    }
+
+    #[test]
+    fn small_sector_still_samples_monotonic() {
+        // 小扇区（111°）仍应单调推进、端点闭合在圆上。
+        let r = 80.0f32;
+        let start = std::f32::consts::FRAC_PI_2 + 0.692 * 2.0 * std::f32::consts::PI;
+        let end = start + 0.308 * 2.0 * std::f32::consts::PI;
+        let pts = TinySkiaRender::sector_arc_points(0.0, 0.0, r, start, end);
+        let (fx, fy) = pts[0];
+        let (lx, ly) = *pts.last().unwrap();
+        assert!(((fx * fx + fy * fy).sqrt() - r).abs() < 1e-2);
+        assert!(((lx * lx + ly * ly).sqrt() - r).abs() < 1e-2);
+        assert!(pts.len() >= 8);
     }
 }
 

@@ -3903,8 +3903,25 @@ impl WidgetRegistry {
         }
         self.widgets = saved_widgets;
         if child_dirty {
-            // 子件像素只由宿主 Overlay 的 render_fn 现读现画：`dirty_widgets` 里的子件 id 在真实主表
-            // 查不到、根本画不出来（无害但无效），改为置 overlay_dirty 重绘那一层即可（不重注册，避免条目抖动）。
+            // 换回主表后，子件 id 已不在真实主表：`dirty_widgets` 留着它画不出来（空转）。
+            // 但「折算去向」必须按宿主类型分流，否则会静默丢帧：
+            //  - 模态浮层宿主（Dialog/Drawer/FloatLayout）：子件像素由宿主 Overlay 的 render_fn
+            //    现读现画，置 overlay_dirty 重绘那一层即可（不重注册，避免条目抖动）。
+            //  - 常驻容器宿主（TabControl 等，主表件、页内内容走基础层 render_tree）：子件像素
+            //    是基础层内容的一部分。此前一律转 overlay_dirty ⇒ 基础层脏集为空、渲染早退门
+            //    （render_dirty_window 的 no_dirty）直接跳过，宿主内容区一帧都不重绘。真机症状：
+            //    统计页 TabPage 内 ScrollView 拖滚动条，offset 一路改到 165、滚动条几何也在变，
+            //    但画面逐像素不动（滑块和内容都不动）——就是这个分流缺失。改法：把脏标折到宿主
+            //    自身（主表件，可正常重绘其页内内容），并保留 overlay_dirty 供子件展开面板使用。
+            let host_is_modal_overlay = self.widgets.get(&host_id).map(|wptr| {
+                wptr.lock().map(|w| {
+                    use crate::component::widget::{dialog::Dialog, drawer::Drawer, float_layout::FloatLayout};
+                    w.as_any().is::<Dialog>() || w.as_any().is::<Drawer>() || w.as_any().is::<FloatLayout>()
+                }).unwrap_or(false)
+            }).unwrap_or(false);
+            if !host_is_modal_overlay {
+                self.dirty_widgets.insert(host_id);
+            }
             self.overlay_dirty = true;
         }
         let host_alive = self.host_alive_for_children(host_id);
@@ -4390,6 +4407,14 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                // TabPage 内嵌 ScrollView 同样不进 anim_widget_ids：滚轮增量只写入动画 target，
+                // 若本门不下钻，app 会跳过 LoadingTick ⇒ tick_loading_widgets 里的 Tab 推进
+                // 永远不执行，统计页表现为「滚动条可拖、滚轮无效」（拖滚动条走即时落位）。
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.has_animation() {
+                        return true;
+                    }
+                }
                 // 顶层 Tree/Table/TextArea/RichEditor 同理（与 SV/List 同一惯例）。
                 if let Some(grid) = w.as_any().downcast_ref::<crate::component::widget::grid_view::GridView>() {
                     if grid.scroll_anim_active() { return true; }
@@ -4848,6 +4873,9 @@ impl WidgetRegistry {
         // 顶层 Splitter 面板子件（Path A 展平、不进主注册表）的动画需宿主下钻驱动，
         // 与 ScrollView 内部动画同一惯例（设计器编辑区 FrameAnimation 即挂在此处）。
         let mut splitter_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        // 顶层 TabControl 的页内 ScrollView 同样不在主注册表：滚轮走渐进/惯性时需要宿主
+        // 下钻逐帧推进（与 Splitter 同一惯例），否则 offset 停在动画 target、画面不动。
+        let mut tab_entries: Vec<(u64, WidgetPtr)> = Vec::new();
         // 滚动帧里冒泡的 Overlay 注册/注销请求。循环内持有各 SV 的锁，
         // 注册还要反查宿主内部件指针，故先收集、循环后统一应用（与鼠标移动路径同构）。
         let mut tick_inner_regs = Vec::new();
@@ -4866,6 +4894,12 @@ impl WidgetRegistry {
                     .is_some()
                 {
                     splitter_entries.push((*id, w.clone()));
+                } else if gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::tab::TabControl>()
+                    .is_some()
+                {
+                    tab_entries.push((*id, w.clone()));
                 } else if gw
                     .as_any()
                     .downcast_ref::<crate::component::widget::list::List>()
@@ -5002,6 +5036,21 @@ impl WidgetRegistry {
             if needs_repaint {
                 // 面板子件真实变化且不在脏区体系内，需整帧重绘宿主 Splitter 才能反映其变化
                 self.mark_dirty_full(spid);
+            }
+        }
+
+        // 顶层 TabControl 页内 ScrollView 的滚动动画推进（统计页滚轮逐帧落位的驱动腿）。
+        for (tid, tptr) in tab_entries {
+            let advanced = if let Ok(w) = tptr.lock() {
+                w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                    .map(|tab| tab.tick_animations()).unwrap_or(false)
+            } else {
+                false
+            };
+            if advanced {
+                // 页内 SV 不在主表脏区体系，偏移推进后须标脏宿主 Tab 才能重绘其区域
+                has_anim = true;
+                self.dirty_widgets.insert(tid);
             }
         }
 
@@ -22102,7 +22151,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             };
             for key in ["total", "page-size", "current", "pager-count", "page-size-options",
                 "show-total", "show-first", "show-last", "show-prev", "show-next",
-                "show-jumper", "show-size-changer", "size-mode", "background-color"] {
+                "show-jumper", "show-size-changer", "size-mode", "background-color", "h-align", "h_align"] {
                 if let Some(v) = component.attributes.get(key).and_then(attr_text) {
                     pg.set_attr(key, &v);
                 }
@@ -26439,6 +26488,48 @@ mod host_scope_content_tests {
         );
     }
 
+    /// 常驻容器宿主（如 TabControl）的内容子件在宿主作用域内被标脏后，`end_host_scope`
+    /// 必须把脏标折算到宿主本身，让基础层当帧重绘。
+    ///
+    /// 回归背景：统计页 TabPage 内 ScrollView 拖滚动条走 `scope_host_at` 兜底命中宿主，
+    /// 拖动改了 scroll_offset 并 `dirty_widgets.insert(child_id)`；旧 `end_host_scope` 一律
+    /// 把子件脏标移除转 `overlay_dirty`，而基础层渲染早退门只读 `dirty_widgets` ⇒ 整帧
+    /// 不重绘，真机症状「滚动条拖了、offset 变了、内容逐像素不动」。修法按宿主类型分流：
+    /// 模态浮层宿主维持 overlay_dirty，常驻容器宿主额外标脏宿主自身。
+    #[test]
+    fn host_scope_dirty_folds_to_resident_host_not_dropped() {
+        use std::any::Any;
+        struct ResidentHostProbe {
+            children: Vec<(u64, WidgetPtr)>,
+        }
+        impl Widget for ResidentHostProbe {
+            fn render(&self, _render: &mut dyn Render) {}
+            fn set_position(&mut self, _x: f32, _y: f32) {}
+            fn set_size(&mut self, _width: f32, _height: f32) {}
+            fn get_position(&self) -> (f32, f32) { (0.0, 0.0) }
+            fn get_size(&self) -> (f32, f32) { (400.0, 300.0) }
+            fn as_any(&self) -> &dyn Any { self }
+            fn as_any_mut(&mut self) -> &mut dyn Any { self }
+            fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> { self.children.clone() }
+        }
+
+        let mut reg = WidgetRegistry::new();
+        let child: WidgetPtr = Arc::new(Mutex::new(Box::new(
+            crate::component::widget::label::Label::new(0.0, 0.0, "x")) as Box<dyn Widget>));
+        let host = ResidentHostProbe { children: vec![(51, child)] };
+        reg.insert(50, Arc::new(Mutex::new(Box::new(host) as Box<dyn Widget>)));
+
+        assert!(reg.begin_host_scope(50), "常驻宿主应能进入作用域");
+        assert!(reg.widgets.contains_key(&51), "子件应被临时换入主表");
+        reg.mark_dirty(51); // 模拟拖滚动条标脏宿主内容子件
+        reg.end_host_scope();
+
+        assert!(!reg.widgets.contains_key(&51), "退出作用域后子件应移出主表");
+        assert!(reg.get_dirty_widgets().contains(&50),
+            "常驻容器宿主内容子件的脏标必须折算到宿主，否则基础层渲染早退、内容不重绘");
+        assert!(!reg.get_dirty_widgets().contains(&51), "子件 id 不在真实主表，不得留在脏集空转");
+    }
+
     /// §86 第1项反向用例：浮层内容子件声明 `draggable` 后应参与拖拽坐标命中，
     /// 隐藏宿主后不再命中（修复前 `hit_draggable` 只查主表，必红）。
     #[test]
@@ -28557,6 +28648,98 @@ mod tab_scrollview_inner_channel_tests {
         assert!(
             !reg.set_inner_attr_penetrating(9999, "text", "x"),
             "不存在的 id 必须回 false（不得误报成功）"
+        );
+    }
+
+    /// 统计页滚轮根因回归：TabPage 内嵌 ScrollView 必须收到滚轮。
+    ///
+    /// 改前 TabControl 只覆写 `host_content_children`/`host_content_hit`（按下用 content=true），
+    /// 漏了 `host_panel_contains`（滚轮/悬停用 content=false，默认 false）⇒ 滚轮不进宿主作用域、
+    /// 页内 ScrollView 不在主表 ⇒ 整页滚轮无效（拖动滚动条却正常，因拖动走按下链）。
+    /// 钉住：对 Tab 内容区派发 wheel，页内 ScrollView 的 scroll_offset 必须推进。
+    #[test]
+    fn wheel_reaches_scrollview_inside_tab_page() {
+        use crate::component::widget::scrollview::ScrollView;
+
+        let mut reg = registry_with_sv_page();
+        // 先建页内件并让 ScrollView 有可滚内容（content_total_height 由布局算，这里无模板尺寸 → 手注）
+        let sv_ptr = reg.locate_inner_widget(7100).expect("页内 ScrollView 应可达");
+        {
+            let mut sv = sv_ptr.lock().unwrap();
+            let sv = sv.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            sv.smooth_enabled = false;
+            sv.inertia_enabled = false;
+            // 清模板：prepare_layout 无模板时早退，手注的 content_total_height 不会被小几何重算覆盖
+            sv.set_content_template(None);
+            sv.content_total_height.set(1200.0);
+            // 页模板无显式尺寸 → 手铺几何，使 is_inside 命中（真机布局会给 match_parent 尺寸）
+            sv.set_position(0.0, 40.0);
+            sv.set_size(600.0, 360.0);
+        }
+        let before = sv_ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+
+        // Tab 在 (0,0,600,400)，内容面板约从标签条下方起；取面板中部派发 wheel。
+        let tab_ptr = reg.get(1).unwrap();
+        let (cx, cy, cw, ch) = tab_ptr.lock().unwrap().as_any().downcast_ref::<TabControl>().unwrap().content_rect();
+        let wx = cx + cw * 0.5;
+        let wy = cy + ch * 0.5;
+        let _ = reg.handle_mouse_wheel(wx, wy, 0.0, -60.0);
+
+        let after = sv_ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+        assert!(
+            after > before + 0.5,
+            "Tab 内容区滚轮应下钻到页内 ScrollView：before={before} after={after}"
+        );
+    }
+
+    /// 第三层根因回归：滚轮把增量并入页内 SV 的动画 target，offset 依赖逐帧推进。
+    /// `has_animation_widgets()` 若只扫顶层，app 会跳过 LoadingTick ⇒ 上面虽已写入 target
+    /// 却永远推不动（真机日志 off_before=0 off_after=0，画面零变化）。
+    /// 钉住：动画期间本门为 true，且 `tick_loading_widgets()` 真能把页内 SV 往前推。
+    #[test]
+    fn loading_tick_stays_alive_for_scrollview_inside_tab_page() {
+        use crate::component::widget::scrollview::ScrollView;
+
+        let mut reg = registry_with_sv_page();
+        let sv_ptr = reg.locate_inner_widget(7100).expect("页内 ScrollView 应可达");
+        {
+            let mut sv = sv_ptr.lock().unwrap();
+            let sv = sv.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            sv.set_content_template(None);
+            sv.content_total_height.set(1200.0);
+            sv.set_position(0.0, 40.0);
+            sv.set_size(600.0, 360.0);
+        }
+        assert!(!reg.has_animation_widgets(), "空闲统计页不应保持 LoadingTick 空转");
+
+        let tab_ptr = reg.get(1).unwrap();
+        let (cx, cy, cw, ch) = tab_ptr
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<TabControl>()
+            .unwrap()
+            .content_rect();
+        let _ = reg.handle_mouse_wheel(cx + cw * 0.5, cy + ch * 0.5, 0.0, -60.0);
+
+        assert!(
+            reg.has_animation_widgets(),
+            "滚轮注入动画后 registry 必须保住 LoadingTick 节拍（改前只扫顶层 ⇒ false）"
+        );
+
+        let before = sv_ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+        let mut advanced = false;
+        for _ in 0..20 {
+            if reg.tick_loading_widgets().0 {
+                advanced = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let after = sv_ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset;
+        assert!(advanced, "LoadingTick 应推进页内 SV 滚动动画");
+        assert!(
+            after > before + 0.5,
+            "页内 SV 偏移应被 LoadingTick 推进：before={before} after={after}"
         );
     }
 

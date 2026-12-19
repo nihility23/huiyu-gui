@@ -1049,25 +1049,42 @@ impl Widget for TreeSelect {
             render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
         }
 
-        // 右侧图标：hover 且已有选中（非搜索态）→ 清除按钮 ✕（热区悬停加深），否则下拉箭头 ⌄
+        // 右侧图标：hover 且已有选中（非搜索态）→ 清除按钮 ✕（热区悬停加深），否则画几何 chevron。
+        // 下拉箭头刻意用线段而非 `⌄` 字形：U+2304 在 12px 正文字体下墨迹既窄（实测宽约 5px）
+        // 又偏 em-box 下沿（实测中心比框心低约 4px），无法靠偏移同时修正宽度与垂直居中。
+        // 几何 chevron 的包围盒中心恒为 (cx, cy)，与 Select 的箭头口径一致。
         let show_clear = self.is_hovered && !self.is_searching() && self.has_selection();
-        let (icon, icon_color) = if show_clear {
+        if show_clear {
             let c = if self.is_clear_hovered {
                 Color::rgb(96, 98, 102)
             } else {
                 Color::rgb(170, 172, 178)
             };
-            ("✕".to_string(), c)
+            let clear = Text::new(
+                (self.x + self.width - 20.0) as i32,
+                (self.y + (self.height - 12.0) / 2.0) as i32,
+                "✕".to_string(),
+            ).with_font(font);
+            render.draw_shape(Shape::Text(ShapeAttr(clear,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))))));
         } else {
-            ("⌄".to_string(), Color::rgb(150, 150, 150))
-        };
-        let arrow = Text::new(
-            (self.x + self.width - 20.0) as i32,
-            (self.y + (self.height - 12.0) / 2.0) as i32,
-            icon,
-        ).with_font(font);
-        render.draw_shape(Shape::Text(ShapeAttr(arrow,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color))))));
+            use huiyu_gui_graphics::basic_shape::line::Line;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let (cx, cy) = (self.x + self.width - 16.0, self.y + self.height / 2.0);
+            let color = Color::rgb(150, 150, 150);
+            let [left, tip, right] = chevron_points(cx, cy, self.is_expanded);
+            let sad = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(color)));
+            for (a, b) in [(left, tip), (tip, right)] {
+                let line = Line {
+                    p1: Point::new(a.0, a.1),
+                    p2: Point::new(b.0, b.1),
+                    width: 2.0,
+                    color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(line, sad.clone())));
+            }
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
@@ -1097,6 +1114,27 @@ impl Widget for TreeSelect {
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }
+}
+
+/// 下拉 chevron 的几何顶点 `[左端, 尖端, 右端]`（屏幕坐标，i32）。
+///
+/// TreeSelect / Cascader 共用；中心 `(cx, cy)` 即触发框右端图标的中心——包围盒严格
+/// 关于 cy 对称（上沿 `cy - HALF_H`、尖端 `cy + HALF_H`），不会再像 `⌄` 字形那样
+/// 偏 em-box 下沿。`up=false` 画向下的 V，`up=true` 画向上的 Λ（展开态）。
+const CHEVRON_HALF_W: f32 = 5.0;
+const CHEVRON_HALF_H: f32 = 3.0;
+
+pub(crate) fn chevron_points(cx: f32, cy: f32, up: bool) -> [(i32, i32); 3] {
+    let (tip_y, end_y) = if up {
+        (cy - CHEVRON_HALF_H, cy + CHEVRON_HALF_H)
+    } else {
+        (cy + CHEVRON_HALF_H, cy - CHEVRON_HALF_H)
+    };
+    [
+        ((cx - CHEVRON_HALF_W) as i32, end_y as i32),
+        (cx as i32, tip_y as i32),
+        ((cx + CHEVRON_HALF_W) as i32, end_y as i32),
+    ]
 }
 
 #[cfg(test)]
@@ -1290,5 +1328,27 @@ mod searchable_tests {
         assert_eq!(ts.search_cursor, 2);
         // 「呼科吸」无命中科室
         assert!(ts.cur_rows.is_empty());
+    }
+
+    /// 下拉 chevron 必须关于 cy 严格居中、宽度固定 10px、展开时翻向上。
+    /// 这条钉住「⌄ 字形偏 em-box 下沿且窄」的回归——几何化后不再依赖字形墨迹。
+    #[test]
+    fn chevron_is_centered_and_fixed_width() {
+        let (cx, cy) = (100.0_f32, 16.0_f32);
+        let [left, tip, right] = super::chevron_points(cx, cy, false);
+        // 上沿两端同高、关于 cx 对称、宽 10px
+        assert_eq!(left.1, right.1);
+        assert_eq!(right.0 - left.0, 10);
+        assert_eq!((left.0 + right.0) / 2, cx as i32);
+        // V 形包围盒关于 cy 对称：end_y = cy-3, tip = cy+3 → 中点 = cy
+        assert_eq!(left.1, (cy - super::CHEVRON_HALF_H) as i32);
+        assert_eq!(tip.1, (cy + super::CHEVRON_HALF_H) as i32);
+        assert_eq!((left.1 + tip.1) / 2, cy as i32);
+
+        // 展开态翻向上：tip 在 cy-3、两端在 cy+3
+        let [ul, utip, ur] = super::chevron_points(cx, cy, true);
+        assert_eq!(utip.1, (cy - super::CHEVRON_HALF_H) as i32);
+        assert_eq!(ul.1, (cy + super::CHEVRON_HALF_H) as i32);
+        assert_eq!(ul.1, ur.1);
     }
 }

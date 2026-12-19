@@ -1978,17 +1978,32 @@ impl Table {
     /// 滚动指定像素量（垂直，正值=向上，scroll_offset_y 减小）。默认汇入渐进/惯性动画追及，
     /// 两开关均关时回到旧的即时落位语义（零回归）。
     pub fn scroll_by(&mut self, delta_y: f32) {
+        let _ = self.scroll_y_by(delta_y);
+    }
+
+    /// 纵向滚动的「可消费」版本：无纵向溢出（内容未超过可视高）时恒返回 false，
+    /// 不改动任何偏移——供宿主 ScrollView 在滚轮转发时判定「内层没得滚 ⇒ 让事件
+    /// 继续外抛滚动整页」。与 [`scroll_x_by`](Table::scroll_x_by) 同一语义与口径。
+    /// `scroll_by`（返回 `()`）保留作历史调用点兼容，内部即委托本方法。
+    pub fn scroll_y_by(&mut self, delta_y: f32) -> bool {
         let max_offset = self.get_max_scroll_offset_y();
-        if !self.smooth_enabled && !self.inertia_enabled {
-            self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
-            return;
+        if max_offset <= 0.0 || delta_y.abs() < 0.5 {
+            return false;
         }
+        if !self.smooth_enabled && !self.inertia_enabled {
+            let old = self.scroll_offset_y;
+            self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
+            return (self.scroll_offset_y - old).abs() >= 0.5;
+        }
+        let old = self.scroll_offset_y;
         let mut a = self.y_anim.get();
         let snap = a.feed(self.scroll_offset_y, max_offset, -delta_y, self.smooth_enabled, self.inertia_enabled);
         self.y_anim.set(a);
         if snap {
             self.scroll_offset_y = a.target;
         }
+        // 真落位或「动画目标已偏离当前位 ≥ 0.5」都视为需重绘/需消费
+        (self.scroll_offset_y - old).abs() >= 0.5 || (a.target - self.scroll_offset_y).abs() >= 0.5
     }
 
     /// 横向滚动指定像素量（触控板横向手势 / Shift+滚轮 / 外部宿主驱动）。
@@ -3525,9 +3540,28 @@ impl Table {
         (self.width - self.gutter() - self.fixed_left_width() - self.fixed_right_width()).max(0.0)
     }
 
-    /// 最大横向滚动偏移：可滚列总宽超出中部视口的部分。
+    /// 横向滚动的最小可见溢出阈值（px）。`balance_column_widths` 在构建期按表宽把 DSL
+    /// 列宽等比拉伸到恰好铺满（实测总和 1509.9999 vs 视口 1510），运行期视口因 DPI
+    /// 缩放 / 取整会差 1~2px。裸判定 `content > track_w` 一旦被这点残差翻转，就会画出
+    /// 一条滑块宽度≈轨道宽度、实际拖不动的假横向滚动条。所有横滚判定统一走
+    /// [`has_horizontal_overflow`](Table::has_horizontal_overflow)，小于阈值的溢出视为 0。
+    const HSCROLL_MIN_OVERFLOW: f32 = 1.0;
+
+    /// 可滚列总宽超出中部视口的裸差值（未过阈值）。
+    fn horizontal_overflow(&self) -> f32 {
+        self.scrollable_content_width() - self.mid_width()
+    }
+
+    /// 是否真正存在可见的横向溢出。绘制、命中、点击跳转、拖拽、scroll_to/滚轮
+    /// 全部以此为准，杜绝「画了条却滚不动」或「浮点残差画出满宽假条」。
+    fn has_horizontal_overflow(&self) -> bool {
+        self.horizontal_overflow() > Self::HSCROLL_MIN_OVERFLOW
+    }
+
+    /// 最大横向滚动偏移：仅在真正溢出时返回超出量，否则为 0。
     fn max_scroll_x(&self) -> f32 {
-        (self.scrollable_content_width() - self.mid_width()).max(0.0)
+        let over = self.horizontal_overflow();
+        if over > Self::HSCROLL_MIN_OVERFLOW { over } else { 0.0 }
     }
 
     /// 某锁定分组的列下标（保持 DSL 声明顺序）：side=None 即可滚组。
@@ -4359,7 +4393,7 @@ impl Table {
             let total_height = self.content_height();
             let available_height = self.height - self.header_height;
             if total_height > available_height && total_height > 0.0 {
-                let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
+                let scrollbar_height = self.vertical_thumb_height();
                 let scrollable_range = available_height - scrollbar_height;
                 if scrollable_range > 0.0 {
                     let max_offset = total_height - available_height;
@@ -4377,7 +4411,7 @@ impl Table {
             let content = self.scrollable_content_width();
             let track_w = self.mid_width().max(1.0);
             let max_offset = self.max_scroll_x();
-            if content > track_w && content > 0.0 && max_offset > 0.0 {
+            if self.has_horizontal_overflow() && content > 0.0 && max_offset > 0.0 {
                 let scrollbar_width = (track_w * (track_w / content)).max(10.0);
                 let scrollable_range = track_w - scrollbar_width;
                 if scrollable_range > 0.0 {
@@ -4431,7 +4465,7 @@ impl Table {
         let content = self.scrollable_content_width();
         let track_w = self.mid_width();
         let max_offset = self.max_scroll_x();
-        if content <= track_w || max_offset <= 0.0 {
+        if !self.has_horizontal_overflow() || max_offset <= 0.0 {
             return;
         }
         let thumb_w = (track_w * (track_w / content)).max(10.0);
@@ -4448,10 +4482,31 @@ impl Table {
             return;
         }
         let max_offset = total_height - available_height;
-        let thumb_h = (available_height * (available_height / total_height)).max(10.0);
+        let thumb_h = self.vertical_thumb_height();
         let usable = (available_height - thumb_h).max(1.0);
         let ratio = ((my - self.y - self.header_height - thumb_h / 2.0) / usable).clamp(0.0, 1.0);
         self.scroll_offset_y = ratio * max_offset;
+    }
+
+    /// 垂直滑块相对轨道（可视数据区）高度的最大占比。
+    ///
+    /// 标准比例公式 `available² / total` 在「内容刚过一屏」时会退化成几乎占满轨道的
+    /// 大长条：23 行数据、可视 9 行 ⇒ 滑块占轨道 39%，既不好看也让可拖动余量局促。
+    /// 给比例结果封顶到轨道的 1/4，内容远超一屏时比例本就低于上限、行为不变，
+    /// 仅压缩「刚过一屏」这一段；最小 10px 保留以供点按/拖动。
+    const VERTICAL_THUMB_MAX_RATIO: f32 = 0.25;
+
+    /// 垂直滑块高度的唯一真源：绘制 [`Self::scrollbar_y_rect`]、点击跳页
+    /// [`Self::jump_scroll_y_to`]、拖拽映射 [`Self::handle_mouse_drag`] 三处共用，
+    /// 避免各自套公式造成「画在新位置、拖在旧位置」分叉。
+    fn vertical_thumb_height(&self) -> f32 {
+        let total = self.content_height();
+        let available = self.height - self.header_height;
+        if total <= available || total <= 0.0 || available <= 0.0 {
+            return 0.0;
+        }
+        let proportional = available * (available / total);
+        proportional.min(available * Self::VERTICAL_THUMB_MAX_RATIO).max(10.0)
     }
 
     fn scrollbar_y_rect(&self) -> Option<(f32, f32, f32)> {
@@ -4459,7 +4514,7 @@ impl Table {
         let available_height = self.height - self.header_height;
         if total_height > available_height && total_height > 0.0 {
             let max_scroll = total_height - available_height;
-            let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
+            let scrollbar_height = self.vertical_thumb_height();
             let scrollbar_y = self.y + self.header_height + (self.scroll_offset_y / max_scroll) * (available_height - scrollbar_height);
             Some((self.x + self.width - 8.0, scrollbar_y, scrollbar_height))
         } else {
@@ -4470,7 +4525,7 @@ impl Table {
     fn scrollbar_x_rect(&self) -> Option<(f32, f32, f32)> {
         let content = self.scrollable_content_width();
         let track_w = self.mid_width();
-        if content > track_w && content > 0.0 {
+        if self.has_horizontal_overflow() && content > 0.0 {
             let max_scroll = self.max_scroll_x();
             let scrollbar_width = (track_w * (track_w / content)).max(10.0);
             let scrollbar_x = self.mid_x0() + if max_scroll > 0.0 {
@@ -5621,6 +5676,14 @@ impl Table {
                 self.draw_row_line_at(render, row_y + self.row_height);
             }
         }
+        // 行底色铺满整条横带（x .. x+width），其中含表格右缘的垂直滚动条独占带
+        // （`width-8 .. width`）。若不在此补画，鼠标划过滑块所在行时滑块被底色整段抹掉，
+        // 表现为「表格把滚动条遮住 / 滚动条时隐时现」，用户想拖滚动条时先划过数据行、
+        // 滑块先消失。增量帧与全量帧共用的装饰绘制口径：补画滚动条 + 锁定带分界线，
+        // 都裁在本条带内，只恢复被本次重绘覆盖的像素，不越界重画整条轨道。
+        self.draw_scrollbar_y(render);
+        self.draw_scrollbar_x(render);
+        self.draw_fixed_column_lines(render);
         render.pop_clip();
         self.draw_cell_tooltip(render);
     }
@@ -6690,6 +6753,29 @@ mod tests {
         assert!(!narrow.scroll_anim_active());
     }
 
+    /// balance_column_widths 把列宽等比拉伸到恰好铺满时，浮点残差会让 content
+    /// 比 track_w 多出不足 1px，裸判定会画出一条滑块≈轨道、拖不动的假滚动条。
+    /// 这里钉住：亚像素溢出不画条、不给滚动范围；真溢出仍照常画。
+    #[test]
+    fn subpixel_horizontal_overflow_does_not_draw_scrollbar() {
+        // 视口 100px；两列 60 + 39.9999 = 99.9999，溢出不足阈值 → 无条
+        let mut t = Table::new(0.0, 0.0, 100.0, 80.0);
+        t.add_column_fixed("a", "A", 60.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 39.9999, false, FixedColumn::None, vec![]);
+        assert!(!t.has_horizontal_overflow(), "亚像素残差不算溢出");
+        assert_eq!(t.max_scroll_x(), 0.0);
+        assert!(t.scrollbar_x_rect().is_none(), "不应画假滚动条");
+        assert!(!t.scroll_to_offset_x(10.0));
+
+        // 真溢出 21px → 照常画条、可滚
+        let mut real = Table::new(0.0, 0.0, 100.0, 80.0);
+        real.add_column_fixed("a", "A", 60.0, false, FixedColumn::None, vec![]);
+        real.add_column_fixed("b", "B", 61.0, false, FixedColumn::None, vec![]);
+        assert!(real.has_horizontal_overflow());
+        assert!((real.max_scroll_x() - 21.0).abs() < 0.01);
+        assert!(real.scrollbar_x_rect().is_some());
+    }
+
     #[test]
     fn scroll_column_into_view_skips_locked_and_avoids_trailing_gap() {
         let mut t = h_overflow_fixture(); // 中部视口 180px；可滚列（真实下标 1..=8）局部坐标 0/100/.../700
@@ -6734,6 +6820,28 @@ mod tests {
         assert_eq!(t.y_anim.get().target, 0.0, "旧动画目标同钳到新范围，防被继续追及回越界位");
         assert!(!t.scroll_anim_active(), "Idle 态不因换绑被复活");
         assert!(t.scrollbar_y_rect().is_none(), "不满一屏：不出现滚动条");
+    }
+
+    /// 垂直滑块封顶到轨道 1/4：内容刚过一屏时不再是一根大长条；
+    /// 绘制 / 拖拽 / 跳页共用同一高度真源，内容远超一屏时仍走原比例。
+    #[test]
+    fn vertical_thumb_is_capped_and_shared_across_paths() {
+        let t = v_overflow_fixture(); // 可视 180，内容 250（10 行 × 25）
+        let available = t.height - t.header_height; // 180
+        let original = available * (available / t.content_height()); // 129.6 —— 占轨道 72%，大长条
+        let capped = available * Table::VERTICAL_THUMB_MAX_RATIO; // 45
+
+        assert!(original > capped, "夹具应落在需封顶区间");
+        assert_eq!(t.vertical_thumb_height(), capped, "滑块封顶到轨道 1/4");
+        let (_, _, drawn_h) = t.scrollbar_y_rect().expect("溢出应画条");
+        assert_eq!(drawn_h, capped, "绘制高度与真源一致");
+
+        // 内容远超一屏：原比例低于上限时不被截断
+        let mut many = v_overflow_fixture();
+        many.set_data((0..60).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        let small_ratio = available * (available / many.content_height());
+        assert!(small_ratio < capped);
+        assert!((many.vertical_thumb_height() - small_ratio).abs() < 0.01, "长列表保留原比例");
     }
 
     /// 在范围内的 Follow 追及目标必须挺过换绑：真实链路上任一点击派发收尾都会
@@ -9070,5 +9178,150 @@ mod multiline_cell_tests {
             crate::ui::gradient_util::parse_color_style(bad.header_text_color.as_deref().unwrap()).is_none(),
             "非法串不应解析出样式——渲染层据此回退表级而非主题色"
         );
+    }
+}
+
+/// **hover 增量帧不得擦掉滚动条**：C3 把鼠标悬停的相邻行并集成全宽横带（`x .. x+width`），
+/// `render_hover_rows_only` 用底色铺满该带再重画行，但滚动条竖带正落在表格右缘 `width-8..width`
+/// 之内。若增量帧不补画滚动条，鼠标划过滑块所在行时滑块被行底色整段抹掉，表现为「表格把
+/// 滚动条遮住 / 滚动条时隐时现」，也是用户想去拖滚动条时先划过数据行、滑块先消失的根因。
+/// 钉住：整帧画出的滑块像素，在只重绘覆盖它的 hover 行带后必须逐像素保留。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod scrollbar_hover_preserve_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const PW: usize = 400;
+    const PH: usize = 200;
+
+    fn fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..20).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        t
+    }
+
+    fn render_full(t: &Table) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        Widget::render(t, &mut render);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    /// 模拟一次 hover 增量帧：在整帧缓冲之上，只重绘覆盖滑块的那条行带。
+    fn render_hover_band(t: &Table, band: (f32, f32, f32, f32)) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        // 先把整帧铺进同一渲染器，模拟真实持久画布上「上一帧完整、本帧只补一条带」。
+        Widget::render(t, &mut render);
+        t.render_hover_rows_only(&mut render, band);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    fn color(buf: &[u32], x: usize, y: usize) -> u32 {
+        buf[y * PW + x]
+    }
+
+    #[test]
+    fn hover_row_band_keeps_scrollbar_thumb() {
+        let t = fixture();
+        let (sx, sy, sh) = t.scrollbar_y_rect().expect("20 行数据应溢出并画滑块");
+        let sx = sx as usize;
+        let sy = sy as usize;
+        let sh = sh as usize;
+
+        let full = render_full(&t);
+        // 滑块中段一个像素：整帧下应是滑块色（非表底色）。
+        let mid_y = sy + sh / 2;
+        let px_full = color(&full, sx + 3, mid_y);
+        let bg = color(&full, sx - 20, mid_y); // 同一行、滑块左侧的数据区底色
+        assert_ne!(px_full, bg, "滑块像素应与数据区底色不同（前置事实）");
+
+        // 覆盖滑块中段的相邻行带（全宽 = 表宽），正是 C3 hover_damage_rect 的形状。
+        let band = (t.x, sy as f32 - 1.0, t.width, (sh + 2) as f32);
+        let hover = render_hover_band(&t, band);
+        let px_hover = color(&hover, sx + 3, mid_y);
+        assert_eq!(px_hover, px_full, "hover 增量帧重绘覆盖行带后，滑块像素必须保留");
+    }
+
+    /// 病例收藏页（`case_collect.ui`）的场景：末尾「操作」列 `fixed: "right"`，
+    /// 前面多列可横滚，行数据 20 条触发竖滚。锁定带边界线与竖滚滑块同处表格右缘，
+    /// 都会被 hover 行带底色铺掉——钉住两者在增量帧里都恢复。
+    fn fixed_right_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        // 打开锁定带边界线：它默认关闭，打开后才能真正验证「补画固定列分界线」。
+        t.show_fixed_column_line = Some(true);
+        // 两列可横滚 + 末尾操作列固定右侧，对齐病例收藏表的列结构。
+        t.add_column_fixed("value", "值", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("reason", "原因", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("operation", "操作", 100.0, false, FixedColumn::Right, vec![]);
+        t.set_data((0..20).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        t
+    }
+
+    #[test]
+    fn hover_band_keeps_scrollbar_and_fixed_right_border() {
+        let t = fixed_right_fixture();
+        let (sx, sy, sh) = t.scrollbar_y_rect().expect("20 行数据应溢出并画滑块");
+        let sx = sx as usize;
+        let sy = sy as usize;
+        let sh = sh as usize;
+        let mid_y = sy + sh / 2;
+
+        let full = render_full(&t);
+        // `fill_vline` 把线的右缘对齐到边界 x，线宽 1px 落在 x-1 上。
+        let boundary_x = (t.x + t.width - t.fixed_right_width()) as usize - 1;
+        let border_full = color(&full, boundary_x, mid_y);
+        let neighbor_full = color(&full, boundary_x + 3, mid_y);
+        assert_ne!(
+            border_full, neighbor_full,
+            "前置事实：锁定带边界线应与相邻单元格底色不同"
+        );
+        let thumb_full = color(&full, sx + 3, mid_y);
+        let bg_full = color(&full, sx - 20, mid_y);
+        assert_ne!(thumb_full, bg_full, "前置事实：滑块像素应与数据区底色不同");
+
+        // 覆盖滑块中段、从表左缘铺到右缘的整条行带 = C3 hover_damage_rect 的形状。
+        let band = (t.x, sy as f32 - 1.0, t.width, (sh + 2) as f32);
+        let hover = render_hover_band(&t, band);
+
+        assert_eq!(
+            color(&hover, sx + 3, mid_y),
+            thumb_full,
+            "hover 增量帧：竖滚滑块像素必须保留"
+        );
+        assert_eq!(
+            color(&hover, boundary_x, mid_y),
+            border_full,
+            "hover 增量帧：右锁带边界线像素必须保留"
+        );
+
+        // 全量帧 parity：被本次重绘覆盖的整条带内，增量帧应与整帧逐像素一致。
+        // 这样即便以后在右缘新增装饰（新列线、角标等），只要增量帧漏画就会被抓住。
+        let x0 = t.x as usize;
+        let y0 = sy.saturating_sub(1);
+        let x1 = (t.x + t.width) as usize;
+        let y1 = (sy + sh + 1).min(PH - 1);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                assert_eq!(
+                    color(&hover, x, y),
+                    color(&full, x, y),
+                    "hover 增量帧与整帧在覆盖带内应逐像素一致 @ ({x},{y})"
+                );
+            }
+        }
     }
 }

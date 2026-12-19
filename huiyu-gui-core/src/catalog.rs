@@ -1236,6 +1236,11 @@ mod tests {
     /// 四向内边距另在门禁③ 的逐 tag 委托表中核对 get_padding 函数体。
     const LAYOUT_ENGINE_CONSUMED: &[(&str, &str)] = &[("h-align", "h-align"), ("v-align", "v-align")];
 
+    /// 同名不同义的合法工厂臂：(tag, attr) 在工厂里消费的是**控件自己的属性**，
+    /// 与布局引擎按父容器定位子件的同名属性不是一回事，不算「两份词表」退化。
+    /// Pagination 的 `h-align` 决定内部页码条整体靠左/靠右，不是父容器给它的定位。
+    const WIDGET_LOCAL_ALIGN: &[(&str, &str)] = &[("Pagination", "h-align")];
+
     /// 只收当前 tag 的工厂臂与它实际调用的本文件辅助函数；注释和其它臂不算消费点。
     fn factory_attr_literals(src: &str) -> std::collections::HashMap<String, HashSet<String>> {
         use syn::visit::Visit;
@@ -1385,9 +1390,21 @@ mod tests {
     #[test]
     fn layout_engine_consumed_exceptions_are_still_needed() {
         let factory_non_test = strip_test_modules(FACTORY_SRC);
+        // 逐 tag 分辨：只有工厂里出现「未被登记为同名不同义」的消费点才算陈旧。
+        // 否则 Pagination 这类控件自身的 `h-align`（内部页码条对齐）会被误判成
+        // 把布局引擎的父容器定位属性又解析了一遍。
+        let per_tag = factory_attr_literals(FACTORY_SRC);
         let stale: Vec<&str> = LAYOUT_ENGINE_CONSUMED
             .iter()
-            .filter(|(a, _)| factory_non_test.contains(&format!("\"{}\"", a)))
+            .filter(|(a, _)| {
+                if !factory_non_test.contains(&format!("\"{}\"", a)) {
+                    return false;
+                }
+                per_tag.iter().any(|(tag, lits)| {
+                    lits.contains(*a)
+                        && !WIDGET_LOCAL_ALIGN.iter().any(|(t, n)| t == tag && n == a)
+                })
+            })
             .map(|(a, _)| *a)
             .collect();
         assert!(

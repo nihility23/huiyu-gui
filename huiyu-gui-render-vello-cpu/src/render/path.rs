@@ -10,8 +10,7 @@
 // `Shape` 是 kurbo 的展平/包围盒**扩展 trait**（`to_path`/`bounding_box` 都在它上面），
 // 不进作用域就调用不到这些方法。
 use vello_cpu::kurbo::{
-    Arc as KurboArc, BezPath, Circle as KurboCircle, Ellipse as KurboEllipse, Point, Shape as KurboShape, SvgArc,
-    Vec2,
+    BezPath, Circle as KurboCircle, Ellipse as KurboEllipse, Point, Shape as KurboShape, Vec2,
 };
 
 use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
@@ -23,43 +22,8 @@ use huiyu_gui_graphics::basic_shape::polyline::Polyline;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::sector::Sector;
 
-/// 曲线离散容差（逻辑像素）。与 tiny-skia 后端的 `arc_to` 取同一值。
+/// 曲线离散容差（逻辑像素）。圆/椭圆/圆角矩形展平用。
 const CURVE_TOLERANCE: f64 = 0.1;
-
-/// 向路径追加一段 SVG 弧（起点由调用方的上一段决定）。
-///
-/// 与 tiny-skia 后端同构：先转 `kurbo::Arc` 再展成三次贝塞尔；退化（半径为零、
-/// 起终点重合等）时退回直线，保证路径不断开。
-#[allow(clippy::too_many_arguments)]
-fn arc_to(
-    path: &mut BezPath,
-    from: (f64, f64),
-    to: (f64, f64),
-    x_rotation: f64,
-    radius_a: f64,
-    radius_b: f64,
-    large_arc: bool,
-    sweep: bool,
-) {
-    let svg_arc = SvgArc {
-        from: Point::new(from.0, from.1),
-        to: Point::new(to.0, to.1),
-        radii: Vec2::new(radius_a, radius_b),
-        x_rotation,
-        large_arc,
-        sweep,
-    };
-    match KurboArc::from_svg_arc(&svg_arc) {
-        Some(arc) => {
-            arc.to_cubic_beziers(CURVE_TOLERANCE, |p1, p2, p| {
-                path.curve_to(p1, p2, p);
-            });
-        }
-        None => {
-            path.line_to(Point::new(to.0, to.1));
-        }
-    }
-}
 
 /// 四角半径独立的圆角矩形路径（逻辑坐标）。
 ///
@@ -226,34 +190,29 @@ pub(crate) fn polyline_path(polyline: &Polyline) -> Option<BezPath> {
 }
 
 /// 扇形路径：圆心 → 起始边 → 圆弧 → 圆心。
+///
+/// 弧段按 start→end 角度逐段采样，不用 SVG 椭圆弧从起终点反推：后者靠
+/// `large_arc`/`sweep` 标志决定画哪段，占比过半的扇区（>180°）写死
+/// `large_arc=false` 会退化成同起终点的短弧（饼图只剩两条窄边）。
+/// 段数口径与 tiny-skia / wgpu 后端一致：`ceil(|Δangle| * r / 2)`，下限 8。
 pub(crate) fn sector_path(sector: &Sector) -> BezPath {
     let r = sector.radius.max(0) as f64;
     let (cx, cy) = (sector.center.x as f64, sector.center.y as f64);
-    // 框架的角度口径：以数学正方向（x 轴向右、y 轴向上）计时，屏幕 y 轴向下，
-    // 故 y 分量为负——与 tiny-skia 后端一致。
-    let (sx, sy) = (
-        cx + r * (sector.start_angle as f64).cos(),
-        cy - r * (sector.start_angle as f64).sin(),
-    );
-    let (ex, ey) = (
-        cx + r * (sector.end_angle as f64).cos(),
-        cy - r * (sector.end_angle as f64).sin(),
-    );
+    let total = sector.end_angle - sector.start_angle;
+    let segments = (((total.abs() as f64) * r / 2.0).ceil() as usize).max(8);
+    let step = total / segments as f32;
 
     let mut pb = BezPath::new();
     pb.move_to(Point::new(cx, cy));
-    pb.line_to(Point::new(sx, sy));
-    arc_to(
-        &mut pb,
-        (sx, sy),
-        (ex, ey),
-        sector.start_angle as f64,
-        r,
-        r,
-        false,
-        false,
-    );
-    pb.line_to(Point::new(cx, cy));
+    for i in 0..=segments {
+        let a = sector.start_angle + step * i as f32;
+        // 框架角度口径：数学正方向（y 向上），屏幕 y 向下故取负——与 tiny-skia 一致。
+        pb.line_to(Point::new(
+            cx + r * (a as f64).cos(),
+            cy - r * (a as f64).sin(),
+        ));
+    }
+    pb.close_path();
     pb
 }
 
@@ -291,4 +250,44 @@ pub(crate) fn arc_path(arc: &GraphicsArc) -> BezPath {
         ));
     }
     pb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huiyu_gui_graphics::basic_shape::point::Point as GPoint;
+
+    fn sector(start: f32, end: f32, r: i32) -> Sector {
+        Sector::new(GPoint::new(0, 0), r, start, end)
+    }
+
+    #[test]
+    fn large_sector_path_sweeps_past_180_degrees() {
+        // 大扇区（249°）路径须逐段覆盖整段圆弧：末点落在 249° 终点圆上，
+        // 且中途经过左侧（x≈-r）；旧 SVG 弧实现 large_arc=false 会退化成短弧。
+        let r = 100;
+        let start = std::f32::consts::FRAC_PI_2;
+        let end = start + 0.692 * 2.0 * std::f32::consts::PI;
+        let path = sector_path(&sector(start, end, r));
+        let pts: Vec<(f64, f64)> = path
+            .elements()
+            .iter()
+            .filter_map(|el| match el {
+                vello_cpu::kurbo::PathEl::LineTo(p) => Some((p.x, p.y)),
+                _ => None,
+            })
+            .collect();
+        // 圆心(0,0)起点 + 逐段弧点，弧点数量应远大于下限 8。
+        assert!(pts.len() > 100, "大扇区弧段数不足: {}", pts.len());
+        // 末点 = 圆上 end 角度处。
+        let (lx, ly) = pts[pts.len() - 1];
+        let exp_x = r as f64 * (end as f64).cos();
+        let exp_y = -r as f64 * (end as f64).sin();
+        assert!((lx - exp_x).abs() < 1e-2 && (ly - exp_y).abs() < 1e-2);
+        // 中途须扫过左侧半圆。
+        assert!(
+            pts.iter().any(|&(x, _)| x < -(r as f64) * 0.98),
+            "大扇区未扫过左侧半圆"
+        );
+    }
 }

@@ -188,6 +188,7 @@ Pagination {
 | show-jumper | Show jumper input | boolean | true / false | true |
 | show-size-changer | Show page size select | boolean | true / false | true |
 | background-color | Pagination's own area background (fills the widget rect to clear incremental-repaint residue; use `#ffffff` to blend into a white card). Also a universal attribute. | string | colour value (`#rgb` / `#rrggbb` / `#rrggbbaa` / `rgb()` …), omitted = theme background | theme |
+| h-align | Horizontal alignment of the pager **inside** the widget. `right` packs the whole pager against the widget's right edge, leaving slack on the left (the parent layout's `h-align` only positions the widget rect). | string | `left` / `right`; anything else falls back to left | left |
 
 ::: tip Layout and ellipsis
 - Blocks lay left-to-right as "total → first → prev → **page cards** → next → last → page size → jumper", vertically centred.

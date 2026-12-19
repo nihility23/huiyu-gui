@@ -1740,17 +1740,19 @@ impl Application {
                             {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_dirty_widgets_only(win.render.as_mut());
-                                if has_notifications {
-                                    registry.render_notifications(win.render.as_mut());
-                                }
                             }
                             if rail_dirty {
                                 WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                             }
-                            // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回。
+                            // 整页末尾统一合成徽标标记 + 通知：rail 归基础层先画，通知最后画压在其上。
+                            // 通知/浮层若先于 rail 画，rail 本帧整带重绘会把落在停靠条带内的气泡上半部切掉
+                            //（Top rail 时通知 TopRight y=margin=16 正落 0~strip 内）——与全量/draw/overlay 各路同口径。
                             {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_badge_marks(win.render.as_mut());
+                                if has_notifications {
+                                    registry.render_notifications(win.render.as_mut());
+                                }
                             }
                             draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                             win.present();
@@ -1763,15 +1765,15 @@ impl Application {
                                 registry.update_scroll_offsets(win.render.as_mut());
                             }
                             WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
-                            if has_notifications {
-                                let registry = widget_registry.lock().unwrap();
-                                registry.render_notifications(win.render.as_mut());
-                            }
+                            // rail 归基础层先画；通知最后画压在其上，避免 rail 整带重绘切掉条带内气泡。
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                             // 整页末尾统一合成徽标标记（rail 无裁剪重绘会盖掉溢出标记；present 前压回）。
                             {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_badge_marks(win.render.as_mut());
+                                if has_notifications {
+                                    registry.render_notifications(win.render.as_mut());
+                                }
                             }
                             draw_us = crate::common::perf::elapsed_us(&g0).saturating_sub(lock_us);
                             win.present();
@@ -1941,19 +1943,20 @@ impl Application {
                         let t1 = crate::common::time_compat::Instant::now();
                         registry.render_dirty_widgets(win.render.as_mut());
                         let t2 = crate::common::time_compat::Instant::now();
-                        if has_notifications {
-                            registry.render_notifications(win.render.as_mut());
-                        }
                         // 释放表锁：rail 叠加与末尾徽标标记都需重新获取该锁。
                         drop(registry);
                         // 增量帧：若常驻层有脏位（rail 的 active/hover 变更），在其不相交条带上重绘整棵 rail 树。
                         if rail_dirty {
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         }
-                        // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回内容与 rail 之上。
+                        // 整页末尾统一合成徽标标记 + 通知：rail 归基础层先画，通知最后画压在其上。
+                        // 通知原先在 rail 之前画，rail 一脏整带重绘就把条带内的气泡上半部切掉（截图现场）。
                         {
                             let registry = widget_registry.lock().unwrap();
                             registry.render_badge_marks(win.render.as_mut());
+                            if has_notifications {
+                                registry.render_notifications(win.render.as_mut());
+                            }
                         }
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();

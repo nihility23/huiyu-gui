@@ -27,6 +27,11 @@ const SCROLLBAR_W: f32 = 10.0;
 const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
+/// 垂直滑块相对轨道高度的最大占比（与 Table 的 `VERTICAL_THUMB_MAX_RATIO` 同口径）。
+/// 标准比例 `视口/内容 × 轨道` 在「内容刚过一屏」时让滑块几乎占满轨道，`usable = 轨道 - 滑块`
+/// 极小，1:1 拖拽映射下鼠标挪几像素就冲顶/到底——主观即「拖不动、不好使」。封顶到 1/4 后
+/// 可拖行程始终充足；内容远超一屏时比例本就低于上限，行为不变。
+const SCROLLBAR_THUMB_MAX_RATIO: f32 = 0.25;
 
 /// 网格底纹的点直径（逻辑像素）。取 2px：DPI 1.0 下正好是一个可见的十字交点颗粒，
 /// 与原型画布 `radial-gradient(circle,#2a2f3a 1px,transparent 1px)` 的视觉密度一致。
@@ -1963,7 +1968,11 @@ impl ScrollView {
         let _scrollbar_width = SCROLLBAR_W - SCROLLBAR_PAD * 2.0;
         let track_y = self.y + 2.0;
         let track_h = content_h - 4.0;
-        let thumb_h = (content_h / total * track_h).max(20.0);
+        // 封顶到轨道 1/4：内容刚过一屏时原始比例会把滑块撑成几乎占满轨道的大长条，
+        // usable（轨道-滑块）随之缩到几十像素，1:1 拖拽一点点就冲顶/到底，表现为"拖不动"。
+        // 内容远超一屏时原始比例本就低于上限，行为不变；下限 20px 保留可点按尺寸。
+        let proportional = (content_h / total * track_h).max(20.0);
+        let thumb_h = proportional.min((track_h * SCROLLBAR_THUMB_MAX_RATIO).max(20.0));
         let max_scroll = (total - content_h).max(0.0);
         let thumb_y = track_y + if max_scroll > 0.0 {
             (self.scroll_offset / max_scroll) * (track_h - thumb_h)
@@ -1999,6 +2008,20 @@ impl ScrollView {
         self.set_scroll_offset_x(offset);
     }
 
+    /// 把滚动偏移钳制到 [0, max] 并吸附物理像素网格（纯函数，无副作用）。
+    /// 供两个 setter 与动画收敛判定共用，保证「画在哪 / 判收敛用什么」是同一套几何。
+    fn snap_scroll_value(&self, offset: f32, max_scroll: f32) -> f32 {
+        let sf = self.render_scale.get().max(0.01);
+        if (sf - sf.round()).abs() < 0.01 {
+            // 整数缩放（含常见 sf=1.0）：直接取整到逻辑像素即可（保持原有语义）
+            offset.clamp(0.0, max_scroll).round()
+        } else {
+            // 分数缩放：吸附到物理像素网格，保证 dy*scale 为整数
+            let physical = (offset.clamp(0.0, max_scroll) * sf).round();
+            physical / sf
+        }
+    }
+
     /// 设置滚动偏移：钳制到 [0, max_scroll] 并吸附到物理像素网格。
     /// 仅取整到「逻辑整数」在分数 DPI（scale=1.25/1.5）下仍不够：blit_scroll 平移量
     /// `pdy = (dy * scale) as i32` 会截断，而子组件按 `(y - offset) * scale` 精确绘制，
@@ -2006,15 +2029,7 @@ impl ScrollView {
     /// 将 offset 吸附到 `offset * scale` 为整数，则 dy*scale 恒为整数，blit 严格对齐内容位移。
     fn set_scroll_offset(&mut self, offset: f32) {
         let max_scroll = (self.content_total_height.get() - self.height).max(0.0);
-        let sf = self.render_scale.get().max(0.01);
-        let new_offset = if (sf - sf.round()).abs() < 0.01 {
-            // 整数缩放（含常见 sf=1.0）：直接取整到逻辑像素即可（保持原有语义）
-            offset.clamp(0.0, max_scroll).round()
-        } else {
-            // 分数缩放：吸附到物理像素网格，保证 dy*scale 为整数
-            let physical = (offset.clamp(0.0, max_scroll) * sf).round();
-            physical / sf
-        };
+        let new_offset = self.snap_scroll_value(offset, max_scroll);
         // 滚动状态变化：内部展开的 Select 必须收起。下拉浮层是 Overlay，锚定在屏幕坐标
         // 上，不会随内容一起滚动；若放任展开态，视觉上表现为选项悬浮不动、与滚出视野的
         // 源组件脱节（标准交互约定：滚动即关闭下拉）。
@@ -2317,6 +2332,22 @@ impl ScrollView {
         if self.smooth_enabled {
             let k = 1.0 - (-dt / SCROLL_FOLLOW_TAU).exp();
             let val = cur + diff * k;
+            let max_scroll = if is_x {
+                (self.content_total_width.get() - self.inner_width()).max(0.0)
+            } else {
+                (self.content_total_height.get() - self.height).max(0.0)
+            };
+            let snapped = self.snap_scroll_value(val, max_scroll);
+            // 收敛死结：offset 吸附物理像素网格后，若单帧平滑增量不足半格，snap 会把
+            // 每帧增量吃掉 ⇒ offset 原地不动、mode 却仍是 FOLLOW ⇒ has_animation 恒 true
+            // （空闲页常驻 30fps）且 offset 永远差几像素到不了 target。此时直接贴位收敛。
+            if !moved && (snapped - cur).abs() < 0.01 {
+                if is_x { self.set_scroll_offset_x(a.target) } else { self.set_scroll_offset(a.target) }
+                a.mode = SCROLL_MODE_IDLE;
+                a.vel = 0.0;
+                a.target = if is_x { self.scroll_offset_x } else { self.scroll_offset };
+                return a;
+            }
             if is_x { self.set_scroll_offset_x(val) } else { self.set_scroll_offset(val) }
         } else {
             if is_x { self.set_scroll_offset_x(a.target) } else { self.set_scroll_offset(a.target) }
@@ -2333,7 +2364,8 @@ impl ScrollView {
             return true;
         }
         self.prepare_layout();
-        if !self.forward_wheel_to_inner(mx, my, delta) {
+        let inner_consumed = self.forward_wheel_to_inner(mx, my, delta);
+        if !inner_consumed {
             self.handle_scroll(delta);
         }
         // 内容已相对光标位移，按新偏移重算内部 List/Tree 的行级悬停；否则高亮停在滚动前的
@@ -2442,10 +2474,16 @@ impl ScrollView {
                     }
                     inner_scrolled = true;
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if !table.is_scrollbar_dragging() {
-                        table.scroll_by(up_delta * speed);
+                    // 滑块拖拽时吞增量但仍独占本次滚轮（门控同 List）；否则只在表格**真有
+                    // 纵向溢出且真滚动**时消费。旧实现无条件 `inner_scrolled = true`，
+                    // 统计页内嵌的小 Table（行少、无溢出）会把整页滚轮吞掉 ⇒ 外层
+                    // ScrollView 永不滚动（「统计页滚轮不好使」）。无溢出时返回 false
+                    // 让 handle_content_wheel 回退到 `self.handle_scroll(delta)` 滚整页。
+                    if table.is_scrollbar_dragging() {
+                        inner_scrolled = true;
+                    } else {
+                        inner_scrolled = table.scroll_y_by(up_delta * speed);
                     }
-                    inner_scrolled = true;
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     // 上界按渲染缓存的 max_scroll 钳制（经 handle_wheel_scroll，只钳下界会文字消失）：
                     // 内容未溢出时返回 false 留给外层页面滚动；真有溢出（或动画待追及）才消费。
@@ -2758,13 +2796,7 @@ impl ScrollView {
     /// 与纵向 set_scroll_offset 同构；纵向偏移与横向互不影响（两轴独立）。
     fn set_scroll_offset_x(&mut self, offset: f32) {
         let max_scroll = (self.content_total_width.get() - self.inner_width()).max(0.0);
-        let sf = self.render_scale.get().max(0.01);
-        let new_offset = if (sf - sf.round()).abs() < 0.01 {
-            offset.clamp(0.0, max_scroll).round()
-        } else {
-            let physical = (offset.clamp(0.0, max_scroll) * sf).round();
-            physical / sf
-        };
+        let new_offset = self.snap_scroll_value(offset, max_scroll);
         if (new_offset - self.scroll_offset_x).abs() >= 1.0 {
             self.collapse_inner_expanded_selects();
         }
@@ -4592,6 +4624,36 @@ impl ScrollView {
         events
     }
 
+    /// 内容区 Button 的按下态复位（可独立调用，供 `Widget::on_mouse_release` 在
+    /// 「TabPage → ScrollView」这类不经 registry 顶层 release 臂的嵌套里复用）。
+    ///
+    /// `handle_content_click` 命中内嵌按钮时会置 `is_pressed = true`，但这些按钮不在
+    /// registry 顶层 `widgets` 里，顶层的 Button 复位臂遍历不到；通用兜底
+    /// `on_mouse_release` 对内置 Button 又是 no-op。不清除就会每点一次留下一颗永久
+    /// `:pressed` 的按钮——浅色主题下是 `theme.button_bg_pressed` (#d9ecff) 浅蓝底，
+    /// 盖掉 DSL 写的 `background-color`（当前项因 `is_active` 优先级更高才看着正常）。
+    /// 与此前 Badge / ToolBar 的内部按钮回收同口径：抬起无条件清 pressed 并标脏主体，
+    /// 让内嵌按钮在增量帧里重画回常态底色。
+    fn clear_inner_button_pressed(&mut self) -> bool {
+        let inner_buttons: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Button").map(|c| c.widget.clone()).collect()
+        };
+        let mut changed = false;
+        for wp in inner_buttons {
+            if let Ok(mut w) = wp.lock() {
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if btn.is_pressed {
+                        btn.handle_release();
+                        self.mark_child_dirty(&wp);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// 处理鼠标释放（结束滑块拖拽 + 转发到 child Splitter/Slider/Tree/List/Table/Canvas）
     /// `mx, my` 为屏幕坐标，供内部 Canvas 计算抬起时的画布局部坐标。
     pub fn handle_mouse_release(&mut self, mx: f32, my: f32) -> bool {
@@ -4833,6 +4895,9 @@ impl ScrollView {
                 }
             }
         }
+        // 内容区 Button 的按下态回收（与 Badge / ToolBar 的内部按钮同口径）。
+        any_released |= self.clear_inner_button_pressed();
+
         // 通用抬起兜底：内容区的 B 通道自定义组件既不属拖拽候选也不是内置类型，
         // 上面各回收段都扫不到它 → `:pressed` 按下态会永久残留。此处按内容空间坐标把「抬起」
         // 喂给全部交互子件（组件自维状态，非按下态自然返回 false）；抬起是低频操作，
@@ -7014,6 +7079,14 @@ impl Widget for ScrollView {
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
     }
+
+    /// 通用抬起出口：TabPage 内联的 ScrollView 不进 registry 顶层 release 臂，
+    /// 由 TabControl 的通用兜底调到此处。只回收内容区 Button 的按下态，不复用完整
+    /// `handle_mouse_release`——否则会抢在 registry 显式调用之前消费掉滚动条拖拽态，
+    /// 令 `dragging_widget_id` 无法复位。
+    fn on_mouse_release(&mut self, _x: f32, _y: f32) -> bool {
+        self.clear_inner_button_pressed()
+    }
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
@@ -7725,6 +7798,42 @@ mod scroll_animator_tests {
         assert!(matches!(a.jump_to(60.0, 100.0, 99999.0, true), ScrollJump::Follow), "越界钳到 max 后因差值够大而转入 Follow");
         assert_eq!(a.target, 100.0);
         assert!(a.is_active());
+    }
+
+    /// 内容刚过一屏时滑块不得撑满轨道：标准比例 `视口/内容 × 轨道` 此时逼近 1，
+    /// usable（轨道-滑块）缩到几十像素，1:1 拖拽挪一点就冲顶/到底——即"拖不动"。
+    /// 钉住封顶到 1/4，且绘制几何、拖拽映射、点击跳页共用同一 `scrollbar_geometry`。
+    #[test]
+    fn thumb_capped_when_content_barely_overflows() {
+        let mut s = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        s.viewport_width = 300.0;
+        let content_h = s.height; // 200
+        let track_h = content_h - 4.0; // 196
+        // 内容只比视口多 20px：原比例 200/220×196≈178（占轨道 91%），封顶后 49
+        s.content_total_height.set(content_h + 20.0);
+        let (_x, _thumb_y, thumb_h, th) = s.scrollbar_geometry().expect("溢出应画条");
+        assert_eq!(th, track_h);
+        assert!((thumb_h - track_h * SCROLLBAR_THUMB_MAX_RATIO).abs() < 0.01,
+            "刚过一屏封顶到轨道 1/4，实际 {thumb_h}");
+        assert!(track_h - thumb_h >= track_h * 0.7, "可拖行程须充足");
+
+        // 内容远超一屏：原比例低于上限，不被封顶截断
+        s.content_total_height.set(content_h * 20.0);
+        let (_, _, long_thumb, _) = s.scrollbar_geometry().unwrap();
+        let proportional = (content_h / (content_h * 20.0) * track_h).max(20.0);
+        assert!((long_thumb - proportional).abs() < 0.01, "长内容保留原比例，实际 {long_thumb}");
+
+        // 拖拽映射用同一几何：滑块行程末端正好落在 max_scroll
+        s.content_total_height.set(content_h + 20.0);
+        let (_, thumb_y, th_h, _) = s.scrollbar_geometry().unwrap();
+        let track_y = s.y + 2.0;
+        let usable = track_h - th_h;
+        s.is_thumb_dragging = true;
+        s.thumb_drag_grab_offset = 0.0;
+        s.handle_thumb_drag(track_y + usable); // 拖到行程底
+        assert!((s.scroll_offset - 20.0).abs() < 0.01, "拖到底=max_scroll(20)，实际 {}", s.scroll_offset);
+        // 封顶后 thumb 仍在轨道内、起点与几何一致
+        assert!(thumb_y >= track_y && thumb_y + th_h <= track_y + track_h + 0.01);
     }
 }
 
@@ -9264,5 +9373,168 @@ mod scroll_blit_roundtrip_scrollview_tests {
                 assert_rows_visible(&buf, scale, sv.scroll_offset, &format!("scroll→{t}"));
             }
         }
+    }
+}
+
+/// **ScrollView 内嵌 Button 的按下态回收**：`handle_content_click` 会把命中按钮置
+/// `is_pressed = true`，但内嵌按钮不在 registry 顶层 widgets 中，顶层 release 的
+/// Button 复位臂够不到；若不在此清除，每次点击都留下一颗永久 `:pressed` 的按钮
+/// （浅色主题下呈 #d9ecff 浅蓝底，盖掉 DSL 声明的 `background-color`）。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod inner_button_release_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    const BTN_ID: u64 = 9521;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn sv_with_button() -> ScrollView {
+        let mut btn = Component::new("Button".to_string());
+        btn.id = BTN_ID;
+        btn.attributes.insert("text".to_string(), AttrValue::String("年".to_string()));
+        btn.attributes.insert("width".to_string(), px(60.0));
+        btn.attributes.insert("height".to_string(), px(30.0));
+        btn.attributes.insert("background-color".to_string(), AttrValue::String("#0e2b4e".to_string()));
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(btn));
+        sv
+    }
+
+    #[test]
+    fn release_clears_pressed_state_of_inner_button() {
+        let mut sv = sv_with_button();
+        let inner = sv.find_widget_by_id(BTN_ID).expect("内容模板里的 Button 应已建件");
+        let (cx, cy) = inner.lock().unwrap().get_position();
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        let dnd = std::collections::HashSet::new();
+
+        assert!(
+            sv.handle_content_click(cx + 8.0, cy + 8.0, &dnd, &mut render).is_some(),
+            "命中内部 Button 应由 ScrollView 接管"
+        );
+        assert!(
+            inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_pressed,
+            "按下应置 pressed（本用例的前置事实）"
+        );
+
+        assert!(
+            sv.handle_mouse_release(cx + 8.0, cy + 8.0),
+            "复位按下态后应向上报告需要重绘"
+        );
+        assert!(
+            !inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_pressed,
+            "抬起必须清除 pressed，否则 :pressed 底色永久残留"
+        );
+        assert!(
+            sv.dirty_children.borrow().iter().any(|c| Arc::ptr_eq(c, &inner)),
+            "复位后须标脏内嵌按钮，增量帧才能画回 DSL 声明的底色"
+        );
+    }
+
+    /// TabPage 内联时 registry 的显式 release 臂够不到 ScrollView，只能经
+    /// TabControl 通用兜底调 `Widget::on_mouse_release`；这条路径也必须回收 pressed。
+    #[test]
+    fn on_mouse_release_also_clears_pressed_for_tab_nesting() {
+        let mut sv = sv_with_button();
+        let inner = sv.find_widget_by_id(BTN_ID).expect("内容模板里的 Button 应已建件");
+        let (cx, cy) = inner.lock().unwrap().get_position();
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        let dnd = std::collections::HashSet::new();
+        assert!(sv.handle_content_click(cx + 8.0, cy + 8.0, &dnd, &mut render).is_some());
+        assert!(inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_pressed);
+
+        assert!(sv.on_mouse_release(cx + 8.0, cy + 8.0));
+        assert!(
+            !inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_pressed,
+            "Tab 嵌套路径也必须清 pressed，否则浅蓝底残留"
+        );
+    }
+}
+
+// ======================== 滚轮透传回归 ========================
+
+/// **内层 Table 无溢出时滚轮必须透传给外层 ScrollView**：统计页根 ScrollView 内嵌大量
+/// 小 Table（列多但行少、数据区高度被 weight 限死），光标落在这些 Table 上时滚轮被
+/// `forward_wheel_to_inner` 无条件吞掉（旧实现 `inner_scrolled = true` 恒置），外层
+/// 整页滚动条纹丝不动——表现为「统计页鼠标滚轮不好使」，而病例管理页 Table 直接挂
+/// 在顶层、滚轮由 registry 直接推表，故正常。钉住：命中无溢出内层 Table 时外层
+/// `handle_content_wheel` 必须真的推进自身 scroll_offset；Table 真有溢出时仍独占滚轮。
+#[cfg(test)]
+mod inner_wheel_bubble_tests {
+    use super::*;
+    use crate::component::widget::table::{FixedColumn, Table};
+    use std::sync::Arc;
+
+    fn outer_with_table(table: Table, tw: f32, th: f32) -> (ScrollView, WidgetPtr) {
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 200.0);
+        // 关掉渐进/惯性：本测试只验事件透传与偏移落位，不验动画曲线
+        sv.smooth_enabled = false;
+        sv.inertia_enabled = false;
+        // 无内容模板 → prepare_layout 早退，手注命中缓存不会被重建
+        sv.content_total_height.set(1000.0); // 外层真有溢出可滚
+        let ptr: WidgetPtr = Arc::new(std::sync::Mutex::new(Box::new(table)));
+        let cw = CachedWidget {
+            template_id: 1,
+            tag: "Table".to_string(),
+            widget: ptr.clone(),
+            click_handler: None,
+            binding_name: None,
+            x: 0.0,
+            y: 0.0,
+            width: tw,
+            height: th,
+        };
+        *sv.interactive_widgets.borrow_mut() = vec![cw];
+        (sv, ptr)
+    }
+
+    fn small_table() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 100.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("v", "V", 120.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["a".to_string(), "b".to_string()]); // 2 行 < 可视 80px ⇒ 无溢出
+        t
+    }
+
+    #[test]
+    fn wheel_over_non_overflowing_inner_table_scrolls_outer() {
+        let (mut sv, _ptr) = outer_with_table(small_table(), 400.0, 100.0);
+        let before = sv.scroll_offset;
+        // 光标落在 Table 矩形内，delta 正值=向下滚（handle_content_wheel 约定）
+        sv.handle_content_wheel(200.0, 50.0, 120.0);
+        assert!(
+            sv.scroll_offset > before + 0.5,
+            "内层 Table 无溢出时滚轮应透传外层：before={before} after={}",
+            sv.scroll_offset
+        );
+    }
+
+    /// 反向用例：内层 Table 真有溢出时滚轮仍须被它独占，外层整页不能跟着动。
+    #[test]
+    fn wheel_over_overflowing_inner_table_stays_inner() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 100.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("v", "V", 120.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..20).map(|i| format!("r{i}")).collect::<Vec<_>>()); // 20 行 ≫ 可视高
+        let (mut sv, ptr) = outer_with_table(t, 400.0, 100.0);
+        let outer_before = sv.scroll_offset;
+        sv.handle_content_wheel(200.0, 50.0, 120.0);
+        assert!(
+            (sv.scroll_offset - outer_before).abs() < 0.5,
+            "内层 Table 真溢出时应独占滚轮，外层不得滚动：after={}",
+            sv.scroll_offset
+        );
+        let offset = ptr.lock().unwrap().as_any().downcast_ref::<Table>().unwrap().scroll_offset_y;
+        assert!(offset > 0.5, "内层 Table 自身应滚动：offset={offset}");
     }
 }

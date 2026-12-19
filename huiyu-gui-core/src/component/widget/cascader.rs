@@ -603,14 +603,26 @@ impl Widget for Cascader {
         render.draw_shape(Shape::Text(ShapeAttr(tshape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
 
-        // 右侧下拉箭头
-        let arrow = Text::new(
-            (self.x + self.width - 20.0) as i32,
-            (self.y + (self.height - 12.0) / 2.0) as i32,
-            "⌄".to_string(),
-        ).with_font(font);
-        render.draw_shape(Shape::Text(ShapeAttr(arrow,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150)))))));
+        // 右侧下拉箭头：几何 chevron（与 TreeSelect 共用同一几何源），不用 `⌄` 字形——
+        // 后者在 12px 正文字体下墨迹窄且偏 em-box 下沿，无法同时满足宽度与垂直居中。
+        {
+            use huiyu_gui_graphics::basic_shape::line::Line;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let (cx, cy) = (self.x + self.width - 16.0, self.y + self.height / 2.0);
+            let color = Color::rgb(150, 150, 150);
+            let [left, tip, right] = super::tree_select::chevron_points(cx, cy, self.is_expanded);
+            let sad = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(color)));
+            for (a, b) in [(left, tip), (tip, right)] {
+                let line = Line {
+                    p1: Point::new(a.0, a.1),
+                    p2: Point::new(b.0, b.1),
+                    width: 2.0,
+                    color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(line, sad.clone())));
+            }
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }

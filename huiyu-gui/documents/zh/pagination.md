@@ -188,6 +188,7 @@ Pagination {
 | show-jumper | 是否显示跳转输入框 | boolean | true / false | true |
 | show-size-changer | 是否显示每页条数选择 | boolean | true / false | true |
 | background-color | 分页条自身区域底色（铺满组件矩形，用于清除增量重绘残影；与卡片白底融合可设 `#ffffff`） | string | 色值（`#rgb` / `#rrggbb` / `#rrggbbaa` / `rgb()` 等），省略则回落主题背景色 | theme |
+| h-align | 控件**内部**元素的水平对齐；`right` 把整条分页贴到自身右缘，空白留在左侧（外层布局的 `h-align` 只对齐组件矩形，不管内部留白） | string | `left` / `right`，其余值回落 left | left |
 
 ::: tip 布局与省略号
 - 各功能块按「总条数 → 首页 → 上一页 → **页数卡片** → 下一页 → 尾页 → 每页条数 → 跳转」顺序从左到右排布，垂直居中。
