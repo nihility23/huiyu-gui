@@ -574,8 +574,9 @@ RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致
 >
 > **M102·T3（2026-12-08 落码）提供了第二条通路，但原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除、产品档位恒关**：
 > 通路实现为 CPU 只把本帧脏区 `replaceRegion` 进自建的**驻留三缓冲纹理**（`MTLStorageModeShared`），再 `nextDrawable` + 一条 blit **整幅**拷进 drawable——省掉的是「整幅 CPU→GPU 上传」那一段，blit 仍整幅（drawable 内容未定义这一点不会因为驻留纹理而改变，池化 drawable 上一轮的内容不能假设还是本 UI 的）。脏区→上传矩形的折算、damage 内 alpha 补齐两个决策都在 `huiyu-gui-graphics/src/render.rs`（`upload_regions` / `force_opaque_in_damage`，cfg-free + 常驻单测）。
-> ⚠ **该通路的收益与画面正确性只有 mac / iOS 真机能取证**（撕裂 / 闪烁 / vsync 对齐），四条判据在册未勾，
-> 故产品档位保持**关**；见 [Roadmap.md · M102](huiyu-gui/docs/roadmap/Roadmap.md#m102--提交面优化p1)。
+> ⚠ **该通路的收益与画面正确性只有 mac / iOS 真机能取证**（撕裂 / 闪烁 / vsync 对齐），四条真机判据于
+> 2026-12-20 经用户裁决归档去除（不考虑 iOS、通路恒关、验收对象 `HYGUI_METAL_RESIDENT` 已删除），归档明确
+> 标注「未真机通过、日后翻档须重新立项验收」；产品档位保持**关**；见 [完成归档 · M102](huiyu-gui/docs/roadmap/RoadmapFinished.md#m102)。
 >
 > **例外：Android `AndroidSurface` 也拿不到脏区收益。** `ANativeWindow` 没有 buffer age 查询，
 > `lock()` 拿到的可能是队列里任意一张缓冲（典型双缓冲即两帧前的内容），只写本帧脏区会让其余像素
@@ -3771,9 +3772,9 @@ TEAM_ID=<你的AppleTeamID> bash scripts/ios/package_ios_mac.sh
   （与 Android 同），或把 `assets/` 加进壳工程 bundle 资源并将资源根指向 `[NSBundle mainBundle]`。
   真机首跑若文字空白/在 shaping 处报错，先查这一条。
 - **Metal 呈现的脏区收益只有驻留通路能拿，且未真机取证**：drawable 池化、内容未定义，故缺省的直写通路
-  始终整幅 `replaceRegion`，仅靠 `Some(空)` 跳过无变化帧；M102·T3 的驻留纹理通路已落码但**缺省关**
-  （真机判据四条在册未勾，本机只能过 `cargo check --target aarch64-apple-ios` 类型校验）。
-  详见 [§3.6](#36-2d-图层模型与渲染管线) 与 [Roadmap.md · M102](huiyu-gui/docs/roadmap/Roadmap.md)。
+  始终整幅 `replaceRegion`，仅靠 `Some(空)` 跳过无变化帧；M102·T3 的驻留纹理通路已落码但**缺省关、恒关**
+  （四条真机判据于 2026-12-20 经用户裁决归档去除，标注「未真机通过」；本机只能过 `cargo check --target aarch64-apple-ios` 类型校验）。
+  详见 [§3.6](#36-2d-图层模型与渲染管线) 与 [完成归档 · M102](huiyu-gui/docs/roadmap/RoadmapFinished.md#m102)。
 - `Html` 叠加需显式开 `webview` feature 转发；真机若 wry 的 `build_as_child` 不被支持会
   warn 后退为占位底色，不 panic。
 - 模拟器目标是 `aarch64-apple-ios-sim`（Apple Silicon）；上 App Store 需去掉模拟器产物。

@@ -88,7 +88,7 @@
 <a id="m19"></a>
 ## M19 · macOS 高分屏
 
-交付既有 CPU 光栅、增量与呈现优化；桌面默认 tiny-skia，wgpu 显式开启。M102 的真机呈现验收仍在册。
+交付既有 CPU 光栅、增量与呈现优化；桌面默认 tiny-skia，wgpu 显式开启。M102 四条真机呈现验收已于 2026-12-20 由用户裁决归档去除（见 [完成归档 · M102](RoadmapFinished.md#m102)），不属于在册余数。
 
 <a id="m20"></a>
 ## M20 · 设计区域
@@ -350,6 +350,15 @@ advice §57：提交/复位泵按 host_content_children 下钻，修复浮层 Li
 ## M102 · 提交面已交付实现
 
 交付既有分相插桩、Metal 驻留纹理/局部上传和回退实现。HYGUI_METAL_RESIDENT 默认关；三缓冲保护在飞帧，swapchain/drawable 仍整幅重建。macOS/iOS 的耗时、像素、观感和失败回退验收留 Roadmap。
+
+**四条真机验收结清（2026-12-20，用户裁决归档）**：Roadmap 原挂四条 `[ ]`——提交耗时（`perf|present.surface` 分相）、观感（撕裂/闪烁/vsync/多窗）、像素一致（对 `HYGUI_METAL_XACT=1` 旧路径）、失败回退（`HYGUI_METAL_RESIDENT=0` 及纹理/队列/blit 失败）。用户裁决「不考虑 iOS 直接通过」，归档去除，依据如实记录：
+
+- **通路恒关**：`window::metal_resident_enabled()` 恒 `false`（mac 的 `MacSurface` 与 iOS 的 `MetalSurface` 共用），产品档位为整幅直写；驻留纹理通路实现保留在代码内但永不启用。
+- **验收对象已不存在**：原 `HYGUI_METAL_RESIDENT` 环境变量通道已删除，第 4 条「验证 `HYGUI_METAL_RESIDENT=0`」无对象可验；iOS 侧仅有 `cargo check --target aarch64-apple-ios` 类型背书，mac 侧连编译都未做。
+- **环境限制**：开发机为 Windows，mac/iOS 真机耗时、撕裂、像素对照、失败回退在此环境无法取证；`perf|present.surface` 分相插桩（`mac_surface.rs` / `metal_surface.rs`）已在位但无真机读数。
+- **M102 附带项 D2 已落地**：`HYGUI_PAR_RASTER` 自适应默认档（`4272f5a` 起未设 env = 按页面工作量定带数，`=0` 串行 / `=1` 满带 / `HYGUI_PAR_RASTER_BANDS=n` 覆写）；Windows CPU 的 T1.2 DXGI 暂缓。
+
+**不改写为通过**：本次是用户裁决清除待办，不等于四条真机判据通过；日后若要翻开关驻留纹理通路，须重新立项补齐 mac/iOS 真机耗时、观感、像素与回退验收。
 
 <a id="m103"></a>
 ## M103 · 框架与取证工装

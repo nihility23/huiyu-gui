@@ -27,12 +27,14 @@
 > 2026-12-20：M31 判据④「完整快照边界」经代码取证确认文档欠账——可视区取数接口（`Tree::visible_range`/
 > `Table::visible_rows`/`GridView::bake_window`/`model_rows` 惰性句柄）与常驻测试均在位，"Table/Tree 及排序/过滤/变高
 > 保留完整快照"是结清时钉死的设计决策（不包装成全惰性），补记入 [完成归档](RoadmapFinished.md#m31)，本条从在册去除。
+> 2026-12-20：M102 四条 mac/iOS 真机验收（提交耗时/观感/像素一致/回退）经用户裁决「不考虑 iOS 直接通过」
+> 归档去除——驻留纹理通路产品档位恒关（`metal_resident_enabled() -> false`）、`HYGUI_METAL_RESIDENT`
+> 环境变量通道已删除、验收对象已不存在；补记入 [完成归档](RoadmapFinished.md#m102)，如实标注真机验收未做、日后翻档须重新立项。
 
-**在册**：8 个章节，27 条待办、6 条部分交付或待验。
+**在册**：7 个章节，23 条待办、6 条部分交付或待验。
 
 | 章节 | 待办 | 部分/待验 |
 |---|---|---|
-| M102 · 提交面优化（P1） | 4 | 0 |
 | M101 · GPU 性能优化与工装（P1） | 0 | 3 |
 | M32 · 通用手势识别层（P1）——待开工 | 7 | 0 |
 | M34 · 样式与视觉能力补齐（P2）——待开工 | 6 | 0 |
@@ -40,22 +42,6 @@
 | advice 驱动批次（P2） | 1 | 2 |
 | M104 · 流媒体接帧（P2） | 5 | 0 |
 | M105 · 独立呈现面扩展（P1，A2 天然规避已归档） | 2 | 0 |
-
----
-
-## M102 · 提交面优化（P1）
-
-> 来源：M101·C6 的 macOS 提交段瓶颈。台账来源：advice §82（2026-12-18 并入）。目标：2160×1440 下局部上传的提交成本不随窗口面积线性增长，目标 <1–3ms。
-> 实现记录见 [完成归档](RoadmapFinished.md#m102)。
-
-- [ ] **提交耗时**：macOS / iOS 真机记录拖拽缩放与小脏帧的 `perf|present.surface`，核对 `buffer_mut/raster_copy/alpha_fixup/wait_drawable/upload/submit`、`regions`、`path`；判定提交段是否摆脱面积线性增长。
-- [ ] **观感**：拖拽窗口、快速 hover、浮层开合无撕裂、闪烁或残影；覆盖 vsync / ProMotion 与多窗。
-- [ ] **像素一致**：与 `HYGUI_METAL_XACT=1` 旧同步路径执行同一交互序列并对照截图。
-- [ ] **回退**：验证 `HYGUI_METAL_RESIDENT=0` 及纹理/命令队列/blit 失败时回到整幅上传，切回后自动整幅同步。
-
-**关键约束**：默认关闭 `HYGUI_METAL_RESIDENT`；驻留纹理三缓冲以避免 CPU 改写在飞帧。drawable 内容未定义，上传可局部、blit 必须整幅。resize 重建纹理池后的抖动仍需取证。Windows 开发机不能代替上述验收。
-
-**另待评估**：~~`HYGUI_PAR_RASTER` 是否改为自适应默认档~~ ✅ 已落地（D2，`4272f5a` 起未设 env = 按页面工作量自适应定带数；`=0` 一键串行、`=1` 满带强切、`HYGUI_PAR_RASTER_BANDS=n` 覆写保留）；Windows CPU 的 T1.2 DXGI 暂缓。
 
 ---
 
