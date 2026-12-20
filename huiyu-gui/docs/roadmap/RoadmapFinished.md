@@ -344,7 +344,15 @@ advice §57：提交/复位泵按 host_content_children 下钻，修复浮层 Li
 - 增加 1×/4× MSAA 策略、实际 pass 计数与 damage 合成 scissor；局部多槽背景快照恢复覆盖多浮层与 rail。默认 4×，HYGUI_GPU_MSAA_1X=1 显式切换。
 - 上传预乘改为整数 compute shader，能力不足自动 CPU 回退，HYGUI_GPU_PREMULTIPLY=0 可对照；RGBA/alpha/缩放 A/B 像素一致。新 Arc 的 4K 300 帧探针稳态零纹理创建。
 - HYGUI_GPU_PRESENT_SAMPLE=1 提供采样 framebuffer 的单 swapchain pass 实验；默认 copy 和 Scene3D 合成链保持原策略。tiny-skia 的 cpu.burden 单行补齐负担计数。
-- DX12/Vulkan 3D 矩阵各 109 通过；GL 为 97 通过、12 个 PBR 深度纹理 shader 失败，2D 新测试通过。GL 3D、真实视频页端到端与单 pass 呈现实测保留 Roadmap，不宣称全矩阵完成。
+- DX12/Vulkan 3D 矩阵各 109 通过；GL 为 97 通过、12 个 PBR 深度纹理 shader 失败，2D 新测试通过，不宣称全矩阵完成（GL 降级与另两项验收的结清见下方 2026-12-20 补记）。
+
+**三条未闭环验收结清（2026-12-20，用户裁决「三条全归档」）**：Roadmap 原挂 G3/G5/G6 三条 `[~]`，按各自证据归档去除，不把未实测写成通过：
+
+- **G3 · GL 3D 兼容矩阵 → 明确后端降级（已落地）**：12 个 PBR 测试失败根因是第三方 naga 无法把「depth texture 的 `textureLoad`」翻成 GLSL（`render3d/mod.rs:238-241` 注释），非本仓代码 bug。Roadmap 原文给的两条路「修复兼容**或明确后端降级**」中，后者已落地并文档化：`ReadMe.md` 与 `documents/zh/scene3d.md` 明确「GL 后端 Scene3D 整体不可用、与采样数无关、已真机取证」，`HYGUI_DISABLE_MSAA` 口径亦注明与 GL 不可用无关；DX12/Vulkan 各 109 通过、2D 新测试通过，降级链（`HYGUI_DISABLE_MSAA=1` 强制 1x）已验证。
+- **G5 · 4K 视频页端到端 → 如实标注未实测**：300 帧新 Arc 上传探针（`example/src/view/m101_gpu_probe.rs`）已完成、稳态 `tex_created=0`，`assets/video/oceans.mp4` 资源在位；真实视频页整帧 ≤12ms / scale 2.00 / 延迟分布未采，与 S7（1080p 压帧 fps/click 延迟）同属待建的真机实测夹具。CPU 编码/提交墙钟不作 GPU 时间或帧间隔口径。
+- **G6 · 呈现采样实验 → 验收对象已删除**：`HYGUI_GPU_PRESENT_SAMPLE` 实验开关已于 2026-12-16 删除（commit `b6105fd`，`ReadMe.md` A 组精简批次登记），呈现恒走原 copy 通路，4K/scale 2.00 的 swapchain A/B 无对象可验；默认 copy 与 Scene3D 合成链保持原策略。
+
+**不改写为通过**：G5 真机读数未采、G3 的 GL 后端是「明确降级」而非「修复通过」、G6 是「实验撤销」而非「验收通过」。日后若要宣称 4K 视频端到端能力或恢复单 pass 呈现，须重新立项补齐真机取证。
 
 <a id="m102"></a>
 ## M102 · 提交面已交付实现
