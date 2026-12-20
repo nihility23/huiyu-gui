@@ -287,6 +287,27 @@ impl Pagination {
         }
     }
 
+    /// 校正 `page_size` 与 `page_size_options` 的一致性：当前页大小必须落在档位里。
+    ///
+    /// `page-size` / `page-size-options` 是两个独立属性，DSL 注入无序（HashMap），故两个分支
+    /// 解析后都要调用本方法。原先二者互不校验，允许 `page-size: 10` + `"20,30,50"` 静默矛盾：
+    /// 首屏按 10 条显示，下拉里却选不到 10，用户切档后回不去。
+    /// debug 构建发 warn 提示业务侧修正 DSL；release 构建直接把 page_size 并入档位并重排，
+    /// 保证初始值永远可选（功能一致，只是开发期多一条日志）。
+    fn reconcile_page_size_options(&mut self) {
+        if self.page_size == 0 || self.page_size_options.contains(&self.page_size) {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        tracing::warn!(
+            "Pagination: page-size={} 不在 page-size-options={:?} 中，已自动并入档位（请修正 DSL）",
+            self.page_size, self.page_size_options
+        );
+        self.page_size_options.push(self.page_size);
+        self.page_size_options.sort_unstable();
+        self.page_size_options.dedup();
+    }
+
     /// 总页数（至少 1 页）
     ///
     /// `total == 0` 与 `page_size == 0` 同档兜底为 1 页。旧实现只兜了后一支，
@@ -1041,6 +1062,7 @@ impl Widget for Pagination {
                     if v > 0 {
                         self.page_size = v;
                         self.clamp_current();
+                        self.reconcile_page_size_options();
                     }
                 }
                 return;
@@ -1067,6 +1089,7 @@ impl Widget for Pagination {
                     .collect();
                 if !opts.is_empty() {
                     self.page_size_options = opts;
+                    self.reconcile_page_size_options();
                 }
                 return;
             }
@@ -1109,6 +1132,31 @@ impl crate::component::widget::widget_trait::Clickable for Pagination {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// page-size 不在档位里时自动并入并重排：覆盖 DSL 两种注入顺序（HashMap 无序）。
+    /// 回归场景：page-size: 10 + page-size-options: "20,30,50" 曾静默矛盾，切档后选不回 10。
+    #[test]
+    fn page_size_outside_options_is_reconciled_both_orders() {
+        // 顺序一：先 options 后 page-size
+        let mut a = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        a.set_attr("page-size-options", "20,30,50");
+        a.set_attr("page-size", "10");
+        assert_eq!(a.page_size_options, vec![10, 20, 30, 50]);
+        assert!(a.page_size_options.contains(&a.page_size));
+
+        // 顺序二：先 page-size 后 options（默认档位含 10，先写 7 会触发一次并入）
+        let mut b = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        b.set_attr("page-size", "7");
+        b.set_attr("page-size-options", "20,30,50");
+        assert_eq!(b.page_size_options, vec![7, 20, 30, 50]);
+        assert!(b.page_size_options.contains(&b.page_size));
+
+        // 已在档位内则不变、不重复
+        let mut c = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        c.set_attr("page-size", "20");
+        c.set_attr("page-size-options", "20,30,50");
+        assert_eq!(c.page_size_options, vec![20, 30, 50]);
+    }
 
     /// 默认为下拉形式，且初始收起
     #[test]
