@@ -19,6 +19,8 @@
 //!   tiny-skia / wgpu 三处复刻，wasm 无 env 能力恒关）；
 //! - [`env_present`]：判断某变量是否被**显式**设置（不含取值），供「显式设置跳过自适应门」
 //!   这类语义使用。
+//! - [`diag_group`] / `HYGUI_DIAG`：复合诊断预设——一行打开一组默认关的布尔取证开关
+//!   （`perf` / `trace` / `all`），细粒度变量显式设置优先；只收布尔开关，数值阈值仍是独立参数。
 //!
 //! **2026-12-12 A 组固化批次**：默认已开的性能旋钮（C1 `HYGUI_BAND_CULL`、C2′
 //! `HYGUI_OVERLAY_PARTIAL_BG`、C4 文本双缓存、C5 `HYGUI_BLIT_CLIP_HOIST`、C8
@@ -168,7 +170,72 @@ pub fn perf_enabled() -> bool {
             return true;
         }
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| env_flag("HYGUI_PERF").unwrap_or(false))
+        // 细粒度 `HYGUI_PERF` 显式设置优先；未设置时由复合预设 `HYGUI_DIAG` 的 perf 组兜底。
+        *ON.get_or_init(|| env_flag("HYGUI_PERF").unwrap_or_else(|| diag_group("perf")))
+    }
+}
+
+// ==================== HYGUI_DIAG 复合诊断预设 ====================
+
+/// 复合开关 `HYGUI_DIAG` 的分组标志（一次启用一组**默认关闭的布尔取证开关**）。
+///
+/// 存在理由：取证开关里 `HYGUI_PERF`（性能流水账）与 `HYGUI_CB_TRACE`（回调入口抓栈）是同质的
+/// 「开了才有额外日志、默认关、纯布尔」开关，用户为抓一次现场往往两个都要记。合并成一个
+/// 逗号分隔的预设档后，一行 `HYGUI_DIAG=perf,trace` 即可，减少认知负担。
+///
+/// **只收布尔取证开关**：其余诊断变量（`*_MS` / `*_CB` 阈值、`HYGUI_CALLBACK_GATE` 档位、
+/// `HYGUI_CB_GATE_EXEMPT` 名单、`HYGUI_CLIP_STATS_EVERY` 间隔等）本质是**参数**而非开关——
+/// 各有独立数值、需单独调节，塞进布尔分组会丢掉调节能力，故保留为细粒度变量。
+#[derive(Default)]
+struct DiagGroups {
+    perf: bool,
+    trace: bool,
+}
+
+/// 纯解析函数（便于单测）：逗号分隔、trim + 转小写；`all` 展开为 perf+trace；
+/// `off` / `none` / 空项 / 未知 token 一律忽略（宽容，不 panic）。
+fn diag_groups_from(raw: &str) -> DiagGroups {
+    let mut g = DiagGroups::default();
+    for tok in raw.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+        match tok.as_str() {
+            "all" => {
+                g.perf = true;
+                g.trace = true;
+            }
+            "perf" => g.perf = true,
+            "trace" => g.trace = true,
+            _ => {}
+        }
+    }
+    g
+}
+
+/// 解析进程级 `HYGUI_DIAG`（只读一次，wasm 无 env ⇒ 恒空组）。
+fn parse_diag_groups() -> DiagGroups {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = diag_groups_from;
+        DiagGroups::default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        env_raw("HYGUI_DIAG")
+            .map(|s| diag_groups_from(&s))
+            .unwrap_or_default()
+    }
+}
+
+/// 复合诊断预设 `HYGUI_DIAG` 是否启用了 `group`（`perf` / `trace`）。
+///
+/// 只应由组内开关在其**细粒度变量未显式设置**时调用（细粒度优先，故老配置零回归）；
+/// `HYGUI_DIAG` 未设置或不含该组 ⇒ `false`。
+pub fn diag_group(group: &str) -> bool {
+    static GROUPS: std::sync::OnceLock<DiagGroups> = std::sync::OnceLock::new();
+    let g = GROUPS.get_or_init(parse_diag_groups);
+    match group {
+        "perf" => g.perf,
+        "trace" => g.trace,
+        _ => false,
     }
 }
 
@@ -216,5 +283,25 @@ mod tests {
         assert_eq!(env_parsed::<u64>("HYGUI_TEST_KNOB_NO_ENV_5"), None);
         // 任何未设置的变量 parse 都 None；成功路径依赖外部 env，不在此强测
         // （TriKnob/env_flag 的 env 路径已由上面的对照测试覆盖口径一致性）。
+    }
+
+    #[test]
+    fn diag_groups_parse() {
+        // 复合预设：分组名可组合、大小写不敏感、all 展开、未知/空 token 宽容忽略。
+        let g = diag_groups_from("perf");
+        assert!(g.perf && !g.trace);
+        let g = diag_groups_from("trace");
+        assert!(!g.perf && g.trace);
+        let g = diag_groups_from(" PERF , trace ");
+        assert!(g.perf && g.trace);
+        let g = diag_groups_from("all");
+        assert!(g.perf && g.trace);
+        let g = diag_groups_from("off,none,unknown,");
+        assert!(!g.perf && !g.trace);
+        let g = diag_groups_from("");
+        assert!(!g.perf && !g.trace);
+        // perf,all 的混合：all 打开两组。
+        let g = diag_groups_from("perf,all");
+        assert!(g.perf && g.trace);
     }
 }

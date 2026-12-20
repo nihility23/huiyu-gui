@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::{effective_h_align, effective_v_align, LayoutResult};
-use crate::event::{EventType, Event};
+use crate::event::{EventType, Event, Shortcut};
 use crate::component::widget::common::MessageType;
 
 /// C3 总开关：恒开（原 `HYGUI_C3_HOVER_CLIP` 环境变量通道已固化删除）。
@@ -1108,10 +1108,11 @@ pub struct WidgetRegistry {
     /// 声明了 `@globalkeyup` 的组件 id（与 `global_keydown_widgets` 对称）。
     global_keyup_widgets: HashSet<u64>,
     /// 经 [`WidgetFactory::register_global_shortcut`] 编程式注册的精确组合快捷键：
-    /// (组合编码, 合成 widget id)。命中时对合成 id 派发 `GlobalKeyDown`，
+    /// ([`Shortcut`] 枚举, 合成 widget id)。命中时对合成 id 派发 `GlobalKeyDown`，
     /// 该 id 已在 `callback_handlers` 里以 (合成 id, GlobalKeyDown)->处理函数名 登记，
     /// 因而无需组件实体即可路由到 View 的 `#[callback]` 方法。
-    global_shortcuts: Vec<(String, u64)>,
+    /// 组合键用枚举而非字符串比较：拼写错误无法构造，去重/命中判定走 `PartialEq`。
+    global_shortcuts: Vec<(Shortcut, u64)>,
     ///  A2 内部拖拽（DnD）会话协调器（复用 A1 `DragCoordinator`），独立于各组件自理拖拽。
     drag: crate::event::drag::DragCoordinator,
     ///  M32 通用手势识别器（纯几何+时间状态机，不持视图锁）。仅 `gesture-enabled` 的组件
@@ -12363,13 +12364,13 @@ impl WidgetRegistry {
         self.global_keyup_widgets.insert(id);
     }
 
-    /// 追加一条编程式全局快捷键：(精确组合编码, 合成 widget id)。
+    /// 追加一条编程式全局快捷键：(精确组合键枚举, 合成 widget id)。
     /// 合成 id 的回调处理函数名由调用方（WidgetFactory）登记到 callback_handlers，
     /// 本注册表只负责“命中即对合成 id 发事件”。
-    pub fn add_global_shortcut(&mut self, combo: &str, synth_id: u64) {
+    pub fn add_global_shortcut(&mut self, combo: Shortcut, synth_id: u64) {
         // 去重：同一组合再次注册时覆盖旧的合成 id，避免一次按键触发多个处理。
-        self.global_shortcuts.retain(|(c, _)| c != combo);
-        self.global_shortcuts.push((combo.to_string(), synth_id));
+        self.global_shortcuts.retain(|(c, _)| c != &combo);
+        self.global_shortcuts.push((combo, synth_id));
     }
 
     /// 本注册表是否登记了 `key` 这个全局键（`advice §8.2`）。
@@ -12377,7 +12378,7 @@ impl WidgetRegistry {
     /// 给「应用级热键派发」做**预筛**：全局键要跨全部存活视图问一遍，但真正需要派发的只是
     /// 登记过的那几个；无登记的视图连 `dispatch_global_key` 那趟遍历都省了。
     /// 与 [`Self::dispatch_global_key`] 同一份判据（同一张 `global_shortcuts` 表），不会漂移。
-    pub fn has_global_key(&self, key: &str, ty: EventType) -> bool {
+    pub fn has_global_key(&self, key: &Shortcut, ty: EventType) -> bool {
         match ty {
             EventType::GlobalKeyDown => {
                 !self.global_keydown_widgets.is_empty()
@@ -12393,22 +12394,24 @@ impl WidgetRegistry {
     /// 并检查编程式快捷键 `global_shortcuts`，精确命中的组合向对应合成 id 发事件；
     /// - `ty` 为 `GlobalKeyUp` 时：仅向 `@globalkeyup` 组件派发。
     /// 产生的事件经 `WidgetFactory::dispatch_event` 按 (widget_id, 事件类型) 路由到 View 回调。
-    pub fn dispatch_global_key(&mut self, key: &str, ty: EventType) -> Vec<Event> {
+    /// `Event.value` 仍是规范编码字符串（`key.to_string()`），兼容既有 View handler 的 match。
+    pub fn dispatch_global_key(&mut self, key: &Shortcut, ty: EventType) -> Vec<Event> {
         let mut events = Vec::new();
+        let key_name = key.to_string();
         match ty {
             EventType::GlobalKeyDown => {
                 for id in &self.global_keydown_widgets {
-                    events.push(Event::new(ty, *id).with_value(key));
+                    events.push(Event::new(ty, *id).with_value(key_name.as_str()));
                 }
                 for (combo, synth_id) in &self.global_shortcuts {
                     if combo == key {
-                        events.push(Event::new(ty, *synth_id).with_value(key));
+                        events.push(Event::new(ty, *synth_id).with_value(key_name.as_str()));
                     }
                 }
             }
             EventType::GlobalKeyUp => {
                 for id in &self.global_keyup_widgets {
-                    events.push(Event::new(ty, *id).with_value(key));
+                    events.push(Event::new(ty, *id).with_value(key_name.as_str()));
                 }
             }
             _ => {}
@@ -18524,16 +18527,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 image.set_src(&src);
             }
             if let Some(fit) = get_attr_string(component, "fit") {
-                image.set_fit(match fit.as_str() {
-                    "contain" | "Contain" => crate::component::widget::image::ImageFit::Contain,
-                    "cover" | "Cover" => crate::component::widget::image::ImageFit::Cover,
-                    "fill" | "Fill" => crate::component::widget::image::ImageFit::Fill,
-                    "fit-width" | "FitWidth" => crate::component::widget::image::ImageFit::FitWidth,
-                    "fit-height" | "FitHeight" => crate::component::widget::image::ImageFit::FitHeight,
-                    "scale-down" | "ScaleDown" => crate::component::widget::image::ImageFit::ScaleDown,
-                    "none" | "None" => crate::component::widget::image::ImageFit::None,
-                    _ => crate::component::widget::image::ImageFit::Contain,
-                });
+                // 统一词表解析；非法值告警后不动 fit，保留 Icon 的 Contain 默认（原兜底口径）。
+                if let Some(f) = huiyu_gui_ui::tree::attr_enum::parse_enum_opt::<crate::component::widget::image::ImageFit>(
+                    &fit, "Icon.fit",
+                ) {
+                    image.set_fit(f);
+                }
             }
             if let Some(radius) = get_attr_float(component, "border-radius") {
                 image.set_border_radius(radius);
@@ -18564,16 +18563,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 image.set_src(&src);
             }
             if let Some(fit) = get_attr_string(component, "fit") {
-                image.set_fit(match fit.as_str() {
-                    "contain" | "Contain" => crate::component::widget::image::ImageFit::Contain,
-                    "cover" | "Cover" => crate::component::widget::image::ImageFit::Cover,
-                    "fill" | "Fill" => crate::component::widget::image::ImageFit::Fill,
-                    "fit-width" | "FitWidth" => crate::component::widget::image::ImageFit::FitWidth,
-                    "fit-height" | "FitHeight" => crate::component::widget::image::ImageFit::FitHeight,
-                    "scale-down" | "ScaleDown" => crate::component::widget::image::ImageFit::ScaleDown,
-                    "none" | "None" => crate::component::widget::image::ImageFit::None,
-                    _ => crate::component::widget::image::ImageFit::Fill,
-                });
+                // 统一词表解析；非法值告警后不动 fit，保留 Image::new 的 Fill 默认（原兜底口径）。
+                if let Some(f) = huiyu_gui_ui::tree::attr_enum::parse_enum_opt::<crate::component::widget::image::ImageFit>(
+                    &fit, "Image.fit",
+                ) {
+                    image.set_fit(f);
+                }
             }
             if let Some(radius) = get_attr_float(component, "border-radius") {
                 image.set_border_radius(radius);
@@ -19910,6 +19905,48 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             
             layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created HLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
+        // 通用顺序流布局：方向由 `direction` 决定，缺省纵向（等价于 VLayout）。
+        // 与 VLayout/HLayout 共用底层 Layout widget，仅 LayoutType 不同；布局引擎侧方向判定
+        // 走 `locate::flow_is_vertical`（读同一属性），两处口径必须一致。
+        "Layout" => {
+            // 字面量 "direction" 必须出现在宏外：catalog 门禁③ 用 syn::Visit 扫 create_widget_inner
+            // 的 arm body 抓属性字面量，宏 token stream 不会被遍历（写在 matches! 里会被判未消费）。
+            let direction_raw = get_attr_string(component, "direction");
+            // 方向判定收敛到共享 Direction：与 locate::flow_direction 用同一份词表，
+            // 非法值回落 Layout 缺省纵向（与收敛前 vertical 初值一致）。
+            let vertical = direction_raw
+                .as_deref()
+                .and_then(|s| huiyu_gui_ui::tree::attr_enum::parse_enum_opt::<huiyu_gui_ui::tree::attr_enum::Direction>(
+                    s, &format!("{}.direction", component.tag),
+                ))
+                .unwrap_or(huiyu_gui_ui::tree::attr_enum::Direction::default())
+                .is_vertical();
+            let lt = if vertical {
+                crate::component::widget::layout::LayoutType::VLayout
+            } else {
+                crate::component::widget::layout::LayoutType::HLayout
+            };
+            let mut layout = crate::component::widget::layout::Layout::new(
+                lt, layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
+            }
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
+            }
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            layout.box_shadow = get_attr_box_shadow(component);
+            tracing::debug!("Created Layout (vertical={}) at ({}, {}) size ({}, {})", vertical, layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
         "BoxLayout" => {

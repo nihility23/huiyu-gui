@@ -421,13 +421,21 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
 取证通道是 headless GPU framebuffer；OS 截图与跨端观感不能由此代报通过。使用命令和测试口径见 [scripts/README.md](../../scripts/README.md)。
 
 <a id="m104"></a>
-## M104 · S1 纹理陈旧命中 + S3 交帧即刷
+## M104 · 流媒体接帧（S1/S2/S3/S5/S6/S7）
 
-S1：已修复 ImageKey 的 Weak 判活与纹理复用，失效来源不能因地址复用命中旧像素。NV12、采集出口及延迟实测仍留 Roadmap。
+S1：已修复 ImageKey 的 Weak 判活与纹理复用，失效来源不能因地址复用命中旧像素。
 
-S3（交帧即刷，2026-12-20 随 0.1.3 交付归档）：摄像头/视频帧上屏不再只靠 33ms `LoadingTick` 搬运。抽 `Camera::deliver_frame` 统一出口（桌面 worker 与平台 `publish` 共用）——挂了流层就 `push_frame` 直送层纹理 + `request_redraw_dirty_static` 主动唤醒，渲染门 `stream_has_pending` 在 UI 零脏时也放行 present；未挂接/被拒回落 CPU 双缓冲（tick 兜底）。`request_redraw_dirty_for_view` 已有 pub 静态入口（`global_api`），后台入口只发消息、不碰 GPU/窗口锁，保留权限等待期 tick、不增加轮询旋钮。真机 wgpu 探针验证帧不再被 33ms 压住、UI 零脏仍持续交帧。
+S3（交帧即刷，随 0.1.3 交付）：摄像头/视频帧上屏不再只靠 33ms `LoadingTick` 搬运。抽 `Camera::deliver_frame` 统一出口（桌面 worker 与平台 `publish` 共用）——挂了流层就 `push_frame` 直送层纹理 + `request_redraw_dirty_static` 主动唤醒，渲染门 `stream_has_pending` 在 UI 零脏时也放行 present；未挂接/被拒回落 CPU 双缓冲（tick 兜底）。`request_redraw_dirty_for_view` 已有 pub 静态入口（`global_api`），后台入口只发消息、不碰 GPU/窗口锁，保留权限等待期 tick、不增加轮询旋钮。真机 wgpu 探针验证帧不再被 33ms 压住、UI 零脏仍持续交帧。
 
-**未执行的验收（不改写为通过）**：「连投 100 条 dirty 至多合并为一条」的专项测试尚未编写；帧率上限数字未实测（S7 另立）。
+S5（原始采集帧出口，随 0.1.4 交付）：`CameraShared` 加 `full_frame` 槽位，采集线程在预览降采样**之前**留一份原始分辨率帧（与录像同源），`deliver_frame` 在同一把锁内给预览帧与原始帧写同帧号/同时间戳；`Camera::capture_full(id)` + `global_api::camera_capture_full` 读取。`CameraFrame` 新增 `frame_seq` 字段供应用侧对齐两路；平台 `publish`（Web/Android/iOS）无 core 层降采样，原始帧与预览帧共用同一 Arc。只保留最新一帧，应用侧靠 `frame_seq` 判新旧。2 条无头单测钉住「原始尺寸保留 + 同帧号」与「无原始帧时零副作用」。
+
+S2（NV12 与 GPU 色转，随 0.1.4 交付）：按 roadmap「先可行性、再实现」——`nv12_feasibility_probe` 在 Intel UHD 上实测跑通 NV12 双平面纹理的 create_texture / create_view(Plane0/Plane1) / write_texture / sample_type(Float filterable) 全链路，确认可行后实现色转。`StreamHandle` 加 `push_frame_nv12(y, uv, w, h, matrix, limited)` 默认方法（no-op 返回 false，6 个既有 mock 零改动）；wgpu `StreamLayer` 加 NV12 ring 纹理（双平面上传量 `w·h·1.5`，4K 约 12.4MB，相对 RGBA8 的 33MB 省 62.5%）+ 独立色转管线（BT.601/709/2020 + limited/full range，参数走 uniform `params.y/z`）；格式切换整组重建 slot，`prepare`/`draw` 按格式选管线。`window_parts.rs` 唯一呈现 device 按 adapter 能力条件申请 `TEXTURE_FORMAT_NV12`（其余 device 与流层无关，不申请；wasm 不申请）。无 NV12 能力时 `push_frame_nv12` 返回 false 回落 RGBA8，零报错。`nv12_frame_converts_to_rgb` 端到端单测：BT.601 full-range 纯红帧（Y=76,U=85,V=255）回读 (255,0,0)；`nv12_push_falls_back_when_device_lacks_feature` 钉住回落。
+
+S6（中英文档补丁，随 0.1.4 交付）：中英 `video.md` 补 `stream` 属性与 Video 职责边界（框架只合成解码后帧、不内置解码/协议栈）+ 假帧/文件帧经 Surface 流层上屏示例；中英 `camera.md` 补 `capture_full` 原始帧出口、两条上屏通路（CPU 双缓冲 / GPU 流层）、预乘口径与编码取帧示例；`surface.md` 补 NV12 双平面用法与能力边界。
+
+S7（延迟实测插桩，随 0.1.4 交付）：`perf` 模块加专用延迟记录器（512 样本环形缓冲，P50/P95/P99/max + 样本数）与输入时刻标记/取用；`MouseMoveEvent` 入口打标、`render_dirty_window` 入口取「输入入队→渲染开始」延迟并记 `perf|input.queue`；`global_api::input_latency_summary` / `reset_input_latency` 读数口；m105 流层夹具「复读读数」附带延迟分位数。1 条无头单测钉住分位数/环形覆盖/reset。
+
+**未执行的验收（不改写为通过）**：①「连投 100 条 dirty 至多合并为一条」专项测试未编写；② S7 的 **4K/1080p 持续帧压力下 click/hover 延迟上界与帧率真机数据未采**——框架侧插桩 + 读数口 + 单测已就位，但实测数字需真机跑夹具（当前 `m105_stream_probe` 为 160×90 产帧，非 4K 夹具），估算不充作实测；③ S2 的三后端（vulkan/dx12/gl）逐后端色转截图与 4K `upload_cpu` 相对下降 ≥40% 未做 A/B 实测（可行性 + 单色端到端色转已验证，基线可用 `perf_probe_gpu_frame_path` 重建）；④ A1（生产者直写 GPU 纹理）仍暂缓——S7 真机数据未采，无法证明 memcpy 是瓶颈，见 [M105](RoadmapFinished.md#m105)。
 
 <a id="m105"></a>
 ## M105 · P0 独立流层 + A3 组件接线

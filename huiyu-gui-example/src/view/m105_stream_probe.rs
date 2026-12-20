@@ -165,13 +165,23 @@ impl M105StreamProbe {
 
     /// 把当前状态刷进读数（按钮回调专用；推帧腿绝不调用）。
     fn read_out_now(&mut self) {
-        self.readout_text = readout(
+        let mut text = readout(
             self.stage_rect(),
             self.layer.is_some(),
             self.pushed,
             self.layer.as_ref().map_or(0, |l| l.seq()),
             self.alt,
         );
+        // S7：附加「输入入队→渲染开始」延迟分位数（需 HYGUI_PERF=1，且鼠标移动过）。
+        // 只在按钮回调里读，推帧腿不碰——保持判据 ②「页面其余部分静止」不被破坏。
+        let (n, p50, p95, p99, max) = global_api::input_latency_summary();
+        if n > 0 {
+            text.push_str(&format!(
+                "\n[S7 延迟] 样本={n} P50={}us P95={}us P99={}us max={}us（开 HYGUI_PERF=1 采样，移动鼠标产样本）",
+                p50, p95, p99, max
+            ));
+        }
+        self.readout_text = text;
     }
 
     /// 「停止流层」：摘掉句柄 + 从 hub 释放（GPU 资源随 `drop_layer` 归还）。

@@ -222,6 +222,78 @@ fn fs_main(in: VOut) -> @location(0) vec4f {
 }
 "#;
 
+/// NV12 色转着色器（M104·S2）。两个平面各自采样：`Plane0` = Y（全分辨率），
+/// `Plane1` = UV（半分辨率、U/V 交错）。`params.y` = 矩阵档（1=BT.601 / 2=BT.709 /
+/// 3=BT.2020），`params.z` = 1 表示 limited range（16–235 / 色度 16–240）。
+/// binding 布局与 RGBA 管线不同（多一个色度纹理），故用独立 bgl / pipeline。
+const NV12_SHADER: &str = r#"
+struct LayerUniforms {
+    rect: vec4f,
+    view: vec4f,
+    params: vec4f, // x=不透明度, y=矩阵档(1/2/3), z=limited(0/1), w=留位
+    uv_rect: vec4f,
+};
+
+@group(0) @binding(0) var y_tex: texture_2d<f32>;
+@group(0) @binding(1) var uv_tex: texture_2d<f32>;
+@group(0) @binding(2) var layer_samp: sampler;
+@group(0) @binding(3) var<uniform> u: LayerUniforms;
+
+struct VOut {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+};
+
+const CORNERS: array<vec2f, 6> = array<vec2f, 6>(
+    vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+    vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0),
+);
+
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> VOut {
+    let c = CORNERS[idx];
+    let x = u.rect.x + c.x * u.rect.z;
+    let y = u.rect.y + c.y * u.rect.w;
+    var o: VOut;
+    o.pos = vec4f(x / u.view.x * 2.0 - 1.0, 1.0 - y / u.view.y * 2.0, 0.0, 1.0);
+    o.uv = u.uv_rect.xy + c * u.uv_rect.zw;
+    return o;
+}
+
+fn yuv_to_rgb(y: f32, cb: f32, cr: f32) -> vec3f {
+    // 矩阵系数按 BT.601 / BT.709 / BT.2020 选（Kr, Kb 派生 Kg = 1-Kr-Kb）。
+    var kr: f32 = 0.299;
+    var kb: f32 = 0.114;
+    if (u.params.y > 2.5) { kr = 0.2627; kb = 0.0593; }       // BT.2020
+    else if (u.params.y > 1.5) { kr = 0.2126; kb = 0.0722; }   // BT.709
+    let kg = 1.0 - kr - kb;
+    let crf = 2.0 * (1.0 - kr);
+    let cbf = 2.0 * (1.0 - kb);
+    return vec3f(
+        y + crf * cr,
+        y - (kb * cbf / kg) * cb - (kr * crf / kg) * cr,
+        y + cbf * cb,
+    );
+}
+
+@fragment
+fn fs_main(in: VOut) -> @location(0) vec4f {
+    let yv = textureSampleBaseClampToEdge(y_tex, layer_samp, in.uv).r;
+    let uv = textureSampleBaseClampToEdge(uv_tex, layer_samp, in.uv).rg;
+    var y = yv;
+    var cb = uv.x - 0.5;
+    var cr = uv.y - 0.5;
+    if (u.params.z > 0.5) {
+        // limited range：Y 16..235 映射到 0..1，UV 16..240 映射到 -0.5..0.5
+        y = (yv - 16.0 / 255.0) / (219.0 / 255.0);
+        cb = (uv.x - 16.0 / 255.0) / (224.0 / 255.0) - 0.5;
+        cr = (uv.y - 16.0 / 255.0) / (224.0 / 255.0) - 0.5;
+    }
+    let rgb = clamp(yuv_to_rgb(y, cb, cr), vec3f(0.0), vec3f(1.0));
+    return vec4f(rgb * u.params.x, u.params.x);
+}
+"#;
+
 /// 一层一帧的 uniform（与 WGSL `LayerUniforms` 逐字段同序同宽）。
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -242,17 +314,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 层纹理的像素格式（M104·S2）：RGBA8 单平面 或 NV12 双平面。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PixelFormat {
+    Rgba8,
+    Nv12,
+}
+
+/// 一帧待上屏的 CPU 像素。RGBA8 是预乘单平面（stride = width*4）；
+/// NV12 是双平面（Y 全分辨率 stride=width，UV 半分辨率交错 stride=width），
+/// 上传量 w*h*1.5，在 GPU 侧按 matrix/range 色转（M104·S2）。
+enum FramePixels {
+    Rgba(Vec<u8>),
+    Nv12 {
+        y: Vec<u8>,
+        uv: Vec<u8>,
+        /// 0=BT.601 / 1=BT.709 / 2=BT.2020（写进 shader 的 params.y 为 +1）
+        matrix: u8,
+        limited: bool,
+    },
+}
+
 /// 一层的一块 GPU 纹理 + 其视图与绑定组（绑定组指向该层的 uniform 缓冲）。
 struct Slot {
     texture: wgpu::Texture,
     /// 只用于建绑定项后保活（绑定项已引用它），与 `WgpuRender::ImageEntry._view` 同处理。
     _view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    format: PixelFormat,
 }
 
-/// 一帧待上屏的 CPU 像素（预乘 RGBA8，stride = width*4）。
+/// 一帧待上屏的 CPU 像素。
 struct PendingFrame {
-    pixels: Vec<u8>,
+    pixels: FramePixels,
     width: u32,
     height: u32,
     seq: u64,
@@ -282,6 +376,11 @@ struct LayerState {
     uploaded_seq: u64,
     /// 已受理帧数（[`StreamHandle::seq`]）。
     pushed: u64,
+    /// 当前纹理格式（M104·S2）：来帧格式变化时整组重建 slot。
+    format: PixelFormat,
+    /// NV12 色转参数（格式切回 RGBA 时忽略）。
+    nv12_matrix: u8,
+    nv12_limited: bool,
 }
 
 impl Default for LayerState {
@@ -298,6 +397,9 @@ impl Default for LayerState {
             rect_dirty: false,
             uploaded_seq: 0,
             pushed: 0,
+            format: PixelFormat::Rgba8,
+            nv12_matrix: 0,
+            nv12_limited: false,
         }
     }
 }
@@ -309,14 +411,20 @@ pub struct StreamLayer {
     below_ui: bool,
     /// 已被 hub 释放（此后交帧一律拒绝、不再合成，纹理随即释放）。
     dropped: AtomicBool,
+    /// 本层所在 hub 的 device 是否具备 NV12 能力（M104·S2）；无能力时 push_frame_nv12 回落。
+    nv12_capable: bool,
     state: Mutex<LayerState>,
 }
 
 impl StreamLayer {
     /// 建一层。返回 `Arc` 而非 `Self`：hub 侧只肯留 `Weak`（`advice §4.3` 的自动回收），
     /// 强引用必须只在「活着的宿主」手里，否则登记项永远清不掉。
-    fn new(id: &str, below_ui: bool) -> Arc<Self> {
-        Arc::new(Self { id: id.to_string(), below_ui, dropped: AtomicBool::new(false), state: Mutex::new(LayerState::default()) })
+    fn new(id: &str, below_ui: bool, nv12_capable: bool) -> Arc<Self> {
+        Arc::new(Self {
+            id: id.to_string(), below_ui,
+            dropped: AtomicBool::new(false), nv12_capable,
+            state: Mutex::new(LayerState::default()),
+        })
     }
 
     /// 本帧是否有值得一次 present 的变化（新帧到达，或显示矩形变了）。
@@ -344,46 +452,91 @@ impl StreamLayer {
             return false;
         }
         let (w, h) = (frame.width, frame.height);
-        if st.slot_size != (w, h) || st.slots.len() != RING_DEPTH {
+        // 帧格式由 pending 内容决定（交帧入口已校验合法性）；格式或尺寸变了就整组重建。
+        let frame_format = match &frame.pixels {
+            FramePixels::Rgba(_) => PixelFormat::Rgba8,
+            FramePixels::Nv12 { matrix, limited, .. } => {
+                st.nv12_matrix = *matrix;
+                st.nv12_limited = *limited;
+                PixelFormat::Nv12
+            }
+        };
+        if st.slot_size != (w, h) || st.slots.len() != RING_DEPTH || st.format != frame_format {
+            st.format = frame_format;
             Self::rebuild_slots(hub, &mut st, w, h);
         }
         let idx = st.write_idx % st.slots.len();
         let slot = &st.slots[idx];
-        // 行宽 256 对齐：wgpu 的 buffer→texture 拷贝要求 bytes_per_row 是 256 的倍数，
-        // 与 `WgpuRender::write_image_pixels` 同一套规则（口径单点在注释里互指）。
-        let bpr = (w * 4).next_multiple_of(256);
-        let src_bpr = (w * 4) as usize;
-        let need = bpr as usize * h as usize;
-        let layout = wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(bpr),
-            rows_per_image: Some(h),
-        };
-        let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-        let target = wgpu::TexelCopyTextureInfo {
-            texture: &slot.texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        };
-        if bpr as usize == src_bpr {
-            hub.queue.write_texture(target, &frame.pixels, layout, extent);
-        } else {
-            // 非对齐宽度（如 1000×600）：借 hub 级暂存补行尾填充位（各层共享，只在容量/行宽
-            // 变化时触碰内存，避免每帧一次整幅分配）。
-            let mut scratch = lock(&hub.scratch);
-            if scratch.len() < need {
-                scratch.resize(need, 0);
+        let written = match &frame.pixels {
+            FramePixels::Rgba(pixels) => {
+                // 行宽 256 对齐：wgpu 的 buffer→texture 拷贝要求 bytes_per_row 是 256 的倍数，
+                // 与 `WgpuRender::write_image_pixels` 同一套规则（口径单点在注释里互指）。
+                let bpr = (w * 4).next_multiple_of(256);
+                let src_bpr = (w * 4) as usize;
+                let need = bpr as usize * h as usize;
+                let layout = wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h),
+                };
+                let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+                let target = wgpu::TexelCopyTextureInfo {
+                    texture: &slot.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                };
+                if bpr as usize == src_bpr {
+                    hub.queue.write_texture(target, pixels, layout, extent);
+                } else {
+                    // 非对齐宽度（如 1000×600）：借 hub 级暂存补行尾填充位（各层共享，只在容量/行宽
+                    // 变化时触碰内存，避免每帧一次整幅分配）。
+                    let mut scratch = lock(&hub.scratch);
+                    if scratch.len() < need { scratch.resize(need, 0); }
+                    let buf = &mut scratch[..need];
+                    for y in 0..h as usize {
+                        let s = &pixels[y * src_bpr..][..src_bpr];
+                        let d = &mut buf[y * bpr as usize..][..src_bpr];
+                        d.copy_from_slice(s);
+                        buf[y * bpr as usize + src_bpr..(y + 1) * bpr as usize].fill(0);
+                    }
+                    hub.queue.write_texture(target, buf, layout, extent);
+                }
+                true
             }
-            let buf = &mut scratch[..need];
-            for y in 0..h as usize {
-                let s = &frame.pixels[y * src_bpr..][..src_bpr];
-                let d = &mut buf[y * bpr as usize..][..src_bpr];
-                d.copy_from_slice(s);
-                buf[y * bpr as usize + src_bpr..(y + 1) * bpr as usize].fill(0);
+            FramePixels::Nv12 { y, uv, .. } => {
+                // NV12 双平面：Y = w×h（Plane0），UV = w×h/2（Plane1，交错 U/V）。
+                // 上传量 w*h*1.5 —— 相对 RGBA8 的 w*h*4 省 62.5%（S2 核心收益）。
+                let write_plane = |data: &[u8], pw: u32, ph: u32, aspect: wgpu::TextureAspect| {
+                    let bpr = pw.next_multiple_of(256);
+                    let src_bpr = pw as usize;
+                    let expected = src_bpr * ph as usize;
+                    if data.len() < expected { return false; }
+                    let layout = wgpu::TexelCopyBufferLayout {
+                        offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(ph),
+                    };
+                    let extent = wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 };
+                    let target = wgpu::TexelCopyTextureInfo {
+                        texture: &slot.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect,
+                    };
+                    if bpr as usize == src_bpr {
+                        hub.queue.write_texture(target, data, layout, extent);
+                    } else {
+                        let need = bpr as usize * ph as usize;
+                        let mut scratch = lock(&hub.scratch);
+                        if scratch.len() < need { scratch.resize(need, 0); }
+                        let buf = &mut scratch[..need];
+                        for row in 0..ph as usize {
+                            let s = &data[row * src_bpr..][..src_bpr];
+                            let d = &mut buf[row * bpr as usize..][..src_bpr];
+                            d.copy_from_slice(s);
+                            buf[row * bpr as usize + src_bpr..(row + 1) * bpr as usize].fill(0);
+                        }
+                        hub.queue.write_texture(target, buf, layout, extent);
+                    }
+                    true
+                };
+                write_plane(y, w, h, wgpu::TextureAspect::Plane0)
+                    && write_plane(uv, w, h / 2, wgpu::TextureAspect::Plane1)
             }
-            hub.queue.write_texture(target, buf, layout, extent);
-        }
+        };
+        if !written { return false; }
         st.uploaded_seq = frame.seq;
         st.active = Some(idx);
         st.write_idx = (idx + 1) % RING_DEPTH;
@@ -399,7 +552,13 @@ impl StreamLayer {
             mapped_at_creation: false,
         });
         // `wgpu::Buffer` 自身就是廉价句柄（内部 Arc），各槽绑定组共用它。
-        let slots = (0..RING_DEPTH).map(|_| hub.make_slot(&uniform, w, h)).collect::<Vec<_>>();
+        let slots = (0..RING_DEPTH)
+            .map(|_| match st.format {
+                PixelFormat::Rgba8 => hub.make_slot(&uniform, w, h),
+                PixelFormat::Nv12 => hub.make_nv12_slot(&uniform, w, h)
+                    .expect("NV12 slot 构建失败：device 未申请 TEXTURE_FORMAT_NV12"),
+            })
+            .collect::<Vec<_>>();
         st.slots = slots;
         st.uniform = Some(uniform);
         st.slot_size = (w, h);
@@ -431,10 +590,15 @@ impl StreamLayer {
         let Some((x, y, w, h)) = Self::physical_rect(&st.rect, s, target_w, target_h) else { return };
         // fit 折算：源尺寸取 ring 重建时定下的帧尺寸（与 `active` 同生同灭，必非 0）。
         let m = fit_mapping(st.fit, (x, y, w, h), st.slot_size);
+        // M104·S2：NV12 帧把色转参数写进 params.y/z（矩阵档 +1，0 留给 RGBA；limited 0/1）。
+        let (matrix, limited) = match st.format {
+            PixelFormat::Nv12 => (st.nv12_matrix.saturating_add(1) as f32, if st.nv12_limited { 1.0 } else { 0.0 }),
+            PixelFormat::Rgba8 => (0.0, 0.0),
+        };
         let u = LayerUniform {
             rect: m.quad,
             view: [target_w as f32, target_h as f32, 0.0, 0.0],
-            params: [1.0, 0.0, 0.0, 0.0],
+            params: [1.0, matrix, limited, 0.0],
             uv_rect: m.uv,
         };
         hub.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
@@ -472,7 +636,15 @@ impl StreamLayer {
         if Self::physical_rect(&st.rect, s, target_w, target_h).is_none() {
             return;
         }
-        pass.set_pipeline(&hub.pipeline);
+        // M104·S2：NV12 帧用色转管线（其 bind group 也绑定在 NV12 bgl 上）。
+        let pipeline = match slot.format {
+            PixelFormat::Rgba8 => &hub.pipeline,
+            PixelFormat::Nv12 => match hub.nv12_pipeline.as_ref() {
+                Some(p) => p,
+                None => return, // device 无 NV12 能力：层不该存在，兜底跳过
+            },
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &slot.bind_group, &[]);
         pass.draw(0..6, 0..1);
     }
@@ -506,7 +678,47 @@ impl StreamHandle for StreamLayer {
         // 「后写进槽的旧帧」会盖掉新帧，画面倒退一帧）。
         st.pushed += 1;
         let seq = st.pushed;
-        st.pending = Some(PendingFrame { pixels: rgba.to_vec(), width, height, seq });
+        st.pending = Some(PendingFrame {
+            pixels: FramePixels::Rgba(rgba.to_vec()), width, height, seq,
+        });
+        true
+    }
+
+    /// M104·S2：NV12 双平面交帧。上传量 w*h*1.5（相对 RGBA8 省 62.5%），
+    /// GPU 侧按 matrix/range 色转。device 无 NV12 能力时返回 false 让调用方回落 RGBA8。
+    fn push_frame_nv12(
+        &self,
+        y: &[u8],
+        uv: &[u8],
+        width: u32,
+        height: u32,
+        matrix: u8,
+        limited: bool,
+    ) -> bool {
+        if self.dropped.load(Ordering::Acquire) || !self.nv12_capable {
+            return false;
+        }
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return false;
+        }
+        // 4:2:0 要求偶数尺寸（UV 为半分辨率）。
+        if width % 2 != 0 || height % 2 != 0 {
+            return false;
+        }
+        if y.len() < (width as usize) * (height as usize)
+            || uv.len() < (width as usize) * (height as usize) / 2
+        {
+            return false;
+        }
+        let mut st = lock(&self.state);
+        st.pushed += 1;
+        let seq = st.pushed;
+        st.pending = Some(PendingFrame {
+            pixels: FramePixels::Nv12 {
+                y: y.to_vec(), uv: uv.to_vec(), matrix: matrix.min(2), limited,
+            },
+            width, height, seq,
+        });
         true
     }
 
@@ -570,6 +782,12 @@ pub struct StreamHub {
     /// 层 quad 管线（采样层纹理、预乘混合写入 swapchain 格式）。
     pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
+    /// NV12 双平面色转管线（M104·S2）。device 未申请 NV12 feature 时为 None——
+    /// 此时 `push_frame_nv12` 返回 false，调用方回落 RGBA8。
+    nv12_pipeline: Option<wgpu::RenderPipeline>,
+    nv12_bgl: Option<wgpu::BindGroupLayout>,
+    /// 本 device 是否具备 NV12 纹理能力（与 `nv12_pipeline` 同生同灭）。
+    nv12_supported: bool,
     sampler: wgpu::Sampler,
     layers: Mutex<Vec<LayerEntry>>,
     /// 本表愿意承接的最大层数（`advice §6.3`：由 `HYGUI_STREAM_MAX_LAYERS` 或
@@ -684,11 +902,97 @@ impl StreamHub {
             multiview_mask: None,
             cache: None,
         });
+        // M104·S2：NV12 双平面色转管线。只在 device 实际申请了 TEXTURE_FORMAT_NV12 时建，
+        // 否则整套留 None——push_frame_nv12 据此回落，RGBA8 路径零改动。
+        let nv12_supported = ctx.device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12);
+        let (nv12_pipeline, nv12_bgl) = if nv12_supported {
+            let nv_shader = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("huiyu-stream-nv12"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(NV12_SHADER)),
+            });
+            let nv_bgl = ctx.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("huiyu-stream-nv12-bgl"),
+                entries: &[
+                    // binding 0 = Y 平面，1 = UV 平面（都是 filterable float 纹理）
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
+                        }, count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2, multisampled: false,
+                        }, count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(UNIFORM_BYTES),
+                        }, count: None,
+                    },
+                ],
+            });
+            let nv_layout = ctx.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("huiyu-stream-nv12-layout"),
+                bind_group_layouts: &[Some(&nv_bgl)],
+                ..Default::default()
+            });
+            let nv_pipeline = ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("huiyu-stream-nv12-pipeline"),
+                layout: Some(&nv_layout),
+                vertex: wgpu::VertexState {
+                    module: &nv_shader, entry_point: Some("vs_main"),
+                    compilation_options: Default::default(), buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &nv_shader, entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: ctx.format,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            (Some(nv_pipeline), Some(nv_bgl))
+        } else {
+            (None, None)
+        };
         Arc::new(Self {
             device: ctx.device.clone(),
             queue: ctx.queue.clone(),
             pipeline,
             bgl,
+            nv12_pipeline,
+            nv12_bgl,
+            nv12_supported,
             sampler,
             layers: Mutex::new(Vec::new()),
             max_layers,
@@ -718,7 +1022,41 @@ impl StreamHub {
                 wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
             ],
         });
-        Slot { texture, _view: view, bind_group }
+        Slot { texture, _view: view, bind_group, format: PixelFormat::Rgba8 }
+    }
+
+    /// 建一块 NV12 双平面 ring 纹理（M104·S2）：Y plane + UV plane 各建 view，
+    /// 绑定进 NV12 色转管线的 bind group（binding 0=Y, 1=UV, 2=sampler, 3=uniform）。
+    fn make_nv12_slot(&self, uniform: &wgpu::Buffer, w: u32, h: u32) -> Option<Slot> {
+        let bgl = self.nv12_bgl.as_ref()?;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("huiyu-stream-nv12-texture"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::NV12,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let y_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::Plane0, ..Default::default()
+        });
+        let uv_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::Plane1, ..Default::default()
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("huiyu-stream-nv12-bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&y_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&uv_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
+            ],
+        });
+        // 用 Y view 作为 `_view` 保活（两个 view 都由 texture 派生，texture 保活即可）。
+        Some(Slot { texture, _view: y_view, bind_group, format: PixelFormat::Nv12 })
     }
 
     /// 取出登记表并**顺带回收**宿主已消失的登记项（`advice §4.3` 的自动回收落点）。
@@ -829,7 +1167,7 @@ impl StreamSurface for StreamHub {
             tracing::warn!("stream_hub: 层数已达上限 {}，acquire_layer({id}) 失败", self.max_layers);
             return Err(StreamReject::Capacity);
         }
-        let layer = StreamLayer::new(id, below_ui);
+        let layer = StreamLayer::new(id, below_ui, self.nv12_supported);
         layers.push(LayerEntry { id: id.to_string(), weak: Arc::downgrade(&layer) });
         Ok(layer)
     }
@@ -1456,6 +1794,56 @@ mod stream_tests {
         layer.set_fit("contain");
         assert!(!hub.has_pending(), "同值 set_fit 不该催 present");
     }
+
+    /// 带 NV12 feature 的无头 ctx（adapter 支持时申请，否则 None 让用例 SKIP）。
+    fn headless_ctx_nv12() -> Option<GpuContext> {
+        let instance = crate::instance_from_env();
+        let Ok(adapter) = pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) else { return None };
+        if !adapter.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+            return None;
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("stream-nv12-test"),
+            required_features: wgpu::Features::TEXTURE_FORMAT_NV12,
+            ..Default::default()
+        }))
+        .ok()?;
+        Some(GpuContext::new(device, queue, wgpu::TextureFormat::Bgra8Unorm))
+    }
+
+    /// **S2 门禁**：NV12 双平面交帧 → 上传双平面纹理 → GPU 色转 → 回读像素。
+    /// BT.601 full range 纯红：Y=76, U=85, V=255 ⇒ 期望回读 (255,0,0)。
+    /// 上传量 w*h*1.5（交帧只接 y/uv 两平面，无需 RGBA 缓冲）。
+    #[test]
+    fn nv12_frame_converts_to_rgb() {
+        let Some(ctx) = headless_ctx_nv12() else { eprintln!("SKIP: no NV12 adapter"); return };
+        let hub = StreamHub::new(&ctx);
+        let layer = hub.acquire_layer("nv12", false).unwrap();
+        layer.set_rect(0.0, 0.0, 64.0, 64.0);
+        let y = vec![76u8; 64 * 64];
+        let mut uv = Vec::with_capacity(64 * 64 / 2);
+        for _ in 0..(64 * 64 / 2) { uv.extend_from_slice(&[85, 255]); }
+        assert!(layer.push_frame_nv12(&y, &uv, 64, 64, 0, false), "NV12 交帧应受理");
+        let data = composite_offscreen(&ctx, &hub, 64, 64, 1.0, OPAQUE_BLACK, Sides::Above);
+        let bpr = row_bytes(64);
+        let (r, g, b, a) = px(&data, bpr, 32, 32);
+        assert!(near(r, 255) && near(g, 0) && near(b, 0) && a == 255,
+            "BT.601 full-range 纯红应色转为 (255,0,0)，实得 ({r},{g},{b},{a})");
+    }
+
+    /// **S2 门禁**：无 NV12 能力的 device 上 push_frame_nv12 返回 false 回落，不产生帧。
+    #[test]
+    fn nv12_push_falls_back_when_device_lacks_feature() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let hub = StreamHub::new(&ctx);
+        assert!(!hub.nv12_supported, "headless_ctx 未申请 NV12 feature");
+        let layer = hub.acquire_layer("nv12", false).unwrap();
+        let accepted = layer.push_frame_nv12(&vec![76u8; 16], &vec![128u8; 8], 4, 4, 0, false);
+        assert!(!accepted, "无 NV12 feature 时必须回落（返回 false）");
+        assert_eq!(layer.seq(), 0, "回落的帧不得推进序号");
+    }
 }
 
 /// [`fit_mapping`] 与档位夹取的**纯函数**测试：无需 GPU 适配器也能跑（CI 上无适配器的
@@ -1529,5 +1917,147 @@ mod fit_tests {
         assert_eq!(clamp_max_layers(MAX_LAYERS_HARD_CAP + 100, true), MAX_LAYERS_HARD_CAP);
         assert_eq!(clamp_max_layers(DEFAULT_MAX_LAYERS, false), DEFAULT_MAX_LAYERS);
         assert_eq!(DEFAULT_MAX_LAYERS, 8, "缺省档是对外承诺值（文档同源），改动须显式确认");
+    }
+
+    /// **S2 第一拍（可行性验证）**：在可用 adapter 上实际跑通 NV12 双平面纹理的
+    /// `create_texture` → `create_view(Plane0/Plane1)` → `write_texture` → 采样绑定组建立。
+    /// 这是 roadmap 要求的「先可行性、再实现色转」门——跑通才写 BT.601/709/2020 色转，
+    /// 跑不通（后端不支持/API 形态不符）就登记降级、保留 RGBA8，不硬写实现。
+    ///
+    /// `#[ignore]`：需真实 GPU 适配器，手动 `--ignored` 跑；打印结论而不在能力不足时 fail。
+    #[test]
+    #[ignore = "S2 GPU 可行性工装：需可用 wgpu adapter，手动 --ignored 跑"]
+    fn nv12_feasibility_probe() {
+        let instance = crate::instance_from_env();
+        let Ok(adapter) = pollster::block_on(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) else {
+            eprintln!("[nv12-probe] SKIP: 无可用 adapter");
+            return;
+        };
+        let name = adapter.get_info().name;
+        if !adapter.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+            eprintln!("[nv12-probe] backend={name} adapter 不支持 TEXTURE_FORMAT_NV12 ⇒ 登记降级，保留 RGBA8");
+            return;
+        }
+        let Some((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("nv12-feasibility"),
+            required_features: wgpu::Features::TEXTURE_FORMAT_NV12,
+            ..Default::default()
+        }))
+        .ok() else {
+            eprintln!("[nv12-probe] backend={name} request_device(NV12) 失败 ⇒ 登记降级");
+            return;
+        };
+
+        // NV12 是双平面：Y 全分辨率 + UV 半分辨率（每像素 2 字节，交错 U/V）。
+        let (w, h) = (64u32, 64u32);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nv12-probe-tex"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::NV12,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // 两个平面各自建 view（Plane0 = Y, Plane1 = UV）。
+        let y_view = tex.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::Plane0, ..Default::default()
+        });
+        let uv_view = tex.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::Plane1, ..Default::default()
+        });
+        // write_texture 分平面写：Y 为 w*h 字节，UV 为 w*h/2 字节（两行交错）。
+        // 行宽按 256 对齐（wgpu buffer→texture 拷贝约束）。
+        let y_bpr = w.next_multiple_of(256);
+        let y_data = vec![128u8; y_bpr as usize * h as usize];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::Plane0,
+            },
+            &y_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(y_bpr), rows_per_image: Some(h),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let uv_bpr = w.next_multiple_of(256); // UV 行字节数 = w（U/V 交错），UV 高度 = h/2
+        let uv_data = vec![128u8; uv_bpr as usize * (h / 2) as usize];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::Plane1,
+            },
+            &uv_data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(uv_bpr), rows_per_image: Some(h / 2),
+            },
+            wgpu::Extent3d { width: w, height: h / 2, depth_or_array_layers: 1 },
+        );
+        // sample_type 验证：NV12 两平面都是 filterable float，可作为 texture_2d<f32> 采样。
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // 建一个最小 shader 分别采样两平面，验证能绑定 texture_2d<f32> + sampler。
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nv12-probe-shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(r#"
+                @group(0) @binding(0) var y_tex: texture_2d<f32>;
+                @group(0) @binding(1) var uv_tex: texture_2d<f32>;
+                @group(0) @binding(2) var samp: sampler;
+                @fragment
+                fn fs_main() -> @location(0) vec4f {
+                    let y = textureSample(y_tex, samp, vec2f(0.5, 0.5)).r;
+                    let uv = textureSample(uv_tex, samp, vec2f(0.5, 0.5)).rg;
+                    return vec4f(y, uv.x, uv.y, 1.0);
+                }
+            "#)),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nv12-probe-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2, visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("nv12-probe-bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&y_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&uv_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        let _ = (&shader, &bg);
+        eprintln!(
+            "[nv12-probe] backend={name} create_texture(NV12) + view(Plane0/Plane1) + write_texture(两平面) + sample_type(Float filterable) 全部通过 ⇒ S2 可行性成立，可进入色转实现"
+        );
     }
 }

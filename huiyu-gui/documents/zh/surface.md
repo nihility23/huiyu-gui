@@ -305,6 +305,35 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 | `draw_paths(subpaths, color, width)` | 多条独立折线/线段合并为单个 Shape |
 | `add_shape(shape)` | 追加任意 `Shape` 到后备缓冲 |
 
+### API 对照与选型（常用交帧入口）
+
+Surface 同时提供「自绘原语」「整帧贴入」「流层直推」三类入口，选错通路通常不会报错，只会表现为多一次整幅转换、帧率上不去或画面停在旧值。先按下表定位：
+
+| 入口 | 调用位置 | 线程 | 实际通路 | 什么时候用 |
+|------|---------|------|---------|-----------|
+| `lock_canvas()` → `draw_*` → `unlock_canvas_and_post()` | Surface 实例 | UI 线程 | CPU 命令双缓冲，随后跟 UI 一起光栅/上屏 | 自绘波形、网格、文本、多形状组合；需要完全控制一帧内绘制顺序 |
+| `set_frame(rgba, w, h)` | Surface 实例 / `global_api::set_surface_frame` | UI 线程 | **只走 CPU**：内部把未预乘 RGBA 预乘后贴成 `Shape::Image` | 外部 RGBA 帧（解码器输出多为未预乘），低频或后端不支持流层 |
+| `set_frame_premultiplied(rgba, w, h)` | Surface 实例 / `global_api::set_surface_frame_premultiplied` | UI 线程 | **自动择路**：已挂流层则 `StreamHandle::push_frame`，否则回落 CPU 双缓冲 | 视频 / 摄像头帧首选；alpha 恒为 255 时省掉每帧整幅预乘转换 |
+| `stream_handle()` → `push_frame(rgba, w, h)` | `StreamHandle` 句柄 | 任意生产者线程 | **仅 GPU 流层**，失败返回 `false`（不自动回落） | 解码 / 采集线程按原生节拍直推；句柄脱离 widget 锁长期持有，交帧后须自行 `request_redraw_dirty()` |
+| `clear()` / `clear_and_post()` | Surface 实例 | UI 线程 | CPU 双缓冲：清后备缓冲 / 提交空帧 | 擦除曲面；已挂流层时应改走 `detach_stream()` 或让生产者停止交帧 |
+| `attach_stream()` / `detach_stream()` | Surface 实例 / `global_api::attach_surface_stream` / `detach_surface_stream` | UI 线程 | 控制 GPU 流层的挂接状态 | DSL 未声明 `stream: "true"` 时运行期开关；失败自动回落 CPU |
+| `is_stream_attached()` | Surface 实例 / `global_api::is_surface_stream_attached(id)` | 任意 | 只读探测，不挂接、不标脏 | 判断是否需要准备 CPU 兜底；**唯一的挂接状态查询口** |
+| `sync_stream_rect()` | Surface 实例 | UI 线程 | 只同步流层显示矩形 | `set_position` / `set_size` 已自动调用；仅绕过布局手动移动位置时补一次 |
+
+::: tip 三个最容易踩的区别
+1. **预乘不是格式差异，是通路开关**：`set_frame` 与 `set_frame_premultiplied` 参数同为 RGBA8；只有后者在挂层时走 GPU 直传。把摄像头/视频帧交给前者会白白做一次整幅 alpha 转换，且即使挂了流层也仍然走 CPU。
+2. **UI 线程 vs 生产者线程**：`set_frame*` 要拿 `&mut Surface`（或经 id 门面），天然适配 tick / 回调；生产者线程不要争 widget 锁，拿 `stream_handle()` 后直接 `push_frame`，自己负责唤醒重绘。
+3. **`fit` 只有一份真值**：DSL `fit:` 或 `set_attr("fit", …)`。CPU 与 GPU 两条通路都读它；需要「这一帧用 cover、下一帧恢复 contain」时，改成先改属性再交帧、交完改回，不再有按帧覆盖入口。
+:::
+
+### 已移除的重复接口（迁移映射）
+
+| 旧接口 | 替换方式 |
+|--------|---------|
+| `Surface::peek_stream_ready()` | 用 `Surface::is_stream_attached()`（函数体原本完全相同） |
+| `Surface::push_stream_frame(rgba, w, h)` | UI 线程用 `set_frame_premultiplied(Arc::new(rgba), w, h)`；生产者线程用 `stream_handle().unwrap().push_frame(&rgba, w, h)` + `request_redraw_dirty()` |
+| `Surface::set_frame_contain / set_frame_cover / set_frame_fill` | 先 `set_attr("fit", "cover")` 再 `set_frame*`；交完再 `set_attr("fit", "contain")` 恢复。GPU 流层每帧同步当前 `fit`，无需手动同步 |
+
 ## GPU 流层通道（高频帧旁路）
 
 上表所有 `draw_*` 都走 UI 那条光栅通道。在 wgpu 后端可以把**像素帧**改走 **GPU 流层**：帧写进层自持的纹理，
@@ -360,6 +389,33 @@ println!("流层 {alive:?} / 上限 {cap}");
 再看日志里那条带原因的挂接失败 warn；两边都正常才需要去怀疑生产者节拍。
 :::
 
+### NV12 双平面帧（S2，省上传带宽）
+
+除 RGBA8 外，流层可直接接 **NV12 4:2:0 双平面帧**（M104·S2）：生产者交 Y 平面（`w×h`）
+与 UV 平面（`w×h/2`，U/V 交错），GPU 侧做色转，**上传量 `w·h·1.5`**（4K 约 12.4MB，
+相对 RGBA8 的 33MB 省 62.5%）。色转矩阵与量程在交帧时指定：
+
+```rust
+// 解码线程拿到 NV12 帧（框架不碰解码），交流层句柄：
+let handle = global_api::surface_stream_handle("rtc_cell_0").unwrap();
+// matrix: 0=BT.601 / 1=BT.709 / 2=BT.2020；limited=true 表示 16–235 量程
+let ok = handle.push_frame_nv12(&y_plane, &uv_plane, w, h, 1, false);
+if !ok {
+    // 后端不支持 NV12 / 尺寸非偶数 / 层已释放 ⇒ 回落 RGBA8（转色后 push_frame）
+    handle.push_frame(&rgba, w, h);
+}
+```
+
+- **能力边界**：仅 wgpu 后端且 device 申请到 `TEXTURE_FORMAT_NV12` 时生效；其余后端
+  `push_frame_nv12` 恒返回 `false`，调用方按上例回退。**框架不内置 CPU 色转**
+  （NV12→RGBA 的 nokhwa 转换只在摄像头采集侧，拉流帧的色转归应用侧回退分支）。
+- **尺寸约束**：4:2:0 要求宽高都为偶数；`w/h` 超单边上限或平面字节不足一律拒收。
+- **与 S5 的关系**：摄像头原始帧出口 `camera_capture_full` 返回的是 RGBA（采集侧已转），
+  不走 NV12 通路；NV12 面向**应用侧解码后直接交帧**的拉流场景。
+- **实测口径**：可行性（create_texture/view/write_texture/sample_type）与端到端色转
+  由 `huiyu-gui-render-wgpu` 的 `nv12_feasibility_probe` / `nv12_frame_converts_to_rgb`
+  覆盖；4K 上传量对比 `'perf_probe_gpu_frame_path'` 的 RGBA8 基线，估算不充作实测。
+
 ### 帧适配（fit）落到哪一侧
 
 `fit` 有**两条通路**，两侧共用同一张词表（`SurfaceFit::parse` / `SurfaceFit::as_str`），杜绝
@@ -369,9 +425,9 @@ println!("流层 {alive:?} / 上限 {cap}");
 - **GPU 流层通路**：由后端在层 uniform 里折算 —— `contain` / `none` 用 quad 收缩表达留白，
   `cover` / `none` 溢出用 uv 子矩形表达裁切。
 
-三条改档路径都会把新的 `fit` 登记到已挂接的层上：DSL 静态声明（建件期）、运行期 `set_attr("fit", …)`
-（含数据绑定）、以及 `set_frame_contain` / `set_frame_cover` / `set_frame_fill` 这类**一次性**交帧入口
-（交帧前同步、交完还原，不影响后续帧）。
+两条改档路径都会把新的 `fit` 登记到已挂接的层上：DSL 静态声明（建件期）、运行期 `set_attr("fit", …)`
+（含数据绑定）。`set_frame` / `set_frame_premultiplied` 每次交帧时都会同步当前 `fit`，
+不再提供按帧覆盖的临时入口；需要临时改档时先改属性、交完再改回。
 
 ### `below-ui`：流层画在 UI 之下与打洞
 

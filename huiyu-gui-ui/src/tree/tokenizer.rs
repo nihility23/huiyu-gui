@@ -95,6 +95,24 @@ pub enum AttrValue {
 }
 
 impl AttrValue {
+    /// 词法层"关键词字符串"取值口径的统一真源。
+    ///
+    /// 供语义枚举解析（[`super::attr_enum::get_attr_enum`]）与两处 `get_attr_string`
+    /// 共用，消除 core / ui 各自复制的 match 分支。变体口径与历史 `get_attr_string`
+    /// 逐字一致：String / Color / Url / Template 原样；Interpolation / Expression
+    /// 包回 `{{…}}` 初值标记（绑定重放会覆盖）；其余（Number / Bool / Values …）返回 None。
+    pub fn keyword(&self) -> Option<String> {
+        match self {
+            AttrValue::String(s) => Some(s.clone()),
+            AttrValue::Color(c) => Some(c.clone()),
+            AttrValue::Url(u) => Some(u.clone()),
+            AttrValue::Interpolation(s) => Some(format!("{{{{{}}}}}", s)),
+            AttrValue::Expression(s) => Some(format!("{{{{{}}}}}", s)),
+            AttrValue::Template(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
     /// 把「长度型」属性值折算为像素（tab-width 解析链路抽出的纯函数，脱离工厂即可单测）。
     /// - `%`：以 `percent_base` 为参照轴换算（如标签条主轴长度按组件自身尺寸换算）；
     /// - `dp`/`pt`：按框架既有 DPI 口径换算（96/160、96/72）；

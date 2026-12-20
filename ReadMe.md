@@ -1853,6 +1853,10 @@ if set_theme_by_name("ocean") {
 | `Alt`+`F4` | `Alt+F4` |
 
 > 无修饰键时即纯键名（`Enter` / `Backspace` / `Delete` / `Escape` / `ArrowUp` / `Home` / `Tab` 等，以及单字母）。
+>
+> 框架内部以 `huiyu_gui_core::event::Shortcut` / `ShortcutKey` **枚举**表示组合键（修饰键与基础键均强类型），
+> 注册表去重与命中判定只按枚举比较；字符串只留在 DSL 与 `event.value` 两个边界。用户代码可
+> `event.text().parse::<Shortcut>()` 转成枚举再判定。
 
 ```qml
 Input { placeholder: "聚焦后按 Ctrl+S / Enter / Esc" @keydown: "on_input_keydown" @keyup: "on_input_keyup" }
@@ -1905,17 +1909,25 @@ async fn on_global_key(&mut self, event: &Event) {
 
 ```rust
 // 一般在 on_create 里注册（视图已注册到 VIEW_REGISTRY）
+use huiyu_gui_core::event::{Shortcut, ShortcutKey};
+
 async fn on_create(&mut self) {
-    WidgetFactory::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
+    // 推荐：强类型枚举（拼错修饰键/键名在编译期暴露）
+    global_api::register_global_shortcut(
+        Shortcut::CtrlAlt(ShortcutKey::Char('g')),
+        "on_global_prog",
+    );
+    // 兼容：DSL 文本入口，内部解析为同一个 Shortcut 枚举
+    global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog_legacy");
 }
 
 #[callback]
 async fn on_global_prog(&mut self, event: &Event) {
-    // event.value 仍为命中的组合编码
+    // event.value 仍为命中的组合编码（字符串）
 }
 ```
 
-> `#[view_impl]` 宏会把**所有** `#[callback]` 方法纳入 `handle_callback` 分发表，因此编程式注册的 `on_global_prog` 即使不出现在任何 `.ui` 中也能被正确调用。`combo` 需使用与上表一致的组合编码（字母小写）。
+> `#[view_impl]` 宏会把**所有** `#[callback]` 方法纳入 `handle_callback` 分发表，因此编程式注册的 `on_global_prog` 即使不出现在任何 `.ui` 中也能被正确调用。`combo` 推荐传 `Shortcut` 枚举；文本写法仍兼容，规范编码与上表一致（字母小写）。
 
 **实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs::handle_inner_event` **入口**（模态挡板 `is_input_blocked` 之前）把 `KeyPressEvent`/`KeyReleaseEvent` 归一成组合名，交 `dispatch_global_key_app_level`：经 `WidgetFactory::global_key_views` 遍历**全部存活视图**，对登记过该键的视图逐个 `dispatch_global_key`（`widget_trait.rs`），事件再经 `dispatch_event` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
 
@@ -4401,6 +4413,8 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 ## 附录 A · 运行期开关（环境变量）速查
 
+> 📖 **详细说明书**：[运行期开关（环境变量）参考手册](huiyu-gui/documents/zh/environment_variables.md) —— 每个变量的用途、取值、缺省、读取时机、相互作用、示意流程图与排错指引。本附录是**速查表**，两者口径一致；细节与图解以手册为准。
+
 框架的运行期开关（环境变量旋钮）统一收敛在 [`huiyu-gui-common/src/knob.rs`](huiyu-gui-common/src/knob.rs)
 解析，**全框架只有一套取值口径**（例外逐条列在 A.1 末尾）。除注明「复杂格式」的外，所有开关共用下述口径；
 **A.7 / A.8 两组不在该口径内**——前者属构建工具 `cargo hygui`，后者是编译期注入值或根本不是环境变量。
@@ -4412,10 +4426,18 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 - **进程内覆盖优先于环境变量**：三态旋钮 `TriKnob`（未决 / 强制开 / 强制关）支持进程内 `set()` 来回切档——A/B 实测口径要求 before/after 落在同一进程（消除两进程的构建热度、CPU 调频差异）。`HYGUI_PERF` 另有 `force_perf(bool)` 进程内旁路。
 - **wasm / Web**：无环境变量能力，全部开关走缺省档（插桩恒关）。
 - 历史口径差异已统一：旧 core/wgpu 的 `!= "0"` 口径下 `false`/`off` 曾被当作「开」，现一律为「关」。
-- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；2026-12-11 补登记 `HYGUI_REPEATER_STRICT`（M106·C/D 接线时漏进 A.6，已补齐）；**2026-12-12 A 组固化批次**：默认已开的性能旋钮删除环境变量读取、直接恒开（A.3/A.4 表内标记「已固化」的行不再响应环境变量）；**2026-12-16 二次精简批次**：固化 `HYGUI_C3_HOVER_CLIP` / `HYGUI_WIDGET_ROW_DIRTY` / `HYGUI_CB_CANCEL_ON_STALL` / `HYGUI_INPUT_EDIT_GUARD` / `HYGUI_RASTER_PROFILE`（环境变量通道删除、行为恒开），删除实验性/已固化旋钮 `HYGUI_GPU_PRESENT_SAMPLE` / `HYGUI_METAL_RESIDENT` / `HYGUI_METAL_XACT` / `HYGUI_GPU_MSAA_1X` 及孤儿注入值 `HYGUI_UI_ASSETS_STAMP`，A.3/A.4/A.5/A.6/A.8 已同步删除对应登记行，不以漂移的固定总数代替源码核对。
-- ⚠ **一处至今未收敛到手写口径的例外**（改行为前请按现状理解，别按 A.1 推）：
-  `HYGUI_DISABLE_MSAA` 走 `std::env::var_os` 的**旧口径**「非空且 ≠ `"0"`」⇒ 设 `false` / `off` 会被当成
-  「**已禁用**」，与统一口径**相反**，且**不是** `TriKnob`，无进程内切档能力。
+- **维护口径**：A.2–A.8 按解析站点登记环境开关与编译期注入值；单测占位和宏生成符号不作为用户开关。2026-12-09 新增 Label 增量及 GPU 合批、布局缓存、MSAA、预乘、呈现采样开关，详情见 A.3/A.4；2026-12-11 补登记 `HYGUI_REPEATER_STRICT`（M106·C/D 接线时漏进 A.6，已补齐）；**2026-12-12 A 组固化批次**：默认已开的性能旋钮删除环境变量读取、直接恒开（A.3/A.4 表内标记「已固化」的行不再响应环境变量）；**2026-12-16 二次精简批次**：固化 `HYGUI_C3_HOVER_CLIP` / `HYGUI_WIDGET_ROW_DIRTY` / `HYGUI_CB_CANCEL_ON_STALL` / `HYGUI_INPUT_EDIT_GUARD` / `HYGUI_RASTER_PROFILE`（环境变量通道删除、行为恒开），删除实验性/已固化旋钮 `HYGUI_GPU_PRESENT_SAMPLE` / `HYGUI_METAL_RESIDENT` / `HYGUI_METAL_XACT` / `HYGUI_GPU_MSAA_1X` 及孤儿注入值 `HYGUI_UI_ASSETS_STAMP`，A.3/A.4/A.5/A.6/A.8 已同步删除对应登记行，不以漂移的固定总数代替源码核对。**2026-12-20 口径统一/精简批次**：`HYGUI_DISABLE_MSAA` 改走统一布尔口径（原 `var_os` 旧口径把 `false`/`off` 误判为禁用）；固化 `HYGUI_REPEATER_STRICT`（做成率 0/7、两档逐帧像素全等，A.6 表删除该行）。
+- 全部 A.2–A.7 环境开关均收敛到 A.1 统一口径（含 `HYGUI_DISABLE_MSAA`：原 `var_os` 旧口径
+  「非空且 ≠ `"0"`」会把 `false`/`off` 误判为禁用，2026-12-20 已改为 `env_flag`，与全框架一致）。
+  少数复杂格式开关（`HYGUI_CALLBACK_GATE` 档位、`HYGUI_CB_GATE_EXEMPT` 名单、`HYGUI_SURFACE` 字面量、
+  `HYGUI_NO_PRECOMPRESS` 非空判定）按各自取值语义解析，逐条在表内注明。
+- **复合预设 `HYGUI_DIAG`**（2026-12-20 新增）：一行打开一组**默认关的布尔取证开关**。
+  取值 = 逗号分隔的组名（trim + 大小写不敏感）：`perf`（性能流水账总门，等价 `HYGUI_PERF=1`）、
+  `trace`（回调入口抓栈，等价 `HYGUI_CB_TRACE=1`）、`all`（两组全开）、`off`/`none`（全关，缺省）。
+  未设置 / 未知 token 一律忽略。组内细粒度变量**显式设置优先**——例如 `HYGUI_DIAG=all` 且
+  `HYGUI_PERF=0` 时 perf 仍关，故老配置零回归。只收布尔开关；数值阈值与复杂格式变量
+  （`*_MS` / `*_CB` / `CALLBACK_GATE` / `CB_GATE_EXEMPT` / `CLIP_STATS_EVERY`）本质是参数，
+  仍各自独立设置，不并入预设。
 
 ### A.2 性能插桩与护栏（诊断开关）
 
@@ -4479,7 +4501,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 | 环境变量 | 作用 | 缺省 |
 |---|---|---|
-| `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 缺省**关**（即照常尝试 4x）；⚠ 旧口径「非空且 ≠ `0`」⇒ `false`/`off` 也算禁用，见 A.1；非 `TriKnob` |
+| `HYGUI_DISABLE_MSAA` | 强制不给 Scene3D 建 4x MSAA 管线（`GpuContext::pipeline_msaa4` 留 `None` ⇒ 视口自动降 1x）。逃生场景：某些驱动「管线能建、但 resolve 实测不生效」。**与性能无关的开关**——GL 后端下 Scene3D 整体不可用是 naga 翻不出 GLSL 所致，与本开关无关（已真机取证） | 统一布尔口径（A.1）：`0`/`false`/`off`/`no`/空 ⇒ 关，其余非空 ⇒ 开；缺省**关**（即照常尝试 4x）；非 `TriKnob` |
 | `HYGUI_STREAM_MAX_LAYERS` | 一个 `StreamHub` 愿意承接的**流层数**上限（M105 P0）。上限理由不是显存而是 present 热路径固定开销：每层每帧一次 `write_buffer` + 一次 draw call + 一次锁；`0` 会造出「永远申请不到层」的注册表，故越界一律夹住并留一条 warn | 缺省 **8**；合法域 `1..=32`（`MAX_LAYERS_HARD_CAP`）；进程内读一次；亦可 `StreamHub::with_max_layers` 程序化指定 |
 
 已固化/删除项不再列入上表：`HYGUI_GPU_COMPOSITE_SCISSOR` / `HYGUI_GPU_BATCH` / `HYGUI_GPU_TEXT_CACHE` / `HYGUI_GPU_PREMULTIPLY` 已固化恒开（环境变量删除）；实验开关 `HYGUI_GPU_MSAA_1X` 与 `HYGUI_GPU_PRESENT_SAMPLE` 已删除（默认 4×，呈现恒走原 copy 通路）。
@@ -4515,16 +4537,16 @@ overlay_toggle / all_three / idle）：
 
 ### A.6 DSL 语义与绑定重放的对照开关（正确性，不是性能）
 
-这四条改的是**行为剖面**而非耗时，除末条外缺省档都是「已标定后的正解」（`HYGUI_REPEATER_STRICT` 的缺省档即 M106 增量路径：2026-12-11 真机复采两档逐帧像素全等、但增量做成率 0/7（宿主内层已被闸门判据⑧ 显式拒），见 [完成归档 · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106)）；`*_STRICT` 三条只为对照取证与运行期回退而存在。
-⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）；无 ⚑ 的三条 `*_STRICT` 都是 `OnceLock` **每进程只读一次**，运行中改环境变量不生效。
+这些开关改的是**行为剖面**而非耗时，缺省档都是「已标定后的正解」；`*_STRICT` 只为对照取证与运行期回退而存在。
+⚑ 同 A.3，指 `TriKnob` 三态旋钮（进程内 `set()` 优先于环境变量）；无 ⚑ 的 `*_STRICT` 都是 `OnceLock` **每进程只读一次**，运行中改环境变量不生效。
 绑定重放护栏 `HYGUI_INPUT_EDIT_GUARD` 已固化恒开（环境变量删除，进程内旁路 `WidgetFactory::set_input_edit_guard(false)` 保留），不再列入下表。
+`HYGUI_REPEATER_STRICT` 于 2026-12-20 固化删除（M106 增量做成率 0/7、两档逐帧像素全等，回退路径无实际意义），不再列入下表。
 
 | 环境变量 | 作用 | 取值 / 缺省 |
 |---|---|---|
 | `HYGUI_STRICT_DSL` | DSL **严格档**：把「只可能是写错」的构建期形态（`else` 之后还有条件分支、重复 `else`）从 `warn` 升级为**构建期 panic**，消息前缀 `[HYGUI_STRICT_DSL]`，CI 可据此把这类写法挡在合入前。默认关的理由：既有页面里可能已躺着一条无害的后置分支，为一条诊断把界面打崩不是框架该擅自做的取舍 | ⚑ `TriKnob`，缺省**关**；进程内旁路 `WidgetFactory::set_strict_dsl(bool)`（跑完须复位）；详见 [conditional_branch](huiyu-gui/documents/zh/conditional_branch.md) |
 | `HYGUI_SYNC_STRICT` | 低频事件收尾（阶段 ③）一律退回**全量回灰**，忽略视图侧脏字段集——回归保险兼判据 6 的对照面 | 缺省**关**（走最小重放）；详见 [widget_factory](huiyu-gui/documents/zh/widget_factory.md) |
 | `HYGUI_REPLAY_STRICT` | 回调收尾的 ①② 两段（字段级最小重放 + 布局前置门）一律退回改造前的**全量**语义。与 ③ 的 `HYGUI_SYNC_STRICT` 配对，同一 exe 交叉跑两档即可量化降幅 | 缺省**关**；两档**终值恒等、只有成本不同**（由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住） |
-| `HYGUI_REPEATER_STRICT` | **M106·C/D**（2026-12-11 接线）：`Repeater` 行集变化时的展开收尾**一律整树重建**，把 `WidgetFactory::repeater_incremental_plan`（`huiyu-gui-core/src/ui/widget_factory.rs`）那十条分流闸门短路成「恒不过」⇒ 同一个 exe 退回改造前的全量剖面。只短路闸门、**不改** `RepeaterDelta` 的差分算法，关闭后与从未开启逐字等价。两个用途：① 判据 3（强开/强关像素 A/B）的对照面；② 增量档上线后的**运行期回退路径**——某页行集变化出现难以定位的偏差时，一行环境变量回到旧行为，无须改码重发版 | 缺省**关**（闸门照常分流，命中即走增量建件）；`=1` 强制整树重建。⚠ **非** `TriKnob`、无进程内切档旁路（与 `HYGUI_SYNC_STRICT` / `HYGUI_REPLAY_STRICT` 同范式）⇒ 两档得各起一个进程。读数配套 `HYGUI_PERF=1`：`perf\|repeater.incremental` / `perf\|repeater.full` 的 extra 为 `view=/admitted=/created=/removed=/survivor=/strict=/bail=`——`admitted=true` 却仍落在 `repeater.full` ⇒ 不是闸门拒的，而是增量入口中途对账落空，`bail=` 即落空阶段名（闸门自身的拒因另有不受总门的 `repeater.gate:` debug）。⚠ 该开关的缺省档（增量）**已于 2026-12-11 真机复采**：两个 Repeater 页的行全住在宿主 `ScrollView` 内层、被判据⑧ 显式拒 ⇒ 做成率 0/7，两档逐帧像素全等（同 exe，第三轮已补上点击落地验证）⇒ 它当前是「行为等价保险 + 运行期回退路径」，不是已奏效的性能开关。见 [完成归档 · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) |
 
 ### A.7 构建 / 打包工具用（`cargo hygui`，不是框架运行期开关）
 
@@ -4570,6 +4592,7 @@ overlay_toggle / all_three / idle）：
 ## 12. 相关资源
 
 - 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)）
+- 运行期开关详解：[环境变量参考手册](huiyu-gui/documents/zh/environment_variables.md)（每个 `HYGUI_*` 的取值 / 缺省 / 读取时机 / 联动示意图 / 排错，附录 A 为速查表）
 - 英文手册：[ReadMe-en.md](ReadMe-en.md)（精简版：简介 / 组件索引 / 快速开始 / DSL 语法 / 绑定 / 事件 / 布局 / 打包 / 自定义组件）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`

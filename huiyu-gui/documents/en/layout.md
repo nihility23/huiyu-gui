@@ -19,6 +19,7 @@
 | `margin` / `margin-left/top/right/bottom` | Outer margin (1–4 value shorthand) and per-side margins | all | 0 |
 | `padding`, `padding-left/top/right/bottom` | Inner padding; a per-side value disables the shorthand | containers | 0 |
 | `space` / `gap` | Gap between adjacent children (line gap: `line-spacing`) | layout containers | 0 |
+| `direction` | Flow direction: `vertical`/`v` ↔ `horizontal`/`h` (case-insensitive, `_`↔`-`) | `Layout` (also overrides V/HLayout) | vertical |
 | `line-spacing` | Row (column in `VLayout`) gap; falls back to `space` / `gap` | layout containers | fallback |
 | `weight` | Relative share of leftover space; mutually exclusive with main-axis `justify-content` | `HLayout` / `VLayout` children | — |
 | `h-align` / `v-align` | **Cross-axis** placement and content alignment | layout / self-drawn containers | left / top |
@@ -28,6 +29,56 @@
 | `position` | Overlay placement: `top/left/right/bottom/center/custom` | overlay components | center |
 | `offset-x` / `offset-y` | Overlay origin translation (may be negative, size unchanged) | Badge / overlays | 0 |
 | `draggable` / `drop-target` | Drag source / drop target | all | false |
+
+---
+
+## 0. Layout: one container, two directions
+
+`Layout` is the general form of a sequential-flow container: one tag whose `direction` decides
+which way children run along the main axis — **defaults to `vertical`** (equivalent to `VLayout`),
+and `horizontal` behaves like `HLayout`. `VLayout` / `HLayout` keep working unchanged; they also
+accept an explicit `direction` override (attribute wins when present, tag otherwise).
+
+```ui
+Layout { width: match_parent height: wrap_content direction: horizontal space: 8px
+    Label { text: "left" }
+    Label { text: "right" }
+}
+```
+
+The **single authority** for direction is `flow_is_vertical(component)` in
+`huiyu-gui-ui/src/tree/locate.rs`: the `direction` attribute wins (value set
+`vertical`/`v` ⇒ vertical, `horizontal`/`h` ⇒ horizontal, case-insensitive with `_`/`-` folded),
+and a missing or unrecognised value falls back to the tag (`VLayout` / `Layout` vertical,
+`HLayout` horizontal). Every "main-axis accumulation / cross-axis alignment / wrapping /
+`wrap_content` estimate" decision in the engine goes through it — **do not reintroduce scattered
+`tag == "VLayout"` checks**, or the box estimate and the placement loop diverge. The underlying
+widget's `LayoutType` reads the same attribute, so both layers agree.
+
+### Switching direction at runtime
+
+Direction is a **layout attribute**: read only at build time, so mutating a widget field has no
+effect. Both entry points take the same path — write back to the Component tree → relayout with
+insets → full-tree rebuild — and the next frame uses the new direction:
+
+```rust
+// ① Imperative: switch by DSL id (async; internally uses apply_layout_attr)
+global_api::set_layout_direction("main_layout", "horizontal").await;
+
+// ② Data binding: follow data automatically (direction is in the is_layout_attr channel)
+// Layout { direction: {{is_landscape ? "horizontal" : "vertical"}} ... }
+```
+
+The imperative facade `global_api::set_layout_direction(id, dir)` goes through
+`WidgetFactory::apply_layout_attr` (`direction` normalised to `AttrValue::String`, invalid values
+rejected); the binding path uses `is_layout_attr` → `parse_layout_value` (string baked back into
+the tree). Both share one `locate::flow_is_vertical` decision — there is no split vocabulary where
+the imperative call changes direction but the binding reads a stale value.
+
+> Scope: `direction` only affects sequential-flow containers (`Layout` / `VLayout` / `HLayout`).
+> `GridLayout` / `BoxLayout` / `FrameLayout` and other stacking or self-arranging containers ignore it.
+> `text-direction` (RTL text) and the `direction` of `Slider` / `Splitter` / `Tooltip` are
+> per-component semantics on different components and do not interfere.
 
 ---
 

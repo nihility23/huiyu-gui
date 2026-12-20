@@ -18,6 +18,8 @@ use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
 
+use crate::event::{Shortcut, ShortcutKey};
+
 /// 一段声明式动作定义（`Action` 标签的构建期产物）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionDef {
@@ -25,7 +27,8 @@ pub struct ActionDef {
     pub id: String,
     /// 动作文本（供 Button/MenuItem 文本缺省回落）。
     pub text: String,
-    /// 快捷键原文（如 `"Ctrl+S"`）；`None` 表示无快捷键。
+    /// 快捷键原文（如 `"Ctrl+S"`）；保留原文供菜单行尾提示，`None` 表示无快捷键。
+    /// 运行期匹配用的是 [`normalize_shortcut`] 解析出的 [`Shortcut`] 枚举，不比较这段文本。
     pub shortcut: Option<String>,
     /// 触发回调 handler 名（`on-trigger` 值），即三消费折叠后的 `@click` 目标。
     pub handler: String,
@@ -72,82 +75,20 @@ pub fn unregister_actions_of_view(owner: &str) {
     map.retain(|_, d| d.owner != owner);
 }
 
-/// 把 DSL 里的快捷键文本（如 `"Ctrl+S"`、`"ctrl+shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`）
-/// 归一成框架 combo 口径：前缀固定顺序 `Ctrl+` `Shift+` `Alt+`、基础键字母小写、命名键/功能键
-/// 保持首字母大写（`Enter`/`F4`），与运行期 `app.rs::combo_key_label` 产出的组合编码严格一致，
-/// 使声明式 Action 的 `register_global_shortcut` 能被 `dispatch_global_key` 命中同一条分支。
+/// 把 DSL 里的快捷键文本解析成 [`Shortcut`] 枚举（如 `"Ctrl+S"`、
+/// `"ctrl+shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`）。
 ///
-/// 修饰键别名：`ctrl`/`control`/`cmd`/`command`/`meta`/`super`/`win`→Ctrl，
-/// `shift`→Shift，`alt`/`option`/`opt`→Alt。分隔符支持 `+`/`-`/空格。
-/// 边界：不处理裸减号作键（`Ctrl+-` 里的 `-` 会被当分隔符吞掉）——超出  最小集。
-pub fn normalize_shortcut(s: &str) -> String {
-    let mut ctrl = false;
-    let mut shift = false;
-    let mut alt = false;
-    let mut base: Option<String> = None;
-    for tok in s.split(['+', '-', ' ']).map(|t| t.trim()).filter(|t| !t.is_empty()) {
-        let lower = tok.to_ascii_lowercase();
-        match lower.as_str() {
-            "ctrl" | "control" | "cmd" | "command" | "meta" | "super" | "win" => ctrl = true,
-            "shift" => shift = true,
-            "alt" | "option" | "opt" => alt = true,
-            _ => {
-                let single = tok.chars().count() == 1;
-                let func_num = lower.strip_prefix('f').filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()));
-                base = Some(if single {
-                    // 单字符基础键：小写（与 combo_key_label 对可打印字符的产出一致）。
-                    lower.clone()
-                } else if let Some(rest) = func_num {
-                    // 功能键 Fn → F<n>。
-                    format!("F{}", rest)
-                } else {
-                    canonical_named_key(&lower).unwrap_or_else(|| capitalize(&lower))
-                });
-            }
-        }
-    }
-    let b = base.unwrap_or_default();
-    let mut out = String::new();
-    if ctrl {
-        out.push_str("Ctrl+");
-    }
-    if shift {
-        out.push_str("Shift+");
-    }
-    if alt {
-        out.push_str("Alt+");
-    }
-    out.push_str(&b);
-    out
+/// 解析与规范编码都由 [`Shortcut`] 实现，与运行期 `app.rs::combo_key` 走同一份口径：
+/// 前缀固定 `Ctrl+Shift+Alt+`、字母小写、命名键/功能键首字母大写，使声明式 Action 的
+/// `register_global_shortcut` 能被 `dispatch_global_key` 命中同一条分支。
+/// 文本解析失败（空串 / 只有修饰键）时退化为不可命中的空 `Named` 键，不 panic。
+pub fn normalize_shortcut(s: &str) -> Shortcut {
+    s.parse().unwrap_or_else(|_| Shortcut::Key(ShortcutKey::Named(String::new())))
 }
 
-/// 命名键规范化：与 `app.rs::named_key_to_name` 的产出串逐字对齐（方向键等复合名须整体匹配）。
-fn canonical_named_key(lower: &str) -> Option<String> {
-    let canon = match lower {
-        "enter" | "return" => "Enter",
-        "tab" => "Tab",
-        "escape" | "esc" => "Escape",
-        "backspace" => "Backspace",
-        "delete" | "del" => "Delete",
-        "space" => " ",
-        "home" => "Home",
-        "end" => "End",
-        "left" | "arrowleft" => "ArrowLeft",
-        "right" | "arrowright" => "ArrowRight",
-        "up" | "arrowup" => "ArrowUp",
-        "down" | "arrowdown" => "ArrowDown",
-        _ => return None,
-    };
-    Some(canon.to_string())
-}
-
-/// 首字母大写、其余小写（未知命名键的兜底规范化，如 `"pageup"`→`"Pageup"`）。
-fn capitalize(s: &str) -> String {
-    let mut ch = s.chars();
-    match ch.next() {
-        Some(c) => c.to_ascii_uppercase().to_string() + ch.as_str(),
-        None => String::new(),
-    }
+/// [`normalize_shortcut`] 的语义化别名：强调「文本 → 枚举」而不是字符串归一。
+pub fn parse_shortcut(s: &str) -> Shortcut {
+    normalize_shortcut(s)
 }
 
 #[cfg(test)]
@@ -157,16 +98,18 @@ mod tests {
     #[test]
     fn normalize_shortcut_matches_combo_key_label() {
         // 单字母小写 + 前缀固定顺序 Ctrl/Shift/Alt。
-        assert_eq!(normalize_shortcut("Ctrl+S"), "Ctrl+s");
-        assert_eq!(normalize_shortcut("ctrl+s"), "Ctrl+s");
-        assert_eq!(normalize_shortcut("Shift+Ctrl+D"), "Ctrl+Shift+d");
-        assert_eq!(normalize_shortcut("Alt F4"), "Alt+F4");
-        assert_eq!(normalize_shortcut("Control+F12"), "Ctrl+F12");
+        assert_eq!(normalize_shortcut("Ctrl+S"), Shortcut::Ctrl(ShortcutKey::Char('s')));
+        assert_eq!(normalize_shortcut("ctrl+s"), Shortcut::Ctrl(ShortcutKey::Char('s')));
+        assert_eq!(normalize_shortcut("Shift+Ctrl+D"), Shortcut::CtrlShift(ShortcutKey::Char('d')));
+        assert_eq!(normalize_shortcut("Alt F4"), Shortcut::Alt(ShortcutKey::F(4)));
+        assert_eq!(normalize_shortcut("Control+F12"), Shortcut::Ctrl(ShortcutKey::F(12)));
         // 命名键与运行期对齐。
-        assert_eq!(normalize_shortcut("Ctrl+Enter"), "Ctrl+Enter");
-        assert_eq!(normalize_shortcut("Ctrl+ArrowLeft"), "Ctrl+ArrowLeft");
+        assert_eq!(normalize_shortcut("Ctrl+Enter"), Shortcut::Ctrl(ShortcutKey::Enter));
+        assert_eq!(normalize_shortcut("Ctrl+ArrowLeft"), Shortcut::Ctrl(ShortcutKey::ArrowLeft));
         // cmd/meta 兜底映射到 Ctrl。
-        assert_eq!(normalize_shortcut("Cmd+K"), "Ctrl+k");
+        assert_eq!(normalize_shortcut("Cmd+K"), Shortcut::Ctrl(ShortcutKey::Char('k')));
+        // 规范编码与事件 value 一致。
+        assert_eq!(normalize_shortcut("Shift+Ctrl+D").to_string(), "Ctrl+Shift+d");
     }
 
     #[test]

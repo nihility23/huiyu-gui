@@ -239,14 +239,17 @@ pub struct GpuContext {
 /// `pbr-pipeline` 创建即失败（naga 不能把「depth texture 的 `textureLoad`」翻成 GLSL），
 /// 故 Scene3D 在 GL 后端整体不可用，与采样数无关。`HYGUI_DISABLE_MSAA=1` 仍保留，
 /// 用于在「管线能建、但 resolve 实测不生效」的驱动上强制回 1x（已验证降级链路）。
+/// 取值走框架统一布尔口径（[`huiyu_gui_common::knob::env_flag`]）：`0`/`false`/`off`/`no`/空 ⇒ 关，
+/// 其余非空值 ⇒ 开，未设置 ⇒ 照常尝试 4x。
 const MSAA_MAX_SAMPLE_COUNT: u32 = 4;
 
 /// G2：4x MSAA 能力判定——颜色/深度格式均需保证支持 4x，颜色格式还需支持
 /// 自动 resolve（否则合成只能读到多重采样附件），且未置 `HYGUI_DISABLE_MSAA`。
 /// `guaranteed_format_features` 基于 WebGPU 规范的格式保证（不依赖 adapter 参数）。
 fn msaa4_supported(color_format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat) -> bool {
-    let disabled = std::env::var_os("HYGUI_DISABLE_MSAA")
-        .is_some_and(|v| !v.is_empty() && v.to_string_lossy() != "0");
+    // 统一布尔口径（`0`/`false`/`off`/`no`/空 ⇒ 关，其余非空 ⇒ 开，未设置 ⇒ 关）。
+    // 原先走 var_os 旧口径「非空且 != "0"」，把 `false`/`off` 误判为禁用，与全框架相反。
+    let disabled = huiyu_gui_common::knob::env_flag("HYGUI_DISABLE_MSAA").unwrap_or(false);
     if disabled {
         return false;
     }

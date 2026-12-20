@@ -142,9 +142,12 @@ Full example: `huiyu-gui-example/assets/ui/ac/camera.ui` plus `view/camera.rs`.
 | `camera_set_enabled(enabled) -> bool` | Runtime enable/disable of **built-in capture** (`advice §1.1`); returns the previous state. Disabling only rejects new `open` calls and leaves enumeration / close / presentation untouched. |
 | `camera_is_enabled() -> bool` | Whether built-in capture is currently allowed to open devices. |
 | `camera_list_devices() -> Vec<CameraDevice>` | Enumerate cameras; each item's `index` is the value for `camera_open` (see below). |
-| `camera_capture(id) -> Option<CameraFrame>` | Snapshot of the latest frame (RGBA8888, non-premultiplied, cloned). |
+| `camera_capture(id) -> Option<CameraFrame>` | Snapshot of the latest frame (RGBA8888, non-premultiplied, cloned); **may already be pre-downsampled** to the preview surface size. |
+| `camera_capture_full(id) -> Option<CameraFrame>` | Snapshot at the **original capture resolution** (S5): same frame sequence and timestamp as `capture`, only the size differs; only the latest frame is kept, for app-side encoding / streaming. |
 | `camera_read(id, f) -> Option<R>` | Copy-free frame read: the closure accesses shared frame data directly. |
 | `camera_frame_seq(id) -> Option<u64>` | Monotonic frame sequence number, used by the UI to detect new frames. |
+
+`CameraFrame { rgba: Arc<Vec<u8>>, width, height, timestamp_us, frame_seq }` — `timestamp_us` counts from instance `open`; `frame_seq` aligns the preview and encoding paths. The original and preview frames differ only in size: when a preview surface is bound and smaller than the capture resolution, `capture()` returns the downsampled frame while `capture_full()` stays at the device's original resolution (same frame sequence).
 
 ## Device enumeration
 
@@ -183,10 +186,32 @@ authorisation first**, then call `camera_list_devices()` to get the full list wi
 ## Render pipeline
 
 Capture side (a dedicated thread on desktop / Android / iOS, `requestAnimationFrame` or timed
-callbacks on Web) → `CameraShared` (frame buffer + `AtomicU64` sequence, lock-free reads/writes) →
-a 33ms tick detects a new frame and marks dirty → surface render converts RGBA to a pixmap for
-display. Pre-downsampling happens on the **capture side** (target size from `Camera::preview_target`),
-so the UI thread has zero decode cost.
+callbacks on Web) → `CameraShared` (frame buffer + frame sequence, lock-free reads/writes) →
+surface render converts RGBA to a pixmap for display. Pre-downsampling happens on the **capture
+side** (target size from `Camera::preview_target`), so the UI thread has zero decode cost.
+
+**Two presentation paths (M105 stream layer)**: by default the CPU double-buffer path is used —
+a 33ms tick detects a new frame and marks dirty, then render converts it to a pixmap. If the preview
+surface declares `stream: "true"` and attachment succeeds (wgpu backend only), the capture thread
+pushes frames straight into the GPU stream layer in `deliver_frame`, presented independently; the
+frame rate is no longer capped by the 33ms tick. `Camera` is already wired up — the app needs no
+manual frame submission. Failed attachment (unsupported backend / capacity full) warns and falls
+back to CPU automatically.
+
+**Premultiplication**: camera frames have alpha 255 (non-premultiplied == premultiplied), so they
+can be handed to the stream layer as premultiplied pixels with no full-frame conversion; the CPU
+path's ImageData still follows the premultiplication rules in surface.md.
+
+**App-side original frames (SDK streaming / encoding)**: preview and encoding share one capture;
+the original frame is split off before downsampling —
+
+```rust
+// App-side callback: take the original-resolution frame for SDK encoding, off the UI loop
+if let Some(frame) = global_api::camera_capture_full("cam0") {
+    encoder.feed(frame.rgba.as_ref(), frame.width, frame.height, frame.frame_seq);
+}
+let preview_seq = global_api::camera_frame_seq("cam0"); // preview and original share the seq
+```
 
 The backend/core contract has four fixed steps: `open` acceptance → `report_opened` /
 `report_error` for the final state → continuous `publish(id, rgba, w, h)` → `close` only sets a

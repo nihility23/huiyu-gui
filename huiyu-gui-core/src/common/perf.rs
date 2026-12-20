@@ -115,6 +115,115 @@ pub fn warn_mark(node: &str, elapsed_us: u128, extra: &str) {
     tracing::warn!("perf|{}|{}|{}", node, elapsed_us, extra);
 }
 
+// ==================== 输入→渲染延迟记录器（M104·S7） ====================
+
+/// 输入事件从「入队」到「渲染返回」的端到端延迟记录器（微秒）。
+///
+/// 测的是 S7 的核心量：`CursorMoved` 进入事件泵的时刻 → 对应 `render_dirty_window`
+/// 返回之间的墙钟差。用固定长度环形缓冲只留最近若干样本（视频墙持续压力下不会无界增长），
+/// 读取时给 P50/P95/P99/max 与样本数——延迟上界看 P99，不用估算充实测。
+///
+/// 门控：未开 [`enabled`] 时 [`LatencyRecorder::record`] 直接返回，零开销；
+/// 读取口不受门控（夹具页打开后随时能读）。线程安全：内部短锁，写入在事件泵/渲染线程。
+const LATENCY_SAMPLES: usize = 512;
+
+#[derive(Default)]
+struct LatencyBuffer {
+    samples: Vec<u128>,
+    next: usize,
+}
+
+impl LatencyBuffer {
+    fn push(&mut self, us: u128) {
+        if self.samples.len() < LATENCY_SAMPLES {
+            self.samples.push(us);
+        } else {
+            self.samples[self.next] = us;
+            self.next = (self.next + 1) % LATENCY_SAMPLES;
+        }
+    }
+
+    /// 关键分位数（样本按值排序后取）。样本为空时全 0。
+    fn summary(&self) -> (usize, u128, u128, u128, u128) {
+        if self.samples.is_empty() {
+            return (0, 0, 0, 0, 0);
+        }
+        let mut sorted = self.samples.clone();
+        sorted.sort_unstable();
+        let pick = |pct: usize| -> u128 {
+            let idx = (sorted.len() * pct / 100).min(sorted.len() - 1);
+            sorted[idx]
+        };
+        (
+            sorted.len(),
+            pick(50),
+            pick(95),
+            pick(99),
+            sorted[sorted.len() - 1],
+        )
+    }
+}
+
+static LATENCY_INPUT: OnceLock<std::sync::Mutex<LatencyBuffer>> = OnceLock::new();
+static LATENCY_RENDER: OnceLock<std::sync::Mutex<LatencyBuffer>> = OnceLock::new();
+
+fn latency_buf(which: &str) -> &'static std::sync::Mutex<LatencyBuffer> {
+    if which == "render" {
+        LATENCY_RENDER.get_or_init(Default::default)
+    } else {
+        LATENCY_INPUT.get_or_init(Default::default)
+    }
+}
+
+/// 标记「一次输入事件已入队」的时刻（S7：`CursorMoved` 进入泵时调用）。
+/// 存的是单调时钟，供 `render_dirty_window` 取出算排队延迟；未开门控时零开销。
+static INPUT_ENQUEUED_AT: std::sync::Mutex<Option<crate::common::time_compat::Instant>> =
+    std::sync::Mutex::new(None);
+
+#[inline]
+pub fn mark_input_enqueued() {
+    if !enabled() { return; }
+    *INPUT_ENQUEUED_AT.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(crate::common::time_compat::Instant::now());
+}
+
+/// 取出并清除「最近一次输入入队时刻」，返回入队至今的微秒（无标记时返回 None）。
+#[inline]
+pub fn take_input_queue_us() -> Option<u128> {
+    let t = INPUT_ENQUEUED_AT.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    Some(t.elapsed().as_micros())
+}
+
+/// 记录一次「输入排队延迟」（`CursorMoved` 入队 → 泵开始处理，微秒）。
+#[inline]
+pub fn record_input_queue_latency(us: u128) {
+    if !enabled() { return; }
+    latency_buf("input").lock().unwrap_or_else(|e| e.into_inner()).push(us);
+}
+
+/// 记录一次「渲染处理延迟」（泵处理 → `render_dirty_window` 返回，微秒）。
+#[inline]
+pub fn record_render_latency(us: u128) {
+    if !enabled() { return; }
+    latency_buf("render").lock().unwrap_or_else(|e| e.into_inner()).push(us);
+}
+
+/// 读取延迟分位数 `(样本数, P50us, P95us, P99us, maxus)`。
+/// `which` = `"input"`（排队）/ `"render"`（渲染）；不受 `HYGUI_PERF` 门控。
+/// S7 夹具/应用侧据此报告延迟上界，标清后端、scale、样本数；估算不充作实测。
+pub fn latency_summary(which: &str) -> (usize, u128, u128, u128, u128) {
+    latency_buf(which).lock().unwrap_or_else(|e| e.into_inner()).summary()
+}
+
+/// 清空延迟样本（夹具每轮压力测试开始前调用，避免跨轮污染）。
+pub fn reset_latency() {
+    for which in ["input", "render"] {
+        let mut b = latency_buf(which).lock().unwrap_or_else(|e| e.into_inner());
+        b.samples.clear();
+        b.next = 0;
+    }
+}
+
 // ==================== 慢回调阈值 ====================
 
 /// 慢回调墙钟阈值默认值（微秒）：60fps 下一帧 ≈ 16.6ms，单个回调超过它，
@@ -179,7 +288,9 @@ pub fn stall_callback_us() -> u128 {
 pub fn cb_trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_CB_TRACE").unwrap_or(false)
+        // 细粒度 `HYGUI_CB_TRACE` 显式设置优先；未设置时由复合预设 `HYGUI_DIAG` 的 trace 组兜底。
+        huiyu_gui_common::knob::env_flag("HYGUI_CB_TRACE")
+            .unwrap_or_else(|| huiyu_gui_common::knob::diag_group("trace"))
     })
 }
 
@@ -217,21 +328,15 @@ pub fn replay_strict() -> bool {
     })
 }
 
-/// `HYGUI_REPEATER_STRICT=1`：Repeater 行集变化的展开收尾**一律整树重建**，跳过 M106·D 的增量分流闸门。
+/// Repeater 行集变化的展开收尾是否**一律整树重建**（强制跳过 M106·D 的增量分流闸门）。
 ///
-/// 与 [`sync_strict`] / [`replay_strict`] 同族同范式（都是**行为**开关、不是仪表开关，与 [`enabled`]
-/// 无关；wasm 无 env 能力 ⇒ 恒 false）。两个用途：
-/// 1. **判据 3 的对照面**：同一个 exe、同一次会话里交叉跑「增量 / 全量」两档采像素与耗时，消除
-///    「两个构建、两个进程、机器热度不同」带来的噪声（Roadmap M106 验收判据 3）；
-/// 2. 增量档上线后的**运行期回退路径**：某页出现难以定位的行集变化偏差时，一行环境变量即可回到
-///    改造前的剖面，无须改码重发版。
-///
-/// 开关只短路闸门（恒返 `None`），不改 `RepeaterDelta` 的任何算法 ⇒ 关掉后与未开启逐字等价。
+/// 原 `HYGUI_REPEATER_STRICT` 环境变量通道**已于 2026-12-20 删除、恒为 false**（固化）：
+/// M106 判据 3 真机复采两档逐帧像素全等，但增量做成率 0/7（宿主内层行集被判据⑧显式拒），
+/// 即 strict 档保护的「回退到全量」针对的是一个从未生效的优化——两档行为恒等，环境变量
+/// 失去意义。保留函数签名（恒 `false`）是为让两处闸门调用点零改动，并与 [`repeater_local`]
+/// 的固化范式一致；同进程 A/B 若要对照，改走闸门纯函数直喂参数，不再经进程级 env。
 pub fn repeater_strict() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        huiyu_gui_common::knob::env_flag("HYGUI_REPEATER_STRICT").unwrap_or(false)
-    })
+    false
 }
 
 /// `HYGUI_REPEATER_LOCAL` 已删除（**固化恒开**）：Repeater 增量落地腿**单层 `ScrollView`
@@ -240,7 +345,8 @@ pub fn repeater_strict() -> bool {
 /// clear + 重铺内容，视频/成员列表等非脏兄弟不进脏集、不重绘（局部刷新），像素与整帧等价。
 ///
 /// 与 [`repeater_strict`] 同族（只短路行为不改算法）。本路径**改变提交区域**（从整帧缩到宿主
-/// 矩形），如真机出现宿主矩形外残影，`HYGUI_REPEATER_STRICT=1` 仍可一行退回整帧重构建。
+/// 矩形）；原 `HYGUI_REPEATER_STRICT=1` 的一行回退通道已随该旋钮固化删除（两档像素全等，
+/// 回退无实际意义）。
 ///
 /// ⚠ 仅在 `delta.host = Some` 且 [`repeater_strict`] 未开时生效：非宿主轮次无「宿主视口」可局部重绘，
 /// 保持原全量语义；strict 档要对照「增量 vs 全量」像素差，不能被本优化遮蔽。
@@ -1475,5 +1581,29 @@ mod tests {
             .collect();
         assert_eq!(prune_cb_stats(&mut hot, now), Some(CB_STATS_MAX + 10));
         assert!(hot.is_empty(), "整表重置后必须为空（下一次违规重新起窗）");
+    }
+
+    /// **S7 门禁**：延迟记录器的环形缓冲与分位数计算。
+    /// 无头环境无法采真机延迟，但记录器本身必须正确——真机夹具读的就是这个出口。
+    #[test]
+    fn latency_recorder_percentiles_and_reset() {
+        // 直接测缓冲区纯逻辑（绕开 HYGUI_PERF 全局门，避免并行测试竞态）。
+        let mut buf = LatencyBuffer::default();
+        assert_eq!(buf.summary(), (0, 0, 0, 0, 0));
+        for us in 1..=100u128 { buf.push(us); } // P50≈50、P95≈95、P99≈99、max=100
+        let (n, p50, p95, p99, max) = buf.summary();
+        assert_eq!(n, 100);
+        assert!(p50 >= 49 && p50 <= 51, "P50 应≈50，实得 {p50}");
+        assert!(p95 >= 94 && p95 <= 96, "P95 应≈95，实得 {p95}");
+        assert!(p99 >= 98 && p99 <= 100, "P99 应≈99，实得 {p99}");
+        assert_eq!(max, 100);
+        // 环形缓冲写满（LATENCY_SAMPLES）后覆盖最旧：样本数恒定、最新值进得来。
+        for us in 101..=(LATENCY_SAMPLES as u128 + 20) { buf.push(us); }
+        let (n2, _, _, _, max2) = buf.summary();
+        assert_eq!(n2, LATENCY_SAMPLES, "写满后样本数应恒定为容量");
+        assert_eq!(max2, LATENCY_SAMPLES as u128 + 20, "最新样本应覆盖进来");
+        // reset 出口（无门控）应清空全局缓冲。
+        reset_latency();
+        assert_eq!(latency_summary("render").0, 0, "reset 后全局样本数归零");
     }
 }

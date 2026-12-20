@@ -292,6 +292,35 @@ to 1.
 | `draw_paths(subpaths, color, width)` | several independent polylines / segments merged into one Shape |
 | `add_shape(shape)` | append any `Shape` to the back buffer |
 
+### API comparison and selection
+
+Surface exposes three kinds of frame entry: **self-drawing primitives**, **whole-frame image submission**, and **direct GPU stream delivery**. Picking the wrong one usually does not raise an error — it just costs an extra full-frame conversion, caps the frame rate, or leaves a stale picture on screen. Use this table first:
+
+| Entry | Called on | Thread | Path actually used | When to use |
+|-------|-----------|--------|--------------------|-------------|
+| `lock_canvas()` → `draw_*` → `unlock_canvas_and_post()` | Surface instance | UI thread | CPU command double buffer, then the regular UI raster / present pass | Waveforms, grids, text, multi-shape composition; full control over draw order within one frame |
+| `set_frame(rgba, w, h)` | Surface instance / `global_api::set_surface_frame` | UI thread | **CPU only**: premultiplies the non-premultiplied RGBA internally and posts a `Shape::Image` | External RGBA frames (decoder output is usually non-premultiplied), low-frequency or unsupported-backend cases |
+| `set_frame_premultiplied(rgba, w, h)` | Surface instance / `global_api::set_surface_frame_premultiplied` | UI thread | **Auto-selects**: `StreamHandle::push_frame` when a layer is attached, otherwise the CPU double buffer | Preferred for video / camera frames; skips the per-frame alpha conversion when alpha is always 255 |
+| `stream_handle()` → `push_frame(rgba, w, h)` | `StreamHandle` | Any producer thread | **GPU stream layer only**; returns `false` on rejection with no automatic fallback | Decoder / capture thread pushing at its native cadence; keeps the handle outside the widget lock and must call `request_redraw_dirty()` itself |
+| `clear()` / `clear_and_post()` | Surface instance | UI thread | CPU double buffer: clear the back buffer / post an empty frame | Erasing content; with a stream attached, prefer `detach_stream()` or stop the producer instead |
+| `attach_stream()` / `detach_stream()` | Surface instance / `global_api::attach_surface_stream` / `detach_surface_stream` | UI thread | Controls GPU stream-layer attachment | Runtime switch when the DSL did not declare `stream: "true"`; failure falls back to CPU |
+| `is_stream_attached()` | Surface instance / `global_api::is_surface_stream_attached(id)` | Any | Read-only probe: no attach, no dirty marking | Decide whether a CPU fallback is needed; **the single source of truth** for attachment state |
+| `sync_stream_rect()` | Surface instance | UI thread | Only syncs the layer display rectangle | `set_position` / `set_size` already do this; call manually only when layout is bypassed |
+
+::: tip Three easy-to-miss differences
+1. **Premultiplied is a path switch, not a pixel format**: `set_frame` and `set_frame_premultiplied` both take RGBA8. Only the latter uses the GPU stream when attached. Feeding camera/video frames to the former wastes a full-frame alpha conversion and keeps them on the CPU path even with a layer attached.
+2. **UI thread vs producer thread**: the `set_frame*` variants need `&mut Surface` (or an id-based facade), so they fit ticks / callbacks. Producer threads should not fight for the widget lock: take `stream_handle()` and call `push_frame` directly, then wake up redraw themselves.
+3. **One source of truth for `fit`**: the DSL `fit:` attribute or `set_attr("fit", …)`. Both CPU and GPU paths read it. For a one-frame override, change the attribute, submit, then change it back — there is no per-frame override entry any more.
+:::
+
+### Removed duplicate APIs (migration map)
+
+| Old API | Replacement |
+|---------|-------------|
+| `Surface::peek_stream_ready()` | `Surface::is_stream_attached()` (the two had identical bodies) |
+| `Surface::push_stream_frame(rgba, w, h)` | UI thread: `set_frame_premultiplied(Arc::new(rgba), w, h)`; producer thread: `stream_handle().unwrap().push_frame(&rgba, w, h)` plus `request_redraw_dirty()` |
+| `Surface::set_frame_contain / set_frame_cover / set_frame_fill` | Call `set_attr("fit", "cover")` before `set_frame*` and `set_attr("fit", "contain")` afterwards. The GPU layer syncs the current `fit` on every frame, so no manual sync is needed |
+
 ## GPU stream layer
 
 Every `draw_*` above travels through the UI raster pipeline. On the wgpu backend a **pixel frame**
@@ -365,10 +394,10 @@ degrade silently:
 - **GPU stream layer**: the backend folds it into the layer uniform — `contain` / `none` express
   letterboxing by shrinking the quad, `cover` / `none` overflow express cropping through a uv sub-rectangle.
 
-All three ways of changing the mode register onto the attached layer: the static DSL declaration
-(build time), runtime `set_attr("fit", …)` (including data bindings), and the **one-shot** frame
-delivery entries `set_frame_contain` / `set_frame_cover` / `set_frame_fill` (synced before the commit,
-restored afterwards, so later frames are unaffected).
+Both ways of changing the mode register onto the attached layer: the static DSL declaration
+(build time) and runtime `set_attr("fit", …)` (including data bindings). Every `set_frame` /
+`set_frame_premultiplied` call syncs the current `fit` to the layer; per-frame override entries
+were removed, so change the attribute before submitting and restore it afterwards when needed.
 
 ### `below-ui`: drawing the layer below the UI and punching a hole
 

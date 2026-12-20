@@ -1128,6 +1128,31 @@ pub trait StreamHandle: Send + Sync {
     /// 只唤醒不看层 = 静止页面上的视频定格在上一层帧。
     fn push_frame(&self, rgba: &[u8], width: u32, height: u32) -> bool;
 
+    /// 交一帧 **NV12 双平面**像素（M104·S2）：`y` 是全分辨率亮度面（stride = `width`，
+    /// 长度 ≥ `width*height`），`uv` 是半分辨率色度面（stride = `width`，交错 U/V，
+    /// 长度 ≥ `width*height/2`）。`width`/`height` 必须是偶数（4:2:0 约束）。
+    ///
+    /// `matrix` 指定色转矩阵：`0` = BT.601、`1` = BT.709、`2` = BT.2020；
+    /// `limited` 为 `true` 时按 limited range（16–235）解释，否则 full range（0–255）。
+    ///
+    /// 返回 `false` = 未受理（不支持 NV12 / 尺寸非法 / 层已释放），调用方应回退到
+    /// [`push_frame`](Self::push_frame) 的 RGBA8 通路。**默认 no-op 返回 false**：
+    /// 没有 NV12 能力的后端/句柄无需改动——这是能力扩展，不是回归。
+    ///
+    /// 本方法同样 **不阻塞、不触碰 GPU**，可从采集/解码线程直接调用；交帧后的重绘唤醒
+    /// 义务与 [`push_frame`](Self::push_frame) 完全相同。
+    fn push_frame_nv12(
+        &self,
+        _y: &[u8],
+        _uv: &[u8],
+        _width: u32,
+        _height: u32,
+        _matrix: u8,
+        _limited: bool,
+    ) -> bool {
+        false
+    }
+
     /// 设置该层在窗口内的显示矩形（**逻辑像素**，与组件坐标同域；present 时按 scale factor
     /// 换算成物理像素）。窗口缩放、布局变化后重调本方法即可，**不必**重交帧——层里的画面与
     /// 显示位置是两件事。

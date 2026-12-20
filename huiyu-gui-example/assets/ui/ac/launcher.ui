@@ -144,7 +144,7 @@ Window {
                                 Label { text: "件" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                             Label { text: "组件示例库" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "全部 DSL 组件导航与演示" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "全部 DSL 组件导航与演示" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_ac_home" }
@@ -159,7 +159,7 @@ Window {
                                 Label { text: "压" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
                             Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_callback_stress" }
                     }
@@ -173,7 +173,7 @@ Window {
                                 Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
                             Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "{{w * 0.6}} / {{count > 0}} / {{ok ? 绿 : 红}} 与模板混排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "算术/比较/三元/模板混排" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
                     }
@@ -187,7 +187,7 @@ Window {
                                 Label { text: "轨" font-size: 14px font-weight: bold color: #6f9bd8 width: wrap_content height: wrap_content } }
                             Label { text: "rail+弹层合成" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #6f9bd8 background-color: #e8f4ff border-width: 1px border-color: #d3e5f7 border-radius: 6px @click: "goto_rail_overlay" }
                     }
@@ -201,7 +201,7 @@ Window {
                                 Label { text: "径" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                             Label { text: "布局口径对比" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "一份模板落四类容器 · 口径对照" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "一份模板落四类容器 · 口径对照" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
                     }
@@ -215,7 +215,7 @@ Window {
                                 Label { text: "模" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
                             Label { text: "窗级模态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #7c4dff background-color: #f2ecff border-width: 1px border-color: #e3d9ff border-radius: 6px @click: "goto_modal_window" }
                     }
@@ -236,7 +236,7 @@ Window {
                                 Label { text: "位" font-size: 14px font-weight: bold color: #2f9e5f width: wrap_content height: wrap_content } }
                             Label { text: "浮层落位" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "单轴词 / custom / offset / 非法词告警" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "单轴词 / custom / offset / 非法词告警" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #2f9e5f background-color: #e8f6ee border-width: 1px border-color: #cdeeda border-radius: 6px @click: "goto_floating_position" }
                     }
@@ -250,7 +250,7 @@ Window {
                                 Label { text: "蒙" font-size: 14px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
                             Label { text: "奇偶填充蒙版" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_evenodd_mask" }
                     }
@@ -264,7 +264,7 @@ Window {
                                 Label { text: "富" font-size: 14px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
                             Label { text: "富文本编辑器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_richtext" }
                     }
@@ -278,7 +278,7 @@ Window {
                                 Label { text: "布" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                             Label { text: "布局属性绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_bind" }
                     }
@@ -292,7 +292,7 @@ Window {
                                 Label { text: "摄" font-size: 14px font-weight: bold color: #5b6bd8 width: wrap_content height: wrap_content } }
                             Label { text: "摄像头实时预览" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_camera" }
                     }
@@ -306,7 +306,7 @@ Window {
                                 Label { text: "标" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                             Label { text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_mouse_area" }
                     }
@@ -327,7 +327,7 @@ Window {
                                 Label { text: "检" font-size: 14px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
                             Label { text: "健康体检系统" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_exam_home" }
                     }
@@ -341,7 +341,7 @@ Window {
                                 Label { text: "网" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
                             Label { text: "Html 网页嵌入" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_html" }
                     }
@@ -355,7 +355,7 @@ Window {
                                 Label { text: "框" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
                             Label { text: "无边框窗口" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_borderless_window" }
                     }
@@ -369,7 +369,7 @@ Window {
                                 Label { text: "麦" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
                             Label { text: "麦克风采集" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_microphone" }
                     }
@@ -383,7 +383,7 @@ Window {
                                 Label { text: "卡" font-size: 14px font-weight: bold color: #6a5acd width: wrap_content height: wrap_content } }
                             Label { text: "网卡与网络状态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_network" }
                     }
@@ -397,7 +397,7 @@ Window {
                                 Label { text: "U" font-size: 14px font-weight: bold color: #e6a23c width: wrap_content height: wrap_content } }
                             Label { text: "USB 设备" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_usb" }
                     }
@@ -418,7 +418,7 @@ Window {
                                 Label { text: "权" font-size: 14px font-weight: bold color: #d9534f width: wrap_content height: wrap_content } }
                             Label { text: "运行期权限" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_permissions" }
                     }
@@ -432,7 +432,7 @@ Window {
                                 Label { text: "件" font-size: 14px font-weight: bold color: #f4a443 width: wrap_content height: wrap_content } }
                             Label { text: "自定义组件" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_custom_component" }
                     }
@@ -446,7 +446,7 @@ Window {
                                 Label { text: "泡" font-size: 14px font-weight: bold color: #e91e63 width: wrap_content height: wrap_content } }
                             Label { text: "事件冒泡与阻断" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "点内层按钮是否连带触发外层卡片 @click · stopPropagation" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "内层按钮 @click 冒泡与阻断" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_bubble_stop" }
                     }
@@ -460,7 +460,7 @@ Window {
                                 Label { text: "重" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
                             Label { text: "Repeater 重复器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_repeater" }
                     }
@@ -474,7 +474,7 @@ Window {
                                 Label { text: "分" font-size: 14px font-weight: bold color: #f5222d width: wrap_content height: wrap_content } }
                             Label { text: "条件分支指令" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "if / else-if / else 互斥显隐 · Repeater 行作用域" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "if / else-if / else 互斥显隐 · Repeater 行作用域" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_conditional_branch" }
                     }
@@ -488,7 +488,7 @@ Window {
                                 Label { text: "译" font-size: 14px font-weight: bold color: #529b2e width: wrap_content height: wrap_content } }
                             Label { text: "国际化 i18n" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "源串即 key · 中英切换不重建 · tr / tr_fmt" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "源串即 key · 中英切换不重建 · tr / tr_fmt" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_i18n" }
                     }
@@ -509,7 +509,7 @@ Window {
                                 Label { text: "存" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
                             Label { text: "设置持久化 Settings" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "计数 I64 + 文本 String · 落盘 · 重启读回" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "计数 I64 + 文本 String · 落盘 · 重启读回" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_settings" }
                     }
@@ -523,7 +523,7 @@ Window {
                                 Label { text: "键" font-size: 14px font-weight: bold color: #13c2c2 width: wrap_content height: wrap_content } }
                             Label { text: "键盘导航 · 动作 · 无障碍" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Tab/Shift-Tab 焦点链 · 模态封闭归还 · Action 三消费 · 无障碍树" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "Tab/Shift-Tab 焦点链 · 模态封闭归还 · Action 三消费 · 无障碍树" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_focus_accessibility" }
                     }
@@ -537,7 +537,7 @@ Window {
                                 Label { text: "预" font-size: 14px font-weight: bold color: #d48806 width: wrap_content height: wrap_content } }
                             Label { text: "文档预览 Preview" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "PDF/Word/Excel/Markdown 渲染成页 · 滚轮/工具栏翻页" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "PDF/Word/Excel/Markdown 渲染成页 · 滚轮/工具栏翻页" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_preview" }
                     }
@@ -551,7 +551,7 @@ Window {
                                 Label { text: "载" font-size: 14px font-weight: bold color: #13a8a8 width: wrap_content height: wrap_content } }
                             Label { text: "动态装载 Loader" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "active 装载/卸载片段 · source 可换源 · 边沿回调 · 失败不 panic" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "active 装载/卸载片段 · source 可换源 · 边沿回调 · 失败不 panic" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_loader" }
                     }
@@ -565,7 +565,7 @@ Window {
                                 Label { text: "透" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
                             Label { text: "通用透明度 opacity" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "换算尺八档 · 父链相乘级联 · 绑定/状态机/内层穿透 · 0 仍可点" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "换算尺八档 · 父链相乘级联 · 绑定/状态机/内层穿透 · 0 仍可点" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_opacity" }
                     }
@@ -589,7 +589,7 @@ Window {
                                 Label { text: "验" font-size: 14px font-weight: bold color: #c45656 width: wrap_content height: wrap_content } }
                             Label { text: "Tree 搜索 / Table 多行单元格验收" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Tree 搜索四属性 + 可见行读数 · Table 多行格三档与浮层" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        Label { text: "Tree 搜索四属性 + 可见行读数 · Table 多行格三档与浮层" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #c45656 background-color: #fdf0f0 border-width: 1px border-color: #f7dede border-radius: 6px @click: "goto_verify_59_62" }
                     }

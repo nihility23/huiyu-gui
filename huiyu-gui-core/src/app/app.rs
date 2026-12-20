@@ -15,7 +15,7 @@
 
 #![allow(static_mut_refs)]
 use crate::common::global::Mouse;
-use crate::event::{Event, EventType, InnerEvent, KeyMods, Pos, UiMessage};
+use crate::event::{Event, EventType, InnerEvent, KeyMods, Pos, Shortcut, ShortcutKey, UiMessage};
 use crate::ui::{ViewId, WidgetFactory};
 use crate::window::window::Window;
 use huiyu_gui_graphics::render::StreamSurface;
@@ -43,35 +43,36 @@ pub type UiSender = mpsc::UnboundedSender<UiMessage>;
 /// UI 消息接收端，用于从事件通道接收 UI 消息
 pub type UiReceiver = mpsc::UnboundedReceiver<UiMessage>;
 
-/// 将 winit 功能键（NamedKey）映射为组件层约定的按键名称字符串。
+/// 将 winit 功能键（NamedKey）映射为 [`ShortcutKey`] 枚举。
 ///
 /// 组件的 `handle_key_event` 依赖 "Enter"/"Backspace"/"ArrowLeft" 等固定名称，而
 /// `Key::to_text()` 对这些功能键返回控制字符（Enter→"\r"、Backspace→"\x08"）或 None
 /// （方向键/Delete/Home/End），无法用于名称匹配，故需显式映射。
-/// 注意：Space 不在此列——它应作为普通字符经 `to_text()`（返回 " "）走 `handle_char_input`。
-fn named_key_to_name(key: &Key) -> Option<&'static str> {
+/// 注意：Space 不在此列——它应作为普通字符经 `to_text()`（返回 " "）走 `handle_char_input`；
+/// 组合键里它会被归一成 `ShortcutKey::Space`。
+fn named_shortcut_key(key: &Key) -> Option<ShortcutKey> {
     if let Key::Named(named) = key {
-        let name = match named {
-            NamedKey::Enter => "Enter",
-            NamedKey::Backspace => "Backspace",
-            NamedKey::Delete => "Delete",
-            NamedKey::ArrowLeft => "ArrowLeft",
-            NamedKey::ArrowRight => "ArrowRight",
-            NamedKey::ArrowUp => "ArrowUp",
-            NamedKey::ArrowDown => "ArrowDown",
-            NamedKey::Home => "Home",
-            NamedKey::End => "End",
-            NamedKey::Tab => "Tab",
-            NamedKey::Escape => "Escape",
+        let k = match named {
+            NamedKey::Enter => ShortcutKey::Enter,
+            NamedKey::Backspace => ShortcutKey::Backspace,
+            NamedKey::Delete => ShortcutKey::Delete,
+            NamedKey::ArrowLeft => ShortcutKey::ArrowLeft,
+            NamedKey::ArrowRight => ShortcutKey::ArrowRight,
+            NamedKey::ArrowUp => ShortcutKey::ArrowUp,
+            NamedKey::ArrowDown => ShortcutKey::ArrowDown,
+            NamedKey::Home => ShortcutKey::Home,
+            NamedKey::End => ShortcutKey::End,
+            NamedKey::Tab => ShortcutKey::Tab,
+            NamedKey::Escape => ShortcutKey::Escape,
             _ => return None,
         };
-        return Some(name);
+        return Some(k);
     }
     None
 }
 
-/// 功能键（NamedKey::F1–F24）→ 键号，其余返回 None。供 combo_key_label 拼接 "F2" 类键名
-///（to_text 对功能键返回空，named_key_to_name 仅覆盖编辑键）。
+/// 功能键（NamedKey::F1–F24）→ 键号，其余返回 None。供 combo_key 构造 `ShortcutKey::F`
+///（to_text 对功能键返回空，named_shortcut_key 仅覆盖编辑键）。
 fn function_key_number(key: &Key) -> Option<u8> {
     if let Key::Named(named) = key {
         let n = match named {
@@ -1530,6 +1531,12 @@ impl Application {
     ///
     /// 供平台 backend 使用（渲染请求回调/事件处理路径调用）。
     pub async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
+        // S7：取「输入入队 → 本轮渲染开始」的排队延迟（含泵排队 + 让路补投）。
+        // 只有 MouseMove 打过标的那轮才有值；门控关闭时 take() 恒 None、零开销。
+        if let Some(queue_us) = crate::common::perf::take_input_queue_us() {
+            crate::common::perf::record_input_queue_latency(queue_us);
+            crate::common::perf::mark("input.queue", queue_us, "src=cursormoved");
+        }
         // 取证钩子：夹具页可要求「下一次主线程增量渲染先同步忙等」，用来制造
         // D2「渲染卡死」的真实现场（心跳仍在推进、`main=incremental-render` 持续超阈）。
         // 只在 debug 构建、且当前主线程阶段确为 `IncrementalRender` 时被消费；
@@ -2885,24 +2892,19 @@ impl Application {
         true
     }
 
-    /// 组装 @keydown/@keyup 携带的按键名：统一「修饰键前缀 + 基础键」组合编码，
-    /// 前缀顺序 Ctrl+Shift+Alt+（如 "Ctrl+c"、"Shift+ArrowLeft"、"Ctrl+Alt+Delete"）。
-    /// 无修饰键时返回纯键名（功能键固定名/字符本身），与旧行为一致；
-    /// 带修饰键时字符取归一基础键（字母小写，符号原样取 to_text 结果）。
+    /// 把 winit 按键 + 修饰键快照组装成 [`Shortcut`] 枚举：修饰键与基础键都强类型化，
+    /// 前缀顺序由 `Shortcut::Display` 统一为 Ctrl+Shift+Alt+（如 `Ctrl+Shift+d`）。
+    /// 无修饰键时产出 `Shortcut::Key(...)`，规范编码即纯键名，与旧行为一致。
     /// 仅用于事件通道；组件编辑命令通道（handle_key_event/handle_char_input）仍走原名。
-    fn combo_key_label(key: &Key, mods: KeyMods) -> Option<String> {
-        let mut prefix = String::new();
-        if mods.ctrl { prefix.push_str("Ctrl+"); }
-        if mods.shift { prefix.push_str("Shift+"); }
-        if mods.alt { prefix.push_str("Alt+"); }
-        let base: Option<String> = if let Some(n) = named_key_to_name(key) {
-            Some(n.to_string())
+    fn combo_key(key: &Key, mods: KeyMods) -> Option<Shortcut> {
+        let base: Option<ShortcutKey> = if let Some(k) = named_shortcut_key(key) {
+            Some(k)
         } else if let Some(f) = function_key_number(key) {
             // F1–F12 功能键：与 DOM keydown.key 语义对齐（to_text 对功能键返回空）
-            Some(format!("F{f}"))
+            Some(ShortcutKey::F(f))
         } else if let Some(t) = key.to_text().and_then(|t| t.chars().find(|c| !c.is_control())) {
             // 常规可打印字符（Ctrl/Shift 组合下 logical_key 仍为 Character）
-            Some(t.to_lowercase().next().unwrap_or(t).to_string())
+            Some(ShortcutKey::Char(t.to_ascii_lowercase()))
         } else if let Key::Unidentified(NativeKey::Windows(vk)) = key {
             // AltGr(Ctrl+Alt) 会把字母/数字吞成 Unidentified，但 Windows VK 码仍在
             // NativeKey::Windows(vk)，据此还原基础键名，使 Ctrl+Alt+<字母/数字> 组合也能拼出 combo。
@@ -2910,19 +2912,18 @@ impl Application {
         } else {
             None
         };
-        let base = base?;
-        Some(if prefix.is_empty() { base } else { format!("{prefix}{base}") })
+        base.map(|k| Shortcut::new(k, mods.ctrl, mods.shift, mods.alt))
     }
 
-    /// 由 Windows 虚拟键码还原基础键名（覆盖 A–Z 与 0–9，其余返回 None）。
+    /// 由 Windows 虚拟键码还原基础键（覆盖 A–Z 与 0–9，其余返回 None）。
     /// 专用于 AltGr(Ctrl+Alt) 下 `logical_key` 退化为 Unidentified 时的组合键兑底还原。
-    fn base_from_windows_vk(raw: u64) -> Option<String> {
+    fn base_from_windows_vk(raw: u64) -> Option<ShortcutKey> {
         let ch = match raw {
             0x30..=0x39 => (b'0' + (raw - 0x30) as u8) as char,
             0x41..=0x5A => (b'a' + (raw - 0x41) as u8) as char,
             _ => return None,
         };
-        Some(ch.to_string())
+        Some(ShortcutKey::Char(ch))
     }
 
     /// 应用级全局热键派发（`advice §8.2`）：对全部存活视图里**登记了该编码**的那些逐个派发。
@@ -2930,7 +2931,7 @@ impl Application {
     /// 不按「收到按键的窗口」收窄——全局键的语义是应用级：模态子窗（设置框）开着时按键全进子窗，
     /// 若仍按窗口归属派发，父窗的 `Ctrl+M` 之类就会整条静默丢弃（run5 就据此误判「热键坏了」）。
     /// 未命中任何视图时留一条 `debug`：热键「按了没反应」时首先该能分清「没绑定」与「没派发」。
-    async fn dispatch_global_key_app_level(key: &str, ty: EventType) -> usize {
+    async fn dispatch_global_key_app_level(key: &Shortcut, ty: EventType) -> usize {
         let mut fired = 0usize;
         for vid in WidgetFactory::global_key_views(key, ty) {
             let Some(registry) = WidgetFactory::get_widget_registry_sync(vid) else { continue };
@@ -2988,13 +2989,13 @@ impl Application {
         // 挡板该拦的是落到父窗的鼠标/编辑类输入，不该把热键一并吞成静默丢弃。
         match &event {
             InnerEvent::KeyPressEvent(_, key, mods) => {
-                if let Some(label) = Self::combo_key_label(key, *mods) {
-                    Self::dispatch_global_key_app_level(&label, EventType::GlobalKeyDown).await;
+                if let Some(combo) = Self::combo_key(key, *mods) {
+                    Self::dispatch_global_key_app_level(&combo, EventType::GlobalKeyDown).await;
                 }
             }
             InnerEvent::KeyReleaseEvent(_, key, mods) => {
-                if let Some(label) = Self::combo_key_label(key, *mods) {
-                    Self::dispatch_global_key_app_level(&label, EventType::GlobalKeyUp).await;
+                if let Some(combo) = Self::combo_key(key, *mods) {
+                    Self::dispatch_global_key_app_level(&combo, EventType::GlobalKeyUp).await;
                 }
             }
             _ => {}
@@ -3345,6 +3346,8 @@ impl Application {
                 }
             }
             InnerEvent::MouseMoveEvent(_, pos) => {
+                // S7：标记输入入队时刻，供本次渲染链量「入队→渲染返回」的端到端延迟。
+                crate::common::perf::mark_input_enqueued();
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
                 drop(windows_read);
@@ -3551,7 +3554,8 @@ impl Application {
                 } else {
                     None
                 };
-                let named = named_key_to_name(&key);
+                // 编辑命令通道仍用规范键名字符串；与组合键枚举共用一份基础键映射。
+                let named = named_shortcut_key(&key).map(|k| k.canonical());
                 let input_chars: Vec<char> = if named.is_some() || ctrl_cmd.is_some() {
                     Vec::new()
                 } else {
@@ -3562,7 +3566,8 @@ impl Application {
 
                 // @keydown 携带的按键名：统一组合编码（无修饰键为纯键名，行为与旧版一致；
                 // 含 Ctrl/Shift/Alt 时按 "Ctrl+Shift+Alt+键" 前缀，键名匹配见 View handler）
-                let key_label: Option<String> = Self::combo_key_label(&key, mods);
+                // Event.value 仍是规范编码字符串，View handler 的 match 不受影响。
+                let key_label: Option<String> = Self::combo_key(&key, mods).map(|c| c.to_string());
 
                 // 功能键（F1–F12）无编辑行为但仍需进入派发块（仅发 @keydown）
                 let is_fn_key = function_key_number(&key).is_some();
@@ -3583,7 +3588,7 @@ impl Application {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 if let Some(name) = named {
-                                    widget_events = registry.handle_key_event(name, mods);
+                                    widget_events = registry.handle_key_event(&name, mods);
                                 } else if let Some(cmd) = &ctrl_cmd {
                                     widget_events = registry.handle_key_event(cmd, mods);
                                 } else {
@@ -3625,7 +3630,8 @@ impl Application {
             InnerEvent::KeyReleaseEvent(_, key, mods) => {
                 // 松键：向当前聚焦的文本输入组件派发 @keyup。
                 // 按键名与 @keydown 同构的组合编码（含 Ctrl/Shift/Alt 前缀）。
-                let key_label: Option<String> = Self::combo_key_label(&key, mods);
+                // Event.value 仍是规范编码字符串，View handler 的 match 不受影响。
+                let key_label: Option<String> = Self::combo_key(&key, mods).map(|c| c.to_string());
                 if let Some(key_name) = key_label {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();

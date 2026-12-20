@@ -319,15 +319,27 @@ Gate tests: `cross_view_write_reaches_the_collection_field`, `hand_written_view_
 
 | Method | Signature | Description |
 |------|------|------|
-| `register_global_shortcut` | `pub fn register_global_shortcut(combo: &str, handler: &str)` | Programmatically registers an **application-wide in-app shortcut** (focus-independent): when `combo` matches exactly, the current view's `#[callback]` method `handler` is invoked. Internally registers via a synthesized high-bit widget id into each view's `callback_handlers` and `WidgetRegistry::global_shortcuts`. `combo` uses the same combo encoding as `@keydown` (`Ctrl+Shift+Alt+` prefixes, lowercase letters, e.g. `"Ctrl+Alt+g"`). It only affects views that **already exist** at registration time; usually placed in `on_create`. |
+| `register_global_shortcut` | `pub fn register_global_shortcut(combo: impl Into<Shortcut>, handler: &str)` | Programmatically registers an **application-wide in-app shortcut** (focus-independent): when `combo` matches exactly, the current view's `#[callback]` method `handler` is invoked. Internally registers via a synthesized high-bit widget id into each view's `callback_handlers` and `WidgetRegistry::global_shortcuts`. `combo` accepts a [`Shortcut`] enum (recommended) or the legacy text form (e.g. `"Ctrl+Alt+g"`, parsed into the enum; canonical encoding matches `@keydown`: `Ctrl+Shift+Alt+` prefixes, lowercase letters). It only affects views that **already exist** at registration time; usually placed in `on_create`. |
 | `show_context_menu` | `pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool` | Pops a **named context menu** at window coordinates `(x, y)` (a `Popup` named `name` with declared `MenuItem` children), for `@contextmenu` callbacks after resolving the right-click coordinates. Returns whether it was hit and popped. |
 
 ```rust
 // Ctrl+Alt+G invokes on_global_prog regardless of focus (usually registered in on_create)
 use huiyu_gui_core::common::global_api;
+use huiyu_gui_core::event::{Shortcut, ShortcutKey};
+
+// Recommended: strongly typed enum — misspelled modifiers/keys fail at compile time
+global_api::register_global_shortcut(
+    Shortcut::CtrlAlt(ShortcutKey::Char('g')),
+    "on_global_prog",
+);
+// Compatible: DSL-style text, parsed into the same Shortcut enum internally
 global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 ```
 
+> `Shortcut` / `ShortcutKey` live in `huiyu-gui-core/src/event/keyboard.rs`: base keys (characters,
+> editing keys, arrows, F1–F24) and modifier combinations are enum variants; `Display` produces the
+> single canonical encoding, and registry dedup / hit-testing compare enums only.
+>
 > For the DSL route to global shortcuts (`@globalkeydown`), combo encoding rules and the full mechanism, see repository-root `ReadMe.md` §6.10 "Keyboard events and global shortcuts" (outside this site's chapters).
 >
 > **Dispatch scope (`advice §8.2`)**: global keys are **application-level** — when a key arrives the framework asks every live view, and whichever registered that combo fires; it is not scoped to the view that owns the window receiving the key. So while a modal child window is open, a `Ctrl+S` registered by the parent view still fires (the modal gate only blocks pointer / input events). Zero hits means "unbound" and leaves a `debug` log entry.

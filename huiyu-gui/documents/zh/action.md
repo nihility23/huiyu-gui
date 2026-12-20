@@ -31,6 +31,7 @@ VLayout {
 ```
 
 - 定义结构：`huiyu-gui-core/src/app/action.rs`（`ActionDef` + 进程级 `ACTION_REGISTRY` + `normalize_shortcut`）。
+- 组合键类型：`huiyu-gui-core/src/event/keyboard.rs` 的 `Shortcut` / `ShortcutKey` 枚举（运行期唯一表示）。
 - 构建期折叠：`huiyu-gui-core/src/ui/widget_factory.rs`（`collect_action_definitions` 摘除 + `apply_action_bindings` 三消费）。
 - 唯一接线点：`register_view_with_box`（条件分支 / StackLayout 折叠之后、建件之前）。
 - 可运行演示：示例应用 `ac/focus_accessibility` 的 ③ 分区。
@@ -59,13 +60,16 @@ VLayout {
    `Vec<ActionDef>`（纯结构 pass，不触碰注册表）。
 2. 逐个 `action::register_action(def)`：
    - **重复 id ⇒ `warn` 诊断 + 保留先者**（不 panic、不覆盖）；`register_action` 仅对新 id 返回 `true`。
-   - 登记成功且有 `shortcut` 且有 handler ⇒ `normalize_shortcut(shortcut)` 归一后
+   - 登记成功且有 `shortcut` 且有 handler ⇒ `shortcut.parse::<Shortcut>()`（或
+     `normalize_shortcut(shortcut)`）解析成**组合键枚举**后
      `register_global_shortcut(combo, handler)`——复用既有全局快捷键通道（合成 widget id +
-     `callback_handlers[(id, GlobalKeyDown)]`），运行期 `dispatch_global_key` 命中即派发到 handler。
+     `callback_handlers[(id, GlobalKeyDown)]`），运行期 `dispatch_global_key` 按枚举相等命中即派发到 handler。
 3. `apply_action_bindings(&mut components)` —— 把带 `action:` 引用的消费件就地改写（§3）。
 
-> 快捷键归一（`normalize_shortcut`）严格对齐运行期 `app.rs::combo_key_label` 的产出：前缀固定顺序
-> `Ctrl+`/`Shift+`/`Alt+`、基础键字母小写、命名键 / 功能键首字母大写（`Enter`/`F4`/`ArrowLeft`）。
+> 解析走 `Shortcut::parse` / `normalize_shortcut`，产出 `Shortcut` 枚举；其 `Display` 严格对齐运行期
+> `app.rs::combo_key` 的规范编码：前缀固定顺序 `Ctrl+`/`Shift+`/`Alt+`、基础键字母小写、命名键 /
+> 功能键首字母大写（`Enter`/`F4`/`ArrowLeft`）。字符串只留在 DSL 与 `Event.value` 两个边界，
+> 注册表去重与命中判定全部按枚举 `PartialEq`，不再拼字符串。
 > 修饰键别名：`ctrl`/`control`/`cmd`/`command`/`meta`/`super`/`win`→Ctrl，`alt`/`option`/`opt`→Alt。
 
 ## 3. 三消费折叠（读的是各宿主既有属性键，零新增消费点）
@@ -101,8 +105,9 @@ VLayout {
 
 ## 6. 实现位置
 
-- 注册表 + 归一：`huiyu-gui-core/src/app/action.rs`（`ActionDef` / `ACTION_REGISTRY` /
+- 注册表 + 解析：`huiyu-gui-core/src/app/action.rs`（`ActionDef` / `ACTION_REGISTRY` /
   `register_action` / `get_action` / `normalize_shortcut`）。
+- 组合键枚举：`huiyu-gui-core/src/event/keyboard.rs`（`Shortcut` / `ShortcutKey` / `ShortcutParseError`）。
 - 折叠 pass：`huiyu-gui-core/src/ui/widget_factory.rs`（`collect_action_definitions` /
   `collect_actions_rec` / `parse_action_def` / `apply_action_bindings` / `apply_actions_rec`）。
 - catalog：`huiyu-gui-core/src/catalog.rs`（`UNIVERSAL_ATTRS` 加 `action` + `guess_kind` + `RESERVED_TAGS` 加 `Action`）。

@@ -1085,7 +1085,7 @@ impl FloatLayout {
     // ---- 属性读取辅助（镜像 dialog.rs）----
 
     fn is_layout_container(tag: &str) -> bool {
-        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout")
+        matches!(tag, "Layout" | "VLayout" | "HLayout" | "Box" | "BoxLayout")
     }
 
     fn attr_px(c: &Component, key: &str) -> Option<f32> {

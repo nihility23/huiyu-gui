@@ -924,11 +924,11 @@ impl DesignCanvas {
             .unwrap_or_default()
     }
 
-    /// **B5 布局模式判定**：父容器是否为顺序布局（VLayout/HLayout/GridLayout），
+    /// **B5 布局模式判定**：父容器是否为顺序布局（Layout/VLayout/HLayout/GridLayout），
     /// 顺序布局子件不支持 x/y 拖拽改位置（仅可改尺寸/改序）；FloatLayout 支持自由定位。
     pub fn is_layout_managed(&self, ui_path: &str) -> bool {
         let pt = self.parent_tag(ui_path);
-        matches!(pt.as_str(), "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "")
+        matches!(pt.as_str(), "Layout" | "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "")
     }
 
     /// **B5 拖拽改尺寸**：对选中节点的 `dim`（`width`/`height`）叠加像素增量 `delta_px`。

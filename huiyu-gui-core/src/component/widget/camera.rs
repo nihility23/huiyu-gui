@@ -54,6 +54,9 @@ pub struct CameraFrame {
     pub height: u32,
     /// 采集时间戳（微秒）：以实例 `open` 时刻为 0 的单调时钟。
     pub timestamp_us: u64,
+    /// 该帧对应的帧序号（每采集一帧自增，与 [`Camera::frame_seq`] 同源）。
+    /// `capture()` 与 `capture_full()` 返回的帧都带，供应用侧对齐预览/编码两路。
+    pub frame_seq: u64,
 }
 
 /// 一颗可打开的摄像头设备描述（[`Camera::list_devices`] 的返回项）。
@@ -73,8 +76,12 @@ pub struct CameraDevice {
 
 /// 与 UI 线程共享的摄像头状态
 pub struct CameraShared {
-    /// 最近一帧（采集线程覆写）
+    /// 最近一帧（采集线程覆写）。若已绑定预览曲面且被预降采样，这里存的是**预览尺寸**帧。
     pub frame: Option<CameraFrame>,
+    /// S5 原始分辨率帧：采集线程在预览降采样**之前**存一份，供应用侧编码/推流取用。
+    /// 与 `frame` 同一次采集、同一时间戳与帧序号，仅尺寸不同（未降采样时与 `frame` 内容一致）。
+    /// 只保留最新一帧——应用侧需在下一帧到来前取走（帧序号可判新旧）。
+    pub full_frame: Option<CameraFrame>,
     /// 帧序号：每产生一帧自增，UI 侧据此判定是否需要重绘
     pub frame_seq: u64,
     /// 已由 GPU 流层直传上屏的最新帧序号。采集线程 `push_frame` 成功后记这里，
@@ -93,6 +100,7 @@ impl CameraShared {
     fn new() -> Self {
         Self {
             frame: None,
+            full_frame: None,
             frame_seq: 0,
             gpu_painted_seq: 0,
             open: false,
@@ -397,6 +405,17 @@ impl Camera {
         inst.shared.lock().unwrap().frame.clone()
     }
 
+    /// 抓取**原始分辨率**帧（S5）：采集线程在预览降采样之前存的一份，供应用侧编码/推流取用。
+    ///
+    /// 与 [`Camera::capture`] 同源、同时间戳、同帧序号，区别只在尺寸——`capture()` 可能已被
+    /// 预降采样到预览曲面尺寸，本函数始终是设备原始采集分辨率。未绑定预览曲面时两者一致。
+    /// 克隆廉价（Arc 像素），但只保留最新一帧：应用侧应在下一帧到来前取走，靠 `frame_seq` 判新旧。
+    pub fn capture_full(id: &str) -> Option<CameraFrame> {
+        let reg = CAMERAS.lock().unwrap();
+        let inst = reg.get(id)?;
+        inst.shared.lock().unwrap().full_frame.clone()
+    }
+
     /// 只读访问最新帧（避免大帧数据拷贝的场景）。
     pub fn read<R>(id: &str, mut f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
         let reg = CAMERAS.lock().unwrap();
@@ -622,13 +641,17 @@ impl Camera {
         // 必须在 deliver_frame 之前——它内部会把 rgba 移进 Arc，这里先借原 Vec 喂编码器。
         inst.recorder.feed(&rgba, width, height, timestamp_us);
         // S3/A3：与桌面 worker 同一出口——GPU 直传优先，CPU 兜底。
+        // 这些平台后端（Web/Android/iOS）不做 core 层降采样，投递的即是原始帧，
+        // 故 capture() 与 capture_full() 内容一致（同帧号同尺寸），共用同一个 Arc。
+        let frame = Arc::new(rgba);
         deliver_frame(
             &inst.shared,
             &inst.stream_layer,
-            Arc::new(rgba),
+            frame.clone(),
             width,
             height,
             timestamp_us,
+            Some((frame, width, height)),
         );
     }
 
@@ -883,6 +906,8 @@ fn deliver_frame(
     fw: u32,
     fh: u32,
     timestamp_us: u64,
+    // S5 原始分辨率帧（降采样前的一份），与预览帧同帧号同时间戳；None = 无独立原始帧。
+    full: Option<(Arc<Vec<u8>>, u32, u32)>,
 ) -> bool {
     // 先取流层句柄的快照：锁只在 UI 线程填充时短暂持有，采集线程只读一个 Arc clone，
     // 不在持锁期间 push_frame（push_frame 契约不阻塞、不触碰 GPU，但也不该占着共享锁）。
@@ -897,7 +922,17 @@ fn deliver_frame(
                     width: fw,
                     height: fh,
                     timestamp_us,
+                    frame_seq: s.frame_seq,
                 });
+                if let Some((full_rgba, ffw, ffh)) = full {
+                    s.full_frame = Some(CameraFrame {
+                        rgba: full_rgba,
+                        width: ffw,
+                        height: ffh,
+                        timestamp_us,
+                        frame_seq: s.frame_seq,
+                    });
+                }
                 // 标记已由 GPU 上屏：capture() 仍拿到最新帧，但 tick 不再搬运这份像素。
                 s.gpu_painted_seq = s.frame_seq;
                 drop(s);
@@ -919,7 +954,17 @@ fn deliver_frame(
             width: fw,
             height: fh,
             timestamp_us,
+            frame_seq: s.frame_seq,
         });
+        if let Some((full_rgba, ffw, ffh)) = full {
+            s.full_frame = Some(CameraFrame {
+                rgba: full_rgba,
+                width: ffw,
+                height: ffh,
+                timestamp_us,
+                frame_seq: s.frame_seq,
+            });
+        }
     }
     false
 }
@@ -990,7 +1035,7 @@ fn camera_worker(
                 let src_fmt = buffer.source_frame_format();
                 let mut fw = res.width();
                 let mut fh = res.height();
-                let mut rgba = match buffer_to_rgba(src_fmt, res, buffer.buffer()) {
+                let rgba = match buffer_to_rgba(src_fmt, res, buffer.buffer()) {
                     Some(v) => v,
                     None => continue, // 未知源格式：跳过该帧
                 };
@@ -1005,13 +1050,18 @@ fn camera_worker(
                 // 录像分流：必须在预览降采样**之前**投递——否则录像分辨率会被曲面尺寸
                 // （可能只有几百像素宽）拖低；未录像时 feed 是零成本 no-op。
                 recorder.feed(&rgba, fw, fh, timestamp_us);
+                // S5 原始帧出口：在预览降采样之前留一份原始分辨率像素（Arc 克隆廉价），
+                // 与录像同源；未绑定/未取用时也只是多一次 Arc 引用、不额外拷贝像素。
+                let full_rgba = Arc::new(rgba);
+                let full = Some((full_rgba.clone(), fw, fh));
                 // 预览预降采样（只缩不放，尺寸差要求明显，避免同尺寸往返）：在采集线程
                 // 把整幅帧缩到 UI 侧写入的曲面目标尺寸，渲染侧随后退化为≈1:1 拷贝，
                 // 避免每帧在 UI 线程对整幅源图（可达 0.9M 像素）重采样。
                 let (tw, th) = unpack_target(target.load(Ordering::Relaxed));
+                let mut rgba = full_rgba;
                 if tw > 2 && th > 2 && tw < fw && th < fh {
-                    let (small, sw, sh) = downsample_rgba(rgba, fw, fh, tw, th);
-                    rgba = small;
+                    let (small, sw, sh) = downsample_rgba((*rgba).clone(), fw, fh, tw, th);
+                    rgba = Arc::new(small);
                     fw = sw;
                     fh = sh;
                 }
@@ -1033,10 +1083,11 @@ fn camera_worker(
                 deliver_frame(
                     &shared,
                     &stream_layer,
-                    Arc::new(rgba),
+                    rgba,
                     fw,
                     fh,
                     timestamp_us,
+                    full,
                 );
             }
             Err(e) => {
@@ -1180,7 +1231,7 @@ mod tests {
         let slot: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> =
             Arc::new(Mutex::new(Some(layer.clone() as Arc<dyn StreamHandle>)));
 
-        let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4 * 4]), 2, 2, 123);
+        let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4 * 4]), 2, 2, 123, None);
 
         assert!(used_gpu, "已挂流层应走 GPU 直传");
         assert_eq!(layer.pushed.lock().unwrap().as_slice(), &[(2, 2)], "帧应送进层纹理");
@@ -1203,12 +1254,46 @@ mod tests {
                 *slot.lock().unwrap() = Some(rejecting as Arc<dyn StreamHandle>);
             }
 
-            let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4]), 1, 1, 7);
+            let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4]), 1, 1, 7, None);
 
             assert!(!used_gpu, "无流层/层拒绝应回落 CPU");
             let s = shared.lock().unwrap();
             assert_eq!(s.frame_seq, 1, "CPU 兜底仍须写帧序号供 tick 消费");
             assert_eq!(s.gpu_painted_seq, 0, "CPU 帧不得标记 GPU，否则 tick 跳过搬运画面停旧帧");
         }
+    }
+
+    /// **S5 门禁**：原始分辨率帧与预览帧同帧号、同时间戳，尺寸各自保留。
+    /// 采集线程预降采样到预览尺寸（2x2）后，capture_full 仍应拿到原始 4x4 与全量像素。
+    #[test]
+    fn capture_full_keeps_original_size_and_shares_frame_seq() {
+        let shared = Arc::new(Mutex::new(CameraShared::new()));
+        shared.lock().unwrap().open = true;
+        let slot: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> = Arc::new(Mutex::new(None));
+
+        let preview = Arc::new(vec![9u8; 4 * 2 * 2]); // 2x2 预览帧
+        let original = (Arc::new(vec![7u8; 4 * 4 * 4]), 4u32, 4u32); // 4x4 原始帧
+        deliver_frame(&shared, &slot, preview, 2, 2, 555, Some(original));
+
+        let s = shared.lock().unwrap();
+        let prev = s.frame.as_ref().unwrap();
+        let full = s.full_frame.as_ref().unwrap();
+        assert_eq!((prev.width, prev.height), (2, 2), "预览帧是降采样尺寸");
+        assert_eq!((full.width, full.height), (4, 4), "原始帧保留采集分辨率");
+        assert_eq!(full.rgba.len(), 4 * 4 * 4, "原始帧是全量像素");
+        assert_eq!(prev.frame_seq, full.frame_seq, "两路必须同帧号，供应用侧对齐");
+        assert_eq!(prev.frame_seq, s.frame_seq);
+        assert_eq!(prev.timestamp_us, full.timestamp_us);
+        assert_eq!(full.timestamp_us, 555);
+    }
+
+    /// **S5 门禁**：无原始帧传入时 full_frame 保持 None（未绑定采集路径零副作用）。
+    #[test]
+    fn capture_full_stays_none_without_full_frame() {
+        let shared = Arc::new(Mutex::new(CameraShared::new()));
+        shared.lock().unwrap().open = true;
+        let slot: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> = Arc::new(Mutex::new(None));
+        deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4]), 1, 1, 0, None);
+        assert!(shared.lock().unwrap().full_frame.is_none());
     }
 }

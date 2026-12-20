@@ -123,8 +123,31 @@ global_api::video_command("pause");
 | `loop` | Loop at end | bool | true / false | false |
 | `volume` | Volume | number | 0.0..1.0 | 1.0 |
 | `fps` | Raw-stream frame rate (used for timing only without a container) | number | — | 25 |
-| `fit` | Picture fit mode | string | contain / cover / fill | contain |
+| `fit` | Picture fit mode | string | contain / cover / fill / none | contain |
+| `stream` | Request the GPU stream layer for high-frequency frames (bypass): wgpu backend only; falls back to CPU double-buffer with a warning if attachment fails | bool | true / false | false |
 | `background-color` | Background when there is no picture / letterboxing | string | colour value | #000000 |
+
+::: tip Video's responsibility boundary (M104/M105)
+The framework only **composites decoded RGBA frames onto the screen** — it ships no decoder and opens no RTMP/WebRTC/SRT session; codecs and streaming protocols belong to the app. For high-frequency frames set `stream: "true"` to use the GPU stream layer (bypasses the UI raster path, frame rate no longer capped by the 33 ms tick); without it, or on unsupported backends, the CPU double-buffer path is used. Premultiplication: decoded frames pass through non-premultiplied; the renderer handles conversion before layer submission per surface.md rules.
+:::
+
+**App-side streaming example** (dummy/file frames onto a Surface stream layer; SDK thread, frame handoff and repaint boundaries):
+
+```rust
+// 1) App-side SDK thread decodes → RGBA frames (the framework never touches decoding)
+// 2) Hand frames to the Video stream layer; the producer thread may hold the handle
+//    long-term and call push_frame without the widget lock
+let handle = global_api::surface_stream_handle("video_surface");
+if let Some(h) = handle {
+    // Inside the decode callback (off the UI thread): h.push_frame(&rgba, w, h);
+    // The framework presents independently via stream_has_pending — no manual repaint per frame.
+}
+// 3) Boundary: latest-frame-wins, frames are consumed and dropped (skipping is allowed);
+//    resize is converted to the layer rect by the framework, so the SDK only pushes frames
+//    at the decode cadence, never owning a device or touching the GPU.
+```
+
+See [Surface · GPU stream layer](surface.md#gpu-流层通道高频帧旁路).
 
 > Universal attributes are listed in [universal_attributes.md](universal_attributes.md) and
 > [layout.md](layout.md). Component-specific attributes win on name collisions.

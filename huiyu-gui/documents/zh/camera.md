@@ -121,9 +121,12 @@ async fn close_camera(&mut self) {
 | `camera_set_enabled(enabled) -> bool` | 运行期启用/停用**内建采集**（`advice §1.1`），返回切换前档位；停用只拒新 `open`，不影响枚举/关闭/上屏 |
 | `camera_is_enabled() -> bool` | 内建采集当前是否允许开设备 |
 | `camera_list_devices() -> Vec<CameraDevice>` | 枚举可用摄像头，返回项的 `index` 即 `camera_open` 要用的序号（详见下方「设备枚举」） |
-| `camera_capture(id) -> Option<CameraFrame>` | 取最近一帧快照（RGBA8888 非预乘，克隆拷贝） |
+| `camera_capture(id) -> Option<CameraFrame>` | 取最近一帧快照（RGBA8888 非预乘，克隆拷贝）；**可能已被预降采样到预览曲面尺寸** |
+| `camera_capture_full(id) -> Option<CameraFrame>` | 取**原始采集分辨率**帧（S5）：与 `capture` 同帧号同时间戳，只保留最新一帧，供应用侧编码/推流 |
 | `camera_read(id, f) -> Option<R>` | 免拷贝读帧：闭包内直接访问共享帧数据 |
 | `camera_frame_seq(id) -> Option<u64>` | 帧序号（自增），UI 侧用于判断是否有新帧 |
+
+`CameraFrame { rgba: Arc<Vec<u8>>, width, height, timestamp_us, frame_seq }` —— `timestamp_us` 以实例 `open` 时刻为 0；`frame_seq` 让预览路与编码路对齐。原始帧与预览帧的差异只在尺寸：绑定了预览曲面且目标小于采集分辨率时，`capture()` 返回降采样后的帧，`capture_full()` 仍是设备原始分辨率（二者帧号相同）。
 
 ## 设备枚举
 
@@ -155,9 +158,27 @@ if let Some(front) = devices.iter().find(|d| d.name.contains("前置")) {
 
 ## 渲染管线
 
-采集侧（桌面/Android/iOS 为独立采集线程，Web 为 `requestAnimationFrame`/定时回调）→ `CameraShared`（帧缓冲 + `AtomicU64` 帧序号，无锁读写）→ 33ms 节拍发现新帧标脏 → 曲面 render 时 RGBA 转 pixmap 上屏。预降采样在**采集侧**完成（目标尺寸由 `Camera::preview_target` 读出），UI 线程零解码开销。
+采集侧（桌面/Android/iOS 为独立采集线程，Web 为 `requestAnimationFrame`/定时回调）→ `CameraShared`（帧缓冲 + 帧序号，无锁读写）→ 曲面 render 时 RGBA 转 pixmap 上屏。预降采样在**采集侧**完成（目标尺寸由 `Camera::preview_target` 读出），UI 线程零解码开销。
+
+**两条上屏通路（M105 流层）**：默认走 CPU 双缓冲——33ms 节拍发现新帧标脏、render 时转 pixmap。若预览曲面写了 `stream: "true"` 且挂接成功（仅 wgpu 后端），采集线程在 `deliver_frame` 里把帧直推进 GPU 流层纹理，由 present 独立放行，帧率不再受 33ms tick 压顶；`Camera` 已接线，无需应用侧写帧。挂接失败（后端不支持/名额已满）带 warn 自动回落 CPU。
+
+**预乘口径**：摄像头帧 alpha 恒为 255（非预乘 == 预乘），故可直接当预乘像素交流层，省掉整幅转换；CPU 通路的 ImageData 仍按 surface.md 的预乘规则处理。
 
 后端与 core 的契约固定四步：`open` 受理 → `report_opened` / `report_error` 报终态 → 持续 `publish(id, rgba, w, h)` → `close` 只置停止标志。设备/会话资源由采集侧自行回收，**core 永不 join**。
+
+**应用侧取原始帧（SDK 拉流 / 编码）**：预览与编码共用一次采集，原始帧在降采样前分流——
+
+```rust
+// 采集线程每帧：录像/编码先喂原始帧，预览再单独降采样（框架已内置这条分流）。
+// 应用侧在回调里取原始分辨率帧交给 SDK 编码，不阻塞 UI 事件循环：
+if let Some(frame) = global_api::camera_capture_full("cam0") {
+    encoder.feed(frame.rgba.as_ref(), frame.width, frame.height, frame.frame_seq);
+}
+// 比对预览帧的帧号：两者同号即同一帧，不会出现预览/编码错位。
+let preview_seq = global_api::camera_frame_seq("cam0");
+```
+
+`Surface` 的 `stream` 属性与文件帧示例见 [Surface 曲面](surface.md#gpu-流层通道高频帧旁路)。
 
 ## 平台权限要求
 

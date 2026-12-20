@@ -2,7 +2,7 @@
 
 ## Overview
 
-Layout containers organize how components are arranged on a page. Huiyu GUI provides six container types — `Window` (root container), `HLayout` / `VLayout` (linear flow), `BoxLayout` / `FrameLayout` (stacking), `StackLayout` (stacking, rendering only the current page), and `GridLayout` (grid) — combined with the [ScrollView](scrollview.md) to build complete pages.
+Layout containers organize how components are arranged on a page. Huiyu GUI provides seven container types — `Window` (root container), `Layout` / `HLayout` / `VLayout` (linear flow; `Layout` has a switchable direction), `BoxLayout` / `FrameLayout` (stacking), `StackLayout` (stacking, rendering only the current page), and `GridLayout` (grid) — combined with the [ScrollView](scrollview.md) to build complete pages.
 
 ## Code Demo
 
@@ -252,10 +252,16 @@ The equivalent imperative entry is `global_api::open_modal_view(ui_name)` (when 
 > Interception happens at the **framework input chain** level, not as a system-level `EnableWindow` / GTK modal hint; the parent title bar's system buttons are unrestricted.
 > For the full contract, payload table, and gate test names see [Application §3.1 Window-Level Modal](application.md).
 
-### HLayout / VLayout (Linear Layouts)
+### Layout / HLayout / VLayout (Linear Layouts)
+
+`Layout` is the linear container whose direction is switchable via `direction` (`vertical` by default,
+equivalent to `VLayout`; `horizontal` equivalent to `HLayout`). Switch it at runtime with
+`global_api::set_layout_direction(id, dir)` or the `direction: {{expr}}` binding; `HLayout` / `VLayout`
+have a fixed direction and are unchanged. All three share one direction decision and the same layout
+rules — see [layout.md §0](layout.md#0-layout-one-container-two-directions).
 
 ```qml
-HLayout {                 # horizontal arrangement; VLayout is vertical
+HLayout {                 # horizontal; VLayout is vertical; Layout follows direction
     width: match_parent
     height: wrap_content
     space: 8px

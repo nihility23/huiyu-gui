@@ -273,6 +273,40 @@ The semantics, two-axis rules and examples for `width/height`, `x/y`, `margin/pa
 > The only difference is **where they are registered** (generic channel vs. tag-specific table);
 > both forms are available on every component.
 
+## Enum attributes: unified parsing and canonical vocabularies
+
+Attributes with a closed value set (`direction`, `fit`, `text-direction`, `elide`, `h-align`,
+`v-align`, etc.) go through the framework's unified "string → semantic enum" parsing layer,
+implemented in `huiyu-gui-ui/src/tree/attr_enum.rs`:
+
+- **One lexical read path**: `AttrValue::keyword()` decides which lexical variants are read as a
+  keyword string (`String/Color/Url/Interpolation/Expression/Template`). Core's `get_attr_string`
+  and the layout layer's `get_attr_as_string` both reuse it instead of each keeping its own match.
+- **One semantic parse**: the `KeywordEnum` trait plus `parse_enum::<E>()` / `get_attr_enum::<E>()`
+  unify "normalise (trim / lowercase / `_`↔`-`) → alias folding → parse", with **dedup warning +
+  fallback to default** on unknown values, emitted through the shared degrade outlet
+  (`degrade_warn`, `attr-value` domain) instead of failing silently.
+- **One canonical vocabulary**: `attr_enum::enum_values(name)` (forwarded by the catalog facade
+  `catalog::enum_values`) supplies the closed vocabulary; the designer property panel's dropdown
+  options and runtime validation share it.
+
+Canonical values and accepted aliases:
+
+| Attribute | Canonical values (dropdown options) | Accepted aliases |
+| --- | --- | --- |
+| `direction` / `orientation` | `vertical` / `horizontal` | `v` / `h` |
+| `fit` | `contain` / `cover` / `fill` / `fit-width` / `fit-height` / `scale-down` / `none` | camelCase such as `FitWidth` |
+| `text-direction` | `ltr` / `rtl` | `left-to-right` / `right-to-left` |
+| `elide` | `start` / `middle` / `end` | — |
+| `h-align` | `left` / `center` / `right` | — |
+| `v-align` | `top` / `center` / `bottom` | — |
+
+> **Typos now warn**: `direction: diagonal` emits one `attr-value` degrade warning on first
+> occurrence, then falls back to the component default (container direction falls back by tag:
+> `Layout/VLayout` vertical, `HLayout` horizontal). Open-ended attributes with the same name but
+> different meanings (`type`/`mode`/`size`, etc.) are **not** included — their vocabularies belong
+> to each widget and catalog does not invent them.
+
 ## Common events (`@` prefix)
 
 Events are not part of the attribute table. The syntax is `@event-name: "callback-name"` (or a

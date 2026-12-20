@@ -16,6 +16,7 @@
 - [国际化 i18n](i18n.md)
 - [设置持久化 settings](settings.md)
 - [命令行参数与单实例 app-args](app-args.md)
+- [运行期开关（环境变量）environment_variables](environment_variables.md)
 - [条件分支指令 conditionalBranch](conditional_branch.md)
 - [运行期权限 permissions](permissions.md)
 - [拖拽与放置 dragDrop](drag_drop.md)

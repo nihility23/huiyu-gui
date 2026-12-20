@@ -518,17 +518,12 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   Both switches exist for A/B evidence collection — run the **same binary** in two tiers; they never
   change any bound end value, only the cost (pinned by the resident test
   `strict_replay_stage_matches_min_replay_end_state`).
-  `HYGUI_REPEATER_STRICT=1` is the same kind of lever for the M106 Repeater path: it short-circuits the
-  ten-condition gate so every row-set change goes back to a full-tree rebuild instead of the incremental
-  widget build (also read-once per process, so each tier needs its own process). Pair it with
-  `HYGUI_PERF=1` and read `perf|repeater.incremental` / `perf|repeater.full` — the extra carries
-  `admitted=/created=/removed=/survivor=/bail=`. The default tier was re-sampled on device on
-  2026-12-11: both Repeater sample pages host their rows inside a `ScrollView`, which the new condition ⑧
-  rejects outright, so the incremental path made **0 of 7** rounds while the two tiers stayed pixel-identical
-  frame by frame (same binary). Treat the switch as a correctness guard and rollback lever, not as a win that
-  is live yet — see [RoadmapFinished · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) (the delivery
-  record, the ten gate conditions and the explicit non-goals live there; Roadmap.md keeps only the three
-  boundary leftovers X1–X3).
+  The M106 Repeater path had an analogous lever, `HYGUI_REPEATER_STRICT`, but it was retired on
+  2026-12-20 (env channel removed, now hard-wired off): the device re-sample showed the incremental path
+  admitted **0 of 7** rounds while both tiers stayed pixel-identical frame by frame, so the rollback lever
+  guarded an optimisation that never actually ran. See
+  [RoadmapFinished · M106](huiyu-gui/docs/roadmap/RoadmapFinished.md#m106) for the delivery record and the
+  ten gate conditions.
 - `await`-ing one of the four view-locking framework services of your own view inside a callback
   (`sync_view_data`, `apply_attr_bindings`, `apply_layout_bindings`, `apply_attr_bindings_min`) is
   auto-downgraded to "post a message, takes effect next frame" instead of self-deadlocking
@@ -541,7 +536,11 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
 - Guardrail: a callback whose wall time exceeds the threshold **and** that never yielded logs an
   ungated `perf|callback.slow` warning (`HYGUI_PERF_SLOW_CB=<us>`, default 16000).
   `HYGUI_PERF=1` turns on the detailed `perf|…` instrumentation log (unavailable on wasm, which has
-  no env access); each `perf|callback` row carries `attr=/layout=/sync=` (the three tail stages,
+  no env access). The composite preset `HYGUI_DIAG=perf,trace` opens both this log and the callback
+  entry backtrace (`HYGUI_CB_TRACE=1`) in one line; an explicitly set fine-grained variable always
+  wins over the preset, so existing configs are unchanged. Numeric thresholds and complex-format
+  knobs stay independent (they are parameters, not switches).
+  Each `perf|callback` row carries `attr=/layout=/sync=` (the three tail stages,
   strictly additive) plus `replay_calls=/replay_skipped=` delivery counters — all of them read 0 and
   cost nothing with the gate off. `HYGUI_CALLBACK_GATE=<warn|throttle|panic|fail>` picks the
   slow-callback disposition (default `throttle` in debug, `warn` in release; an unrecognised value
@@ -1308,6 +1307,7 @@ and rebuild on the spot, so source changes take effect immediately; a `cargo ins
 ## 10. Docs and resources
 
 - Full manual (all attributes, defaults, events, every chapter): [ReadMe.md](ReadMe.md) (Chinese)
+- Runtime switches / environment variables: [environment_variables.md](huiyu-gui/documents/zh/environment_variables.md) (Chinese; every `HYGUI_*` knob with value rules, defaults, read timing and diagrams) — the authoritative detail behind the `HYGUI_*` names mentioned in this guide
 - Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
   overview / demo / Attributes / Events / related components, available in both Chinese
   (`documents/zh/`, index [SUMMARY.md](huiyu-gui/documents/zh/SUMMARY.md)) and English

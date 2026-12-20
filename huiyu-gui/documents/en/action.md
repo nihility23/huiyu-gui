@@ -33,6 +33,8 @@ VLayout {
 
 - Definition structure: `huiyu-gui-core/src/app/action.rs` (`ActionDef`, process-level
   `ACTION_REGISTRY`, `normalize_shortcut`).
+- Combo key type: the `Shortcut` / `ShortcutKey` enums in
+  `huiyu-gui-core/src/event/keyboard.rs` (the only runtime representation).
 - Build-time folding: `huiyu-gui-core/src/ui/widget_factory.rs` (`collect_action_definitions` for
   removal and `apply_action_bindings` for the three consumers).
 - Single wiring point: `register_view_with_box` (after conditional / StackLayout folding, before
@@ -66,15 +68,19 @@ At the top of `register_view_with_box`, in order:
 2. For each `action::register_action(def)`:
    - **Duplicate id ⇒ `warn` diagnostic and keep the first** (no panic, no overwrite);
      `register_action` returns `true` only for new ids.
-   - On success, with a `shortcut` and a handler, `normalize_shortcut(shortcut)` normalises it and
+   - On success, with a `shortcut` and a handler, `shortcut.parse::<Shortcut>()` (or
+     `normalize_shortcut(shortcut)`) parses the text into a **typed combo key** and
      `register_global_shortcut(combo, handler)` reuses the existing global shortcut channel
      (synthetic widget id + `callback_handlers[(id, GlobalKeyDown)]`). At runtime
-     `dispatch_global_key` dispatches to the handler.
+     `dispatch_global_key` matches by enum equality and dispatches to the handler.
 3. `apply_action_bindings(&mut components)` rewrites consuming widgets in place (§3).
 
-> Shortcut normalisation (`normalize_shortcut`) strictly matches runtime
-> `app.rs::combo_key_label`: modifiers in the fixed order `Ctrl+` / `Shift+` / `Alt+`, base letter
-> keys lowercase, named and function keys capitalised (`Enter`, `F4`, `ArrowLeft`).
+> Parsing goes through `Shortcut::parse` / `normalize_shortcut` and yields a `Shortcut` enum.
+> Its `Display` strictly matches the runtime canonical code produced by `app.rs::combo_key`:
+> modifiers in the fixed order `Ctrl+` / `Shift+` / `Alt+`, base letter keys lowercase, named and
+> function keys capitalised (`Enter`, `F4`, `ArrowLeft`). Strings live only at the DSL and
+> `Event.value` boundaries; registry dedup and hit-testing use enum `PartialEq`, never string
+> concatenation.
 > Modifier aliases: `ctrl` / `control` / `cmd` / `command` / `meta` / `super` / `win` → Ctrl;
 > `alt` / `option` / `opt` → Alt.
 
@@ -122,8 +128,10 @@ For every widget with `action:`, its `attributes` are rewritten in place from th
 
 ## 6. Implementation locations
 
-- Registry and normalisation: `huiyu-gui-core/src/app/action.rs` (`ActionDef`, `ACTION_REGISTRY`,
+- Registry and parsing: `huiyu-gui-core/src/app/action.rs` (`ActionDef`, `ACTION_REGISTRY`,
   `register_action`, `get_action`, `normalize_shortcut`).
+- Combo key enums: `huiyu-gui-core/src/event/keyboard.rs` (`Shortcut`, `ShortcutKey`,
+  `ShortcutParseError`).
 - Folding pass: `huiyu-gui-core/src/ui/widget_factory.rs` (`collect_action_definitions`,
   `collect_actions_rec`, `parse_action_def`, `apply_action_bindings`, `apply_actions_rec`).
 - Catalog: `huiyu-gui-core/src/catalog.rs` (`UNIVERSAL_ATTRS` plus `action`, `guess_kind`, and

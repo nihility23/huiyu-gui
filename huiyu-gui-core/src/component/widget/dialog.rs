@@ -1324,7 +1324,7 @@ impl Dialog {
     // ---- 属性读取辅助（镜像 tab.rs / locate.rs 的 px/weight/match_parent 语义）----
 
     fn is_layout_container(tag: &str) -> bool {
-        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout")
+        matches!(tag, "Layout" | "VLayout" | "HLayout" | "Box" | "BoxLayout")
     }
 
     fn attr_px(c: &Component, key: &str) -> Option<f32> {

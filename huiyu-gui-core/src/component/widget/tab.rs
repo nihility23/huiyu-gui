@@ -2820,9 +2820,9 @@ impl TabControl {
         };
         drop(pages); // 释放 borrow 再 borrow_mut
 
-        // 对于 VLayout/HLayout 容器模板，不创建 content_widgets，
+        // 对于 Layout/VLayout/HLayout 容器模板，不创建 content_widgets，
         // 让渲染走 render_template_content 分支（递归渲染所有子组件）
-        let container = matches!(template.tag.as_str(), "VLayout" | "HLayout" | "BoxLayout");
+        let container = matches!(template.tag.as_str(), "Layout" | "VLayout" | "HLayout" | "BoxLayout");
         if container && has_cached {
             return;
         }
@@ -2838,7 +2838,7 @@ impl TabControl {
     fn build_page_widgets(&self, pane: TabPane, page_idx: usize, template: &Component) {
         let (cx, content_y, cw, content_h) = self.pane_content_rect(pane);
         self.refresh_inner_bg_map(template);
-        if matches!(template.tag.as_str(), "VLayout" | "HLayout" | "BoxLayout") {
+        if matches!(template.tag.as_str(), "Layout" | "VLayout" | "HLayout" | "BoxLayout") {
             let cached = self.collect_all_widgets(template, cx + 8.0, content_y + 8.0, cw - 16.0, content_h - 16.0);
             let mut map = HashMap::new();
             for c in &cached {

@@ -442,6 +442,10 @@ impl Surface {
     ///
     /// 数据契约：`rgba.len() == fw * fh * 4`（RGBA8）；曲面处于 `Destroyed`/
     /// `Uncreated` 或尚未测得有效尺寸时为无害 no-op。
+    ///
+    /// `fit` 取自曲面当前属性（DSL `fit:` 或 `set_attr("fit", …)`），不再提供按帧覆盖的
+    /// 临时入口：需要换档时先改属性，再交帧；GPU 流层每次交帧都会同步当前 `fit`，
+    /// 保证两条通路表现一致。
     pub fn set_frame(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
         self.set_frame_inner(rgba, fw, fh, false);
     }
@@ -449,32 +453,12 @@ impl Surface {
     /// [`Surface::set_frame`] 的**已预乘**变体：跳过内部按 alpha 逐像素预乘转换，
     /// 直接把 `premultiplied=true` 交给渲染后端。视频/摄像头帧 alpha 常恒为 255，
     /// 此时源像素与预乘结果**完全相同**，走此入口可为每帧省下数 MB 的整幅转换开销。
+    ///
+    /// 这是 UI 线程 / tick 回调里**统一的交帧入口**：曲面已挂 GPU 流层时自动走
+    /// `StreamHandle::push_frame` 并唤醒一次渲染；未挂接或交帧被拒则回落 CPU 双缓冲。
+    /// 生产者线程若要脱离 widget 锁，请改用 [`Surface::stream_handle`] 长期持有句柄。
     pub fn set_frame_premultiplied(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
         self.set_frame_inner(rgba, fw, fh, true);
-    }
-
-    /// 强制 `contain` 语义的一次贴帧（临时覆盖 [`Surface::fit`]，不影响后续帧）。
-    pub fn set_frame_contain(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
-        let prev = self.fit;
-        self.fit = SurfaceFit::Contain;
-        self.set_frame_inner(rgba, fw, fh, false);
-        self.fit = prev;
-    }
-
-    /// 强制 `cover` 语义的一次贴帧（临时覆盖 [`Surface::fit`]）。
-    pub fn set_frame_cover(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
-        let prev = self.fit;
-        self.fit = SurfaceFit::Cover;
-        self.set_frame_inner(rgba, fw, fh, false);
-        self.fit = prev;
-    }
-
-    /// 强制 `fill` 语义的一次贴帧（非等比拉伸铺满；临时覆盖 [`Surface::fit`]）。
-    pub fn set_frame_fill(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) {
-        let prev = self.fit;
-        self.fit = SurfaceFit::Fill;
-        self.set_frame_inner(rgba, fw, fh, false);
-        self.fit = prev;
     }
 
     /// 共享实现：区分 `premul` 标记选择 `ImageData::new` vs `new_premultiplied`。
@@ -492,8 +476,8 @@ impl Surface {
         let mut used_stream = false;
         if premul {
             if let Some(layer) = self.stream_layer.as_ref() {
-                // 每次交帧前把当前 fit 登记过去：`set_frame_contain` 一类「临时覆盖」入口
-                // 只改 `self.fit` 一帧，不同步到层就会按旧映射画（GPU 通路与 CPU 通路行为分叉）。
+                // 每次交帧前把当前 fit 登记过去：fit 只能经 DSL / set_attr 修改，
+                // CPU 与 GPU 两条通路都只读这一份属性，避免「两处各算一遍、各自出错」。
                 // 同值时后端内部比对后直接 no-op，不制造额外提交（`advice §6.3`）。
                 layer.set_fit(self.fit.as_str());
                 if layer.push_frame(&rgba[..], fw, fh) {
@@ -614,7 +598,10 @@ impl Surface {
         self.stream_wanted = false;
     }
 
-    /// 当前是否已挂接 GPU 流层（高频帧走 GPU 直传，不走 UI 光栅）。
+    /// 只读探测当前是否已挂接 GPU 流层（高频帧走 GPU 直传，不走 UI 光栅）。
+    ///
+    /// 这是唯一的挂接状态查询口：不做挂接、不标脏、不触发重绘。业务侧据此决定
+    /// 是否还要准备 CPU 兜底；按 DSL id 查询请用 `global_api::is_surface_stream_attached(id)`。
     pub fn is_stream_attached(&self) -> bool {
         self.stream_layer.is_some()
     }
@@ -636,30 +623,9 @@ impl Surface {
     ///
     /// 该入口是「高频刷新」的正解：UI tick 只负责查询几何 / 处理输入，帧本身由
     /// 采集线程按原生节拍（30/60/120 FPS）直送 GPU，中间不再有 widget 锁竞争与
-    /// Shape 队列重建。挂接前的探测请走 [`Surface::peek_stream_ready`]。
+    /// Shape 队列重建。是否已挂接请用 [`Surface::is_stream_attached`] 只读探测。
     pub fn stream_handle(&self) -> Option<Arc<dyn StreamHandle>> {
         self.stream_layer.as_ref().map(Arc::clone)
-    }
-
-    /// 只读探测：流层是否可用（已挂接即 `true`）。用于视图层判断能否省掉 CPU 双缓冲
-    /// 兜底逻辑；不做任何挂接动作，也不标脏。
-    pub fn peek_stream_ready(&self) -> bool {
-        self.stream_layer.is_some()
-    }
-
-    /// 直接从 Surface 侧向流层推一帧**已预乘** RGBA8：若已挂接则交给层并唤醒一次
-    /// 脏渲染；未挂接 / 后端不支持返回 `false`（调用方可回落到 `set_frame_premultiplied`
-    /// 走 CPU 通路）。相较 [`Surface::stream_handle`] 省一次 `Arc::clone`，但要求调用方
-    /// 已握有 widget 引用（在 UI 线程 / tick 回调里方便用）；**生产线程应优先**
-    /// [`Surface::stream_handle`] 拿句柄后脱离 widget 锁交帧。
-    pub fn push_stream_frame(&self, rgba: &[u8], fw: u32, fh: u32) -> bool {
-        if let Some(layer) = self.stream_layer.as_ref() {
-            if layer.push_frame(rgba, fw, fh) {
-                crate::app::app::Application::request_redraw_dirty_static();
-                return true;
-            }
-        }
-        false
     }
 
     /// 同步流层的显示矩形到当前 `x/y/width/height`；未挂接为 no-op。

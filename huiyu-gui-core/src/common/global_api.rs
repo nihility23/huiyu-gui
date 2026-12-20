@@ -24,6 +24,7 @@ use crate::component::widget::rich_text::RichEditor;
 use crate::component::widget::surface::Surface;
 use crate::component::widget::tree::Tree;
 use crate::component::widget::WidgetRegistry;
+use crate::event::Shortcut;
 use crate::ui::view::View;
 use crate::ui::widget_factory::{ViewRef, WidgetFactory};
 use crate::ui::ViewId;
@@ -85,7 +86,10 @@ pub fn check_ui_is_window_root(ui_name: &str) -> bool {
 }
 
 /// 编程式注册一条应用内全局快捷键（转发 [`WidgetFactory::register_global_shortcut`]）。
-pub fn register_global_shortcut(combo: &str, handler: &str) {
+///
+/// `combo` 接受 [`Shortcut`] 枚举（推荐，拼写错误在编译期暴露），也兼容原有 DSL 文本
+/// 写法（`"Ctrl+s"` 等，内部经 [`Shortcut::parse`] 解析）。
+pub fn register_global_shortcut(combo: impl Into<Shortcut>, handler: &str) {
     WidgetFactory::register_global_shortcut(combo, handler)
 }
 
@@ -1841,6 +1845,13 @@ pub fn camera_capture(id: &str) -> Option<CameraFrame> {
     Camera::capture(id)
 }
 
+/// 抓取摄像头**原始分辨率**帧（S5，转发 [`Camera::capture_full`]）。
+/// 与 `camera_capture` 同帧号同时间戳，区别只在尺寸——后者可能已被预降采样到预览尺寸。
+/// 只保留最新一帧，应用侧编码/推流应在下一帧到来前取走，靠 `frame_seq` 判新旧。
+pub fn camera_capture_full(id: &str) -> Option<CameraFrame> {
+    Camera::capture_full(id)
+}
+
 /// 只读访问摄像头最新帧（转发 [`Camera::read`]，避免拷贝像素）。
 pub fn camera_read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
     Camera::read(id, f)
@@ -1889,6 +1900,21 @@ pub fn camera_record_path(id: &str) -> Option<String> {
 /// 最近一次录像错误（转发 [`Camera::record_error`]）。
 pub fn camera_record_error(id: &str) -> Option<String> {
     Camera::record_error(id)
+}
+
+// ==================== 输入→渲染延迟（M104·S7） ====================
+
+/// 读取「输入入队 → 渲染开始」延迟分位数 `(样本数, P50us, P95us, P99us, maxus)`。
+///
+/// 需先开 `HYGUI_PERF=1`（未开时记录器零开销、样本恒空）。S7 夹具/应用侧据此报告延迟上界，
+/// 标清后端、scale、样本数；估算不充作实测。
+pub fn input_latency_summary() -> (usize, u128, u128, u128, u128) {
+    crate::common::perf::latency_summary("input")
+}
+
+/// 清空延迟样本（每轮压力测试开始前调用，避免跨轮污染）。
+pub fn reset_input_latency() {
+    crate::common::perf::reset_latency();
 }
 
 // ==================== Microphone 麦克风 ====================
@@ -2489,6 +2515,17 @@ impl Default for MeasureStyle {
 /// 返回 `false` = 该 `id` 未命中 Label（写错 id / 尚未建件 / 宿主内部件）。
 pub fn set_label_text(id: &str, text: &str) -> bool {
     WidgetFactory::set_label_text(id, text)
+}
+
+/// 按 DSL `id` 运行期切换 `Layout` 的方向（`vertical`/`v` ↔ `horizontal`/`h`）。
+///
+/// 这是**布局属性**，走 `apply_layout_attr` 的完整闭环：写回 Component 树 → 让位重排 → 整树重建，
+/// 下一帧即按新方向排布。只改 widget 实例字段不会生效。
+/// 与 `direction: {{expr}}` 数据绑定共用同一份 `locate::flow_is_vertical` 判据。
+///
+/// 返回 `false`：`id` 未命中 / 值非法（非 vertical|horizontal|v|h）/ 该 widget 不在任何视图。
+pub async fn set_layout_direction(id: &str, direction: &str) -> bool {
+    WidgetFactory::set_layout_direction(id, direction).await
 }
 
 /// 对外文本测量门面：在 Label 排版口径下估算一段文本的 `(宽, 高)`（逻辑像素）。

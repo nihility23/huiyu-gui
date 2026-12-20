@@ -336,15 +336,25 @@ async fn on_submit_ok(&mut self, event: &Event) {
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `register_global_shortcut` | `pub fn register_global_shortcut(combo: &str, handler: &str)` | 编程式注册**应用内全局快捷键**（与焦点无关）：当 `combo` 精确命中时调用当前视图的 `#[callback]` 方法 `handler`。内部用高位合成 widget id 登记到各视图 `callback_handlers` 与 `WidgetRegistry::global_shortcuts`。`combo` 用与 `@keydown` 一致的组合编码（`Ctrl+Shift+Alt+` 前缀、字母小写，如 `"Ctrl+Alt+g"`）。只作用于调用时**已存在**的视图，一般放在 `on_create`。 |
+| `register_global_shortcut` | `pub fn register_global_shortcut(combo: impl Into<Shortcut>, handler: &str)` | 编程式注册**应用内全局快捷键**（与焦点无关）：当 `combo` 精确命中时调用当前视图的 `#[callback]` 方法 `handler`。内部用高位合成 widget id 登记到各视图 `callback_handlers` 与 `WidgetRegistry::global_shortcuts`。`combo` 推荐传 [`Shortcut`] 枚举，也兼容原有文本写法（如 `"Ctrl+Alt+g"`，内部解析为枚举；规范编码与 `@keydown` 一致：`Ctrl+Shift+Alt+` 前缀、字母小写）。只作用于调用时**已存在**的视图，一般放在 `on_create`。 |
 | `show_context_menu` | `pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool` | 在窗口坐标 `(x, y)` 弹出**命名上下文菜单**（名为 `name` 且已声明 `MenuItem` 子节点的 `Popup`），供 `@contextmenu` 回调解析出右键坐标后调用。返回是否命中并弹出。 |
 
 ```rust
 // 无论焦点在哪，按 Ctrl+Alt+G 都回调 on_global_prog（通常在 on_create 里注册）
 use huiyu_gui_core::common::global_api;
+use huiyu_gui_core::event::{Shortcut, ShortcutKey};
+
+// 推荐：强类型枚举，拼错修饰键/键名在编译期就暴露
+global_api::register_global_shortcut(
+    Shortcut::CtrlAlt(ShortcutKey::Char('g')),
+    "on_global_prog",
+);
+// 兼容：DSL 文本入口，内部仍解析为同一个 Shortcut 枚举
 global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 ```
 
+> `Shortcut` / `ShortcutKey` 定义在 `huiyu-gui-core/src/event/keyboard.rs`：基础键（字符、编辑键、方向键、F1–F24）与修饰键组合都是枚举变体；`Display` 产出唯一规范编码，注册表去重与命中判定只按枚举比较。
+>
 > 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见仓库根 `ReadMe.md` §6.10「键盘事件与全局快捷键」（不在本站点章节内）。
 >
 > **派发粒度（`advice §8.2`）**：全局键是**应用级**的——按键到来时框架遍历**全部存活视图**、谁登记了这组键谁触发，不按「收到按键的窗口」归属 view。因此模态子窗开着时，父窗登记的 `Ctrl+S` 仍会触发（模态挡板只拦指针/输入事件）；零命中按未绑定处理并留一条 `debug` 日志。

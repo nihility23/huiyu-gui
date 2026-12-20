@@ -197,6 +197,8 @@ pub enum EventType {
     /// 键盘释放事件（聚焦的文本输入组件松键触发，value=按键名）
     KeyUp,
     /// 应用内全局键盘按下事件（value=组合编码，如 "Ctrl+s"/"Ctrl+Shift+d"/"Alt+F4"）。
+    /// 需要强类型判定时用 `event.text().parse::<crate::event::Shortcut>()`；框架内部注册表与
+    /// 命中判定已一律使用 `crate::event::Shortcut` 枚举，不再比较字符串。
     /// 与 `KeyDown` 的区别：**不要求任何组件聚焦**——只要窗口在前台即派发，
     /// 供声明 `@globalkeydown` 的组件（通常是 shell/根容器）或经
     /// [`WidgetFactory::register_global_shortcut`] 注册的快捷键触发。

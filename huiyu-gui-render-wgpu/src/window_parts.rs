@@ -61,8 +61,17 @@ where
         ..Default::default()
     }))
     .expect("GpuPresent: request_adapter 失败（无可用 GPU）");
+    // M104·S2：流层（GpuPresent::stream_hub）建在本 device 上，NV12 高频帧旁路需要
+    // TEXTURE_FORMAT_NV12。仅申请 adapter 实际具备的 feature——不支持时交集为空，
+    // 流层仍走 RGBA8 双缓冲（push_frame_nv12 回落），不因多要 feature 而开不了窗。
+    let nv12_feature = if adapter.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+        wgpu::Features::TEXTURE_FORMAT_NV12
+    } else {
+        wgpu::Features::empty()
+    };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("huiyu-gui-gpu-direct"),
+        required_features: nv12_feature,
         ..Default::default()
     }))
     .expect("GpuPresent: request_device 失败");

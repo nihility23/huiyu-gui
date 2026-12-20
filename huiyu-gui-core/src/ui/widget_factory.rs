@@ -9,6 +9,7 @@ use once_cell::sync::Lazy;
 use std::sync::atomic::{AtomicU64, Ordering};
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui_ui::tree::attr_enum::{Direction, KeywordEnum};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -20,7 +21,7 @@ use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::{WidgetRegistry, create_widget};
 use crate::ui::view::View;
 use crate::event::callback::CallbackHandler;
-use crate::event::{EventType, Event};
+use crate::event::{EventType, Event, Shortcut};
 use async_trait::async_trait;
 use tokio::sync::Mutex as AsyncMutex;
 // Phase 2 · D3：渲染侧让路锁（try_lock）的守卫类型，见 [`WidgetFactory::lock_for_render`]。
@@ -817,7 +818,7 @@ impl ViewRegistry {
         // 之后新建/ navigate 出来的视图若不在此回注，其内部编程式快捷键将不生效。
         // 锁序为 VIEW(调用方持写锁) -> GLOBAL(read) -> widget，与既有路径一致，无锁序反转；
         // 且新视图的 widget_registry 刚创建、无并发持有者，锁竞争可忽略。
-        let shortcuts: Vec<(u64, String, String)> = GLOBAL_SHORTCUTS.read().unwrap().iter().cloned().collect();
+        let shortcuts: Vec<(u64, Shortcut, String)> = GLOBAL_SHORTCUTS.read().unwrap().iter().cloned().collect();
         if !shortcuts.is_empty() {
             if let Some(vi) = self.views.get_mut(&id) {
                 for (synth_id, combo, handler) in &shortcuts {
@@ -825,7 +826,7 @@ impl ViewRegistry {
                         .insert((*synth_id, EventType::GlobalKeyDown), handler.clone());
                     let wr = vi.widget_registry.clone();
                     if let Ok(mut reg) = wr.lock() {
-                        reg.add_global_shortcut(combo, *synth_id);
+                        reg.add_global_shortcut(combo.clone(), *synth_id);
                     }
                 }
             }
@@ -915,7 +916,7 @@ static GLOBAL_SHORTCUT_ID_COUNTER: std::sync::atomic::AtomicU64 =
 /// 编程式全局快捷键的进程级持久登记表：`Vec<(合成 widget id, 组合编码, 处理函数名)>`。
 /// 各视图整体重建（resize/热重载）会 `callback_handlers.clear()` 抹掉合成 id 的回调路由，
 /// 据此表在重建后回注，使 `register_global_shortcut` 注册的快捷键不随重建丢失。
-static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, String, String)>>> = Lazy::new(|| RwLock::new(Vec::new()));
+static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, Shortcut, String)>>> = Lazy::new(|| RwLock::new(Vec::new()));
 
 // 回调体内「即时阻断本次冒泡」的运行期标志（线程局部，随 UI 派发线程走）。
 //
@@ -1263,7 +1264,7 @@ impl WidgetFactory {
     /// 派发的后果是：模态子窗（设置框）开着时按键全进子窗，父窗的 `Ctrl+M` 之类整条静默丢弃——
     /// 既没生效也没日志，足以让人误判「热键坏了」。
     /// 本函数只回答「谁登记了」，不管窗口归属；派发（含未绑定时的 debug 日志）在 `app::app`。
-    pub(crate) fn global_key_views(key: &str, ty: EventType) -> Vec<ViewId> {
+    pub(crate) fn global_key_views(key: &Shortcut, ty: EventType) -> Vec<ViewId> {
         let ids = Self::all_view_ids();
         ids.into_iter()
             .filter(|vid| {
@@ -1973,17 +1974,19 @@ impl WidgetFactory {
     /// `(combo, 合成 id)` 存入各视图 `WidgetRegistry::global_shortcuts`。键盘事件只会在
     /// 前台窗口的视图注册表上派发，因此仅活动视图会命中。
     ///
-    /// `combo` 需使用与 `@keydown` 一致的组合编码：前缀固定 `Ctrl+Shift+Alt+`，
-    /// 字母小写，如 `"Ctrl+s"`、`"Ctrl+Shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`。
-    pub(crate) fn register_global_shortcut(combo: &str, handler: &str) {
+    /// `combo` 接受组合键枚举或 DSL 文本（文本经 [`Shortcut::parse`] 解析，规范编码与
+    /// `@keydown` 一致：前缀固定 `Ctrl+Shift+Alt+`、字母小写，如 `"Ctrl+s"`、
+    /// `"Ctrl+Shift+d"`、`"Alt+F4"`、`"Ctrl+Enter"`）。内部一律以枚举比较/去重。
+    pub(crate) fn register_global_shortcut(combo: impl Into<Shortcut>, handler: &str) {
+        let combo: Shortcut = combo.into();
         // 合成 id 从一个极高的高位区间递减，避开真实 layout.id（由低位递增）。
         let synth_id = GLOBAL_SHORTCUT_ID_COUNTER.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
 
-        // 持久登记：按 combo 去重后追加 (合成 id, 组合编码, 处理函数名)，供整体重建后回注。
+        // 持久登记：按组合键枚举去重后追加 (合成 id, 组合键, 处理函数名)，供整体重建后回注。
         {
             let mut gs = GLOBAL_SHORTCUTS.write().unwrap();
-            gs.retain(|(_, c, _)| c != combo);
-            gs.push((synth_id, combo.to_string(), handler.to_string()));
+            gs.retain(|(_, c, _)| c != &combo);
+            gs.push((synth_id, combo.clone(), handler.to_string()));
         }
 
         // 分阶段加锁，杜绝「持有 VIEW_REGISTRY 锁的同时再去锁 widget_registry」的跨注册表嵌套锁：
@@ -1996,7 +1999,7 @@ impl WidgetFactory {
         // 阶段2：完全不持 VIEW_REGISTRY 锁，逐个仅锁 widget_registry 登记「组合 -> 合成 id」。
         for wr in &widget_registries {
             if let Ok(mut reg) = wr.lock() {
-                reg.add_global_shortcut(combo, synth_id);
+                reg.add_global_shortcut(combo.clone(), synth_id);
             }
         }
         // 阶段3：写锁仅登记 callback_handlers，锁窗口内不再触碰 widget_registry。
@@ -3511,9 +3514,17 @@ impl WidgetFactory {
                 let registered = crate::app::action::register_action(def.clone());
                 if registered {
                     if let Some(sc) = &def.shortcut {
-                        let combo = crate::app::action::normalize_shortcut(sc);
-                        if !combo.is_empty() && !def.handler.is_empty() {
-                            Self::register_global_shortcut(&combo, &def.handler);
+                        // 文本只活在 DSL 边界：解析成 Shortcut 枚举后再进注册表，
+                        // 后面所有命中判定都不再碰字符串。
+                        match sc.parse::<Shortcut>() {
+                            Ok(combo) if !def.handler.is_empty() => {
+                                Self::register_global_shortcut(combo, &def.handler);
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::warn!(
+                                "Action '{}' 的快捷键 '{}' 无法解析（{}），已忽略",
+                                def.id, sc, e
+                            ),
                         }
                     }
                 }
@@ -5289,8 +5300,8 @@ impl WidgetFactory {
             reg.set_focus_source(components);
             // M106·X3：单层 ScrollView 宿主轮次改走局部刷新——只标脏宿主件，由宿主 render() 的
             // needs_full_redraw 分支（sync_content_children_incremental 已在 2c 腿置起）自铺并裁剪
-            // 重绘其视口矩形，视频/成员列表等兄弟不进脏集不重绘。仅 host=Some 且未显式关闭
-            //（`HYGUI_REPEATER_LOCAL=0`）/ non-strict 时生效；非宿主轮次 / strict 档保持原全量语义。
+            // 重绘其视口矩形，视频/成员列表等兄弟不进脏集不重绘。仅 host=Some 且 non-strict 时生效；
+            // 非宿主轮次保持原全量语义（`HYGUI_REPEATER_LOCAL` 与 `HYGUI_REPEATER_STRICT` 均已固化）。
             let local = delta.host.is_some()
                 && !crate::common::perf::repeater_strict()
                 && crate::common::perf::repeater_local();
@@ -6908,6 +6919,8 @@ impl WidgetFactory {
         if !matches!(
             attr,
             "weight" | "space" | "padding" | "padding-left" | "padding-top" | "padding-right" | "padding-bottom"
+                // Layout 方向切换：写回 Component 树后整树重建，locate::flow_is_vertical 下一帧读新值。
+                | "direction"
         ) {
             return false;
         }
@@ -6938,6 +6951,39 @@ impl WidgetFactory {
         true
     }
 
+    /// 按 DSL `id` 切换 Layout 方向：先取 widget_id（立刻释放注册表锁），反查所属 view，
+    /// 再交给 [`Self::apply_layout_attr`] 走完整闭环（写回树 → 让位重排 → 整树重建）。
+    ///
+    /// 与 `set_label_text` 的「widget 实例级 set_attr」不同：direction 是**布局属性**，
+    /// 只改实例字段不会被 locate 读到，必须回写 Component 树并重排。
+    pub async fn set_layout_direction(id: &str, direction: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let widget_id = {
+            let mut found = None;
+            for reg in Self::snapshot_widget_registries() {
+                if let Ok(r) = reg.lock() {
+                    if let Some((wid, _)) = r.resolve_dsl_id(id) {
+                        found = Some(wid);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(wid) => wid,
+                None => {
+                    Self::warn_id_miss::<crate::component::widget::layout::Layout>("任一视图", id);
+                    return false;
+                }
+            }
+        };
+        let Some(view_id) = Self::find_view_id_for_widget(widget_id) else {
+            return false;
+        };
+        Self::apply_layout_attr(view_id, widget_id, "direction", direction).await
+    }
+
     /// 把布局属性的字符串值折成 `Component` 树上的 `AttrValue`（与 DSL 解析出的类型一致）。
     ///
     /// 类型必须对齐读端：`weight` 读 `AttrValue::Weight(i32)`；`padding` 简写读
@@ -6947,6 +6993,12 @@ impl WidgetFactory {
         match attr {
             "weight" => crate::ui::attr_parse::parse_f32(value)
                 .map(|v| AttrValue::Weight(v.max(0.0).round() as i32)),
+            // direction 是枚举而非数值：经共享 Direction 归一化后存规范 String，
+            // 与 locate::flow_direction / 工厂臂 create_widget_inner 用同一份词表（vertical|horizontal + v|h）。
+            "direction" => {
+                let key = huiyu_gui_ui::tree::attr_enum::normalize_keyword(value);
+                Direction::from_keyword(&key).map(|d| AttrValue::String(d.as_str().to_string()))
+            }
             "padding" => {
                 let vals: Vec<AttrValue> = value
                     .split_whitespace()
@@ -7558,6 +7610,8 @@ impl WidgetFactory {
                 | "space" | "gap"
                 | "hidden"
                 | "opacity"
+                // Layout 方向：跟随数据绑定切纵/横，与 apply_layout_attr 命令式腿共用同一闭环。
+                | "direction"
         )
     }
 
@@ -8898,8 +8952,8 @@ impl WidgetFactory {
         // M106·C/D：闸门过了就走增量建件，不过（或增量中途对不上账）就原路整树重建。
         // 两条腿互斥且都收在同一个 `components`/`new_layouts` 上，所以「增量失败回落」是幂等的：
         // 增量档改过的每一张表都在全量档 `clear()` + 全量建件的可覆盖范围内，不存在半增量态。
-        // `HYGUI_REPEATER_STRICT=1` 把闸门整个短路成「永不过」⇒ 同 exe 退回改造前的全量剖面，
-        // 即判据 3「两档像素一致」的对照面（口径见 [`crate::common::perf::repeater_strict`]）。
+        // 原 `HYGUI_REPEATER_STRICT=1` 的「闸门短路成永不过」对照通道已固化删除（做成率 0/7、
+        // 两档逐帧像素全等，见 [`crate::common::perf::repeater_strict`]），此处恒走闸门分流。
         let strict = crate::common::perf::repeater_strict();
         let plan = strict.then_some(None).unwrap_or_else(|| {
             Self::repeater_incremental_plan(
@@ -10286,6 +10340,7 @@ impl WidgetFactory {
         matches!(
             tag,
             "Box"
+                | "Layout"
                 | "VLayout"
                 | "HLayout"
                 | "BoxLayout"
@@ -11922,7 +11977,7 @@ impl WidgetFactory {
         tracing::debug!("render_layout_component called for tag={}", tag);
         
         match tag {
-            "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
+            "Layout" | "VLayout" | "HLayout" | "LinearLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
                 Self::render_layout(render, component, layout);
             }
             _ => {

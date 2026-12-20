@@ -108,6 +108,9 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     // 网格视图（模型驱动 + 虚拟化）：与静态容器 `GridLayout` 是两个件，别混用。
     pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width", "scroll-easing", "scroll-inertia"]),
+    // 通用顺序流布局：方向由 direction 决定（vertical|horizontal + v/h 简写），工厂臂与
+    // 布局引擎 locate::flow_is_vertical 双处读同一属性、口径一致。
+    pair("Layout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow", "direction"]),
     pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
     // advice §3：Icon 与 Image 同源渲染，缺省 fit: contain；属性集与 Image 对齐。
@@ -228,7 +231,7 @@ pub const ALIASES: &[(&str, &str)] = &[
 
 /// 容器/布局类（可容纳子组件）。
 pub const CONTAINERS: &[&str] = &[
-    "VLayout", "HLayout", "BoxLayout", "GridLayout", "FrameLayout", "StackLayout", "FloatLayout",
+    "Layout", "VLayout", "HLayout", "BoxLayout", "GridLayout", "FrameLayout", "StackLayout", "FloatLayout",
     "Splitter", "Tab", "ScrollView", "Collapse", "Canvas", "Mask", "Dialog", "Drawer",
     "Popup", "ContextMenu", "SpeedDial", "Dropdown", "PathLayout", "Carousel", "MouseArea", "Surface",
     "Html", "Swipelayout",
@@ -318,7 +321,7 @@ pub fn is_reserved_tag(tag: &str) -> bool {
 /// 组件类别（启发式）。
 pub fn category(tag: &str) -> Category {
     match tag {
-        "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "StackLayout" | "FloatLayout" | "Splitter" | "PathLayout" => Category::Layout,
+        "Layout" | "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "StackLayout" | "FloatLayout" | "Splitter" | "PathLayout" => Category::Layout,
         "ScrollView" | "Collapse" | "Tab" | "Canvas" | "Mask" | "MouseArea" | "Surface" | "Carousel" | "Swipelayout" => Category::Container,
         "Label" | "Link" | "Divider" | "Image" | "Badge" | "QrCode" | "Barcode" | "Code" | "Tooltip" => Category::Basic,
         "Button" | "Input" | "TextArea" | "RichEditor" | "CheckBox" | "Switch" | "Radio" | "Slider" | "Select" | "ColorPicker" | "DatePicker" | "Cascader" | "TreeSelect" | "Upload" | "FormItem" => Category::Form,
@@ -370,6 +373,15 @@ pub fn attr_kind(tag: &str, name: &str) -> AttrKind {
     let tag = canonical(tag);
     OVERRIDES.iter().find(|(t, n, _)| *t == tag && *n == name)
         .map(|(_, _, kind)| *kind).unwrap_or_else(|| guess_kind(name))
+}
+
+/// 封闭枚举属性的规范词表（设计器下拉选项 / 运行期校验共用同一份真源）。
+///
+/// 真源在 [`huiyu_gui_ui::tree::attr_enum::enum_values`]（底层 crate，core 与布局层同源）。
+/// 开放式枚举属性（`type`/`mode`/`size` … 同名不同义）返回 `None`——其词表归各控件，
+/// 由属性面板按 tag 另取，catalog 不假造（见模块头"枚举域精修归 B3"）。
+pub fn enum_values(name: &str) -> Option<&'static [&'static str]> {
+    huiyu_gui_ui::tree::attr_enum::enum_values(name)
 }
 
 pub fn guess_kind(name: &str) -> AttrKind {
@@ -531,6 +543,7 @@ pub fn total_registered_count() -> usize {
 /// [`custom_entries`] 追加在内置项之后，不进本静态表。
 pub const TOOLBOX: &[(&str, &str)] = &[
     // —— 布局 Layout ——
+    ("Layout", "通用布局 Layout（direction 切换纵/横）"),
     ("VLayout", "纵向布局 VLayout"),
     ("HLayout", "横向布局 HLayout"),
     ("BoxLayout", "盒式布局 BoxLayout"),
@@ -630,6 +643,20 @@ const T_LEAF_EMPTY: &[TemplateChild] = &[];
 /// 逐 tag 默认模板表（键为主名）。designer 拖入时按 [`template`] 取用。
 pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
     // ===================== 布局 Layout =====================
+    (
+        "Layout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "wrap_content"), ("direction", "vertical"), ("space", "8px"),
+                ("padding", "12px"), ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"),
+                ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"通用布局 · 子项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"通用布局 · 子项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
     (
         "VLayout",
         TemplateSpec {
@@ -1460,6 +1487,20 @@ mod tests {
         assert_eq!(guess_kind("value"), AttrKind::Number);
         assert_eq!(guess_kind("orientation"), AttrKind::Enum);
         assert_eq!(guess_kind("src"), AttrKind::Url);
+    }
+
+    /// 门禁⑮（词表一致性）：凡 `enum_values` 给出封闭词表的属性，`guess_kind` 必须归 Enum；
+    /// 词表非空且与分类同源，防"面板给了下拉、类型却判成文本"这组分叉。
+    #[test]
+    fn closed_enum_vocabs_are_classified_as_enum() {
+        for name in ["direction", "orientation", "fit", "text-direction", "elide", "h-align", "v-align"] {
+            let values = enum_values(name).unwrap_or_else(|| panic!("{name} 应有封闭词表"));
+            assert!(!values.is_empty(), "{name} 词表不应为空");
+            assert_eq!(guess_kind(name), AttrKind::Enum, "{name} 有词表却未归 Enum");
+        }
+        // 开放式枚举属性不得以词表冒充（词表归各控件，catalog 不假造）。
+        assert_eq!(enum_values("type"), None);
+        assert_eq!(enum_values("mode"), None);
     }
 
     // ----------  注册表第二来源门禁 ----------

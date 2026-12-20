@@ -1275,7 +1275,7 @@ impl Splitter {
     /// `self.children`，其页子件**从不进入展平**（表现为面板里只有容器底色、内容全空）。
     /// 几何分发在 [`Self::flow_subtree`] 的对应臂，本判定只负责「要不要递归进去」。
     fn is_layout_container(tag: &str) -> bool {
-        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout") || layout_util::is_stack_family(tag)
+        matches!(tag, "Layout" | "VLayout" | "HLayout" | "Box" | "BoxLayout") || layout_util::is_stack_family(tag)
     }
 
     fn attr_px(c: &Component, key: &str) -> Option<f32> {

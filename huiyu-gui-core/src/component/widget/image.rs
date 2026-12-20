@@ -19,13 +19,14 @@ use std::sync::{Arc, Mutex};
 use once_cell::sync::Lazy;
 
 /// 图像适配模式枚举
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum ImageFit {
     /// 保持比例完整显示图像，可能有留白（取宽高比中较小的缩放比）
     Contain,
     /// 保持比例填满显示区域，可能裁剪（取宽高比中较大的缩放比）
     Cover,
-    /// 拉伸图像以完全填充显示区域（不保持比例）
+    /// 拉伸图像以完全填充显示区域（不保持比例）——DSL 缺省/未知值的历史兜底。
+    #[default]
     Fill,
     /// 按高等比例缩放，高度填满显示区域，宽度按比例计算
     FitHeight,
@@ -35,6 +36,27 @@ pub enum ImageFit {
     None,
     /// 按原始比例缩放，取较短边填满，等比缩放（与Contain相同）
     ScaleDown,
+}
+
+impl huiyu_gui_ui::tree::attr_enum::KeywordEnum for ImageFit {
+    fn keywords() -> &'static [&'static str] {
+        huiyu_gui_ui::tree::attr_enum::FIT_KEYWORDS
+    }
+
+    /// 输入已经 [`normalize_keyword`](huiyu_gui_ui::tree::attr_enum::normalize_keyword) 归一：
+    /// 兼容历史驼峰写法（`FitWidth`→`fitwidth`、`ScaleDown`→`scaledown`），与 kebab 并存。
+    fn from_keyword(kw: &str) -> Option<Self> {
+        match kw {
+            "contain" => Some(ImageFit::Contain),
+            "cover" => Some(ImageFit::Cover),
+            "fill" => Some(ImageFit::Fill),
+            "fit-width" | "fitwidth" => Some(ImageFit::FitWidth),
+            "fit-height" | "fitheight" => Some(ImageFit::FitHeight),
+            "scale-down" | "scaledown" => Some(ImageFit::ScaleDown),
+            "none" => Some(ImageFit::None),
+            _ => None,
+        }
+    }
 }
 
 /// 解码后的图像数据
@@ -871,16 +893,8 @@ impl Widget for Image {
                 return;
             }
             "fit" => {
-                self.fit = match value {
-                    "contain" | "Contain" => ImageFit::Contain,
-                    "cover" | "Cover" => ImageFit::Cover,
-                    "fill" | "Fill" => ImageFit::Fill,
-                    "fit-width" | "FitWidth" => ImageFit::FitWidth,
-                    "fit-height" | "FitHeight" => ImageFit::FitHeight,
-                    "scale-down" | "ScaleDown" => ImageFit::ScaleDown,
-                    "none" | "None" => ImageFit::None,
-                    _ => ImageFit::Fill,
-                };
+                // 收敛到统一枚举解析：归一化 + 别名兼容 + 未知值去重告警 + 回落 Fill（历史兜底）。
+                self.fit = huiyu_gui_ui::tree::attr_enum::parse_enum::<ImageFit>(value, "Image.fit");
                 return;
             }
             "tint" => {

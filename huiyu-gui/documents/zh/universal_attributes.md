@@ -232,6 +232,27 @@ Button { text: "登 录" background-color: #FF7A29 border-width: 0
 > 前三项在 [layout.md](layout.md)，`box-shadow` 在本页 [颜色与背景](#颜色与背景)。
 > 差别只在**登记位置**（泛化通道 vs 具体 tag 属性表），两者对所有组件都可用。
 
+## 枚举属性：统一解析与规范词表
+
+带封闭取值域的属性（`direction`、`fit`、`text-direction`、`elide`、`h-align`、`v-align` 等）走框架统一的「字符串 → 语义枚举」解析层，源码在 `huiyu-gui-ui/src/tree/attr_enum.rs`：
+
+- **词法取值口径唯一**：`AttrValue::keyword()` 决定哪些词法变体当作字符串读（`String/Color/Url/Interpolation/Expression/Template`），core 的 `get_attr_string` 与布局层的 `get_attr_as_string` 都复用它，不再各存一份 match。
+- **语义解析唯一**：`KeywordEnum` trait + `parse_enum::<E>()` / `get_attr_enum::<E>()` 统一做「归一化（trim / 小写 / `_`↔`-`）→ 别名收敛 → 解析」，**未知值去重告警 + 回落默认**，通过统一降级出口（`degrade_warn`，`attr-value` 域）输出，不再静默失效。
+- **规范词表单一真源**：`attr_enum::enum_values(name)`（catalog 门面 `catalog::enum_values` 转发）给出封闭词表，设计器属性面板的下拉选项与运行期校验共用它。
+
+规范词表与兼容别名：
+
+| 属性 | 规范值（下拉选项） | 兼容别名 |
+| --- | --- | --- |
+| `direction` / `orientation` | `vertical` / `horizontal` | `v` / `h` |
+| `fit` | `contain` / `cover` / `fill` / `fit-width` / `fit-height` / `scale-down` / `none` | `FitWidth` 等驼峰写法 |
+| `text-direction` | `ltr` / `rtl` | `left-to-right` / `right-to-left` |
+| `elide` | `start` / `middle` / `end` | — |
+| `h-align` | `left` / `center` / `right` | — |
+| `v-align` | `top` / `center` / `bottom` | — |
+
+> **写错会告警**：如 `direction: diagonal` 会在首次出现时输出一条 `attr-value` 降级告警，随后按组件默认回落（容器方向按 tag 兜底：`Layout/VLayout` 纵向、`HLayout` 横向）。同名不同义的开放属性（`type`/`mode`/`size` 等）**不在此列**——它们的词表由各自控件定义，catalog 不假造。
+
 ## 常用事件（`@` 前缀）
 
 事件不属于属性表，写法为 `@事件名: "回调名"`（或绑定表达式）。常见项：`@click`、`@input`、`@change`、`@confirm`、`@mouseenter`、`@mouseleave`、`@mousedown`、`@mouseup`、`@keydown`、`@keyup`、`@focus`、`@blur`、`@dragstart`、`@drop`。合法事件全集见 [ReadMe §6.1](../../../ReadMe.md)；各组件的推荐事件表见对应组件文档末尾的 `XXX Events` 章节。

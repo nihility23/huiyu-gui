@@ -13,6 +13,7 @@
 //! - `hitmap`:  画布命中反查（几何 + widget id ↔ CST 路径索引）
 //! - `include`: `Include` 标签展开（引用/复用其它 .ui 文件内容）
 
+pub mod attr_enum;
 pub mod locate;
 pub mod tokenizer;
 pub mod interp;

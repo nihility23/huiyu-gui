@@ -956,7 +956,7 @@ impl GridView {
         match node.tag.as_str() {
             "Label" | "Text" => self.render_cell_label(render, node, x, y, w, h, index),
             "Image" => self.render_cell_image(render, node, x, y, w, h, index),
-            "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
+            "Layout" | "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
                 // 容器自身底纹（如卡片色块）
                 if let Some(bg) = node
                     .attributes

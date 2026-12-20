@@ -2,7 +2,7 @@
 
 ## 概述
 
-布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`HLayout` / `VLayout`（线性流式）、`BoxLayout` / `FrameLayout`（叠放）、`StackLayout`（叠放、仅渲染当前页）、`GridLayout`（网格）六类容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
+布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`Layout` / `HLayout` / `VLayout`（线性流式，`Layout` 方向可切换）、`BoxLayout` / `FrameLayout`（叠放）、`StackLayout`（叠放、仅渲染当前页）、`GridLayout`（网格）七类容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
 
 ## 代码演示
 
@@ -274,10 +274,14 @@ Window {
 > 拦截在**框架输入链**层面，不做系统级 `EnableWindow` / GTK modal hint，父窗标题栏的系统按钮不受限。
 > 完整口径、载荷表与门禁测试名见 [Application §3.1 窗级模态](application.md)。
 
-### HLayout / VLayout（线性布局）
+### Layout / HLayout / VLayout（线性布局）
+
+`Layout` 是可用 `direction` 切换方向的线性容器（`vertical` 缺省等价 `VLayout`，`horizontal` 等价 `HLayout`），
+运行期可用 `global_api::set_layout_direction(id, dir)` 或 `direction: {{expr}}` 绑定动态变向；
+`HLayout` / `VLayout` 方向固定、零改动。三者共用同一套方向判据与布局规则，详见 [layout.md §0](layout.md#0-layout一个容器两个方向)。
 
 ```qml
-HLayout {                 # 水平排列；VLayout 为垂直排列
+HLayout {                 # 水平排列；VLayout 为垂直排列；Layout 由 direction 决定
     width: match_parent
     height: wrap_content
     space: 8px

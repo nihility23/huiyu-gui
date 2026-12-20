@@ -16,6 +16,7 @@
 | `margin` / `margin-left/top/right/bottom` | 外边距（1~4 值简写）与单边外边距 | 全部 | 0 |
 | `padding`、`padding-left/top/right/bottom` | 内边距；写任一边则整体简写失效 | 容器 | 0 |
 | `space` / `gap` | 相邻子件间距；行距另见 `line-spacing` | 布局容器 | 0 |
+| `direction` | 顺序流方向：`vertical`/`v` ↔ `horizontal`/`h`（大小写、`_`↔`-` 不敏感） | `Layout`（亦可覆盖 V/HLayout） | vertical |
 | `line-spacing` | 行（`VLayout` 为列）间距，未写回落 `space` / `gap` | 布局容器 | 回落 space/gap |
 | `weight` | 按剩余空间分配权重；与主轴 `justify-content` 互斥 | `HLayout` / `VLayout` 子件 | — |
 | `h-align` / `v-align` | **交叉轴**落位与内容对齐 | 布局容器 / 自绘容器 | left / top |
@@ -25,6 +26,49 @@
 | `position` | 浮层落点：`top/left/right/bottom/center/custom` | 浮层组件 | center |
 | `offset-x` / `offset-y` | 浮层原点平移（可负，只平移不改尺寸） | Badge / 浮层 | 0 |
 | `draggable` / `drop-target` | 拖拽源 / 放置目标 | 全部 | false |
+
+---
+
+## 0. Layout：一个容器，两个方向
+
+`Layout` 是顺序流容器的通用形态：同一个 tag 靠 `direction` 决定子件沿主轴排布的方向，
+**缺省 `vertical`**（等价 `VLayout`），写 `horizontal` 则等价 `HLayout`。
+`VLayout` / `HLayout` 照常工作、零改动；它们也接受 `direction` 显式覆盖（写了按属性走，没写按 tag 走）。
+
+```ui
+Layout { width: match_parent height: wrap_content direction: horizontal space: 8px
+    Label { text: "左" }
+    Label { text: "右" }
+}
+```
+
+**方向判定的唯一权威**在 `huiyu-gui-ui/src/tree/locate.rs` 的 `flow_is_vertical(component)`：
+`direction` 属性优先（值域 `vertical`/`v` ⇒ 纵向，`horizontal`/`h` ⇒ 横向，大小写与 `_`/`-` 归一），
+无属性或无法识别时按 tag 兜底（`VLayout` / `Layout` 纵向，`HLayout` 横向）。
+布局引擎里所有「主轴累加 / 交叉轴对齐 / 换行 / `wrap_content` 估算」都走它，**不要再散写 `tag == "VLayout"`**——
+否则会出现「盒尺寸按横向估、摆位按纵向排」的分叉。底层 widget 的 `LayoutType` 也读同一属性，两处口径一致。
+
+### 运行期切换方向
+
+方向是**布局属性**：只在构建期被引擎读取，运行期改 widget 字段不会生效。两条腿都走
+「写回 Component 树 → 让位重排 → 整树重建」这一闭环，下一帧即按新方向排布：
+
+```rust
+// ① 命令式：按 DSL id 切换（async，内部走 apply_layout_attr 闭环）
+global_api::set_layout_direction("main_layout", "horizontal").await;
+
+// ② 数据绑定：随数据自动变向（direction 在 is_layout_attr 通道内）
+// Layout { direction: {{is_landscape ? "horizontal" : "vertical"}} ... }
+```
+
+命令式门面 `global_api::set_layout_direction(id, dir)` 内部走 `WidgetFactory::apply_layout_attr`
+（`direction` 归一为 `AttrValue::String`，非法值拒绝写入）；
+绑定式走 `is_layout_attr` → `parse_layout_value`（字符串原样烘回组件树）。两者共用同一份
+`locate::flow_is_vertical` 判据，不存在「命令式切了、绑定读到旧值」的双份词表。
+
+> 语义边界：`direction` 只作用于顺序流容器（`Layout`/`VLayout`/`HLayout`），
+> `GridLayout`/`BoxLayout`/`FrameLayout` 等叠放或自有排布容器忽略它；
+> 与 `text-direction`（文本 RTL）、`Slider`/`Splitter`/`Tooltip` 各自的 `direction` 是不同组件的不同语义，互不干扰。
 
 ---
 

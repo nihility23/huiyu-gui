@@ -110,8 +110,29 @@ global_api::video_command("pause");
 | loop | 播放结束是否循环 | bool | true/false | false |
 | volume | 音量 | number | 0.0~1.0 | 1.0 |
 | fps | 裸流帧率（仅无容器时用于计时） | number | — | 25 |
-| fit | 画面适配模式 | string | contain/cover/fill | contain |
+| fit | 画面适配模式 | string | contain/cover/fill/none | contain |
+| stream | 是否请求 GPU 流层直传（高频帧旁路）：仅 wgpu 后端生效，挂接失败带 warn 回落 CPU 双缓冲 | bool | true/false | false |
 | background-color | 无画面/留白时底色 | string | 颜色值 | #000000 |
+
+::: tip Video 的职责边界（M104/M105）
+框架只负责**把解码后的 RGBA 帧合成上屏**，不内置解码器、不发起 RTMP/WebRTC/SRT 会话——编解码与拉流协议归应用侧。高频帧可写 `stream: "true"` 走 GPU 流层（绕开 UI 光栅通道，帧率不受 33ms tick 压顶）；未写或后端不支持时走 CPU 双缓冲。预乘口径：`Video` 解码帧保持非预乘透传，交流层前由渲染侧按 surface.md 规则处理。
+:::
+
+**应用侧拉流示例**（假帧/文件帧经 Surface 流层上屏，SDK 线程、帧交接与重绘边界）：
+
+```rust
+// 1) 应用侧 SDK 线程解码 → 得到 RGBA 帧（框架不碰解码）
+// 2) 交 Video 的流层句柄；生产者线程可长期持有句柄，脱离 widget 锁直接推帧
+let handle = global_api::surface_stream_handle("video_surface");
+if let Some(h) = handle {
+    // 解码回调里（非 UI 线程）：h.push_frame(&rgba, w, h);
+    // 框架内部按 stream_has_pending 独立放行 present，无需每帧手动请求重绘。
+}
+// 3) 边界：帧交接即弃（最新帧优先，允许跳帧）；窗口 resize 由框架按 rect 换算，
+//    SDK 只管按解码节拍推帧，不持有 device / 不碰 GPU。
+```
+
+详见 [Surface 曲面 · GPU 流层通道](surface.md#gpu-流层通道高频帧旁路)。
 
 <!-- UNIVERSAL_ATTRS_BEGIN -->
 

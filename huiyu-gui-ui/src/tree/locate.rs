@@ -7,6 +7,7 @@ use tracing::{debug, warn};
 use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};
 use crate::style::gravity::Gravity;
+use crate::tree::attr_enum::{parse_enum_opt, Direction};
 use crate::tree::tokenizer::{cell_marker_of, AttrValue, Component};
 
 /// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
@@ -156,8 +157,52 @@ fn warn_bad_scale_once(tag: &str, raw: &AttrValue) {
 pub fn is_scale_container(tag: &str) -> bool {
     matches!(
         tag,
-        "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "Box" | "FrameLayout" | "StackLayout" | "FloatLayout"
+        "Layout" | "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "Box" | "FrameLayout" | "StackLayout" | "FloatLayout"
     )
+}
+
+/// 顺序流容器三兄弟：`Layout`（方向由 `direction` 决定）/ `VLayout`（纵向）/ `HLayout`（横向）。
+///
+/// 布局引擎里凡是「按主轴累加 / 交叉轴对齐 / 换行 / wrap_content 估算」的判定都必须走这里，
+/// 不要再散写 `tag == "VLayout"`——否则新增的 `Layout` 会在某一处漏判，出现「盒尺寸按横向估、
+/// 摆位按纵向排」的分叉。
+pub fn is_flow_container(tag: &str) -> bool {
+    matches!(tag, "Layout" | "VLayout" | "HLayout")
+}
+
+/// 顺序流容器的主轴方向——方向判定的**唯一权威**（返回 [`Direction`] 枚举）。
+///
+/// 优先级：`direction` 属性（经 [`attr_enum`] 统一解析：`vertical` / `v` ⇒ 纵向，
+/// `horizontal` / `h` ⇒ 横向；大小写、`_`↔`-` 归一）> 组件 tag 语义。
+///
+/// - `Layout` 是方向可切换的通用容器：`direction: horizontal` 退化为 HLayout 语义，
+///   `direction: vertical`（或缺省）退化为 VLayout 语义。
+/// - `VLayout` / `HLayout` 保留各自语义，`direction` 显式写了也覆盖（向后兼容老页面：未写时逐位不变）。
+/// - 其它 tag 传进来一律返回 `Horizontal`（中性值），调用方只应在 [`is_flow_container`] 为真时用它。
+///
+/// 非法 `direction` 值走统一降级出口告警（去重的 `"tag.direction"`），随后按 tag 兜底——
+/// 与收敛前的语义逐字一致，只是把静默失效变成一条可见告警。
+///
+/// 运行期切向经 `apply_layout_attr` 把 `direction` 写回 Component 树后整树重建，本函数下一帧即读新值。
+pub fn flow_direction(component: &Component) -> Direction {
+    if let Some(raw) = component.attributes.get("direction").and_then(|v| v.keyword()) {
+        let subject = format!("{}.direction", component.tag);
+        if let Some(d) = parse_enum_opt::<Direction>(&raw, &subject) {
+            return d;
+        }
+        // 非法值：告警已由 parse_enum_opt 发（去重），此处按 tag 兜底（存量行为）。
+    }
+    // 缺省：VLayout 与 Layout 均纵向（Layout 是「可变 VLayout」的心智模型），HLayout 横向。
+    // 非流容器返回 Horizontal（中性值）——调用方只应在 is_flow_container 为真时用它。
+    match component.tag.as_str() {
+        "Layout" | "VLayout" => Direction::Vertical,
+        _ => Direction::Horizontal,
+    }
+}
+
+/// 顺序流容器的主轴是否纵向——[`flow_direction`] 的 `bool` 便捷包装（历史 API，8 处调用不变）。
+pub fn flow_is_vertical(component: &Component) -> bool {
+    flow_direction(component).is_vertical()
 }
 
 /// 解析容器级 `scale`（缺省 1.0）。
@@ -1029,10 +1074,11 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
 fn wrapped_content_size(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> Option<f32> {
     // 只有顺序流容器有「换行」语义：BoxLayout/FrameLayout 是叠放、GridLayout 自有 rows/cols，
     // 均在 `documents/zh/container.md` 的不适用清单里登记，此处一律 None 不参与。
-    if !matches!(component.tag.as_str(), "HLayout" | "VLayout") {
+    // Layout 与 VLayout/HLayout 同族，方向由 `flow_is_vertical` 统一判定。
+    if !is_flow_container(&component.tag) {
         return None;
     }
-    let is_vertical = component.tag == "VLayout";
+    let is_vertical = flow_is_vertical(component);
     let paddings = get_padding(component);
     let borders = get_borders(component);
     let extra_w = paddings.0 + paddings.2 + borders.0 + borders.2;
@@ -2129,8 +2175,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // 故不能用子索引 `i` 反推）——`justify-content` 的主轴平移只作用于这批下标。
     let mut flow_positions: Vec<usize> = Vec::new();
     
-    let is_vertical = parent.tag == "VLayout";
-    // 交叉轴对齐默认：HLayout（水平，交叉轴=垂直）读 v-align，VLayout（垂直，交叉轴=水平）读 h-align。
+    let is_vertical = flow_is_vertical(parent);
+    // 交叉轴对齐默认：横向（交叉轴=垂直）读 v-align，纵向（交叉轴=水平）读 h-align。
     // 子件自身的 h-align/v-align（或 `gravity`/`align` 复合简写）可覆盖容器默认。
     // 缺省仍是 top/left → 交叉偏移 0，与既有布局逐位一致（零回归）。
     let container_h_align = effective_h_align(parent, "left");
@@ -2348,12 +2394,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // advice §4.5：子件累计主轴超出容器 ⇒ 按控件标识 warn 一次（纯诊断，不改任何几何量）。
     //
     // 三道闸门把误报挡在门外：
-    // - 只认 `HLayout`/`VLayout`：口径同 [`wrapped_content_size`]，其余标签是叠放或自有排布规则，
-    //   「主轴累计」对它们不是既成事实，报出来只是噪声；
+    // - 只认顺序流容器（Layout/HLayout/VLayout）：口径同 [`wrapped_content_size`]，其余标签是叠放
+    //   或自有排布规则，「主轴累计」对它们不是既成事实，报出来只是噪声；
     // - `wrap_active` 不报：溢出已由 [`flow_wrap_plan`] 分行消化；
     // - 容器该轴必须**有界**（[`main_axis_bounded`]）：`wrap_content` / 未写该轴时，容器自己的
     //   尺寸本就随内容长大，不存在「超出」。
-    if !wrap_active && matches!(parent.tag.as_str(), "HLayout" | "VLayout") {
+    if !wrap_active && is_flow_container(&parent.tag) {
         let main_key = if is_vertical { "height" } else { "width" };
         if main_axis_bounded(parent, main_key) {
             let main_used = if is_vertical { offset_y } else { offset_x };
@@ -3060,12 +3106,8 @@ fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: us
 }
 
 fn get_attr_as_string(component: &Component, key: &str) -> Option<String> {
-    match component.attributes.get(key) {
-        Some(AttrValue::String(s)) => Some(s.clone()),
-        Some(AttrValue::Color(c)) => Some(c.clone()),
-        Some(AttrValue::Url(u)) => Some(u.clone()),
-        _ => None,
-    }
+    // 词法层取值口径统一走 AttrValue::keyword（与 core 的 get_attr_string 同源）。
+    component.attributes.get(key).and_then(|v| v.keyword())
 }
 
 ///  布局计算：子件沿路径均匀/间距分布。
@@ -3766,9 +3808,10 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
         // `height: wrap_content` 的 Loader 永远量不到内容（未装载时 children 为空，走下面
         // 既有的 `.max(50.0)` 兜底，与「按声明尺寸占位」的口径正好吻合：占位靠的是声明宽高，
         // 不是这里的估算）。归入 else（取子件最大值）分支与摆放侧一致：
-        // `calculate_children_layout` 的泛化流式主体对非 VLayout 父件走**水平流**，
+        // `calculate_children_layout` 的泛化流式主体对非流容器父件走**水平流**，
         // Loader 与之同源 ⇒ 盒尺寸按「最宽/最高子件」估，不会算出比内容更小的盒。
-        "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "Loader" => {
+        // `Layout` 与 VLayout/HLayout 同族，累加方向由 `flow_is_vertical` 统一判定。
+        "Layout" | "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "Loader" => {
             // 内容尺寸必须与真实定位路径(calculate_children_layout)一致：
             // 子组件是从 padding+border 内侧开始排布的，且沿主轴累加时会加入 space/gap。
             // 若此处只累加子组件尺寸而漏掉容器自身 padding/border 与子间距，
@@ -3796,7 +3839,8 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             // 丢成写死的 800×600，于是子件的 `match_parent` 在测量期恒得 600（宽恒得 800），
             // 一个满铺子件就能把 wrap_content 盒顶到 600 高、把同容器其余行推出窗外。
             if dimension == "width" {
-                if tag == "HLayout" {
+                // 只有顺序流容器且主轴横向时才沿宽度累加；叠放/网格容器与非横向流容器取子件最大值。
+                if is_flow_container(tag) && !flow_is_vertical(component) {
                     let mut total_width = extra_w + total_space;
                     for child in &children {
                         let child_width = wrap_child_extent(child, "width", available_width, available_height);
@@ -3812,7 +3856,8 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     (max_width + extra_w).max(0.0)
                 }
             } else {
-                if tag == "VLayout" {
+                // 只有顺序流容器且主轴纵向时才沿高度累加；叠放/网格容器与非纵向流容器取子件最大值。
+                if is_flow_container(tag) && flow_is_vertical(component) {
                     let mut total_height = extra_h + total_space;
                     for child in &children {
                         let child_height = wrap_child_extent(child, "height", available_width, available_height);
@@ -4180,6 +4225,88 @@ mod tests {
 
     fn layout_geom(n: &LayoutResult) -> (f32, f32, f32, f32) {
         (n.x, n.y, n.width, n.height)
+    }
+
+    /// Layout 方向判定的唯一权威 `flow_is_vertical`：direction 优先、tag 兜底、值域归一。
+    /// 这条钉住"Layout 退化为 V/HLayout"的语义，locate 的 8 处判定全走它。
+    #[test]
+    fn flow_is_vertical_direction_precedence_and_aliases() {
+        let mk = |tag: &str, dir: Option<&str>| {
+            let mut c = Component::new(tag.to_string());
+            if let Some(d) = dir {
+                c.attributes.insert("direction".to_string(), AttrValue::String(d.to_string()));
+            }
+            c
+        };
+        // Layout 缺省纵向（等价 VLayout）；显式 direction 覆盖。
+        assert!(flow_is_vertical(&mk("Layout", None)), "Layout 缺省纵向");
+        assert!(flow_is_vertical(&mk("Layout", Some("vertical"))));
+        assert!(flow_is_vertical(&mk("Layout", Some("v"))));
+        assert!(!flow_is_vertical(&mk("Layout", Some("horizontal"))));
+        assert!(!flow_is_vertical(&mk("Layout", Some("h"))));
+        // 大小写 / 下划线归一，未知值回落 tag 缺省。
+        assert!(!flow_is_vertical(&mk("Layout", Some(" HORIZONTAL "))));
+        assert!(!flow_is_vertical(&mk("Layout", Some("HORIZONTAL"))), "大写归一");
+        assert!(flow_is_vertical(&mk("Layout", Some("diagonal"))), "未知值回落缺省纵向");
+        // VLayout/HLayout 保留 tag 语义，direction 显式写了也覆盖（向后兼容）。
+        assert!(flow_is_vertical(&mk("VLayout", None)));
+        assert!(!flow_is_vertical(&mk("HLayout", None)));
+        assert!(!flow_is_vertical(&mk("VLayout", Some("horizontal"))), "VLayout 写 direction 也覆盖");
+        assert!(flow_is_vertical(&mk("HLayout", Some("vertical"))));
+        // 非流容器恒 false（调用方只应在 is_flow_container 为真时用，这里仅钉住兜底值）。
+        assert!(!flow_is_vertical(&mk("FrameLayout", None)));
+        // 白名单三兄弟。
+        assert!(is_flow_container("Layout") && is_flow_container("VLayout") && is_flow_container("HLayout"));
+        assert!(!is_flow_container("GridLayout") && !is_flow_container("Box"));
+    }
+
+    /// 集成：Layout 在两种 direction 下真实摆位方向相反——验证摆位循环走 flow_is_vertical，
+    /// 不是只改了 wrap_content 估算。
+    #[test]
+    fn layout_direction_flips_child_placement_axis() {
+        let place = |dir: &str| {
+            let dsl = format!(
+                "Window {{ width: 300 height: 200 \
+                 Layout {{ direction: {} width: 300 height: 200 space: 0 \
+                     Label {{ width: 100px height: 40px }} \
+                     Label {{ width: 100px height: 40px }} \
+                 }} \
+                 }}",
+                dir
+            );
+            let layouts = locate(&parse_layout(&dsl));
+            let row = &layouts[0].children[0];
+            (row.children[0].x, row.children[0].y, row.children[1].x, row.children[1].y)
+        };
+        let (hx0, hy0, hx1, hy1) = place("horizontal");
+        assert!(approx_eq(hx1, hx0 + 100.0) && approx_eq(hy1, hy0), "横向：x 递增、y 不变");
+        let (vx0, vy0, vx1, vy1) = place("vertical");
+        assert!(approx_eq(vy1, vy0 + 40.0) && approx_eq(vx1, vx0), "纵向：y 递增、x 不变");
+    }
+
+    /// 集成：wrap_content 尺寸估算也走方向（主轴累加 / 交叉轴取最大），与摆位同源。
+    #[test]
+    fn layout_direction_flips_wrap_content_extent() {
+        let size = |dir: &str| {
+            let dsl = format!(
+                "Window {{ width: 400 height: 400 \
+                 Layout {{ direction: {} width: wrap_content height: wrap_content \
+                     Label {{ width: 60px height: 30px }} \
+                     Label {{ width: 60px height: 30px }} \
+                 }} \
+                 }}",
+                dir
+            );
+            let layouts = locate(&parse_layout(&dsl));
+            let row = &layouts[0].children[0];
+            (row.width, row.height)
+        };
+        // 横向：宽沿主轴累加=120；高取子件最大=30（贴 50 下限⇒50）。
+        let (hw, hh) = size("horizontal");
+        assert!(approx_eq(hw, 120.0) && approx_eq(hh, 50.0), "横向：宽累加=120、高取最大贴50下限=50，got {hw}x{hh}");
+        // 纵向：高沿主轴累加=60（>50 下限）；宽取最大=60。
+        let (vw, vh) = size("vertical");
+        assert!(approx_eq(vw, 60.0) && approx_eq(vh, 60.0), "纵向：宽取最大=60、高累加=60，got {vw}x{vh}");
     }
 
     /// P1-5：容器 `scale` 以容器左上角为基准缩放子树几何（位置/尺寸），容器自身占位盒不变；

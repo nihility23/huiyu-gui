@@ -151,20 +151,9 @@ pub fn parse_color(value: &str) -> Option<Color> {
 }
 
 pub fn get_attr_string(component: &Component, key: &str) -> Option<String> {
-    match component.attributes.get(key) {
-        Some(AttrValue::String(s)) => Some(s.clone()),
-        Some(AttrValue::Color(c)) => Some(c.clone()),
-        Some(AttrValue::Url(u)) => Some(u.clone()),
-        Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
-        // 表达式与纯字段绑定同口径——初值给出 `{{原文}}` 标记（而非已求不出的值），
-        // 随后 `apply_attr_bindings` 重放时会用求值结果覆盖。口径一致才能避开
-        // 「有绑定时无初值、无绑定时有初值」这类两边不一致的隐性分支。
-        Some(AttrValue::Expression(s)) => Some(format!("{{{{{}}}}}", s)),
-        // 模板：初值直接用反引号内的原始文本（含 {{field}} 标记），随后的
-        // apply_attr_bindings 会用模型字段就地替换；无标记时即为纯静态文本。
-        Some(AttrValue::Template(s)) => Some(s.clone()),
-        _ => None,
-    }
+    // 词法层取值口径统一走 AttrValue::keyword（attr_enum 模块），与 locate 侧同源，
+    // 避免两处复制的 match 分支日后漂移（Interpolation/Expression/Template 初值口径）。
+    component.attributes.get(key).and_then(|v| v.keyword())
 }
 
 pub fn get_attr_float(component: &Component, key: &str) -> Option<f32> {

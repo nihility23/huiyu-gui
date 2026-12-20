@@ -17,3 +17,5 @@ pub mod callback;
 
 pub use event::*;
 pub use callback::*;
+/// 键盘组合键强类型：`Shortcut` / `ShortcutKey`。
+pub use keyboard::{Shortcut, ShortcutKey, ShortcutParseError};
