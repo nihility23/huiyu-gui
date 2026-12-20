@@ -233,6 +233,23 @@ pub enum EventType {
     /// 档位（来源是滚动/指针这类每帧事件时不回灌）。判据与代价见
     /// [`crate::app::background_task::SyncMode`]。
     TaskDone,
+    // ===== 通用手势事件族（M32，识别器 event/gesture.rs）=====
+    // 注册与派发复用既有 `callback_handlers` + `EventType::from_str`（DSL `@tap` 等）。
+    // 识别器只认坐标/时间戳/调用方给的 widget_id，不持视图锁；仅 opt-in 组件喂入。
+    /// 轻点：value = "count@t_ms"（count=1 单 Tap，2 见 DoubleTap）。
+    Tap,
+    /// 双击：value = "count@t_ms"（count=2）。
+    DoubleTap,
+    /// 长按：value = 触发时长毫秒。长按触发后不再发 Tap（仲裁表）。
+    LongPress,
+    /// 平移：value = "axis,dx,dy"（axis=x/y）。越过阈值即取消 LongPress。
+    Pan,
+    /// 滑动：value = 方向（left/right/up/down），抬起时按主轴与速度判定。
+    Swipe,
+    /// 双指缩放：value = scale（相对初始指间距，单调、抬起复位）。
+    Pinch,
+    /// 双指旋转：value = 累计弧度（预留；当前识别器经 Pinch 的 value 第二分量携带）。
+    Rotate,
     ///  后台任务取消回投事件（**不注册 DSL 名**，同 [`EventType::TaskDone`]）。
     ///
     /// `Task::cancel(token)` 受理后置位取消，并立刻回投本事件（而不是等后台段跑完）：
@@ -301,6 +318,14 @@ impl EventType {
             // Dropdown 组件事件。
             "command" => Some(EventType::Command),
             "visiblechange" | "visible-change" => Some(EventType::VisibleChange),
+            // 通用手势事件族（M32）
+            "tap" => Some(EventType::Tap),
+            "doubletap" | "double-tap" => Some(EventType::DoubleTap),
+            "longpress" | "long-press" => Some(EventType::LongPress),
+            "pan" => Some(EventType::Pan),
+            "swipe" => Some(EventType::Swipe),
+            "pinch" => Some(EventType::Pinch),
+            "rotate" => Some(EventType::Rotate),
             _ => None,
         }
     }

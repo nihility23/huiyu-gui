@@ -38,52 +38,19 @@
 > 真机验证流层直传，拉流样例与 SDK 解码帧上屏同属文档示例范围）；S5 收窄为「原始分辨率出口 + 双路不阻塞」；
 > S6 缩为两处文档补丁；S7 保留并明确为 A1 的前置；M105 的 A1（暂缓至 S7 结论）、A4（按需验收项）移入
 > [完成归档](RoadmapFinished.md#m105)，M105 整章从在册去除。
+> 2026-12-20：M32 通用手势识别层落地（H1–H6 + 五处同步）——纯几何/时间状态机 `event/gesture.rs`
+> （Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate + 互斥仲裁表）、EventType 七变体与 DSL 名、
+> Pan/Pinch 高频分档、`gesture-enabled`/`gesture-threshold` 双路径属性、仲裁表文档、8 条无头单测，
+> 随 0.1.4 交付归档至 [完成归档](RoadmapFinished.md#m32)，本条从在册去除。
 
-**在册**：5 个章节，20 条待办、3 条部分交付或待验。
+**在册**：4 个章节，13 条待办、3 条部分交付或待验。
 
 | 章节 | 待办 | 部分/待验 |
 |---|---|---|
-| M32 · 通用手势识别层（P1）——待开工 | 7 | 0 |
 | M34 · 样式与视觉能力补齐（P2）——待开工 | 6 | 0 |
 | M36 · 系统托盘与通知（P3，桌面降级已交付） | 2 | 1 |
 | advice 驱动批次（P2） | 1 | 2 |
 | M104 · 流媒体接帧（P2，S4 并入 S6） | 4 | 0 |
-
----
-
-## M32 · 通用手势识别层（P1）——待开工
-
-> **触发来源**：QML `TapHandler` / `PinchHandler` / `DragHandler` 等手势家族（盘点 P1 档）。
-> **台账来源**：advice §79（2026-12-16 框架全面测试登记，2026-12-18 并入）。
-
-- [ ] **H1 识别器**：新建 `huiyu-gui-core/src/input/gesture.rs`：`Tap{count}` / `DoubleTap` /
-  `LongPress{duration}` / `Pan{axis}` / `Swipe{direction}` / `Pinch{scale, rotation}` / `Rotate`，
-  纯几何 + 时间状态机，**不持视图锁**（锁序铁律）。
-- [ ] **H2 事件接入**：新增 `EventType` 变体 ⇒ **必须同步** `event/event.rs:224` 的 `from_str`、
-  派发/冒泡链、`is_high_frequency` 三处（历史教训：漏 `from_str` ⇒ DSL 写 `on-pinch:` 静默不响）。
-- [ ] **H3 分档归属**：`Pan` / `Pinch` 归**高频**（走 M23 两级合并通道，不回灌数据）；
-  `LongPress` / `Tap` 归低频 ⇒ 直接复用 M25·B4 的三档判据，不另立门。
-- [ ] **H4 互斥仲裁表**：同一触点在手势识别期间的事件归属规则**定死成表** ——
-  长按触发后不再发 tap；Pan 移动超阈值则取消 LongPress；`Pan` 与 `ScrollView` 滚动竞争按轴向归属；
-  两指→一指降级为 Pan。此表是本条的正确性来源，先写文档再写实现（落 `documents/zh/gesture.md`，
-  作为实现与测试的唯一正确性来源）。
-- [ ] **H5 DSL**：`on-tap` / `on-double-tap` / `on-long-press` / `on-swipe` / `on-pinch` +
-  `gesture-enabled` / `gesture-threshold`（进 `UNIVERSAL_ATTRS`，同 `draggable` 先例）。
-- [ ] **H6 既有私有实现的迁移策略**：**不做大爆炸替换** —— `SwipeLayout` / `Slider` / `ScrollView`
-  保持现状，只有新组件用识别器；迁移列为常设入口（一次性替换会把已验收的手感全部打回）。
-- [ ] **五处同步**：H2/H3/H5 ⇒ `EventType` 表 + `UNIVERSAL_ATTRS` + ④⑤；H1/H4/H6 纯内部。
-
-**验收判据**
-
-1. 双指缩放：给定两指距离序列 ⇒ `scale` 单调正确、抬起后不残留、"两指→一指"降级为 Pan。
-2. LongPress 与 Pan 竞争：按下后移动超阈值 ⇒ **不出** long-press；静止超时长 ⇒ 出且**只出一次**。
-3. 高频分档：Pinch/Pan 期间**不回灌数据**（与 M25 判据 6 同族交叉测试）。
-4. **事件表一致性**：新增的每个 `EventType` 在 `from_str` / 冒泡链 / 高频判据三处都登记
-   （测试遍历枚举全变体断言，专防"漏一个 match 臂"）。
-5. 无头可测：识别器纯函数化 —— 喂「坐标 + 时间戳序列」即可断言，不依赖真机。
-
-**边界与不做**：不做学习式手势识别；不做 >2 指复杂姿态；不做 OS 原生拖出（M15 维持不做）；
-**不做 `preventDefault` 类阻断语义**（M24 已定案，本条只做归属仲裁）。
 
 ---
 

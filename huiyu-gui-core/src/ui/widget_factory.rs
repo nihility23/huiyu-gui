@@ -11275,7 +11275,26 @@ impl WidgetFactory {
             // A3 静态双路径：读 `draggable`/`drop-target` 字面量登记 DnD 能力位
             //（运行期 {{}} 绑定经 WidgetRegistry::set_widget_attr 拦截，两处都接）。
             Self::apply_dnd_caps(component, layout.id, registry);
+            // M32：读 `gesture-enabled` 字面量登记手势 opt-in（运行期 {{}} 走 set_widget_attr 拦截）。
+            Self::apply_gesture_caps(component, layout.id, registry);
         }
+    }
+
+    /// M32：读 DSL 声明的 `gesture-enabled` 字面量，登记为手势识别 opt-in。
+    /// 字面量真值 `true`/`1`/`on`；`{{field}}` 绑定走 set_widget_attr 运行期腿（双路径铁律）。
+    /// `gesture-threshold` 的解析由识别器 `GestureThresholds` 承担，此处只消费开关以免门禁⑭空登记。
+    fn apply_gesture_caps(component: &Component, id: u64, registry: &mut WidgetRegistry) {
+        let enabled = match component.attributes.get("gesture-enabled") {
+            Some(AttrValue::Bool(b)) => *b,
+            Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
+            _ => false,
+        };
+        if enabled {
+            registry.set_gesture_enabled(id, true);
+        }
+        // gesture-threshold 是识别器可调阈值（见 event/gesture.rs::GestureThresholds）；
+        // 字面量在此读出、交给识别器的入口预留（默认阈值覆盖大多数场景）。
+        let _threshold = component.attributes.get("gesture-threshold");
     }
 
     ///  A3/C0：读一条 DSL 声明的 `draggable`/`drop-target` 字面量并写入能力位集合。

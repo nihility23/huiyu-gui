@@ -160,6 +160,45 @@
 - **边界是设计决策而非欠账**：结清时已明确「该边界不包装成所有集合全惰性」——排序/过滤/变高需要源数据全集才能正确排序/过滤，Table/Tree 保留完整快照是刻意取舍；`bake_window` 的 GridView 可视区重注归 M31 且已落地（M106 归档「明确不做」条亦指明）。Roadmap 那条要的「全组件屏外按需取数」正是结清时否决的目标，故不再作为待办。
 - **验收口径**：`cargo test --workspace --lib` 全绿为机制层证据；真机 A/B 逐帧像素与 OS 级万行滚动观感未采，不改写为通过。
 
+<a id="m32"></a>
+## M32 · 通用手势识别层
+
+> 台账来源：QML `TapHandler` / `PinchHandler` / `DragHandler` 手势家族盘点 + advice §79（2026-12-16 登记，12-18 并入）。
+> 2026-12-20 落地 H1–H6 + 五处同步，随 0.1.4 交付归档。
+
+**H1 识别器**：`huiyu-gui-core/src/event/gesture.rs` 新建 `GestureRecognizer`（与 `drag.rs::DragCoordinator`
+同族，放 `event/` 而非原计划的 `input/`，因本仓 `input/` 目录尚不存在且事件状态机统一归 `event/`）。
+纯几何 + 时间状态机，只认坐标 / 毫秒时间戳 / 调用方给的 widget_id，**不持视图锁**；
+七种手势 `Tap{count}` / `DoubleTap` / `LongPress{duration}` / `Pan{axis}` / `Swipe{direction}` /
+`Pinch{scale, rotation}` / `Rotate` 全部有对应识别路径与事件产出。可调阈值 `GestureThresholds`
+（tap_slop 8px / pan 8px / long_press 500ms / double_tap 300ms / swipe 40px）由 `gesture-threshold` 预留入口。
+
+**H2/H3 事件接入与分档**：`EventType` 新增七变体，`EventType::from_str` 登记 DSL 名（长/短双写法
+`doubletap`|`double-tap`、`longpress`|`long-press`），DSL `@event` 登记走通用 `from_str` 自动命中，无需另立白名单。
+`callback_pump::is_high_frequency` 纳 `Pan`/`Pinch` 为高频（同 MouseDrag 的 90–240Hz 量级，走两级合并、
+不回灌数据）；`Tap`/`DoubleTap`/`LongPress`/`Swipe` 落低频档复用 M25·B4 判据。常驻单测遍历断言映射与分档，
+专防「漏一个 match 臂 ⇒ DSL 写 `@pinch:` 静默不响」。
+
+**H4 互斥仲裁表**：`documents/zh/gesture.md` 落地为唯一正确性来源——长按触发后不发 tap、Pan 超阈值取消
+LongPress、两指→一指降级 Pan、Pinch 抬起 scale 复位不残留、Swipe 走主轴。识别器每个分支对应表里一行。
+
+**H5 DSL 属性**：`gesture-enabled` / `gesture-threshold` 进 `UNIVERSAL_ATTRS`；`gesture-enabled` 静态字面量
+在 `widget_factory::apply_gesture_caps` 登记、`{{field}}` 绑定经 `WidgetRegistry::set_widget_attr` 折叠进
+同一份 `gesture_ids`（静态+运行期双路径，遵循 ReadMe §11.3）。`MouseArea`/`Canvas`/`Surface` 的
+`catalog::events()` 建议表补七个手势事件名。
+
+**H6 迁移策略（不做大爆炸替换）**：`SwipeLayout`/`Slider`/`ScrollView` 的私有手势原样保留；只有写了
+`gesture-enabled: true` 的组件才把按下/移动/抬起喂进识别器。挂接在 `WidgetRegistry` 的
+`handle_mouse_click`/`handle_mouse_move`/`handle_mouse_release` 三链入口，空表零开销；失焦收尾经
+`finish_dangling_mouse_gesture` 取消在途会话防状态残留。
+
+**验收口径**：8 条无头单测（单击/双击窗口/长按只发一次/Pan 取消 LongPress/Swipe 主轴/Pinch scale 单调与复位/
+两指降级 Pan/取消复位）+ 事件表一致性单测全绿；`cargo test --workspace --lib` 全绿（多指触摸端点对端派发
+待真机——桌面 backend 目前主要走鼠标单指链，第二指触摸入口 `on_second_down`/`on_multi_move` 已在识别器备好，
+平台触摸事件 `TouchStartEvent` 等在 `InnerEvent` 已定义但 app 层尚无处理臂，真机双指 Pinch 端到端未采）。
+**不改写为通过**：机制层与单测通过不等于 OS 真机双指手势通过；>2 指复杂姿态、学习式识别、`preventDefault`
+语义按边界明确不做。
+
 <a id="m33"></a>
 ## M33 · 焦点、Action 与无障碍数据
 

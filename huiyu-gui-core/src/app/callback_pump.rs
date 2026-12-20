@@ -1884,6 +1884,11 @@ pub(crate) fn is_high_frequency(event_type: EventType) -> bool {
             | EventType::MouseMove
             | EventType::MouseDrag
             | EventType::Input
+            // M32 手势分档：Pan/Pinch 是每帧连续采样（同 MouseDrag 的 90–240Hz 量级），
+            // 归高频走两级合并、不回灌数据；Tap/DoubleTap/LongPress/Swipe 是离散收尾事件，
+            // 落低频档（复用 M25·B4 三档判据，不另立门）。
+            | EventType::Pan
+            | EventType::Pinch
     )
 }
 
@@ -2190,6 +2195,9 @@ mod tests {
             EventType::MouseMove,
             EventType::MouseDrag,
             EventType::Input,
+            // M32 手势：Pan/Pinch 连续采样归高频、不回灌
+            EventType::Pan,
+            EventType::Pinch,
         ] {
             assert!(is_high_frequency(et), "{et:?} 属每帧都来的高频档");
             assert!(!needs_data_sync(et), "{et:?} 高频 ⇒ 不得每帧全量回灌行数据");
@@ -2200,9 +2208,37 @@ mod tests {
             EventType::Change,
             EventType::Close,
             EventType::KeyDown,
+            // M32 手势：Tap/DoubleTap/LongPress/Swipe 离散收尾，落低频档
+            EventType::Tap,
+            EventType::DoubleTap,
+            EventType::LongPress,
+            EventType::Swipe,
         ] {
             assert!(!is_high_frequency(et), "{et:?} 是离散交互，限流它 = 静默丢用户操作");
             assert!(needs_data_sync(et), "{et:?} 一次交互一条，回灌得起也该回灌");
+        }
+    }
+
+    /// M32 验收判据 4：新增的每个手势 EventType 在 `from_str` 有 DSL 名，
+    /// 且长/短写法都登记（专防「漏一个 match 臂 ⇒ DSL 写 `@pinch:` 静默不响」）。
+    #[test]
+    fn gesture_event_types_all_map_from_dsl_names() {
+        for (name, expect) in [
+            ("tap", EventType::Tap),
+            ("doubletap", EventType::DoubleTap),
+            ("double-tap", EventType::DoubleTap),
+            ("longpress", EventType::LongPress),
+            ("long-press", EventType::LongPress),
+            ("pan", EventType::Pan),
+            ("swipe", EventType::Swipe),
+            ("pinch", EventType::Pinch),
+            ("rotate", EventType::Rotate),
+        ] {
+            assert_eq!(
+                EventType::from_str(name),
+                Some(expect),
+                "DSL @{name} 必须映射到 {expect:?}"
+            );
         }
     }
 

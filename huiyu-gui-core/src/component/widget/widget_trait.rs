@@ -1114,6 +1114,11 @@ pub struct WidgetRegistry {
     global_shortcuts: Vec<(String, u64)>,
     ///  A2 内部拖拽（DnD）会话协调器（复用 A1 `DragCoordinator`），独立于各组件自理拖拽。
     drag: crate::event::drag::DragCoordinator,
+    ///  M32 通用手势识别器（纯几何+时间状态机，不持视图锁）。仅 `gesture-enabled` 的组件
+    /// 把按下/移动/抬起喂进来，产生 Tap/Pan/Pinch 等事件并入事件流；不做大爆炸替换。
+    gesture: crate::event::gesture::GestureRecognizer,
+    ///  M32 声明 `gesture-enabled` 的组件 id（DSL 静态字面量 + 运行期 `{{}}` 双路径填充）。
+    gesture_ids: HashSet<u64>,
     ///  A2 当前命中的放置落点 id（供 Overlay 幽灵/落点高亮；每帧移动刷新）。
     drag_last_target: Option<u64>,
     ///  A2 声明为可拖拽源的组件 id（A3 DSL `draggable` 经双路径填充）。
@@ -1973,6 +1978,8 @@ impl WidgetRegistry {
             global_keyup_widgets: HashSet::new(),
             global_shortcuts: Vec::new(),
             drag: crate::event::drag::DragCoordinator::new(),
+            gesture: crate::event::gesture::GestureRecognizer::new(),
+            gesture_ids: HashSet::new(),
             drag_last_target: None,
             draggable_ids: HashSet::new(),
             drop_target_ids: HashSet::new(),
@@ -2949,6 +2956,12 @@ impl WidgetRegistry {
             }
             "drop-target" => {
                 self.set_drop_target(id, matches!(value.trim(), "true" | "1" | "on"));
+                return;
+            }
+            // M32 运行期双路径：`gesture-enabled` 是注册表级手势 opt-in 位（不属组件字段），
+            // `{{field}}` 绑定回灌经此折叠进 gesture_ids（与静态字面量同一份集合）。
+            "gesture-enabled" => {
+                self.set_gesture_enabled(id, matches!(value.trim(), "true" | "1" | "on"));
                 return;
             }
             // 常驻层把手（运行期 `{{}}` 双路径）：值为目标层 ui_name，空串 = 取消登记。
@@ -5955,10 +5968,11 @@ impl WidgetRegistry {
     /// 等价；一旦换表，该次清理只能够到子件、基础层就漏 @blur/@change 了）。
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         self.last_pointer_pos = Some((x, y));
+        // M32 手势：按下链喂入识别器（仅命中 gesture-enabled 组件时，空表零开销）。
+        let mut events = self.feed_gesture_down(x, y);
         // 孤儿浮层自愈：上一轮在抽屉/对话框里展开的下拉，若宿主已由 `visible: {{...}}` 绑定
         // 直接置不可见（不经 show/hide 入口、也不注销 Overlay），此刻会永久挂在 Overlay 层吃掉点击。
         self.gc_orphan_host_overlays();
-        let mut events = Vec::new();
         let host = self.scope_host_at(x, y, true);
         let scoped = match host {
             Some(h) => {
@@ -8284,6 +8298,77 @@ impl WidgetRegistry {
         }
     }
 
+    /// M32：登记某组件为手势识别 opt-in（`gesture-enabled` 静态字面量 + 运行期 `{{}}` 双路径）。
+    /// 只有登记过的组件才把鼠标/触摸序列喂进识别器——既有 `SwipeLayout`/`Slider`/`ScrollView`
+    /// 的私有手势保持不变（H6 不做大爆炸替换）。
+    pub fn set_gesture_enabled(&mut self, id: u64, enabled: bool) {
+        if enabled {
+            self.gesture_ids.insert(id);
+        } else {
+            self.gesture_ids.remove(&id);
+        }
+    }
+
+    /// M32：该组件是否声明了 `gesture-enabled`。
+    pub fn is_gesture_enabled(&self, id: u64) -> bool {
+        self.gesture_ids.contains(&id)
+    }
+
+    /// M32：取手势识别器可变引用（供喂入坐标/时间戳；识别器不持本注册表锁）。
+    pub fn gesture_recognizer_mut(&mut self) -> &mut crate::event::gesture::GestureRecognizer {
+        &mut self.gesture
+    }
+
+    /// M32：进程单调时钟的毫秒读数（相对一次纪元），供识别器时间判据使用。
+    fn gesture_now_ms() -> u64 {
+        use std::sync::OnceLock;
+        static EPOCH: OnceLock<crate::common::time_compat::Instant> = OnceLock::new();
+        let epoch = EPOCH.get_or_init(crate::common::time_compat::Instant::now);
+        epoch.elapsed().as_millis() as u64
+    }
+
+    /// M32：命中坐标下最小的 `gesture-enabled` 组件 id（复用 DnD 的同款矩形命中）。
+    fn hit_gesture(&self, x: f32, y: f32) -> Option<u64> {
+        if self.gesture_ids.is_empty() {
+            return None;
+        }
+        self.hit_smallest_in(&self.gesture_ids, x, y)
+    }
+
+    /// M32：按下链喂入手势识别器。返回本拍应派发的事件（通常为空——tap/longpress 在移动/抬起出）。
+    /// 只在命中 `gesture-enabled` 组件时喂入；无 opt-in 组件时零开销返回空表。
+    fn feed_gesture_down(&mut self, x: f32, y: f32) -> Vec<crate::event::event::Event> {
+        let Some(id) = self.hit_gesture(x, y) else { return Vec::new() };
+        let t = Self::gesture_now_ms();
+        self.gesture.on_down(crate::event::gesture::TouchStamp::new(id, x, y, t), id);
+        let mut events = Vec::new();
+        if let Some(e) = self.gesture.on_move(crate::event::gesture::TouchStamp::new(id, x, y, t)) {
+            events.push(e);
+        }
+        events
+    }
+
+    /// M32：移动链喂入手势识别器（单指；多指由平台触摸入口按需喂 on_second_down/on_multi_move）。
+    fn feed_gesture_move(&mut self, x: f32, y: f32) -> Vec<crate::event::event::Event> {
+        let id = self.gesture.active_id();
+        let Some(id) = id else { return Vec::new() };
+        let t = Self::gesture_now_ms();
+        self.gesture
+            .on_move(crate::event::gesture::TouchStamp::new(id, x, y, t))
+            .into_iter()
+            .collect()
+    }
+
+    /// M32：抬起链喂入手势识别器，产出 Tap/DoubleTap/LongPress/Swipe/Pan 收尾事件。
+    fn feed_gesture_up(&mut self, x: f32, y: f32) -> Vec<crate::event::event::Event> {
+        let Some(id) = self.gesture.active_id() else { return Vec::new() };
+        let t = Self::gesture_now_ms();
+        self.gesture
+            .on_up(crate::event::gesture::TouchStamp::new(id, x, y, t))
+            .into_iter()
+            .collect()
+    }
+
     /// 读取组件是否声明「拖起自身项即可作为自身落点」（供能力位登记复用）。
     ///
     /// 改用 [`dnd_widget`](Self::dnd_widget) 取组件——同源重排类组件（List/Tree/Tab）常躺在
@@ -9360,12 +9445,14 @@ impl WidgetRegistry {
     /// 不能靠抬起坐标重新判定：在抽屉里按下 Slider 后拖出面板再松手，抬起点已不在子件矩形内。
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         self.last_pointer_pos = Some((x, y));
+        // M32 手势：抬起链喂入识别器，产出 Tap/DoubleTap/LongPress/Swipe/Pan 收尾事件。
+        let mut events = self.feed_gesture_up(x, y);
         let host = self.last_press_host.take();
         let scoped = match host {
             Some(h) => self.begin_host_scope(h),
             None => false,
         };
-        let events = self.handle_mouse_release_inner(x, y, render);
+        events.extend(self.handle_mouse_release_inner(x, y, render));
         if scoped {
             self.end_host_scope();
         }
@@ -9386,6 +9473,8 @@ impl WidgetRegistry {
     /// 同时取消仍在途的 DnD 拖拽总线状态（产出 DragEnd 收尾，避免幽灵/指示线残留）。
     pub fn finish_dangling_mouse_gesture(&mut self) -> Vec<Event> {
         let mut events: Vec<Event> = Vec::new();
+        // M32 手势：失配收尾同时取消在途手势会话，避免 long_fired/moved 状态残留到下一次按下。
+        self.gesture.on_cancel();
         let (px, py) = self.last_pointer_pos.unwrap_or((0.0, 0.0));
         let mut handled: Vec<u64> = Vec::new();
 
@@ -10489,7 +10578,9 @@ impl WidgetRegistry {
     /// 两趟不互相重复：第一趟里子件不在主表、通用循环够不到；第二趟里宿主自身条目透明。
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> Vec<Event> {
         self.last_pointer_pos = Some((x, y));
-        let mut events = self.handle_mouse_move_inner(x, y);
+        // M32 手势：移动链喂入识别器（仅会话中且 opt-in 时产出，空表零开销）。
+        let mut events = self.feed_gesture_move(x, y);
+        events.extend(self.handle_mouse_move_inner(x, y));
         if let Some(host) = self.scope_host_at(x, y, false) {
             if self.begin_host_scope(host) {
                 events.extend(self.handle_mouse_move_inner(x, y));

@@ -11,6 +11,7 @@ pub mod keyboard;
 pub mod mouse;
 pub mod touch;
 pub mod drag;
+pub mod gesture;
 pub mod event;
 pub mod callback;
 

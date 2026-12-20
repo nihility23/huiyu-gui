@@ -189,6 +189,9 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     // 代价是面板上到处可见，写在叠放/网格里按「不识别即不生效」处理，不报错也不猜。
     // `border-style` 已摘除：全仓零消费点的死登记（见门禁⑭的例外表口径）。
     "border-radius", "align", "gravity", "justify-content", "draggable", "drop-target",
+    // M32 通用手势：`gesture-enabled` 是注册表级 opt-in 位（BUILD_SRC apply_gesture_caps +
+    // set_widget_attr 双路径消费），`gesture-threshold` 由识别器 GestureThresholds 解析。
+    "gesture-enabled", "gesture-threshold",
     // 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
     "layer-dock", "layer-strip",
     // 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
@@ -340,7 +343,8 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
-        "MouseArea" | "Canvas" | "Surface" => &["click", "doubleclick", "mousedown", "mouseup", "mousemove", "mouseenter", "mouseleave", "wheel", "mousedrag", "keydown", "keyup", "contextmenu"],
+        // M32 通用手势：opt-in（gesture-enabled）后派发 tap/doubletap/pan/swipe/pinch 等。
+        "MouseArea" | "Canvas" | "Surface" => &["click", "doubleclick", "mousedown", "mouseup", "mousemove", "mouseenter", "mouseleave", "wheel", "mousedrag", "keydown", "keyup", "contextmenu", "tap", "doubletap", "longpress", "pan", "swipe", "pinch", "rotate"],
         "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" => &["load", "ended", "time"],
         // Preview（文档预览）：翻页派发 @change（值=当前页），首次取到页面后冲刷一次 @load。
         "Preview" => &["change", "load"],
