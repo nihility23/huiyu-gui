@@ -399,7 +399,14 @@ A3（Camera/Video 组件接线，2026-12-20 随 0.1.3 交付归档）：`CameraI
 
 A2（below 自动打洞，2026-12-20 代码取证归档 —— **天然规避**）：原登记走「prepare 登记 punch 需求由框架执行，或缺洞时 warn」的备选方案，验收标准是「调用方不写 `punch_transparent` 也能透出 below 层」。代码取证确认框架已用更彻底的方式覆盖：`Surface::render`（`surface.rs` 的 `should_punch`）在 below_ui 且已挂流层、层仍在册时**自动调 `render.punch_transparent`**，调用方零参与；并附在册自愈（层被 `drop_layer` 摘走而 widget 句柄未同步清时不打洞，避免"洞开着底下没视频"的永不自愈黑洞）。该实现在提交 `336ac33`（advice 10.12 commit B）落地，**早于 A2 经 advice §82 登记（2026-12-18）**——即 A2 登记时能力已具备，属文档与代码脱节。缺洞/拒绝诊断亦被更好的机制覆盖：`try_acquire_layer` 的 `StreamReject{Capacity,Conflict}` + 超限/层序冲突多处 `tracing::warn!`。原"补像素断言"一项：`surface.rs` 已有 6 条常驻测试钉住打洞真值表（挂流/在册/below_ui 三条件 + 未挂层/不在册/above-ui 不打洞），语义等价。A2 从 Roadmap 在册去除，不写新代码。
 
-**未执行的验收（不改写为通过）**：tiny-skia 后端「保持原路径并对照截图」未做（回落逻辑有单测覆盖，真机对照截图缺）；跨场景复测仍留 A4（已降级为按需启动的验收项，见 Roadmap）。A1（生产者直写 GPU 纹理）暂缓——当前 ring slot memcpy 是刻意架构选择、瓶颈在 present/vsync，待 S7 实测证明 memcpy 是瓶颈后再评估。
+**未执行的验收（不改写为通过）**：tiny-skia 后端「保持原路径并对照截图」未做（回落逻辑有单测覆盖，真机对照截图缺）。
+
+**A1 / A4 结清归档（2026-12-20，曲面条目统一梳理，用户确认）**：两条从 Roadmap 在册去除，按各自状态如实记录，不写成通过：
+
+- **A1 · 生产者直写 GPU 纹理 → 暂缓归档**：本条无实现、无真机读数，属「主动不启动」而非「做完」。当前 `push_frame` 一次 4K memcpy 约 12MB 是几十微秒级、瓶颈在 present/vsync 而非 memcpy；生产者在 ring slot 落帧、present 阶段 `write_texture` 是刻意架构选择（生产者不碰 GPU、不依赖 device 归属）。直写要引入跨线程 ring 所有权 + queue 移交 + 提交序同步，复杂度高、收益未量化。**重启前提**：M104·S7 实测证明 memcpy 确为瓶颈；否则不动。上传预乘归 M101·G5（已归档）、NV12 归 M104·S2，不重复实现。
+- **A4 · 跨场景复测 → 按需验收项归档**：本条无代码目标、纯补证据，且部分已被覆盖——多窗口路由由 M40 桌面双窗验收覆盖；五后端 None 路径有 `acquire_layer→None→CPU` 回落单测；`max_layers` 可配 + 超限 warn + `set_rect` 按 scale 换算均有代码和测试，缺的只是真机读数。**重启前提**：某天真要对外宣称「跨端流层可用」时才启动；当前框架口径本就是「wgpu 高频旁路 + 其余后端 CPU 回落」，从未宣称跨端流层可用。缺项（resize 后矩形/scale、高 DPI、8 层与超限回退的读数或截图）如实标注未采。
+
+**不改写为通过**：A1 是暂缓、A4 是按需验收，均非完成；日后若启动直写或宣称跨端流层可用，须重新立项补齐真机取证。
 
 <a id="m106"></a>
 ## M106 · Repeater 行集变化的增量建件

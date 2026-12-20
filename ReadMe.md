@@ -330,7 +330,7 @@ flowchart TD
   交入预乘 RGBA8（生产者不碰 GPU、可在任意线程），**不进** UI 光栅通道，仅在 present 时与 UI 画面合成一次；层也可声明画在 UI 之下
   （须 UI 侧对该矩形调 `Render::punch_transparent` 打洞，否则表现为不可见）。交帧后仍须自行唤醒一次重绘
   （`Application::request_redraw_dirty()`）——层里没有定时器。目前**只有 `GpuPresent` 实作**，其余呈现面走 trait 默认 `None` ⇒ 取不到就应
-  自动回落 `Surface` 组件通路；`Camera` / `Video` 组件也**尚未**接线到流层（Roadmap M105·A3）。⚠ 这条**仍然不是硬件视频层**：
+  自动回落 `Surface` 组件通路；`Camera` / `Video` 组件**已接线**到流层（`stream` 属性 / `bind_surface`，M105·A3 已于 0.1.3 交付归档）。⚠ 这条**仍然不是硬件视频层**：
   swapchain 每次 acquire 内容未定义，只要提交就得整幅重建可见画面——「独立」只落在**纹理所有权 + 更新相位 + 绕过 UI 光栅通道**
   三点上。契约、无头用例与真机读数见 [RoadmapFinished · M105](huiyu-gui/docs/roadmap/RoadmapFinished.md#m105)
   一节（原并列为出处的仓根流媒体建议文档已于 2026-12-08 删除，其载体选型结论已收进本节与 M105 归档章）。
