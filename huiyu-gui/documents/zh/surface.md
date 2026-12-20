@@ -75,7 +75,7 @@ Huiyu GUI 的 `Surface` **只仿了 Android `SurfaceView` 的 API 语义**（三
 
 ### 不适用的场景（重要边界）
 
-- ❌ **「独立硬件层视频，UI 一动不牵连」**——`Surface` 换的是 `Vec<Shape>` 命令列表，帧仍走同一条 `Render` 与整幅上屏，与 Canvas 同管线。**正解**是 `PresentSurface::stream_hub`（M105 流层，目前仅 `GpuPresent` 实装，`Camera` / `Video` 尚未接线，见 Roadmap M105·A3）。
+- ❌ **「独立硬件层视频，UI 一动不牵连」**——`Surface` 自身换的是 `Vec<Shape>` 命令列表，帧仍走同一条 `Render` 与整幅上屏，与 Canvas 同管线。**正解**是 `PresentSurface::stream_hub`（M105 流层，目前仅 `GpuPresent` 实装）；`Camera` / `Video` 已接线（M105·A3 已归档），可经 `stream: "true"` 交帧旁路，见 [GPU 流层通道](#gpu-流层通道高频帧旁路)。
 - ❌ **需要真实置顶的浮层**——`z-order-on-top` 只是合成提示，实际叠放顺序由 `.ui` 声明顺序决定。
 - ❌ **非宿主线程绘制**——`lock_canvas(&mut self)` 借用语义即独占，跨线程需自行加锁并回投主线程（当前无该用法）。
 - ❌ **高频鼠标交互 + 事件节流**——`Surface` 有事件白名单（`catalog.rs:332`），但未实装 `event-throttle`，高频鼠标事件会直接透传触发重绘；该场景需回到 `Canvas`。

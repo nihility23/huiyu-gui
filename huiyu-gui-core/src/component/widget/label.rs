@@ -222,6 +222,39 @@ impl VAlign {
     }
 }
 
+/// 文本方向枚举（M35 · RTL/bidi）。
+///
+/// **只作用于文本轴**：决定段落起点在左还是在右，并按方向镜像水平对齐。
+/// **不改布局引擎主轴**——容器里子件的排列方向仍由 DSL `direction: horizontal|vertical`
+/// 决定（那个名字已被「朝向」语义占用，故本属性另名 `text-direction`）。
+///
+/// 字形级 bidi 重排由 cosmic-text 的 `Shaping::Advanced` 自动完成（其内部
+/// `BidiInfo::new(line, None)` 按 Unicode 双向算法检测段落方向），本枚举不重复实现 UBA。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextDirection {
+    /// 从左到右（缺省，存量页面零回归）。
+    #[default]
+    Ltr,
+    /// 从右到左（阿拉伯语 / 希伯来语等）。
+    Rtl,
+}
+
+impl TextDirection {
+    /// DSL `text-direction` 取值：兼容 `ltr` / `rtl` 与 `left-to-right` / `right-to-left`。
+    /// 不可识别一律落 `Ltr`（不猜方向，回退默认，与 `HAlign::from_keyword` 同口径）。
+    pub fn from_keyword(kw: &str) -> Self {
+        match kw.trim().to_ascii_lowercase().as_str() {
+            "rtl" | "right-to-left" => TextDirection::Rtl,
+            _ => TextDirection::Ltr,
+        }
+    }
+
+    #[inline]
+    pub fn is_rtl(self) -> bool {
+        matches!(self, TextDirection::Rtl)
+    }
+}
+
 /// 字体粗细枚举
 /// 定义支持的字体权重
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +321,11 @@ pub struct Label {
     pub h_align: HAlign,
     /// 垂直对齐方式
     pub v_align: VAlign,
+    /// 文本方向（M35 · RTL/bidi）：`ltr`（默认）/ `rtl`。仅镜像文本起点与水平对齐；
+    /// 字形级 bidi 重排交 cosmic-text 的 `Shaping::Advanced`。DSL `text-direction` 或运行期
+    /// `{{}}` 绑定写入。缺省 `Ltr` 保证存量页面零回归。
+    #[bind(skip)]
+    pub text_direction: TextDirection,
     /// 是否支持多行文本
     pub multiline: bool,
     /// 省略号截断方向：`none`（默认，不截断）/ `start` / `middle` / `end`。
@@ -412,6 +450,7 @@ impl Label {
             font_weight: FontWeight::Normal,
             h_align: Self::DEFAULT_H_ALIGN,
             v_align: Self::DEFAULT_V_ALIGN,
+            text_direction: TextDirection::Ltr,
             multiline: false,
             elide: "none".to_string(),
             max_lines: 0,
@@ -448,6 +487,7 @@ impl Label {
             font_weight: FontWeight::Normal,
             h_align: Self::DEFAULT_H_ALIGN,
             v_align: Self::DEFAULT_V_ALIGN,
+            text_direction: TextDirection::Ltr,
             multiline: false,
             elide: "none".to_string(),
             max_lines: 0,
@@ -578,6 +618,26 @@ impl Label {
         self.h_align = align;
     }
 
+    /// 设置文本方向（M35）。`effective_h_align` 会据它把水平对齐折算成绘制起点，
+    /// `draw_line` 会据它选择整段 shaping 路径（RTL 下逐字符绘制会破坏 bidi 重排）。
+    pub fn set_text_direction(&mut self, dir: TextDirection) {
+        self.text_direction = dir;
+    }
+
+    /// 把声明的水平对齐按文本方向折算成**实际绘制起点**（M35）。
+    ///
+    /// RTL 下 `Left` 起点在右、`Right` 起点在左（水平镜像），`Center` 不变；LTR 恒等。
+    /// 这是「布局层方向属性与水平起点/对齐镜像」的文本轴落点：`h_align` 表达的是
+    /// 「阅读方向上的对齐」（Left=起点侧 / Right=终点侧），方向变了起点侧就要跟着翻。
+    /// 返回新枚举值而非原地改 `self.h_align`，使得 LTR/RTL 来回切换幂等、DSL 声明不被改写。
+    pub fn effective_h_align(&self) -> HAlign {
+        match (self.text_direction, self.h_align) {
+            (TextDirection::Rtl, HAlign::Left) => HAlign::Right,
+            (TextDirection::Rtl, HAlign::Right) => HAlign::Left,
+            (_, align) => align,
+        }
+    }
+
     pub fn set_v_align(&mut self, align: VAlign) {
         self.v_align = align;
     }
@@ -627,6 +687,10 @@ impl Label {
     ///
     /// 字距为 0 时保持原「整段 `Shape::Text`」路径（零回归，且不破坏连字/kerning）；
     /// 非零时逐字符 `Shape::Text`，按实测单字宽推进，中英文混排都能对齐。
+    ///
+    /// **M35**：RTL 下无条件走整段路径——逐字符 shaping 会把每个字符切成独立段落，
+    /// cosmic-text 的 `BidiInfo` 失去段落上下文，连字/方向反转全部失效。RTL 牺牲字距
+    /// 换正确的 bidi 成形（字距仍计入 `line_width_in` 的对齐基准，故起点不偏）。
     fn draw_line(
         &self,
         render: &mut dyn huiyu_gui_graphics::render::Render,
@@ -640,7 +704,8 @@ impl Label {
         let bold = matches!(self.font_weight, FontWeight::Bold);
         let fill = |c: Color| DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c)));
 
-        if self.letter_spacing.abs() < 0.01 {
+        // RTL 强制整段：bidi 分段需要完整段落上下文，逐字符送 shaping 会丢失方向。
+        if self.letter_spacing.abs() < 0.01 || self.text_direction.is_rtl() {
             if bold {
                 let shadow = Color::rgba(color.red / 2, color.green / 2, color.blue / 2, self.opacity / 2);
                 let t = Text::new((x + 1.0) as i32, (y + 1.0) as i32, line.to_string())
@@ -1192,7 +1257,8 @@ impl Label {
         let text_width = self.line_width_in(&*render, &shown, &fam, bold);
         let text_height = self.font_size;
 
-        let text_x = match self.h_align {
+        // M35：RTL 下起点侧镜像（Left↔Right），字体实测宽度与方向无关，故仅换起点公式。
+        let text_x = match self.effective_h_align() {
             HAlign::Left => self.x,
             HAlign::Center => self.x + (self.width - text_width) / 2.0,
             HAlign::Right => self.x + self.width - text_width,
@@ -1249,7 +1315,7 @@ impl Label {
             let line_y = start_y + (i as f32) * line_height;
             let line_width = self.line_width_in(&*render, line.as_str(), &fam, bold);
 
-            let text_x = match self.h_align {
+            let text_x = match self.effective_h_align() {
                 HAlign::Left => self.x,
                 HAlign::Center => self.x + (self.width - line_width) / 2.0,
                 HAlign::Right => self.x + self.width - line_width,
@@ -1389,6 +1455,12 @@ impl Widget for Label {
                     self.v_align = align;
                     return;
                 }
+            }
+            // M35 文本方向：`#[bind(skip)]` 不在派生宏白名单内，运行期 `{{}}` 绑定只走本腿。
+            // 不可识别值由 `from_keyword` 回落 Ltr（不猜方向）。
+            "text-direction" | "text_direction" => {
+                self.text_direction = TextDirection::from_keyword(value);
+                return;
             }
             // 双轴简写：只改写被声明到的那一轴，未声明的轴保持原值（与 `gravity_pair` 的
             // 「简写不把另一轴拽回 left/top」语义一致）。不可识别方位词按未声明处理。
@@ -1567,6 +1639,91 @@ mod tests {
         assert_eq!(build(r#"Label { text: "标题" v-align: bottom }"#).1, VAlign::Bottom);
         // `gravity` 简写走主引擎同一出口：只覆盖声明到的那一轴
         assert_eq!(build(r#"Label { text: "标题" gravity: right }"#), (HAlign::Right, VAlign::Center));
+    }
+
+    // ========== M35 · RTL/bidi 文本层单测 ==========
+
+    /// `TextDirection::from_keyword` 覆盖四档取值 + 大小写/空白不敏感 + 不可识别回落 Ltr。
+    #[test]
+    fn text_direction_from_keyword() {
+        assert_eq!(TextDirection::from_keyword("rtl"), TextDirection::Rtl);
+        assert_eq!(TextDirection::from_keyword("  RTL "), TextDirection::Rtl);
+        assert_eq!(TextDirection::from_keyword("right-to-left"), TextDirection::Rtl);
+        assert_eq!(TextDirection::from_keyword("ltr"), TextDirection::Ltr);
+        assert_eq!(TextDirection::from_keyword("left-to-right"), TextDirection::Ltr);
+        assert_eq!(TextDirection::from_keyword(""), TextDirection::Ltr, "缺省不猜方向");
+        assert_eq!(TextDirection::from_keyword("whatever"), TextDirection::Ltr, "不识别回落 Ltr");
+        assert!(TextDirection::Rtl.is_rtl());
+        assert!(!TextDirection::Ltr.is_rtl());
+    }
+
+    /// 对齐镜像：LTR 恒等；RTL 下 Left↔Right、Center 不变；来回切幂等、不改写 `h_align`。
+    #[test]
+    fn effective_h_align_mirrors_only_start_end() {
+        let mut l = Label::new(0.0, 0.0, "x");
+        // LTR 恒等
+        assert_eq!(l.effective_h_align(), HAlign::Left);
+        l.set_h_align(HAlign::Center);
+        assert_eq!(l.effective_h_align(), HAlign::Center);
+        l.set_h_align(HAlign::Right);
+        assert_eq!(l.effective_h_align(), HAlign::Right);
+
+        // RTL 镜像：Left→Right、Right→Left、Center 保持
+        l.set_text_direction(TextDirection::Rtl);
+        assert_eq!(l.effective_h_align(), HAlign::Left, "RTL 下声明 Right 应镜像为起点在左");
+        l.set_h_align(HAlign::Left);
+        assert_eq!(l.effective_h_align(), HAlign::Right, "RTL 下声明 Left 应镜像为起点在右");
+        assert_eq!(l.h_align, HAlign::Left, "镜像只改绘制结果，不改写 DSL 声明");
+        l.set_h_align(HAlign::Center);
+        assert_eq!(l.effective_h_align(), HAlign::Center, "Center 不随方向翻转");
+
+        // 幂等：切回 LTR 后声明值原样生效
+        l.set_text_direction(TextDirection::Ltr);
+        assert_eq!(l.effective_h_align(), HAlign::Center);
+    }
+
+    /// 运期 `{{}}` 绑定腿：`text-direction` 是 `#[bind(skip)]`，靠 `set_attr` 手工分支命中。
+    #[test]
+    fn set_attr_binds_text_direction_both_spellings() {
+        let mut l = Label::new(0.0, 0.0, "x");
+        assert_eq!(l.text_direction, TextDirection::Ltr, "缺省 Ltr");
+        l.set_attr("text-direction", "rtl");
+        assert_eq!(l.text_direction, TextDirection::Rtl);
+        l.set_attr("text_direction", "ltr");
+        assert_eq!(l.text_direction, TextDirection::Ltr, "下划线写法同样命中");
+        l.set_attr("text-direction", "not-a-direction");
+        assert_eq!(l.text_direction, TextDirection::Ltr, "不可识别回落 Ltr");
+    }
+
+    /// DSL 静态腿：`text-direction` 经 `create_widget` 工厂臂落库；缺省 Ltr 零回归。
+    #[test]
+    fn factory_reads_text_direction() {
+        use crate::component::widget::widget_trait::create_widget;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| -> TextDirection {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("Label 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            let l = guard.as_any_mut().downcast_mut::<Label>().expect("应为 Label");
+            l.text_direction
+        };
+        assert_eq!(
+            build(r#"Label { text: "مرحبا" width: 200px height: 40px }"#),
+            TextDirection::Ltr,
+            "未声明方向应零回归落 Ltr"
+        );
+        assert_eq!(
+            build(r#"Label { text: "مرحبا" text-direction: rtl }"#),
+            TextDirection::Rtl,
+            "DSL rtl 应落库"
+        );
+        assert_eq!(
+            build(r#"Label { text: "abc" text-direction: right-to-left }"#),
+            TextDirection::Rtl,
+            "长写法同样接受"
+        );
     }
 
     /// 保守上界的口径：ASCII 也按 1.0em 计（宁可高估不可低估）、正字距加宽、**负字距不得收窄**。

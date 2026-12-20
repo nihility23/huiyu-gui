@@ -332,6 +332,20 @@ mod tests {
         assert_eq!(lines, vec!["ab".to_string(), "cd".to_string()]);
     }
 
+    /// M35 · RTL：省略号始终作用于**逻辑串**，方向反转是渲染器（cosmic-text bidi）的职责，
+    /// 本模块不感知方向。钉住这一点，防止有人为了「RTL 省略号在左边」而在这里翻字符串——
+    /// 逻辑串一旦被翻转，LTR/RTL 都会错（渲染器会再做一次 bidi）。
+    #[test]
+    fn elide_operates_on_logical_string_direction_agnostic() {
+        let r = FixedRender;
+        // 逻辑串 "abcdefgh" 的 end 省略：保留逻辑前段、省略号在逻辑末。
+        // RTL 段落下渲染器按 bidi 反转，视觉左端即逻辑末——结果自然正确，无需本模块介入。
+        let end = wrap_and_elide(&r, "abcdefgh", 14.0, 40.0, Some(1), Elide::End);
+        assert_eq!(end[0], "abcd\u{2026}");
+        let start = wrap_and_elide(&r, "abcdefgh", 14.0, 40.0, Some(1), Elide::Start);
+        assert_eq!(start[0], "\u{2026}efgh");
+    }
+
     /// 中英混排 + CJK 标点：逐字累加宽度使宽字符（全角）自然占位、不误并字（此 mock 定宽，
     /// 主要验证按 `chars()` 计（CodePoint 级）而非字节级，CJK 不被拆断）。
     #[test]

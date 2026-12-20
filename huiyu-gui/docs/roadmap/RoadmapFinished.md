@@ -159,9 +159,43 @@
 交付 K1–K4 焦点链、模态焦点域、Action/Shortcut 与最小无障碍语义。UIA/AX/ATK 平台桥和 test_driver 明确不做；全示例脚本化键盘判据未完整执行，不能由无头测试代报通过。
 
 <a id="m35"></a>
-## M35 · 文本已交付部分
+## M35 · 文本与 RTL/bidi
 
-交付字体回退、省略号与测量 API；RTL/bidi 的依赖、镜像和平台验收留 Roadmap。
+> 台账来源：字体/文本能力盘点 + advice §81（2026-12-18 并入）。2026-12-20 按「文本层 RTL」范围结清归档。
+
+**字体/文本基础能力（先期交付）**：字体回退（`HuiyuFallback`：CJK → 彩色 emoji → 符号/图标，三后端同源）、
+自定义字体注册 `register_font` 系列、`.br`/`.gz` 压缩字体纯 Rust 解压 + 进程级缓存、Android/iOS 系统
+CJK 字体兜底（避免空字库 shaping panic）；统一省略号截断 `text_overflow::wrap_and_elide`
+（`elide: start|middle|end` + `max-lines`，六类文本组件同源）；文本测量 API `get_text_width*` 三口径。
+
+**RTL/bidi（2026-12-20 结清，文本层范围）**：
+- **成形天然具备**：cosmic-text 0.14.2 的 `Shaping::Advanced` 内建 `unicode-bidi`，其
+  `BidiInfo::new(line, None)` 按 Unicode 双向算法自动检测段落方向并反转 RTL 字形顺序。
+  三个渲染后端（tiny-skia / vello-cpu / wgpu）的 shaping 路径无需改动；原「依赖限制与平台取证阻塞」
+  经重新核实不再成立——bidi 能力随 cosmic-text 已在库内，无新增 C/FFI 依赖。
+- **新增 `text-direction` 属性**：`ltr`（默认，存量零回归）/ `rtl`（兼容 `left-to-right` /
+  `right-to-left`，不识别回落 `ltr`）。`direction` 这个名字已被「朝向」语义占用（Splitter/Tooltip 等），
+  故另起此名。DSL 静态腿在 `widget_trait::create_widget` 的 Label 臂消费；运行期 `{{}}` 绑定腿在
+  `Label::set_attr` 手工分支消费（字段 `#[bind(skip)]`，派生宏不生成绑定臂）；catalog 已登记为
+  Label 的 Enum 属性。
+- **起点/对齐镜像**：`Label::effective_h_align()` 在 RTL 下把水平对齐 Left↔Right 互换、Center 不变，
+  只改绘制起点、不改写 DSL 声明的 `h_align`，来回切方向幂等。单行/多行渲染均走此出口。
+- **RTL 字距整段路径**：`draw_line` 在 RTL 下无条件走整段 `Shape::Text`——逐字符 shaping 会把
+  每个字符切成独立段落，bidi 失去上下文、连字/方向反转失效；RTL 牺牲逐字距换正确成形，
+  字距仍计入 `line_width_in` 的对齐基准，故起点不偏。
+- **省略号方向自洽**：`wrap_and_elide` 始终作用于逻辑串，方向反转是渲染器职责，本模块不感知方向；
+  补单测钉住「不得为 RTL 在这里翻字符串」（翻了会在渲染器二次 bidi 后双向皆错）。
+
+**验收（代码级常驻单测）**：`text_direction_from_keyword`（四档取值 + 不可识别回落）、
+`effective_h_align_mirrors_only_start_end`（镜像 + Center 不变 + 幂等）、
+`set_attr_binds_text_direction_both_spellings`（运行期绑定两写法）、
+`factory_reads_text_direction`（DSL 静态腿 + 缺省零回归）、
+`elide_operates_on_logical_string_direction_agnostic`（逻辑串方向无关）。
+`cargo check --workspace --all-targets` 与 `cargo test --workspace` 全绿。
+
+**待验边界（如实标注，不改写为通过）**：OS 级四端截图证据（阿拉伯语/希伯来语真机渲染观感）未采集；
+布局引擎主轴镜像（Row 整行从右往左排、滚动起点在右）不在本次「文本层」范围；原生 RTL 输入法桥接、
+完整连字/复杂文本整形（如阿拉伯语词形连接）未做——连字随 cosmic-text 既有能力，不扩富文本功能或重构字形缓存。
 
 <a id="m36"></a>
 ## M36 · 应用级已交付部分
@@ -316,14 +350,22 @@ G2/G3 的禁用负对照均为红，恢复修复后重新运行；脚本 py_comp
 取证通道是 headless GPU framebuffer；OS 截图与跨端观感不能由此代报通过。使用命令和测试口径见 [scripts/README.md](../../scripts/README.md)。
 
 <a id="m104"></a>
-## M104 · S1 纹理陈旧命中
+## M104 · S1 纹理陈旧命中 + S3 交帧即刷
 
-已修复 ImageKey 的 Weak 判活与纹理复用，失效来源不能因地址复用命中旧像素。NV12、事件交帧、采集出口及延迟实测仍留 Roadmap。
+S1：已修复 ImageKey 的 Weak 判活与纹理复用，失效来源不能因地址复用命中旧像素。NV12、采集出口及延迟实测仍留 Roadmap。
+
+S3（交帧即刷，2026-12-20 随 0.1.3 交付归档）：摄像头/视频帧上屏不再只靠 33ms `LoadingTick` 搬运。抽 `Camera::deliver_frame` 统一出口（桌面 worker 与平台 `publish` 共用）——挂了流层就 `push_frame` 直送层纹理 + `request_redraw_dirty_static` 主动唤醒，渲染门 `stream_has_pending` 在 UI 零脏时也放行 present；未挂接/被拒回落 CPU 双缓冲（tick 兜底）。`request_redraw_dirty_for_view` 已有 pub 静态入口（`global_api`），后台入口只发消息、不碰 GPU/窗口锁，保留权限等待期 tick、不增加轮询旋钮。真机 wgpu 探针验证帧不再被 33ms 压住、UI 零脏仍持续交帧。
+
+**未执行的验收（不改写为通过）**：「连投 100 条 dirty 至多合并为一条」的专项测试尚未编写；帧率上限数字未实测（S7 另立）。
 
 <a id="m105"></a>
-## M105 · P0 独立流层
+## M105 · P0 独立流层 + A3 组件接线
 
-交付纹理所有权与 UI 光栅分离的 PresentSurface 流层、CPU 帧交接、槽池复用和既有零拷贝路径。独立流层不是硬件视频层，swapchain 仍须重建完整可见画面；生产者直写、自动打洞、Camera/Video 接线与跨场景复测仍留 Roadmap。
+P0：交付纹理所有权与 UI 光栅分离的 PresentSurface 流层、CPU 帧交接、槽池复用和既有零拷贝路径。独立流层不是硬件视频层，swapchain 仍须重建完整可见画面；生产者直写、自动打洞与跨场景复测仍留 Roadmap。
+
+A3（Camera/Video 组件接线，2026-12-20 随 0.1.3 交付归档）：`CameraInstance` 加流层句柄槽，`bind_surface` 即挂层并缓存句柄，`tick_paint_all` 每拍幂等补挂（锁外挂接避免 CAMERAS→注册表嵌套锁）；新增 `gpu_painted_seq` 让 tick 跳过已直传帧避免双份。Video 增 opt-in `stream` 属性（DSL 布尔/字符串双写法），`VideoShared` 加流层句柄槽，`present_frame` 挂层后直传、UI `render` 跳过前景帧；wasm/未开 video 的 stub 同形补齐。无 hub、不支持后端、层数超限时无声回落 CPU。真机 wgpu 探针验证流层挂接成功（layers≥1）且 UI 零脏仍交帧。Surface DSL 本体不再重复立项。
+
+**未执行的验收（不改写为通过）**：tiny-skia 后端「保持原路径并对照截图」未做（回落逻辑有单测覆盖，真机对照截图缺）；跨场景复测仍留 A4。
 
 <a id="m106"></a>
 ## M106 · Repeater 行集变化的增量建件

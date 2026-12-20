@@ -114,7 +114,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Icon", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Image", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
-    pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "v-align"]),
+    pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "text-direction", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
     pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "filter-by", "filter-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "sort-by", "sort-order"]),
     // Loader：运行期按需装载一段 `.ui` 片段。`source`/`active` 都可写 `{{}}` 绑定；
@@ -393,7 +393,9 @@ pub fn guess_kind(name: &str) -> AttrKind {
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language" | "trigger" | "size"
         // 三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
         // `elide` 合法取值 start|middle|end（text_overflow::Elide::from_str 解析，不识别即 none）。
-        | "align" | "gravity" | "justify-content" | "h-align" | "v-align" | "elide") {
+        | "align" | "gravity" | "justify-content" | "h-align" | "v-align" | "elide"
+        // M35 文本方向：ltr|rtl|left-to-right|right-to-left，封闭小词表，不识别回落 ltr。
+        | "text-direction") {
         return AttrKind::Enum;
     }
     if matches!(name, "src" | "icon" | "href" | "url" | "html" | "frame-paths" | "path" | "path-preset" | "source" | "target" | "entity" | "separator" | "hosts" | "filters" | "accept" | "pattern" | "placeholder" | "prefix-icon" | "suffix-icon" | "active-icon" | "hover-icon" | "password-visible-icon" | "password-hidden-icon" | "show-password-icon") {

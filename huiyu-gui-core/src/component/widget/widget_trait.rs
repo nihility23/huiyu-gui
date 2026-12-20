@@ -18097,6 +18097,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             label.set_h_align(h_align);
             label.set_v_align(v_align);
 
+            // M35 文本方向（DSL 静态腿）：`text-direction: ltr|rtl`。缺省 `Ltr` 零回归，
+            // `direction` 这个名字已被「朝向」语义占用（Splitter/Tooltip 等），故另起此名。
+            // 运行期 `{{}}` 绑定腿在 `Label::set_attr` 的 `text-direction` 分支，两处同源。
+            if let Some(dir) = get_attr_string(component, "text-direction")
+                .or_else(|| get_attr_string(component, "text_direction"))
+            {
+                label.set_text_direction(
+                    crate::component::widget::label::TextDirection::from_keyword(&dir),
+                );
+            }
+
             // 内容驱动轴：把「这一轴的盒尺寸是 wrap_content 撑出来的」这件事从 DSL 带到
             // 控件上。缺这两个位，运行期改文本（`set_text` / `text: {{字段}}` 绑定）就不知道
             // 自己能不能改写盒尺寸 —— 盒宽停在建件时那次布局量出的值，文字变长后越出自身盒
