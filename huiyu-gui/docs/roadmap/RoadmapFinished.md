@@ -222,7 +222,15 @@ CJK 字体兜底（避免空字库 shaping panic）；统一省略号截断 `tex
 
 PersistentLayer 保持单 Vec，增加 window 与本窗尺寸；构建判重、几何、渲染、命中、事件与高亮均按窗过滤。销毁先摘该窗条目再注销视图；热重载仍清全部。拖动只修改当前窗，新窗继承 spec 默认。
 
-新增第二窗演示及真实 ensure→高亮→teardown 回归；GPU 双 renderer 像素判据证明 A resize/drop 后 B 不变。headless framebuffer 证据不等于 OS 两窗截图或拖拽观感；这些验收保留 Roadmap。
+新增第二窗演示及真实 ensure→高亮→teardown 回归；GPU 双 renderer 像素判据证明 A resize/drop 后 B 不变。
+
+**2026-12-20 桌面双窗实机验收（用户要求「直接运行例子验收，合格后去除」）**：运行 `huiyu-gui-example.exe`，launcher →「rail+弹层合成」→「打开第二个 rail 窗口」拿到 A/B 两窗，各自带独立 rail 常驻层。逐项取证：
+
+- **实例隔离铁证**：应用日志中第一窗常驻层 `ensure_persistent_layer 已构建 (id=4, anchor=Edge(Left(48.0)))`、第二窗 `(id=6, 同 anchor)` —— 两个独立 view id，非单例共享。
+- **拖 A 改尺寸 + B 独立**：A 窗口 rect `(98,98,2284,1609)` → `(98,98,1967,1372)`（拖右下角）；对 B 客户区截屏做像素 diff：rail 区（x<70）差异像素 **0**，仅右缘边框 78px 有变化（窗口激活/边框重绘，与本条无关）。B 的 48px 蓝条与「首/演/设」高亮逐像素不变。
+- **关闭 A 后 B 继续工作**：`WM_CLOSE` 关 A 后 `IsWindow(A)=false`；B 仍存活、置前、rail 三钮完整、可继续交互（点按钮/模态）。
+- **首帧与 resize 帧时**：launcher 从 `Attempting to create view`（05:07:42.588）到 `drawing first frame`（42.779）≈ **191ms**；第二窗从 register（05:08:10.528）到 `ensure_persistent_layer`（10.563）≈ **35ms**；A resize 后 05:08:43.628 起重新布局并重绘，日志时间戳可查。
+- 演示页 `rail_overlay_window` / `view` 为 M40 实现期既有例子，本次验收**未新增例子**，无需清理。截图与日志为现场证据，不宣称跨端（Web/Android/iOS）结论。
 
 <a id="m41"></a>
 ## M41 · 重建保态
@@ -365,7 +373,9 @@ P0：交付纹理所有权与 UI 光栅分离的 PresentSurface 流层、CPU 帧
 
 A3（Camera/Video 组件接线，2026-12-20 随 0.1.3 交付归档）：`CameraInstance` 加流层句柄槽，`bind_surface` 即挂层并缓存句柄，`tick_paint_all` 每拍幂等补挂（锁外挂接避免 CAMERAS→注册表嵌套锁）；新增 `gpu_painted_seq` 让 tick 跳过已直传帧避免双份。Video 增 opt-in `stream` 属性（DSL 布尔/字符串双写法），`VideoShared` 加流层句柄槽，`present_frame` 挂层后直传、UI `render` 跳过前景帧；wasm/未开 video 的 stub 同形补齐。无 hub、不支持后端、层数超限时无声回落 CPU。真机 wgpu 探针验证流层挂接成功（layers≥1）且 UI 零脏仍交帧。Surface DSL 本体不再重复立项。
 
-**未执行的验收（不改写为通过）**：tiny-skia 后端「保持原路径并对照截图」未做（回落逻辑有单测覆盖，真机对照截图缺）；跨场景复测仍留 A4。
+A2（below 自动打洞，2026-12-20 代码取证归档 —— **天然规避**）：原登记走「prepare 登记 punch 需求由框架执行，或缺洞时 warn」的备选方案，验收标准是「调用方不写 `punch_transparent` 也能透出 below 层」。代码取证确认框架已用更彻底的方式覆盖：`Surface::render`（`surface.rs` 的 `should_punch`）在 below_ui 且已挂流层、层仍在册时**自动调 `render.punch_transparent`**，调用方零参与；并附在册自愈（层被 `drop_layer` 摘走而 widget 句柄未同步清时不打洞，避免"洞开着底下没视频"的永不自愈黑洞）。该实现在提交 `336ac33`（advice 10.12 commit B）落地，**早于 A2 经 advice §82 登记（2026-12-18）**——即 A2 登记时能力已具备，属文档与代码脱节。缺洞/拒绝诊断亦被更好的机制覆盖：`try_acquire_layer` 的 `StreamReject{Capacity,Conflict}` + 超限/层序冲突多处 `tracing::warn!`。原"补像素断言"一项：`surface.rs` 已有 6 条常驻测试钉住打洞真值表（挂流/在册/below_ui 三条件 + 未挂层/不在册/above-ui 不打洞），语义等价。A2 从 Roadmap 在册去除，不写新代码。
+
+**未执行的验收（不改写为通过）**：tiny-skia 后端「保持原路径并对照截图」未做（回落逻辑有单测覆盖，真机对照截图缺）；跨场景复测仍留 A4（已降级为按需启动的验收项，见 Roadmap）。A1（生产者直写 GPU 纹理）暂缓——当前 ring slot memcpy 是刻意架构选择、瓶颈在 present/vsync，待 S7 实测证明 memcpy 是瓶颈后再评估。
 
 <a id="m106"></a>
 ## M106 · Repeater 行集变化的增量建件
@@ -419,7 +429,31 @@ Table 变高；**不拆 `C` 收尾那句 `request_full_render()`**——成因�
 变短留残影，安全条件只有「纯尾部追加 ∧ survivor 几何不变」，要动须附残影复现用例；本批次**只省建件、不省重绘**
 （`changed_widgets` 不该降——判据 4 的结论同批归档）。
 
-在册余项（X1 宿主内层扩面、X2 布局族/伪类烘值覆盖、X3 判据 3 靶页）见 [Roadmap · M106](Roadmap.md)。
+### 三条边界余项落地归档（2026-12-20，代码取证补记）
+
+结清时留在 Roadmap 的 X1/X2/X3 三条余项，经代码取证确认**早已在提交 `f1f1e5a`（优化 repeater，2041 行）
+与 `87f5bc8`（增量链路校验与测试补强，577 行）落地**，只是 Roadmap 文档未同步，仍挂「未做」。本次核验证据：
+
+- **X1 · 宿主内层扩面（已实现）**：闸门⑧ 从「锚点住宿主内层整类拒」放宽为「宿主链恰为单层 `ScrollView` 放行」——
+  `find_host_chain` 取最内层宿主 id 随 `delta.host` 交下，C 的 2c 腿调 `ScrollView::sync_content_children_incremental`
+  把新内容子树交回宿主重建 `cached_widget_map`，并重定内层件脏区/整帧口径（局部刷新由宿主 render 的
+  `needs_full_redraw` 分支自铺裁剪）。其余宿主（Badge/Dialog/Drawer/FloatLayout/Splitter/MenuBar 族/Tab）与多层链
+  仍由 ⑧b 拦（`inner_host` 位）——这是当初「未采纳」那条出路里**确有落地腿的单层子集**，非全量放开。
+  回归：`gate_rejects_when_the_repeater_lives_inside_an_inner_host`、`gate_rejects_a_double_inner_host_chain`。
+- **X2（落地形态为 X2b）· 样式面覆盖（已实现）**：⑤b/⑤c 两条拒因**撤销**——布局族（padding*/margin*/space/
+  gap/weight/min_*/max_*/opacity）与四张伪类表带行绑定的行不再被闸门拒，改由 C 的 `reconcile_style_churn`
+  按 `StyleFingerprint`（带表序号前缀、存 `AttrValue` 逐变体比）把样式变化行从 survivor 重切进
+  removed+created 整行原地重造；重建面超⑦ 阈值则落 `style-churn` bail 回落全量。⑤ 本身照旧。
+  回归：`gate_admits_row_bound_layout_family_now_that_style_churn_recuts_those_rows`、
+  `gate_admits_row_bound_pseudo_class_table_now_that_style_churn_recuts_those_rows`、`style_face_covers_layout_family_and_pseudo_classes_only`。
+- **X3 · 判据 3 有效靶页（已实现）**：新增 `huiyu-gui-example/src/view/m106_repeater_target.{rs,ui}`——单
+  Repeater、Window 根、不在宿主内层、模板无布局族/伪类行绑定，形态合规即过闸门（`admitted=true`），
+  配套 6 条常驻测试钉靶页形态与 callback 接线（含 `m106_target_page_shape_clears_the_incremental_gate`）。
+
+**验收（2026-12-20 复跑）**：`cargo test --workspace --lib` 全绿——core **1596 passed / 8 ignored**、example
+**128 passed**、desktop 5 passed，X1/X2b/X3 的 8 条关键测试逐条 ok。⚠ 本轮是**代码取证 + 单测复跑**，
+未做真机 A/B 逐帧像素采集（靶页 `admitted=true` 的运行时读数与两档像素一致仍待真机取证）；不把单测通过
+改写成 OS 真机验收通过。三条余项从 Roadmap 在册去除，M106 全条结清。
 
 <a id="validation"></a>
 ## 2026-12-09 验证记录

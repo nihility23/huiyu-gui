@@ -19,6 +19,7 @@
 //! `WidgetRegistry` 按 token 送达发起组件（组件以 `paste_pending` / `pick_token` 认领）。
 
 use crate::app::app::Application;
+use crate::component::widget::common::MessageType;
 use crate::component::widget::camera::CameraDevice;
 use crate::component::widget::microphone::{MicrophoneDevice, MicrophoneOptions, PermissionState};
 use crate::component::widget::network::{
@@ -435,6 +436,84 @@ pub trait TaskOps: Send + Sync {
     fn spawn_ui(&self, fut: BoxFuture<()>);
 }
 
+// ---------------------------------------------------------------------------
+// M36 · 系统托盘与通知能力槽（纯 Rust，不引 FFI）
+// ---------------------------------------------------------------------------
+
+/// 平台能力档位：对齐 M36 验收的「可用 / 降级 / 不适用」三态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapabilityTier {
+    /// 原生 OS 实现（真托盘图标 / OS Toast）。当前四端均未达到，留作后续接入点。
+    Native,
+    /// 应用内降级：语义成立但不落 OS 外壳（桌面：内存态托盘 + 应用内通知浮层）。
+    Degraded,
+    /// 待实现：门面 no-op + 一次性 `warn!`（Web / Android / iOS）。
+    Unavailable,
+}
+
+/// 托盘菜单条目（纯 Rust 内存态模型，不绑定任何原生菜单对象）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenu {
+    /// 菜单显示文本。
+    pub label: String,
+    /// 点击时回投给上层的 action id（`TrayOps::click` 的入参）。
+    pub action: String,
+    /// 是否可选（false 仅展示不派发）。
+    pub enabled: bool,
+    /// 是否勾选中（供上层画勾，内存态只记账）。
+    pub checked: bool,
+}
+
+impl TrayMenu {
+    /// 构造一条普通可点菜单项。
+    pub fn new(action: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { label: label.into(), action: action.into(), enabled: true, checked: false }
+    }
+}
+
+/// 系统托盘能力抽象（M36）。
+///
+/// 与剪贴板/WebView 同款：core 只定义 trait 与调用入口，真实实现由各平台 backend 注入。
+/// - **桌面**：注入纯 Rust 降级实现（内存态图标/tooltip/菜单 + 点击回调；不引 OS 外壳/FFI），
+///   [`CapabilityTier::Degraded`]；
+/// - **Web / Android / iOS**：不注入，门面 no-op + 一次性 `warn!`，[`CapabilityTier::Unavailable`]。
+///
+/// 点击回调是 `Fn(&str) + Send + Sync`：抽屉式菜单在 UI 线程以外也可能被触发，故不要求主线程。
+pub trait TrayOps: Send + Sync {
+    /// 本后端能力档位（降级/原生，由实现方如实上报，门面不猜测）。
+    fn tier(&self) -> CapabilityTier {
+        CapabilityTier::Degraded
+    }
+    /// 设置托盘图标（降级实现只记账路径，不做 OS 图标加载）。
+    fn set_icon(&self, icon_path: &str, tooltip: &str);
+    /// 替换整份菜单（降级实现存内存，供 `click` 命中校验）。
+    fn set_menu(&self, items: Vec<TrayMenu>);
+    /// 当前菜单快照（新 Vec，调用方可自由改）。
+    fn menu(&self) -> Vec<TrayMenu>;
+    /// 当前 tooltip 快照。
+    fn tooltip(&self) -> String;
+    /// 当前图标路径快照。
+    fn icon(&self) -> String;
+    /// 注册/取消菜单点击回调（一个后端只挂一个，重复注册覆盖）。
+    fn set_click_handler(&self, handler: Option<Arc<dyn Fn(&str) + Send + Sync>>);
+    /// 派发一次菜单点击：命中且 `enabled` 的 action 才回调，返回是否真正派发。
+    fn click(&self, action: &str) -> bool;
+}
+
+/// OS 通知能力抽象（M36）。
+///
+/// - **桌面**：降级实现转发到已有应用内 `Notification` 浮层（`global_api::notification`），
+///   不弹 OS Toast，[`CapabilityTier::Degraded`]；
+/// - **其余三端**：不注入，门面 no-op + 一次性 `warn!`。
+pub trait NotificationOps: Send + Sync {
+    /// 本后端能力档位。
+    fn tier(&self) -> CapabilityTier {
+        CapabilityTier::Degraded
+    }
+    /// 显示一条通知；返回是否已被后端接受（降级实现恒 true —— 已投递到应用内浮层）。
+    fn show(&self, title: &str, message: &str, message_type: MessageType, duration_ms: u64) -> bool;
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -449,12 +528,14 @@ struct Slots {
     usb: Option<Arc<dyn UsbOps>>,
     permission: Option<Arc<dyn PermissionOps>>,
     task: Option<Arc<dyn TaskOps>>,
+    tray: Option<Arc<dyn TrayOps>>,
+    notification: Option<Arc<dyn NotificationOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None, task: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None, task: None, tray: None, notification: None }))
 }
 
 /// 注入 UI 任务执行实现（平台 backend 在启动、UI 消息循环线程拉起**之前**调用）。
@@ -495,6 +576,160 @@ pub fn spawn_ui(fut: BoxFuture<()>) -> bool {
 /// 从失败分支里取回来。
 pub fn has_task_ops() -> bool {
     task_ops().is_some()
+}
+
+// ---------------------------------------------------------------------------
+// M36 · 托盘 / 通知统一门面（槽缺失 → no-op + 一次性 warn，绝不静默）
+// ---------------------------------------------------------------------------
+
+/// 按「操作名」去重的一次性告警登记：同一能力点只 warn 一次，避免高频点击刷屏。
+static M36_WARNED: OnceLock<Mutex<std::collections::HashSet<&'static str>>> = OnceLock::new();
+
+/// 未注入后端时调用：一次性 `warn!`，明确告知「待实现」而非静默 no-op。
+fn warn_unimplemented(op: &'static str) {
+    let mut set = M36_WARNED
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .expect("platform slots lock poisoned");
+    if set.insert(op) {
+        tracing::warn!(
+            "[M36] 平台尚未实现 {op}（托盘/通知能力当前仅桌面降级实现；其余平台待接入）"
+        );
+    }
+}
+
+/// 仅供单测重置一次性告警登记，避免测试间互相污染。
+#[cfg(test)]
+pub(crate) fn reset_m36_warns() {
+    if let Some(set) = M36_WARNED.get() {
+        set.lock().expect("platform slots lock poisoned").clear();
+    }
+}
+
+/// 注入托盘实现（桌面 backend 启动时调用；重复调用以最后一次为准）。
+pub fn set_tray_ops(ops: Arc<dyn TrayOps>) {
+    slots().lock().expect("platform slots lock poisoned").tray = Some(ops);
+}
+
+/// 注入通知实现（桌面 backend 启动时调用；重复调用以最后一次为准）。
+pub fn set_notification_ops(ops: Arc<dyn NotificationOps>) {
+    slots().lock().expect("platform slots lock poisoned").notification = Some(ops);
+}
+
+/// 仅供单测清空 M36 两槽，避免并行测试间互相污染。
+#[cfg(test)]
+pub(crate) fn clear_m36_ops() {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.tray = None;
+    guard.notification = None;
+}
+
+fn tray_ops() -> Option<Arc<dyn TrayOps>> {
+    slots().lock().expect("platform slots lock poisoned").tray.clone()
+}
+
+fn notification_ops() -> Option<Arc<dyn NotificationOps>> {
+    slots().lock().expect("platform slots lock poisoned").notification.clone()
+}
+
+/// 本平台托盘能力档位：未注入 = [`CapabilityTier::Unavailable`]。
+pub fn tray_tier() -> CapabilityTier {
+    match tray_ops() {
+        Some(ops) => ops.tier(),
+        None => CapabilityTier::Unavailable,
+    }
+}
+
+/// 本平台通知能力档位：未注入 = [`CapabilityTier::Unavailable`]。
+pub fn notification_tier() -> CapabilityTier {
+    match notification_ops() {
+        Some(ops) => ops.tier(),
+        None => CapabilityTier::Unavailable,
+    }
+}
+
+/// 设置托盘图标与 tooltip。未注入时 no-op + 一次性 warn。
+pub fn tray_set_icon(icon_path: &str, tooltip: &str) {
+    match tray_ops() {
+        Some(ops) => ops.set_icon(icon_path, tooltip),
+        None => warn_unimplemented("tray.set_icon"),
+    }
+}
+
+/// 替换整份托盘菜单。未注入时 no-op + 一次性 warn。
+pub fn tray_set_menu(items: Vec<TrayMenu>) {
+    match tray_ops() {
+        Some(ops) => ops.set_menu(items),
+        None => warn_unimplemented("tray.set_menu"),
+    }
+}
+
+/// 当前托盘菜单快照；未注入返回空表（并一次性 warn）。
+pub fn tray_menu() -> Vec<TrayMenu> {
+    match tray_ops() {
+        Some(ops) => ops.menu(),
+        None => {
+            warn_unimplemented("tray.menu");
+            Vec::new()
+        }
+    }
+}
+
+/// 当前托盘 tooltip；未注入返回空串（并一次性 warn）。
+pub fn tray_tooltip() -> String {
+    match tray_ops() {
+        Some(ops) => ops.tooltip(),
+        None => {
+            warn_unimplemented("tray.tooltip");
+            String::new()
+        }
+    }
+}
+
+/// 当前托盘图标路径；未注入返回空串（并一次性 warn）。
+pub fn tray_icon() -> String {
+    match tray_ops() {
+        Some(ops) => ops.icon(),
+        None => {
+            warn_unimplemented("tray.icon");
+            String::new()
+        }
+    }
+}
+
+/// 注册/取消托盘菜单点击回调。未注入时 no-op + 一次性 warn。
+pub fn tray_set_click_handler(handler: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+    match tray_ops() {
+        Some(ops) => ops.set_click_handler(handler),
+        None => warn_unimplemented("tray.set_click_handler"),
+    }
+}
+
+/// 派发一次托盘菜单点击，返回是否命中并回调。未注入返回 false + 一次性 warn。
+pub fn tray_click(action: &str) -> bool {
+    match tray_ops() {
+        Some(ops) => ops.click(action),
+        None => {
+            warn_unimplemented("tray.click");
+            false
+        }
+    }
+}
+
+/// 显示一条通知。未注入时 no-op + 一次性 warn，返回 false（未被接受）。
+pub fn notification_show(
+    title: &str,
+    message: &str,
+    message_type: MessageType,
+    duration_ms: u64,
+) -> bool {
+    match notification_ops() {
+        Some(ops) => ops.show(title, message, message_type, duration_ms),
+        None => {
+            warn_unimplemented("notification.show");
+            false
+        }
+    }
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -1564,5 +1799,83 @@ mod file_io_tests {
         assert!(err.contains("UTF-8"), "应点明编码问题，实得：{err}");
         assert!(err.contains("GBK"), "应给出 GBK/另存为 CSV UTF-8 的处置建议，实得：{err}");
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// M36 门面单测：三态档位 + 未注入 no-op（不 panic）+ 注入后转发正确。
+/// 全局槽在单测进程内共享，故本测试串行跑完并在末尾清空，避免污染其它测试。
+#[cfg(test)]
+mod m36_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MockTray {
+        clicks: AtomicUsize,
+        menu: Vec<TrayMenu>,
+    }
+    impl TrayOps for MockTray {
+        fn tier(&self) -> CapabilityTier { CapabilityTier::Degraded }
+        fn set_icon(&self, _: &str, _: &str) {}
+        fn set_menu(&self, _items: Vec<TrayMenu>) {}
+        fn menu(&self) -> Vec<TrayMenu> { self.menu.clone() }
+        fn tooltip(&self) -> String { "mock".to_string() }
+        fn icon(&self) -> String { "mock.png".to_string() }
+        fn set_click_handler(&self, _: Option<Arc<dyn Fn(&str) + Send + Sync>>) {}
+        fn click(&self, _: &str) -> bool { self.clicks.fetch_add(1, Ordering::SeqCst); true }
+    }
+
+    struct MockNotification {
+        calls: AtomicUsize,
+    }
+    impl NotificationOps for MockNotification {
+        fn tier(&self) -> CapabilityTier { CapabilityTier::Native }
+        fn show(&self, _: &str, _: &str, _: MessageType, _: u64) -> bool {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    /// 全局槽在测试进程内共享，故意合为**一个**测试串行执行，避免并行互相污染。
+    #[test]
+    fn facade_tier_noop_and_forwarding() {
+        // —— 第一程：未注入 → Unavailable + no-op ——
+        clear_m36_ops();
+        reset_m36_warns();
+        assert_eq!(tray_tier(), CapabilityTier::Unavailable);
+        assert_eq!(notification_tier(), CapabilityTier::Unavailable);
+
+        tray_set_icon("x.png", "tip");
+        tray_set_menu(vec![TrayMenu::new("a", "A")]);
+        assert!(tray_menu().is_empty());
+        assert!(tray_tooltip().is_empty());
+        assert!(tray_icon().is_empty());
+        assert!(!tray_click("a"));
+        assert!(!notification_show("t", "m", MessageType::Info, 1000));
+
+        // 一次性 warn：去重表按**操作名**去重（上面 7 种操作各登记一次），
+        // 同一操作重复调用不新增登记 → 不刷屏。
+        let before = M36_WARNED.get().map(|s| s.lock().unwrap().len()).unwrap_or(0);
+        assert_eq!(before, 7, "7 种未实现操作应各登记一次，实得 {before}");
+        tray_click("a");
+        let after = M36_WARNED.get().map(|s| s.lock().unwrap().len()).unwrap_or(0);
+        assert_eq!(after, before, "tray.click 重复调用不得新增告警登记");
+
+        // —— 第二程：注入 mock → 档位与转发正确 ——
+        clear_m36_ops();
+        let tray = Arc::new(MockTray { clicks: AtomicUsize::new(0), menu: vec![TrayMenu::new("ok", "OK")] });
+        let notif = Arc::new(MockNotification { calls: AtomicUsize::new(0) });
+        set_tray_ops(tray.clone());
+        set_notification_ops(notif.clone());
+
+        assert_eq!(tray_tier(), CapabilityTier::Degraded);
+        assert_eq!(notification_tier(), CapabilityTier::Native);
+        assert_eq!(tray_menu().len(), 1);
+        assert_eq!(tray_tooltip(), "mock");
+        assert!(tray_click("ok"));
+        assert_eq!(tray.clicks.load(Ordering::SeqCst), 1);
+        assert!(notification_show("标题", "内容", MessageType::Warning, 500));
+        assert_eq!(notif.calls.load(Ordering::SeqCst), 1);
+
+        clear_m36_ops();
     }
 }
