@@ -153,6 +153,13 @@
 - 宏视图提供行数/区间取数；等高且无排序过滤的 List、等高 GridView 只复制可视 payload，屏外首次访问按需获取。轻量句柄仍 O(n)，排序/过滤/变高及 Table/Tree 保留完整快照；模型锁忙时未缓存的屏外读数可暂不可用，下次重试。该边界不包装成所有集合全惰性。
 - 验证包含万行惰性取数、脏字段过滤、换绑、三宿主行模板与排序后合并格编辑。默认 tiny-skia 与 vello-cpu/wgpu feature 三档 core 库测试均通过（后两档各 1383 项，4 ignored）。历史万行性能是同页不同量级对照，无改造前基线，不作为本轮收益。
 
+**判据④「完整快照边界」结清（2026-12-20，代码取证补记）**：Roadmap 曾挂 `[~]` 称「Table/Tree 及排序/过滤/变高仍读完整快照、未达全组件屏外按需取数、剩余需补模型接口与回归」。代码取证确认这是文档欠账：
+
+- **可视区取数接口全部在位且为活代码**：`Tree::visible_range`/`RowWindow`（`tree.rs`，`with_overscan(1)`）、`Table::visible_rows` 窗口化（`table.rs`）、`GridView::bake_window`（`grid_view.rs`，工厂 `widget_factory.rs` 按缓冲窗注入）、`model_rows::LazyRowHandle` 屏外首次访问取快照；`virtual_view.rs` 统一 `RowWindow`/`VisibleRange`/`VarRowWindow`(变高)/`VirtualStats` 单一算式。
+- **常驻测试钉住**：`tree.rs::deep_scroll_walks_only_the_visible_rows` / `virtual_stats_mirror_the_single_visible_range_formula` / `visible_row_count_matches_visible_count`，`grid_view.rs::ten_thousand_cells_only_walk_the_visible_range` / `widget_delegate_rebakes_when_visible_leaves_baked_window`，与 0.1.2 归档的「万行惰性取数、三档 core 库测试通过」同批证据。
+- **边界是设计决策而非欠账**：结清时已明确「该边界不包装成所有集合全惰性」——排序/过滤/变高需要源数据全集才能正确排序/过滤，Table/Tree 保留完整快照是刻意取舍；`bake_window` 的 GridView 可视区重注归 M31 且已落地（M106 归档「明确不做」条亦指明）。Roadmap 那条要的「全组件屏外按需取数」正是结清时否决的目标，故不再作为待办。
+- **验收口径**：`cargo test --workspace --lib` 全绿为机制层证据；真机 A/B 逐帧像素与 OS 级万行滚动观感未采，不改写为通过。
+
 <a id="m33"></a>
 ## M33 · 焦点、Action 与无障碍数据
 
