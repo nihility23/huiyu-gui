@@ -13,6 +13,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use huiyu_gui_graphics::render::StreamHandle;
+
 use crate::component::widget::audio_host::AudioPlayer;
 
 /// 供 UI 读取的一帧（空实现下永远为 `None`，保留字段与真实现同形）。
@@ -28,6 +30,10 @@ pub struct VideoShared {
     pub frame: Option<VideoFrame>,
     /// 帧序号：每产生一帧自增，UI 侧据此判定是否需要重绘
     pub frame_seq: u64,
+    /// 空实现下恒 0：无解码线程、无 GPU 流层（字段与真实现同形，组件代码不分叉）。
+    pub gpu_painted_seq: u64,
+    /// 空实现下恒 None：wasm/未开 video 时不支持流层。
+    pub stream_layer: Option<Arc<dyn StreamHandle>>,
     pub duration_secs: f64,
     pub position_secs: f64,
     pub playing: bool,
@@ -41,6 +47,8 @@ impl VideoShared {
         Self {
             frame: None,
             frame_seq: 0,
+            gpu_painted_seq: 0,
+            stream_layer: None,
             duration_secs: 0.0,
             position_secs: 0.0,
             playing: false,

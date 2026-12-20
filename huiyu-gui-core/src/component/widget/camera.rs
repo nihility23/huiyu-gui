@@ -33,6 +33,7 @@ use std::thread::JoinHandle;
 use once_cell::sync::Lazy;
 
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
+use huiyu_gui_graphics::render::StreamHandle;
 use huiyu_gui_graphics::shape::Shape;
 
 use crate::app::app::Application;
@@ -76,6 +77,10 @@ pub struct CameraShared {
     pub frame: Option<CameraFrame>,
     /// 帧序号：每产生一帧自增，UI 侧据此判定是否需要重绘
     pub frame_seq: u64,
+    /// 已由 GPU 流层直传上屏的最新帧序号。采集线程 `push_frame` 成功后记这里，
+    /// `tick_paint_all` 据此跳过这些帧、不再搬运到 CPU 双缓冲（避免双份显示 + 无谓 UI 脏区）。
+    /// 回落 CPU 通路时不更新，新帧 frame_seq 自然大于它、tick 正常接管。
+    pub gpu_painted_seq: u64,
     /// 流是否已成功打开（采集线程置位）
     pub open: bool,
     /// 最近一次错误（打开失败/持续取帧失败），成功打开时清空
@@ -89,6 +94,7 @@ impl CameraShared {
         Self {
             frame: None,
             frame_seq: 0,
+            gpu_painted_seq: 0,
             open: false,
             error: None,
             t0: Instant::now(),
@@ -104,6 +110,11 @@ struct CameraInstance {
     handle: Option<JoinHandle<()>>,
     /// 绑定的 Surface 逻辑 id（DSL `Surface { id: ... }`），帧上屏目标
     surface_id: Option<String>,
+    /// GPU 流层句柄缓存（高频旁路）。由 UI 线程在 `bind_surface` / `tick_paint_all` 里
+    /// 挂接并填充；采集线程产帧后直接 `push_frame` + 唤醒，绕开 33ms tick 搬运。
+    /// `None` = 后端不支持 / 未挂接 / 曲面尚未就绪 → 回落 CPU 双缓冲（tick 兜底）。
+    /// 用 `Arc<Mutex<_>>` 是为了让采集线程（经 `spawn_worker` 传参）也能读取。
+    stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
     /// 已上屏的最新帧序号（防重复绘制；-1 语义由 0 + 帧序从 1 起保证）
     painted_seq: u64,
     /// 预览预降采样目标尺寸，打包为 `(w << 32) | h`，0 表示未设。
@@ -227,6 +238,8 @@ impl Camera {
         let stop = Arc::new(AtomicBool::new(false));
         let target = Arc::new(AtomicU64::new(0));
         let recorder = Arc::new(RecordHandle::new());
+        let stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> =
+            Arc::new(Mutex::new(None));
 
         // 先登记实例再发起采集：后端的回报可能在其内部线程/回调里立刻发生，
         // 若注册表还是空的，report/publish 会因命中不了 id 而丢状态。
@@ -239,6 +252,7 @@ impl Camera {
                     stop: Arc::clone(&stop),
                     handle: None,
                     surface_id: None,
+                    stream_layer: Arc::clone(&stream_layer),
                     painted_seq: 0,
                     target: Arc::clone(&target),
                     recorder: Arc::clone(&recorder),
@@ -262,6 +276,7 @@ impl Camera {
                 fps,
                 Arc::clone(&target),
                 Arc::clone(&recorder),
+                Arc::clone(&stream_layer),
             );
             if let Some(inst) = CAMERAS.lock().unwrap().get_mut(id) {
                 inst.handle = Some(handle);
@@ -348,11 +363,30 @@ impl Camera {
     /// 返回是否存在该实例（`false` 表示 id 尚未 open 或已 close）。
     pub fn bind_surface(id: &str, surface_id: &str) -> bool {
         let mut reg = CAMERAS.lock().unwrap();
-        if let Some(inst) = reg.get_mut(id) {
-            inst.surface_id = Some(surface_id.to_string());
-            return true;
+        let Some(inst) = reg.get_mut(id) else { return false };
+        inst.surface_id = Some(surface_id.to_string());
+        let stream_layer = Arc::clone(&inst.stream_layer);
+        drop(reg);
+        // A3：绑定即尝试挂 GPU 流层。此刻曲面可能尚未布局完（尺寸/id 未就绪），
+        // attach 会保留意图、由 Surface::set_size 自动重试；tick_paint_all 每拍也会补挂。
+        Self::try_attach_stream(surface_id, &stream_layer);
+        true
+    }
+
+    /// 尝试为目标曲面挂接 GPU 流层并缓存句柄到 `slot`（幂等，可每拍安全调用）。
+    ///
+    /// - 后端不支持 / 曲面未就绪 → `attach` 返回 false，slot 保持 None，CPU 兜底不变；
+    /// - 已挂接 → `surface_stream_handle` 用 `peek_widget_by_id_try` 取句柄（非阻塞、不标脏），
+    ///   填入 slot 后采集线程即可在 `deliver_frame` 里直传，绕开 33ms tick。
+    fn try_attach_stream(surface_id: &str, slot: &Mutex<Option<Arc<dyn StreamHandle>>>) {
+        if slot.lock().unwrap().is_some() {
+            return; // 已缓存，避免每拍查注册表
         }
-        false
+        WidgetFactory::attach_surface_stream(surface_id);
+        if let Some(handle) = WidgetFactory::surface_stream_handle(surface_id) {
+            *slot.lock().unwrap() = Some(handle);
+            tracing::debug!("[Camera] 曲面 '{surface_id}' GPU 流层已挂接，高频帧走直传通道");
+        }
     }
 
     /// 抓取当前最新帧（克隆 Arc，代价低）。无帧/未打开时返回 None。
@@ -576,20 +610,26 @@ impl Camera {
     pub fn publish(id: &str, rgba: Vec<u8>, width: u32, height: u32) {
         let reg = CAMERAS.lock().unwrap();
         let Some(inst) = reg.get(id) else { return };
-        let mut s = inst.shared.lock().unwrap();
-        if s.open {
-            s.frame_seq += 1;
-            let timestamp_us = s.t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
-            let frame = CameraFrame {
-                rgba: Arc::new(rgba),
-                width,
-                height,
-                timestamp_us,
-            };
-            // 录像分流：与预览共用同一份像素；未录像时 feed 是零成本 no-op
-            inst.recorder.feed(&frame.rgba, width, height, timestamp_us);
-            s.frame = Some(frame);
-        }
+        let timestamp_us = inst
+            .shared
+            .lock()
+            .unwrap()
+            .t0
+            .elapsed()
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        // 录像分流：与预览共用同一份像素；未录像时 feed 是零成本 no-op。
+        // 必须在 deliver_frame 之前——它内部会把 rgba 移进 Arc，这里先借原 Vec 喂编码器。
+        inst.recorder.feed(&rgba, width, height, timestamp_us);
+        // S3/A3：与桌面 worker 同一出口——GPU 直传优先，CPU 兜底。
+        deliver_frame(
+            &inst.shared,
+            &inst.stream_layer,
+            Arc::new(rgba),
+            width,
+            height,
+            timestamp_us,
+        );
     }
 
     /// 预览目标尺寸 `(宽, 高)`：由 [`Camera::tick_paint_all`] 按绑定曲面的 contain 适配尺寸写入，
@@ -623,6 +663,34 @@ impl Camera {
     /// 把所有「已绑定曲面且产生了新帧」的摄像头帧提交到对应 Surface 双缓冲，
     /// 返回是否有曲面实际被绘制（供上层并入重绘条件）。
     pub fn tick_paint_all() -> bool {
+        // A3 补挂层（锁外）：tick 是 UI 线程，可安全访问 widget 注册表。若实例已绑曲面
+        // 但句柄槽仍空（bind_surface 早于曲面布局完成 / 整树重建后句柄失效），这里每拍
+        // 重试一次幂等挂接。必须**先释放 CAMERAS 锁再挂**——try_attach_stream 会访问
+        // widget 注册表，在 CAMERAS 持锁期间调用会形成 CAMERAS→注册表 嵌套锁（与阶段1
+        // 「锁内只取数据」的约定相悖）。只收集 (sid, slot)，挂接在锁外做。
+        let need_attach: Vec<(String, Arc<Mutex<Option<Arc<dyn StreamHandle>>>>)> = {
+            let reg = CAMERAS.lock().unwrap();
+            reg.values()
+                .filter_map(|inst| {
+                    let sid = inst.surface_id.clone()?;
+                    if inst.stream_layer.lock().unwrap().is_some() {
+                        return None;
+                    }
+                    let s = inst.shared.lock().unwrap();
+                    let has_frame = s.open && s.frame_seq > 0;
+                    drop(s);
+                    if has_frame {
+                        Some((sid, Arc::clone(&inst.stream_layer)))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for (sid, slot) in need_attach {
+            Self::try_attach_stream(&sid, &slot);
+        }
+
         // 阶段1：快照待上屏帧（锁内只取数据，不做曲面分发，避免 CAMERAS->注册表 嵌套锁）
         type Pending = (String, String, Arc<Vec<u8>>, u32, u32, u64);
         let pending: Vec<Pending> = {
@@ -632,6 +700,11 @@ impl Camera {
                     let sid = inst.surface_id.clone()?;
                     let s = inst.shared.lock().unwrap();
                     if !s.open || s.frame_seq <= inst.painted_seq {
+                        return None;
+                    }
+                    // 已由 GPU 直传上屏的帧：capture() 仍可读，但 tick 不再搬运到 CPU
+                    // 双缓冲（否则双份显示 + 每帧一次无谓 UI 脏区）。
+                    if s.frame_seq <= s.gpu_painted_seq {
                         return None;
                     }
                     let frame = s.frame.as_ref()?;
@@ -749,11 +822,12 @@ impl Camera {
         fps: u32,
         target: Arc<AtomicU64>,
         recorder: Arc<RecordHandle>,
+        stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
     ) -> JoinHandle<()> {
         std::thread::Builder::new()
             .name(format!("huiyu-camera-{id}"))
             .spawn(move || {
-                camera_worker(id, shared, stop, index, width, height, fps, target, recorder)
+                camera_worker(id, shared, stop, index, width, height, fps, target, recorder, stream_layer)
             })
             .expect("spawn camera worker thread")
     }
@@ -787,6 +861,69 @@ fn paint_frame_to_surface(surface: &mut Surface, rgba: &Arc<Vec<u8>>, fw: u32, f
     surface.unlock_canvas_and_post();
 }
 
+/// 一帧的**上屏投递出口**：GPU 流层直传优先，未挂接/被拒则回落 CPU 双缓冲。
+///
+/// 这是 S3「交帧即刷」与 A3「高频接 GPU」的汇合点，桌面 worker 与平台后端
+/// `Camera::publish` 共用同一口径：
+///
+/// - **GPU 直传**（`stream_layer` 已挂接）：`push_frame` 直接把像素送进层纹理（不触碰
+///   widget 锁、不进 UI 光栅），随后 `request_redraw_dirty_static()` 唤醒一次脏渲染——
+///   渲染门 `stream_has_pending` 在 UI 零脏时也放行 present，帧率由产帧节拍 + vsync 决定，
+///   **不再受 33ms tick 压顶**。同时把帧号记进 `gpu_painted_seq`，让 `tick_paint_all` 跳过
+///   这些帧、不搬运到 CPU 双缓冲（避免双份显示和无谓 UI 脏区）。
+/// - **CPU 兜底**：只写 `shared.frame` / `frame_seq`，维持原语义——由 `tick_paint_all`
+///   在 33ms tick 里搬运到曲面双缓冲。此路径与改造前逐位一致。
+///
+/// 摄像头帧 alpha 恒为 255（非预乘 == 预乘），故可直接当预乘像素交层，省掉整幅转换。
+/// 返回值：`true` = 本帧走了 GPU 直传（调用方据此记性能/日志）。
+fn deliver_frame(
+    shared: &Mutex<CameraShared>,
+    stream_layer: &Mutex<Option<Arc<dyn StreamHandle>>>,
+    rgba: Arc<Vec<u8>>,
+    fw: u32,
+    fh: u32,
+    timestamp_us: u64,
+) -> bool {
+    // 先取流层句柄的快照：锁只在 UI 线程填充时短暂持有，采集线程只读一个 Arc clone，
+    // 不在持锁期间 push_frame（push_frame 契约不阻塞、不触碰 GPU，但也不该占着共享锁）。
+    let layer = stream_layer.lock().unwrap().clone();
+    if let Some(layer) = layer {
+        if layer.push_frame(&rgba, fw, fh) {
+            let mut s = shared.lock().unwrap();
+            if s.open {
+                s.frame_seq += 1;
+                s.frame = Some(CameraFrame {
+                    rgba,
+                    width: fw,
+                    height: fh,
+                    timestamp_us,
+                });
+                // 标记已由 GPU 上屏：capture() 仍拿到最新帧，但 tick 不再搬运这份像素。
+                s.gpu_painted_seq = s.frame_seq;
+                drop(s);
+                // 交帧 + 显式唤醒两步缺一不可（m105_stream_probe 已验证的契约）：
+                // 少唤醒则画面等到下次 UI 变动才动（像卡死）。
+                Application::request_redraw_dirty_static();
+                return true;
+            }
+        }
+        // 层被拒（尺寸非法/已释放）：静默回落 CPU，记录可观测的帧号不动。
+    }
+
+    // CPU 兜底：维持原语义，写共享状态等 tick 搬运。
+    let mut s = shared.lock().unwrap();
+    if s.open {
+        s.frame_seq += 1;
+        s.frame = Some(CameraFrame {
+            rgba,
+            width: fw,
+            height: fh,
+            timestamp_us,
+        });
+    }
+    false
+}
+
 /// 原生摄像头采集主循环（nokhwa）。线程私有，不跨线程持有 Camera 对象。
 #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 fn camera_worker(
@@ -799,6 +936,7 @@ fn camera_worker(
     fps: u32,
     target: Arc<AtomicU64>,
     recorder: Arc<RecordHandle>,
+    stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
 ) {
     use nokhwa::pixel_format::RgbAFormat;
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType, Resolution};
@@ -890,16 +1028,16 @@ fn camera_worker(
                         src_fmt
                     );
                 }
-                let mut s = shared.lock().unwrap();
-                if s.open {
-                    s.frame_seq += 1;
-                    s.frame = Some(CameraFrame {
-                        rgba: Arc::new(rgba),
-                        width: fw,
-                        height: fh,
-                        timestamp_us,
-                    });
-                }
+                // S3/A3：统一投递出口——GPU 直传优先（绕开 33ms tick），CPU 兜底。
+                // `rgba` 已从 Vec 交给这里，deliver_frame 内部按需 Arc 包装。
+                deliver_frame(
+                    &shared,
+                    &stream_layer,
+                    Arc::new(rgba),
+                    fw,
+                    fh,
+                    timestamp_us,
+                );
             }
             Err(e) => {
                 consec_err += 1;
@@ -1014,5 +1152,63 @@ mod tests {
         );
         assert!(Camera::is_enabled(), "恢复后档位必须还原");
         Camera::close("__advice_1_1");
+    }
+
+    /// 记录交帧的流层句柄 mock（A3/S3 门禁）。
+    struct RecordingLayer {
+        pushed: Mutex<Vec<(u32, u32)>>,
+        accept: bool,
+    }
+    impl StreamHandle for RecordingLayer {
+        fn push_frame(&self, _rgba: &[u8], w: u32, h: u32) -> bool {
+            if self.accept {
+                self.pushed.lock().unwrap().push((w, h));
+            }
+            self.accept
+        }
+        fn set_rect(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
+        fn seq(&self) -> u64 { self.pushed.lock().unwrap().len() as u64 }
+    }
+
+    /// **A3 门禁**：挂了流层后 `deliver_frame` 必须走 GPU 直传——帧进层纹理、
+    /// `gpu_painted_seq` 追平 frame_seq（tick 据此跳过搬运，避免双份显示），且 capture 仍可读。
+    #[test]
+    fn deliver_frame_uses_gpu_stream_and_marks_gpu_painted_seq() {
+        let shared = Arc::new(Mutex::new(CameraShared::new()));
+        shared.lock().unwrap().open = true;
+        let layer = Arc::new(RecordingLayer { pushed: Mutex::new(Vec::new()), accept: true });
+        let slot: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> =
+            Arc::new(Mutex::new(Some(layer.clone() as Arc<dyn StreamHandle>)));
+
+        let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4 * 4]), 2, 2, 123);
+
+        assert!(used_gpu, "已挂流层应走 GPU 直传");
+        assert_eq!(layer.pushed.lock().unwrap().as_slice(), &[(2, 2)], "帧应送进层纹理");
+        let s = shared.lock().unwrap();
+        assert_eq!(s.frame_seq, 1);
+        assert_eq!(s.gpu_painted_seq, 1, "GPU 帧必须标记，tick 才不会重复搬运");
+        assert!(s.frame.is_some(), "capture() 仍须能读到最新帧");
+    }
+
+    /// **CPU 兜底门禁**：未挂流层 / 层拒绝时 `deliver_frame` 只写共享状态，
+    /// `gpu_painted_seq` 保持 0（帧留给 tick 搬运），与改造前语义逐位一致。
+    #[test]
+    fn deliver_frame_falls_back_to_cpu_when_no_stream() {
+        for with_rejecting_layer in [false, true] {
+            let shared = Arc::new(Mutex::new(CameraShared::new()));
+            shared.lock().unwrap().open = true;
+            let slot: Arc<Mutex<Option<Arc<dyn StreamHandle>>>> = Arc::new(Mutex::new(None));
+            if with_rejecting_layer {
+                let rejecting = Arc::new(RecordingLayer { pushed: Mutex::new(Vec::new()), accept: false });
+                *slot.lock().unwrap() = Some(rejecting as Arc<dyn StreamHandle>);
+            }
+
+            let used_gpu = deliver_frame(&shared, &slot, Arc::new(vec![255u8; 4]), 1, 1, 7);
+
+            assert!(!used_gpu, "无流层/层拒绝应回落 CPU");
+            let s = shared.lock().unwrap();
+            assert_eq!(s.frame_seq, 1, "CPU 兜底仍须写帧序号供 tick 消费");
+            assert_eq!(s.gpu_painted_seq, 0, "CPU 帧不得标记 GPU，否则 tick 跳过搬运画面停旧帧");
+        }
     }
 }

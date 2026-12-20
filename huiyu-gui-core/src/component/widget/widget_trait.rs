@@ -18512,6 +18512,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(fit) = get_attr_string(component, "fit") {
                 video.set_attr("fit", &fit);
             }
+            // A3：stream 同时接受 DSL 布尔与字符串两种写法（见 video_stream_attr）。
+            if let Some(v) = video_stream_attr(component) {
+                video.set_attr("stream", if v { "true" } else { "false" });
+            }
             if let Some(bg) = get_attr_string(component, "background-color") {
                 video.set_attr("background-color", &bg);
             }
@@ -22767,6 +22771,17 @@ fn get_attr_url(component: &Component, key: &str) -> Option<String> {
 fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
     match component.attributes.get(key) {
         Some(AttrValue::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// A3：Video 的 `stream` 建件期声明，兼容 DSL 布尔 `stream: true` 与字符串 `stream: "true"`
+/// 两种写法（与 Surface 同口径）。抽成纯函数以便不起窗单测钉住「双写法都生效」，
+/// 避免重蹈「静态属性只认 Bool、字符串写法静默失效」的覆辙。
+fn video_stream_attr(component: &Component) -> Option<bool> {
+    match component.attributes.get("stream") {
+        Some(AttrValue::Bool(b)) => Some(*b),
+        Some(AttrValue::String(s)) => Some(s.trim().eq_ignore_ascii_case("true")),
         _ => None,
     }
 }
@@ -29031,6 +29046,23 @@ mod surface_static_stream_attr_tests {
         // 非法值必须落回「不设置」（保持缺省 contain），绝不当成 cover/fill 猜一个。
         let c = surface_with(&[("fit", AttrValue::String("stretch".into()))]);
         assert_eq!(surface_static_stream_attrs(&c).0, None);
+    }
+
+    /// A3 门禁：Video 的 `stream` 建件期声明必须兼容布尔与字符串两种写法，
+    /// 与 Surface 同口径（get_attr_bool 只认 Bool，字符串写法曾会静默失效）。
+    #[test]
+    fn video_stream_attr_accepts_bool_and_string_forms() {
+        let video_with = |attrs: &[(&str, AttrValue)]| {
+            let mut c = Component::new("Video".to_string());
+            for (k, v) in attrs {
+                c.attributes.insert(k.to_string(), v.clone());
+            }
+            c
+        };
+        assert_eq!(video_stream_attr(&video_with(&[("stream", AttrValue::Bool(true))])), Some(true));
+        assert_eq!(video_stream_attr(&video_with(&[("stream", AttrValue::String(" TRUE ".into()))])), Some(true));
+        assert_eq!(video_stream_attr(&video_with(&[("stream", AttrValue::String("false".into()))])), Some(false));
+        assert_eq!(video_stream_attr(&video_with(&[])), None, "未写 ⇒ 保持 CPU 光栅（opt-in）");
     }
 
     fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {

@@ -18,13 +18,14 @@ use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use crate::app::app::Application;
 use crate::component::widget::audio_host::AudioPlayer;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::component::widget::audio_host::AudioHost;
 use crate::component::widget::image::ImageFit;
-use crate::component::widget::video_player::{VideoCmd, VideoEngine};
+use crate::component::widget::video_player::{VideoCmd, VideoEngine, VideoShared};
 use crate::component::widget::widget_trait::Widget;
 
 /// 视频组件
@@ -59,6 +60,10 @@ pub struct Video {
     pub fit: ImageFit,
     /// 背景色
     pub background_color: Option<ColorStyle>,
+    /// 是否请求挂接 GPU 流层（DSL `stream: "true"`，opt-in）。后端不支持时静默回落 CPU。
+    pub stream_wanted: bool,
+    /// GPU 流层显示矩形是否已按当前几何同步（rect 变化时才更新，避免每拍写后端）。
+    stream_rect: (f32, f32, f32, f32),
 
     /// 上一次读到的帧序号（用于判定是否需要重绘）
     last_frame_seq: u64,
@@ -111,6 +116,8 @@ impl Video {
             fps: 25.0,
             fit: ImageFit::Contain,
             background_color: None,
+            stream_wanted: false,
+            stream_rect: (0.0, 0.0, 0.0, 0.0),
             last_frame_seq: 0,
             last_ended: false,
             has_time_cb: false,
@@ -190,15 +197,58 @@ impl Video {
             return VideoTickInfo { frame_changed: false, ended_edge: false, position_secs: 0.0 };
         };
         let shared = engine.shared();
-        let (seq, ended, position) = {
+
+        // A3：GPU 流层挂接 + 矩形同步（UI 线程，幂等）。仅在 DSL 声明 `stream: "true"` 时
+        // 尝试，后端不支持 / 名额已满则保持 None、静默回落 CPU 光栅。层 id 用组件 handle
+        // （.ui 的 id 或兜底唯一名），与 Surface 的 stream 层共用一个注册表。
+        if self.stream_wanted {
+            self.ensure_stream_layer(&shared);
+        }
+
+        let (seq, ended, position, gpu_painted) = {
             let s = shared.lock().unwrap();
-            (s.frame_seq, s.ended, s.position_secs)
+            (s.frame_seq, s.ended, s.position_secs, s.gpu_painted_seq)
         };
-        let frame_changed = seq != self.last_frame_seq;
+        // GPU 直传的帧已进层纹理、并自行唤醒了 render；这里不再标脏（否则每帧多一次
+        // 无谓 UI 重绘，抵消流层意义）。ended/@time 回调仍照常派发。
+        let frame_changed = seq != self.last_frame_seq && seq > gpu_painted;
         self.last_frame_seq = seq;
         let ended_edge = ended && !self.last_ended;
         self.last_ended = ended;
         VideoTickInfo { frame_changed, ended_edge, position_secs: position }
+    }
+
+    /// 幂等挂接 GPU 流层并把句柄注入 `shared.stream_layer`，同时同步显示矩形。
+    fn ensure_stream_layer(&mut self, shared: &Arc<Mutex<VideoShared>>) {
+        let bound = {
+            let s = shared.lock().unwrap();
+            (s.stream_layer.is_some(), s.frame.is_some())
+        };
+        if !bound.0 {
+            let Some(hub) = Application::peek_stream_surface() else { return };
+            let fit = match self.fit {
+                ImageFit::Fill => "fill",
+                ImageFit::Cover => "cover",
+                _ => "contain",
+            };
+            let layer = match hub.try_acquire_layer(&self.handle, false) {
+                Ok(layer) => layer,
+                Err(reason) => {
+                    tracing::warn!("Video '{}': GPU 流层挂接失败（{reason}），回落 CPU 绘制", self.handle);
+                    return;
+                }
+            };
+            layer.set_fit(fit);
+            shared.lock().unwrap().stream_layer = Some(layer);
+        }
+        // 矩形跟随布局：同值 set_rect 内部比对后 no-op，不会每拍制造提交。
+        let rect = (self.x, self.y, self.width, self.height);
+        if rect != self.stream_rect {
+            if let Some(layer) = shared.lock().unwrap().stream_layer.as_ref() {
+                layer.set_rect(rect.0, rect.1, rect.2, rect.3);
+            }
+            self.stream_rect = rect;
+        }
     }
 
     /// 在整树重建（`clear()` 前）采集当前运行期播放态。未加载任何源时返回 `None`
@@ -271,7 +321,15 @@ impl Widget for Video {
         if let Some(engine) = &self.engine {
             let shared = engine.shared();
             let guard = shared.lock().unwrap();
-            if let Some(ref frame) = guard.frame {
+            // A3：已挂 GPU 流层时，帧由层纹理在 present 阶段合成，UI 侧跳过画帧，
+            // 否则同一帧画两遍（UI 光栅一次 + 流层合成一次）。背景仍由 UI 画。
+            let streamed = guard.stream_layer.is_some();
+            if streamed {
+                // 流层路径下错误态仍需文字提示（层里无内容时 UI 应给出可见反馈）。
+                if guard.error.is_some() {
+                    status_text = guard.error.clone();
+                }
+            } else if let Some(ref frame) = guard.frame {
                 let (dx, dy, dw, dh) =
                     self.calc_draw_rect(frame.width as f32, frame.height as f32);
                 // 视频帧由 yuv420_to_rgba 生成，alpha 恒为 255，预乘值与原值完全相同，
@@ -423,6 +481,15 @@ impl Widget for Video {
                     _ => ImageFit::Contain,
                 };
             }
+            "stream" => {
+                self.stream_wanted = parse_bool(value);
+                if !self.stream_wanted {
+                    // 运行期关闭：已从共享态摘除句柄，层随弱引用回收；下帧回到 UI 光栅。
+                    if let Some(engine) = &self.engine {
+                        engine.shared().lock().unwrap().stream_layer = None;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -451,4 +518,21 @@ fn read_media_bytes(path: &str) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A3 门禁**：`stream` 属性必须经 `set_attr` 双入口生效（DSL 静态臂与运行期绑定同源）。
+    /// 未声明时默认 false（opt-in，避免默认后端每帧尝试挂层的噪声与双份显示风险）。
+    #[test]
+    fn stream_attr_is_opt_in_and_reversible() {
+        let mut v = Video::new(0.0, 0.0, 320.0, 180.0);
+        assert!(!v.stream_wanted, "默认不得请求流层（零回归）");
+        v.set_attr("stream", "true");
+        assert!(v.stream_wanted, "set_attr('stream', true) 必须置位意图");
+        v.set_attr("stream", "false");
+        assert!(!v.stream_wanted, "set_attr('stream', false) 必须撤销意图");
+    }
 }

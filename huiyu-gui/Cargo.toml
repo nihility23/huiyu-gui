@@ -19,7 +19,7 @@ repository = {workspace = true}
 # 桌面/Android/iOS 走 `tiny-skia`（CPU 软渲）、Web 走 `render-wgpu`（GPU 直出）——互斥。
 # 每个平台 feature 必须择一渲染器，否则 core `create_window_parts` 无渲染器可用。
 # （需 default-features=false，不能走 workspace 继承——继承时禁止覆盖 default-features。）
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = [] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.3", default-features = false, features = [] }
 huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-macros = { workspace = true }
@@ -36,7 +36,7 @@ huiyu-gui-platform-android = { workspace = true, optional = true }
 # platform-web 关默认（其 default=["wgpu"]）：渲染路径由下方 `web`/`web_soft` 显式转发
 # platform-web 自身的 wgpu/soft feature 择一决定。需 default-features=false 故走显式 path
 #（workspace 继承禁止覆盖 default-features，与上方 core 声明同法）。
-huiyu-gui-platform-web = { path = "../huiyu-gui-platform-web", version = "0.1.2", optional = true, default-features = false }
+huiyu-gui-platform-web = { path = "../huiyu-gui-platform-web", version = "0.1.3", optional = true, default-features = false }
 huiyu-gui-platform-ios = { workspace = true, optional = true }
 
 # 入口伴生外部 crate（应用侧不再直依，由下方平台 feature 择一开启并经门面重导出）：
@@ -168,10 +168,10 @@ webview = [
 # target 块只在真正构建对应平台时生效。经 core 的 `hy-par-raster` 弱透传（`?/hy-par-raster`）：
 # 仅当 tiny-skia 底座已开时落到光栅 crate，纯 wgpu 构建下为无副作用空转发。
 [target.'cfg(target_os = "macos")'.dependencies]
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = ["hy-par-raster"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.3", default-features = false, features = ["hy-par-raster"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = ["hy-par-raster"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.3", default-features = false, features = ["hy-par-raster"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.2", default-features = false, features = ["hy-par-raster"] }
+huiyu-gui-core = { path = "../huiyu-gui-core", version = "0.1.3", default-features = false, features = ["hy-par-raster"] }

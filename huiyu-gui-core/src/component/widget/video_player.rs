@@ -23,6 +23,8 @@ use crate::common::time_compat::Instant;
 
 use rusty_h264::{Decoder, YuvFrame};
 
+use huiyu_gui_graphics::render::StreamHandle;
+
 use crate::component::widget::audio_host::{AudioDecoder, AudioPlayer};
 use crate::media::mp4_demux::{self, Mp4Sample};
 use crate::media::flv_demux::FlvSample;
@@ -43,6 +45,12 @@ pub struct VideoShared {
     pub frame: Option<VideoFrame>,
     /// 帧序号：每产生一帧自增，UI 侧据此判定是否需要重绘
     pub frame_seq: u64,
+    /// 已由 GPU 流层直传上屏的最新帧序号。`present_frame` 直传成功后记录，
+    /// UI 的 tick 据此跳过标脏（帧已进层纹理、不进 UI 光栅，标脏只会制造无谓重绘）。
+    pub gpu_painted_seq: u64,
+    /// GPU 流层句柄槽（UI 线程在 `Video::tick` 里挂接后注入；解码线程在 `present_frame` 读）。
+    /// `None` = 未挂接 / 后端不支持 → 回落 UI 光栅绘制（CPU 通路，行为与改造前一致）。
+    pub stream_layer: Option<Arc<dyn StreamHandle>>,
     pub duration_secs: f64,
     pub position_secs: f64,
     pub playing: bool,
@@ -56,6 +64,8 @@ impl VideoShared {
         Self {
             frame: None,
             frame_seq: 0,
+            gpu_painted_seq: 0,
+            stream_layer: None,
             duration_secs: 0.0,
             position_secs: 0.0,
             playing: false,
@@ -1046,6 +1056,24 @@ fn present_frame(shared: &Arc<Mutex<VideoShared>>, decoded: &Decoded) {
         // MJPEG：解码阶段已交 RGBA，呈现时零色彩转换。
         Decoded::Jpeg(px, w, h) => (*w, *h, Arc::clone(px)),
     };
+    // A3/S3：GPU 流层直传优先——解码线程直接把像素送进层纹理（不进 UI 光栅），
+    // 随后唤醒一次脏渲染；渲染门 stream_has_pending 在 UI 零脏时也放行 present，
+    // 帧率由解码节拍 + vsync 决定，不再受 33ms tick 压顶。
+    // 视频帧 alpha 恒 255（yuv420_to_rgba / vp9_frame_to_rgba 生成），预乘 == 原值。
+    let layer = shared.lock().unwrap().stream_layer.clone();
+    if let Some(layer) = layer {
+        if layer.push_frame(&rgba, width, height) {
+            let mut s = shared.lock().unwrap();
+            s.frame_seq += 1;
+            s.frame = Some(VideoFrame { rgba, width, height });
+            s.gpu_painted_seq = s.frame_seq;
+            drop(s);
+            crate::app::app::Application::request_redraw_dirty_static();
+            return;
+        }
+        // 层被拒（尺寸非法/已释放）：静默回落 UI 光栅。
+    }
+
     let mut s = shared.lock().unwrap();
     s.frame_seq += 1;
     s.frame = Some(VideoFrame { rgba, width, height });
@@ -1152,6 +1180,45 @@ fn vp9_frame_to_rgba(f: &DecodedFrame) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A3/S3 门禁：Video 挂了 GPU 流层后 `present_frame` 必须走直传——
+    /// 帧进层纹理、`gpu_painted_seq` 追平 frame_seq（UI tick 据此不标脏），capture 仍可读。
+    #[test]
+    fn present_frame_uses_gpu_stream_when_attached() {
+        struct RecordingLayer { pushes: Mutex<Vec<(u32, u32)>> }
+        impl StreamHandle for RecordingLayer {
+            fn push_frame(&self, _rgba: &[u8], w: u32, h: u32) -> bool {
+                self.pushes.lock().unwrap().push((w, h));
+                true
+            }
+            fn set_rect(&self, _x: f32, _y: f32, _w: f32, _h: f32) {}
+            fn seq(&self) -> u64 { self.pushes.lock().unwrap().len() as u64 }
+        }
+
+        let layer = Arc::new(RecordingLayer { pushes: Mutex::new(Vec::new()) });
+        let shared = Arc::new(Mutex::new(VideoShared::new()));
+        shared.lock().unwrap().stream_layer = Some(layer.clone() as Arc<dyn StreamHandle>);
+
+        let rgba = Arc::new(vec![255u8; 2 * 2 * 4]);
+        present_frame(&shared, &Decoded::Jpeg(rgba, 2, 2));
+
+        assert_eq!(layer.pushes.lock().unwrap().as_slice(), &[(2, 2)], "帧应进层纹理");
+        let s = shared.lock().unwrap();
+        assert_eq!(s.frame_seq, 1);
+        assert_eq!(s.gpu_painted_seq, 1, "GPU 帧须标记，UI tick 才不重复标脏/绘制");
+        assert!(s.frame.is_some(), "capture() 仍须读到最新帧");
+    }
+
+    /// CPU 兜底门禁：未挂层时 `present_frame` 只写共享状态，gpu_painted_seq 保持 0。
+    #[test]
+    fn present_frame_falls_back_to_cpu_without_stream() {
+        let shared = Arc::new(Mutex::new(VideoShared::new()));
+        let rgba = Arc::new(vec![255u8; 2 * 2 * 4]);
+        present_frame(&shared, &Decoded::Jpeg(rgba, 2, 2));
+        let s = shared.lock().unwrap();
+        assert_eq!(s.frame_seq, 1);
+        assert_eq!(s.gpu_painted_seq, 0, "CPU 帧不得标记 GPU");
+    }
 
     /// VP9 引擎路径 headless dump（常驻 rusty_vp9，同 dump_mjpeg 惯例，`#[ignore]`）。
     /// 前置：`huiyu-gui-example/assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_vp9.webm`。

@@ -164,7 +164,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "filter-text", "id", "indent-width", "reapply-defaults", "row-height", "scroll-easing", "scroll-inertia", "search-fields", "search-match-key", "searchable"]),
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
-    pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "volume"]),
+    pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "stream", "volume"]),
     pair("VLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
 ];
 
