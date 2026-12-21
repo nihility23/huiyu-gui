@@ -203,15 +203,21 @@ huiyu_gui::app_main! {
 }
 ```
 
-桌面 bin 外壳仅两行（Web/Android/iOS 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
+桌面 bin 外壳仅一行（Web/Android/iOS 不经 `main`：wasm 由页面加载自动执行 `#[wasm_bindgen(start)]`
 入口，Android 由系统按 `android_main` 导出符号调入，iOS 由 Xcode 壳的 `AppDelegate` 调
 `huiyu_ios_main()`，三者均由宏生成）：
 
 ```rust
 // src/main.rs
-#![cfg_attr(windows, windows_subsystem = "windows")]
-fn main() { my_app::desktop_main(); }   // desktop_main() 由 app_main! 生成
+huiyu_gui::app_main_bin!(my_app);   // 生成完整 fn main()（含跨平台 cfg 分派）
 ```
+
+`app_main_bin!` 的 `my_app` 参数是业务 lib crate 名（其 `src/lib.rs` 调过 `app_main!`，
+从而导出 `desktop_main`）。Windows 双击不弹控制台由框架托管的 `build.rs` 注入
+`/SUBSYSTEM:WINDOWS` + `/ENTRY:mainCRTStartup`（用 `rustc-link-arg-bin=<bin>` 定向到 bin，
+不污染 cdylib）；crate 级 `#![cfg_attr(windows, windows_subsystem = "windows")]` 是 Rust
+语法硬限制（inner attribute 不在 item 产生式内，宏无法生成），故不再需要手写。
+若自定义了 `[[bin]] name`（与 package name 不同），设环境变量 `HYGUI_BIN_NAME=<bin名>` 供 build.rs 定向。
 
 展开规则与约束（函数参数需 `crate::` 全路径、wasm/android 目标需直接依赖
 `wasm-bindgen` / `android-activity` 等）见宏定义处文档注释（`huiyu-gui/src/lib.rs`），
@@ -3524,6 +3530,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    fetch 进 `window.__hyguiAssets`，wasm 内经 `PrefetchAssetProvider`（`huiyu-gui-platform-web/src/web_asset.rs`）同步取字节。
    这样 wasm 从 26.7MB 降到约 8MB，字体走浏览器 HTTP 缓存、与 wasm 并行下载；漏拷 `assets/` 会在宿主页直接硬报错并拒绝启动
    （字体缺失下 wasm 会在 shaping 处 panic，报错点更远）。全站为纯静态资源，可直接丢任意 CDN / Nginx / GitHub Pages。
+   字体来源两处（打包工具自动收集并写清单，键冲突时固定目录优先）：**推荐放在项目根固定目录 `<项目根>/assets/fonts/`**——一处集中管理、整个 workspace 的 web 产物共享，业务侧零手动；也兼容旧的 `<crate>/assets/`（含 `fonts/` 子目录）。两处的 `.ttf/.otf/.ttc/.woff*` 及 `.br/.gz` 压缩变体都会被收集，产物键统一为 `assets/fonts/<文件名>`，与 wasm 侧 `FONT_CANDIDATE_PATHS` 对齐。若两处都没有字体，打包虽 exit 0 但清单为空 `[]`，页面运行时会因缺字 panic——故务必把字体放进上述任一目录。
 4. 画布默认全屏（`index.html` 中 CSS `position:fixed + 100vw/100vh`；Rust 侧故意不设
    `with_inner_size`，否则内联 px 尺寸会覆盖 CSS），改宿主页时保留该约定；自写宿主页还需保留
    `window.hyguiGetAsset(path)`（同步返回 `Uint8Array`，未预取到返回 `null`）与 init() 前完成预取的时序，

@@ -87,15 +87,30 @@ fn release_stuck_press(wid: u64) {
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
 /// Web 渲染缓冲封顶的最大 devicePixelRatio：超过它的高分屏（Retina/4K/手机）按此比降采样，
-/// 削减 tiny-skia 光栅化与 canvas 上传的物理像素数。实测卡顿主因已由 WebCanvasSurface 的
-/// 逐脏矩形上传解决，降采样只会让高分屏文字发虚（canvas 被浏览器拉伸），故取极大值 =
-/// **关闭降采样**、保清晰度；若日后需要再省 CPU，把此值调低（如 1.5）即可。
+/// 削减 tiny-skia 光栅化与 canvas 上传的物理像素数。取极大值 = 关闭降采样、保清晰度。
 /// 仅影响 web，桌面/Android/iOS 的 `render_scale` 恒为 1.0。
 const WEB_RENDER_SCALE_CAP: f32 = f32::MAX;
 
-/// 由真 DPR 求渲染缩放比：`min(dpr, CAP)/dpr`（dpr≤CAP → 1.0，不降采样；高于 CAP 按比例缩）。
+/// 低 DPI 屏（典型 100% 扩展屏 / 嵌入预览面板，dpr≤1.5）的整体超采样倍率。
+///
+/// 与桌面不同：web 的 canvas 有「后备缓冲尺寸」与「CSS 显示尺寸」两套。把渲染面（=canvas
+/// backing store）放大到 2x、CSS 尺寸保持 100vw/100vh 不变，浏览器会用原生高质量滤波把
+/// 2x 图降采样到 1x 显示——这正是 retina 屏文字清晰的原理。1x 光栅化下 tiny-skia 把笔画
+/// 摊薄到像素之间（关子像素只让灰边更均匀、无法根治），2x 光栅化让笔画落在更细网格上。
+///
+/// 高 DPI 屏（dpr>1.5）本身像素充足，保持 1x，避免 2x→4x 白白翻 4 倍光栅开销。
+const WEB_LOW_DPI_SUPERSAMPLE: f32 = 2.0;
+/// 启用低 DPI 超采样的 dpr 上限（100% 屏 dpr=1；125% 约 1.25，均命中）。
+const WEB_SUPERSAMPLE_DPR_MAX: f32 = 1.5;
+
+/// 由真 DPR 求渲染缩放比：
+/// - 低 DPI（dpr≤1.5）→ 2x 超采样（canvas 后备缓冲放大，浏览器降采样）；
+/// - 高于 CAP → 按比例降采样（CAP=f32::MAX，此分支不触发）；
+/// - 其余 → 1.0。
 fn web_render_scale(dpr: f32) -> f32 {
-    if dpr > WEB_RENDER_SCALE_CAP && dpr > 0.0 {
+    if dpr > 0.0 && dpr <= WEB_SUPERSAMPLE_DPR_MAX {
+        WEB_LOW_DPI_SUPERSAMPLE
+    } else if dpr > WEB_RENDER_SCALE_CAP && dpr > 0.0 {
         WEB_RENDER_SCALE_CAP / dpr
     } else {
         1.0

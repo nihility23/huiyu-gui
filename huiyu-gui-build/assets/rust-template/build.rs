@@ -283,12 +283,25 @@ fn main() {
     // 无条件声明该自定义 cfg，避免桌面目标下 app_main! 引用它触发 unexpected_cfgs 警告。
     println!("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)");
 
-    // 1) Windows/MSVC：嵌入 DPI 清单。
+    // 1) Windows/MSVC：嵌入 DPI 清单 + 设 GUI 子系统（不弹控制台黑窗）。
+    //
+    // `/SUBSYSTEM:WINDOWS` + `/ENTRY:mainCRTStartup` 等价于 main.rs 写
+    // `#![cfg_attr(windows, windows_subsystem = "windows")]`，但后者是 crate 级 inner
+    // attribute，宏无法生成（Rust 语法硬限制：inner attribute 不在 item 产生式内）。
+    // 下沉到 build.rs 后桌面 bin 的 main.rs 可完全收敛到一行 `app_main_bin!`。
+    // 必须用 `rustc-link-arg-bin=<bin>` 定向到 bin：裸 `rustc-link-arg` 会同时作用于
+    // lib(cdylib)，而 cdylib 无 main 符号 → `/ENTRY:mainCRTStartup` 引发 LNK2019。
+    // bin 名取 package name（框架模板默认两者一致）；自定义 [[bin]] name 时用
+    // 环境变量 HYGUI_BIN_NAME 覆盖。wasm/android 不命中本分支。
     if target_os == "windows" && target_env == "msvc" {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app.manifest");
         // 通过 link.exe 的清单参数嵌入。/MANIFESTINPUT 需绝对路径（链接器工作目录为 target/）。
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+        let bin = std::env::var("HYGUI_BIN_NAME")
+            .unwrap_or_else(|_| std::env::var("CARGO_PKG_NAME").unwrap_or_default());
+        println!("cargo:rustc-link-arg-bin={}=/SUBSYSTEM:WINDOWS", bin);
+        println!("cargo:rustc-link-arg-bin={}=/ENTRY:mainCRTStartup", bin);
     }
 
     // 2) Web/Android：编译期内嵌 assets/ 二进制资源（字体仅 Android 内嵌，Web 走分发）。

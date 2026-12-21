@@ -43,6 +43,7 @@
 //! 加 `--debug` 切调试档；`debug` 动作则固定 debug 档，并在启动后持续输出日志
 //! （桌面注入 `RUST_BACKTRACE=1` + 默认 `RUST_LOG=debug`，Android 拉 `adb logcat`）。
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1822,42 +1823,69 @@ fn strip_source_map(bytes: &[u8]) -> &[u8] {
     &bytes[..line_start]
 }
 
-/// 把 Web 不内嵌的字体（含 `.br`/`.gz` 压缩字体）按原相对路径拷进产物目录，
-/// 并写资源清单 `assets/hygui-assets.json`。
+/// 项目根固定字体目录（相对项目根）。Web 字体不内嵌进 wasm，须随产物分发；
+/// 放在此处的字体由打包工具自动收集，业务侧无需在每个 crate 的 `assets/` 里各放一份。
+/// 与 wasm 侧 `font_util::FONT_CANDIDATE_PATHS` 的 `assets/fonts/msyh.ttc` 等路径对齐：
+/// 直接放本目录的字体，产物键即 `assets/fonts/<文件名>`，宿主页预取后 shaping 可命中。
+const ROOT_FONT_DIR_REL: &str = "assets/fonts";
+
+/// 把 Web 不内嵌的字体（含 `.br`/`.gz` 压缩字体）拷进产物目录，并写资源清单 `assets/hygui-assets.json`。
 ///
-/// 清单是相对 URL 的 JSON 数组（键与 build.rs 的内嵌键一致，均为 `assets/<相对路径>`），
-/// 宿主页据此逐个 fetch 进 `window.__hyguiAssets`，wasm 内 `PrefetchAssetProvider` 同步取字节。
-/// 没有字体时仍写空清单——宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
+/// 字体来源两处（并集，键冲突时项目根固定目录优先）：
+/// 1. **项目根固定目录** `<根>/assets/fonts/`（[`ROOT_FONT_DIR_REL`]）——集中管理，推荐；
+/// 2. crate 资源目录 `<crate>/assets/`——与 `build.rs` 内嵌、`#[view]` 宏同一约定的旧布局，兼容保留。
+///
+/// 清单是相对 URL 的 JSON 数组（键均为 `assets/<相对路径>`），宿主页据此逐个 fetch 进
+/// `window.__hyguiAssets`，wasm 内 `PrefetchAssetProvider` 同步取字节。没有字体时仍写空清单——
+/// 宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
 fn stage_web_fonts(root: &Path, pkg: &str, web_root: &Path) -> Result<usize, String> {
-    // 资源随 crate 归档：<crate>/assets（与 build.rs 内嵌、#[view] 宏同一目录约定）。
+    // 键 -> 源路径：BTreeMap 保证清单稳定排序，且后写覆盖先写（固定目录在 crate 之后收集，故优先）。
+    let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+
+    // 来源 2（旧布局，兼容）：<crate>/assets/，键 = assets/<相对路径>。
     let assets_root = crate_dir(root, pkg).join("assets");
-    let mut keys: Vec<String> = Vec::new();
     if assets_root.is_dir() {
         for path in collect_web_fonts(&assets_root) {
             let Ok(rel) = path.strip_prefix(&assets_root) else { continue };
             // 与 build.rs 同一归一化规则：键用 `/` 分隔，跨平台一致。
             let key = format!("assets/{}", rel.to_string_lossy().replace('\\', "/"));
-            let dest = web_root.join(&key);
-            if let Some(d) = dest.parent() {
-                fs::create_dir_all(d)
-                    .map_err(|e| format!("创建资源目录 {} 失败: {e}", d.display()))?;
-            }
-            // 字体大而稳定：目标已存在且大小相同、且不旧于源，则视为已就位，跳过重复拷贝
-            // （整份 CJK 字体近 19MB，每次构建无谓重拷既耗时又徒增磁盘写压）。键仍照常登记进清单。
-            let up_to_date = match (fs::metadata(&path), fs::metadata(&dest)) {
-                (Ok(s), Ok(d)) => d.len() == s.len()
-                    && match (d.modified(), s.modified()) {
-                        (Ok(dm), Ok(sm)) => dm >= sm,
-                        _ => false,
-                    },
-                _ => false,
-            };
-            if !up_to_date {
-                fs::copy(&path, &dest)
-                    .map_err(|e| format!("拷贝资源 {} 失败: {e}", path.display()))?;
-            }
-            keys.push(key);
+            sources.insert(key, path);
         }
+    }
+
+    // 来源 1（新，固定目录优先）：<根>/assets/fonts/，键 = assets/fonts/<相对文件名>。
+    let root_fonts = root.join(ROOT_FONT_DIR_REL);
+    if root_fonts.is_dir() {
+        for path in collect_web_fonts(&root_fonts) {
+            let Ok(rel) = path.strip_prefix(&root_fonts) else { continue };
+            let key = format!("{}/{}", ROOT_FONT_DIR_REL, rel.to_string_lossy().replace('\\', "/"));
+            sources.insert(key, path);
+        }
+    }
+
+    // 统一拷入产物并登记清单。
+    let mut keys: Vec<String> = Vec::with_capacity(sources.len());
+    for (key, path) in &sources {
+        let dest = web_root.join(key);
+        if let Some(d) = dest.parent() {
+            fs::create_dir_all(d)
+                .map_err(|e| format!("创建资源目录 {} 失败: {e}", d.display()))?;
+        }
+        // 字体大而稳定：目标已存在且大小相同、且不旧于源，则视为已就位，跳过重复拷贝
+        // （整份 CJK 字体近 19MB，每次构建无谓重拷既耗时又徒增磁盘写压）。键仍照常登记进清单。
+        let up_to_date = match (fs::metadata(path), fs::metadata(&dest)) {
+            (Ok(s), Ok(d)) => d.len() == s.len()
+                && match (d.modified(), s.modified()) {
+                    (Ok(dm), Ok(sm)) => dm >= sm,
+                    _ => false,
+                },
+            _ => false,
+        };
+        if !up_to_date {
+            fs::copy(path, &dest)
+                .map_err(|e| format!("拷贝资源 {} 失败: {e}", path.display()))?;
+        }
+        keys.push(key.clone());
     }
     let manifest = web_root.join("assets").join("hygui-assets.json");
     if let Some(d) = manifest.parent() {
@@ -2676,6 +2704,50 @@ mod tests {
             .collect();
         assert_eq!(rels, vec!["fonts/a.ttf", "fonts/msyh.ttc.br", "fonts/sub/b.otf.gz"]);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stage_web_fonts_merges_root_fixed_dir_and_crate_assets() {
+        // 项目根固定目录 <root>/assets/fonts/ 与 crate <crate>/assets/ 的字体都要收集；
+        // 产物键统一为 assets/fonts/<文件名>，清单列出全部，且键冲突时固定目录优先。
+        let base = env::temp_dir().join(format!("hygui-stage-fonts-{}", std::process::id()));
+        fs::remove_dir_all(&base).ok();
+        let pkg = "my_app";
+        let crate_root = base.join(pkg);
+        let web_root = base.join("target").join("web").join(pkg);
+        fs::create_dir_all(crate_root.join("assets").join("fonts")).unwrap();
+        fs::create_dir_all(base.join("assets").join("fonts")).unwrap();
+
+        // 根固定目录：主字体 + 压缩变体
+        fs::write(base.join("assets/fonts/msyh.ttc"), b"ROOT_MSYH").unwrap();
+        fs::write(base.join("assets/fonts/msyh.ttc.br"), b"ROOT_MSYH_BR").unwrap();
+        // crate assets：另一个字体（旧布局兼容）
+        fs::write(crate_root.join("assets/fonts/simhei.ttf"), b"CRATE_SIMHEI").unwrap();
+        // 键冲突：两处都放 same.ttf，固定目录应先写、内容胜出
+        fs::write(base.join("assets/fonts/same.ttf"), b"ROOT_SAME").unwrap();
+        fs::write(crate_root.join("assets/fonts/same.ttf"), b"CRATE_SAME").unwrap();
+
+        let n = stage_web_fonts(&base, pkg, &web_root).unwrap();
+        // 键：msyh.ttc / msyh.ttc.br / same.ttf（根）+ simhei.ttf（crate）= 4 项（same 去重）
+        assert_eq!(n, 4, "冲突键 same.ttf 应去重");
+        let manifest = fs::read_to_string(web_root.join("assets/hygui-assets.json")).unwrap();
+        for key in [
+            "assets/fonts/msyh.ttc",
+            "assets/fonts/msyh.ttc.br",
+            "assets/fonts/same.ttf",
+            "assets/fonts/simhei.ttf",
+        ] {
+            assert!(manifest.contains(key), "清单应含 {key}: {manifest}");
+        }
+        // 清单稳定排序（BTreeMap）：键按字典序
+        let first = manifest.lines().nth(1).unwrap().trim();
+        assert_eq!(first, "\"assets/fonts/msyh.ttc\",", "清单首项应字典序最小");
+        // 产物字节正确；冲突键取根固定目录的内容
+        assert_eq!(fs::read(web_root.join("assets/fonts/msyh.ttc")).unwrap(), b"ROOT_MSYH");
+        assert_eq!(fs::read(web_root.join("assets/fonts/same.ttf")).unwrap(), b"ROOT_SAME");
+        assert_eq!(fs::read(web_root.join("assets/fonts/simhei.ttf")).unwrap(), b"CRATE_SIMHEI");
+
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]

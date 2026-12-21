@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, ThreadId};
 use once_cell::sync::Lazy;
@@ -15,6 +16,8 @@ use huiyu_gui_ui::tree::locate::WindowConfig;
 use huiyu_gui_ui::tree::tokenizer::Component;
 
 /// 「render_scale 不被当前后端支持」的告警去重标记（多窗口共享，只需提示一次）。
+/// 该告警只存在于桌面分支（wasm 下 surface 恒跟随渲染面、无需告警）。
+#[cfg(not(target_arch = "wasm32"))]
 static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// 已告警过的非法铺屏底色声明（进程级去重，与 `common::asset_image::WARNED_PATHS` 同口径：
@@ -1002,16 +1005,35 @@ impl Window {
     #[inline]
     fn surface_render_sizes(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
         let (sw, sh) = self.scaled_render_size(width, height);
-        if self.render.supports_upscale_output() {
-            (width, height, sw, sh)
-        } else {
-            if (self.render_scale_eff() - 1.0).abs() > f32::EPSILON && !RENDER_SCALE_WARNED.swap(true, Ordering::Relaxed) {
-                tracing::warn!(
-                    "render_scale={} 但当前渲染后端不支持上采样输出，呈现面将随之缩小（仅 tiny-skia 支持封顶+上采样）",
-                    self.render_scale_eff()
-                );
-            }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Web 端 canvas 的「后备缓冲尺寸」(canvas.width/height 属性) 与「CSS 显示尺寸」
+            // (100vw/100vh) 是分离的两套。present_rgba 把渲染 pixmap 原样交 WebCanvasSurface，
+            // 后者要求两者尺寸**严格相等**，否则拒绝提交（黑屏）。
+            //
+            // 因此 web 端呈现面必须跟随渲染面 (sw×sh)，不能像桌面那样停在物理 1x：低 DPI
+            // 超采样时 render_scale=2 → 渲染面 2x，呈现面同步 2x → canvas backing store 2x，
+            // CSS 尺寸不变 → 浏览器原生高质量降采样到 1x（retina 清晰的原理）。此时渲染器
+            // scale_factor 也被 set_scale_factor(render_device_scale) 提到 2x，文字以 2x
+            // 光栅化后降采样，笔画落在更细网格上，发虚与灰边同时改善。
+            //
+            // 高 DPI 屏 render_scale=1，sw==width，本分支与旧行为逐位一致、零回归。
+            let _ = (width, height);
             (sw, sh, sw, sh)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.render.supports_upscale_output() {
+                (width, height, sw, sh)
+            } else {
+                if (self.render_scale_eff() - 1.0).abs() > f32::EPSILON && !RENDER_SCALE_WARNED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "render_scale={} 但当前渲染后端不支持上采样输出，呈现面将随之缩小（仅 tiny-skia 支持封顶+上采样）",
+                        self.render_scale_eff()
+                    );
+                }
+                (sw, sh, sw, sh)
+            }
         }
     }
 

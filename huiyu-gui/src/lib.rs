@@ -83,9 +83,10 @@ pub use android_activity;
 ///     desktop_setup = crate::init_logging,              // 可选：fn()，仅桌面入口前置（日志初始化等）
 /// }
 ///
-/// // src/main.rs（桌面 bin 壳——crate 级属性 windows_subsystem 无法进宏，保留两行）
-/// #![cfg_attr(windows, windows_subsystem = "windows")]
-/// fn main() { my_app::desktop_main(); }
+/// // src/main.rs（桌面 bin 壳——一行宏生成完整 fn main()，含跨平台 cfg 分派）
+/// huiyu_gui::app_main_bin!(my_app);
+/// // Windows 双击不弹控制台由框架托管的 build.rs 注入 /SUBSYSTEM:WINDOWS 实现
+/// // （crate 级 windows_subsystem attribute 是 Rust 硬限制、无法由宏产生）。
 /// ```
 ///
 /// 生成规则（按 target cfg 互斥编译，未命中目标下零开销）：
@@ -219,6 +220,36 @@ macro_rules! app_main {
                 application.set_start_view($start_view);
                 $crate::platform_ios::run();
             }
+        }
+    };
+}
+
+/// 桌面 bin 入口宏：`app_main!` 在 lib.rs 生成 `desktop_main()` 后，本宏在 bin crate 的
+/// `src/main.rs` 一次调用即生成完整 `fn main()`，消除每个项目重复手写的入口样板。
+///
+/// ```ignore
+/// // src/main.rs —— 全部内容仅此一行（Windows 不弹控制台已由框架托管的 build.rs
+/// // 注入 `/SUBSYSTEM:WINDOWS` + `/ENTRY:mainCRTStartup` 实现，无需 crate 级 attribute）
+/// huiyu_gui::app_main_bin!(my_app);
+/// ```
+///
+/// 参数 `$app` 是业务 lib crate 名（其 `src/lib.rs` 调过 `app_main!`，因而导出
+/// `desktop_main`）。宏体内用 `$app::desktop_main` 全路径调用——bin crate 与 lib crate
+/// 同名时路径即 `my_app::desktop_main`（Cargo 允许同包 bin/lib 同名，二者是不同 crate）。
+///
+/// 生成的 `fn main()` 内含四端 cfg 分派：桌面调用 `desktop_main()`，Web/Android/iOS 目标下
+/// 为空函数体（这些平台的真正入口由 lib.rs 的 `app_main!` 在 cdylib 里生成，不走 bin）。
+/// 注：crate 级 `#![cfg_attr(windows, windows_subsystem = "windows")]` 无法由宏产生
+/// （Rust 语法硬限制：inner attribute 不在 item 产生式内），故隐藏控制台改由 build.rs
+/// 链接参数完成，等价于该 attribute 且同样对每个项目免手写。
+#[macro_export]
+macro_rules! app_main_bin {
+    ($app:ident) => {
+        fn main() {
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            $app::desktop_main();
+            #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+            {}
         }
     };
 }

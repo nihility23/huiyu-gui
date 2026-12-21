@@ -670,14 +670,15 @@ const TEXT_CACHE_CAP: usize = 512;
 /// 实测结论：在 100% 屏上 2× 与 1× 视觉几乎无差（灰度 AA 发虚的根因是笔画落在像素之间被摊薄，
 /// 超采样只是把摊薄算得更精确，并不会把笔画吸附回像素网格），对锐利度无可感知提升却多花约 ss² 的
 /// 一次性光栅化开销，故默认置 1（等价原始 1× 路径，零开销）。渲染空间的基础设施保留于此，供后续
-/// 直接驱动 swash 做 hinting / LCD 子像素（方案3）时复用。
+/// 直接驱动 swash 做 hinting / LCD 子像素时复用。
 const TEXT_SUPERSAMPLE: usize = 1;
 
-/// 是否启用 ClearType 风格 LCD 子像素文字渲染（方案3 spike）。
-/// 启用后仅在低 DPI（scale_factor < 1.5，典型 100% 屏）生效，高 DPI 仍走灰度 AA。
-/// 假设物理子像素排列为 RGB（绝大多数 LCD）；若屏幕为 BGR 或非 RGB，小字边缘会出现
-/// 方方向相反的彩色纹。如需关闭改回灰度，置 false 即可。
-const TEXT_SUBPIXEL: bool = true;
+/// 是否启用 ClearType 风格 LCD 子像素文字渲染。
+/// 【2026-12-21 默认关闭】此前启用时仅在低 DPI（scale_factor < 1.5，典型 100% 屏）生效，
+/// 但扩展屏（100%）实测子像素路径观感比灰度 AA 更糊：swash 子像素覆盖度与 cosmic-text 布局口径
+/// 存在偏差，彩边抑制不足以抵消。现默认关闭，低 DPI 统一走灰度 AA（与高 DPI 一致）。
+/// 代码结构与 `HYGUI_TEXT_SUBPIXEL_ORDER` 配置保留，便于后续改进后重新启用；如需恢复置 true。
+const TEXT_SUBPIXEL: bool = false;
 
 /// 子像素彩边抑制强度（0~100）。把每个像素的 R/G/B 三子像素覆盖度向它们的均值靠拢：
 /// 0 = 纯子像素（最锐利，但笔画边缘彩色纹最明显）；100 = 三通道等覆盖（等价灰度，无彩边但
@@ -3153,8 +3154,8 @@ impl TinySkiaRender {
         // 灰度 AA 在小字号 / 低 DPI（如 100% 屏）下边缘覆盖度计算粗糙、笔画发虚；先在更高分辨率
         // 求覆盖度再平均，可得到更平滑、更接近字形真实轮廓的边缘过渡，缓解发虚。位图仍按物理尺寸
         // 缓存与 blit，故对滚动、脏区、缓存 key 等下游逻辑完全透明。倍率为 1 时等价于原始 1× 路径。
-        // 子像素分支：低 DPI（scale_factor < 1.5，典型 100% 屏）且开关开启时走 ClearType 风格
-        // LCD 子像素光栅化；否则走原灰度 AA 路径（含超采样基础设施，ss 恒为 1）。
+        // 子像素路径已默认关闭（2026-12-21）：低 DPI（scale_factor < 1.5，典型 100% 扩展屏）
+        // 实测子像素观感比灰度 AA 更糊，故统一走灰度 AA。保留开关与代码，便于后续改进后重新启用。
         // 含彩色 emoji/符号的文本强制走 AA 路径——子像素路径无法合成彩色位图字形会画成空白。
         if TEXT_SUBPIXEL && self.scale_factor < 1.5 && !contains_color_emoji(&text.content) {
             return self.rasterize_text_subpixel(text, color);

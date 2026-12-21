@@ -2348,6 +2348,28 @@ pub fn write_temp_preview(prefix: &str, ext: &str, bytes: &[u8]) -> Result<Strin
     }
 }
 
+/// 把「刚拿到的一串字节」注册成 `Image.src` 可直接读取的**虚拟路径**（`picked://...`），
+/// 四端通用（桌面 / Web / Android / iOS），**不依赖本地文件系统**。
+///
+/// 与 [`write_temp_preview`] 的取舍：那个接口桌面落真实临时文件、wasm 直接报错，
+/// 于是所有「网络取回字节 → 屏上预览」的业务（报告预览、签名回显、导出缩略图）都必须在
+/// 业务侧再做一次平台分叉，否则 Web 端就是一片空白。本接口把这件事收回框架：
+/// 字节注册进 `huiyu_gui_common::asset` 的动态资源表，返回 `picked://` 虚拟路径，
+/// 而所有 `AssetProvider`（Fs / Embedded）取字节时都**优先查动态表**，`Image.src` 无需改动即可读。
+///
+/// 命名沿用内容哈希（[`content_hash_hex`]）：同内容 ⇒ 同路径 ⇒ 命中解码缓存；换内容 ⇒ 换名，
+/// 绕开「字段级最小重放同值不下发」导致旧位图刷不掉的问题。写表后点名
+/// [`invalidate_image_cache`]，避免同名旧件残留的解码结果被复用。
+///
+/// 返回的虚拟路径**只在本进程有效**（动态资源表是内存态），恰好契合「临时预览」的生命周期——
+/// 但这也意味着它不能当持久化路径写进库里或发给别的进程。
+pub fn register_preview_asset(prefix: &str, ext: &str, bytes: &[u8]) -> String {
+    let path = format!("picked://preview-{prefix}-{}.{ext}", content_hash_hex(bytes));
+    let key = huiyu_gui_common::asset::register_dynamic_asset(&path, bytes.to_vec());
+    invalidate_image_cache(&key);
+    key
+}
+
 /// 字节内容的短指纹：**FNV-1a 64 位**，取十六进制 16 位（小写）。
 ///
 /// 用途是「同内容 ⇒ 同字符串」的**命名**，不是校验和、也不是抗碰撞的安全哈希——
