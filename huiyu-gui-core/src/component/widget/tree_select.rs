@@ -885,16 +885,17 @@ impl TreeSelect {
             let indent_x = panel_x + Self::PAD + (row.depth as f32) * Self::INDENT;
 
             // 展开箭头（仅含子节点的行绘制）
+            // 用线段几何绘制，不依赖字形：U+25BE/U+25B8 等小三角在 web 正文字体（msyh.ttc）下缺字成方框，
+            // 现场截图表现为树节点左侧一整列 tofu。几何 chevron 与触发框右侧箭头同口径，跨端一致。
             let mut content_x = indent_x;
             if row.has_children {
-                let arrow_txt = if row.expanded { "▾" } else { "▸" };
-                let arrow = Text::new(
-                    indent_x as i32,
-                    (row_y + (Self::ROW_H - 12.0) / 2.0) as i32,
-                    arrow_txt.to_string(),
-                ).with_font(font.clone());
-                render.draw_shape(Shape::Text(ShapeAttr(arrow,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 120)))))));
+                let (ax, ay) = (indent_x + Self::ARROW_W / 2.0, row_y + Self::ROW_H / 2.0);
+                let arrow_color = Color::rgb(120, 120, 120);
+                // 展开：向下 V；收起：向右 >。统一走几何工具，不依赖字形。
+                crate::common::icon_draw::draw_chevron(
+                    render, ax, ay, 3.0, 3.0, 1.0, arrow_color,
+                    if row.expanded { b'd' } else { b'r' },
+                );
             }
             // 无条件预留箭头列宽：叶子虽无箭头也占位，否则叶子复选框会与父复选框同列对齐、
             // 逐层缩进被「吞掉」（因 INDENT == ARROW_W，深度偏移恰被抵消）
@@ -911,19 +912,13 @@ impl TreeSelect {
             if row.checked || row.indeterminate {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(check_color))))));
-                // 标记（对号 / 半选横线）：按字形实测宽度在 14×14 方框内水平+垂直居中，
-                // 避免固定左上偏移导致（尤其窄横线）视觉偏左偏上
-                let mark = if row.checked { "✓" } else { "–" };
-                let mw = render.get_text_width(mark, 12.0);
-                let mk_x = box_x + (box_size - mw) / 2.0;
-                let mk_y = box_y + (box_size - 12.0) / 2.0;
-                let mk = Text::new(
-                    mk_x.max(box_x) as i32,
-                    mk_y as i32,
-                    mark.to_string(),
-                ).with_font(font.clone());
-                render.draw_shape(Shape::Text(ShapeAttr(mk,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255)))))));
+                // 对勾 / 半选横线一律几何绘制：✓(U+2713)、–(U+2013) 在 web 正文字体下缺字成方框。
+                let white = Color::rgb(255, 255, 255);
+                if row.checked {
+                    crate::common::icon_draw::draw_check(render, box_x, box_y, box_size, 2.0, white);
+                } else {
+                    crate::common::icon_draw::draw_minus(render, box_x, box_y, box_size, 2.0, white);
+                }
             } else {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(box_rect,
                     DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(box_border))))));
@@ -1060,30 +1055,17 @@ impl Widget for TreeSelect {
             } else {
                 Color::rgb(170, 172, 178)
             };
-            let clear = Text::new(
-                (self.x + self.width - 20.0) as i32,
-                (self.y + (self.height - 12.0) / 2.0) as i32,
-                "✕".to_string(),
-            ).with_font(font);
-            render.draw_shape(Shape::Text(ShapeAttr(clear,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))))));
+            let ccx = self.x + self.width - 16.0;
+            let ccy = self.y + self.height / 2.0;
+            crate::common::icon_draw::draw_close(render, ccx, ccy, 4.0, 2.0, c);
         } else {
-            use huiyu_gui_graphics::basic_shape::line::Line;
-            use huiyu_gui_graphics::basic_shape::point::Point;
             let (cx, cy) = (self.x + self.width - 16.0, self.y + self.height / 2.0);
             let color = Color::rgb(150, 150, 150);
-            let [left, tip, right] = chevron_points(cx, cy, self.is_expanded);
-            let sad = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(color)));
-            for (a, b) in [(left, tip), (tip, right)] {
-                let line = Line {
-                    p1: Point::new(a.0, a.1),
-                    p2: Point::new(b.0, b.1),
-                    width: 2.0,
-                    color,
-                };
-                render.draw_shape(Shape::Line(ShapeAttr(line, sad.clone())));
-            }
+            // 展开朝上、收起朝下（与 chevron_points 旧口径一致）；统一几何工具，不依赖字形。
+            crate::common::icon_draw::draw_chevron(
+                render, cx, cy, 4.0, 3.0, 2.0, color,
+                if self.is_expanded { b'u' } else { b'd' },
+            );
         }
     }
 

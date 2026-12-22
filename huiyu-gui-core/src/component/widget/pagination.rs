@@ -911,7 +911,15 @@ impl Pagination {
             let is_box = matches!(e.kind, PgCell::JumperBox);
             let jumper_active = is_box && self.jumper_focused;
             // 跳转输入框显示实时缓存文本，其余元素显示布局阶段确定的文本
-            let display_text = if is_box { self.jumper_text.clone() } else { e.text.clone() };
+            let mut display_text = if is_box { self.jumper_text.clone() } else { e.text.clone() };
+            // 每页条数折叠按钮的文字尾部 ▾ 是排版/断言用的占位符，不交给字体绘制
+            // （U+25BE 在 web 字体下缺字成方框）；改为在按钮右缘画几何箭头。
+            let show_size_arrow = matches!(e.kind, PgCell::SizeOption(_)) && self.size_dropdown;
+            if show_size_arrow {
+                if let Some(stripped) = display_text.strip_suffix(" ▾") {
+                    display_text = stripped.to_string();
+                }
+            }
 
             // 状态色：禁用 > 选中 > 悬停/聚焦 > 常规（悬停/选中用主色描边+文字，Element UI 翻页风格）
             let (border_color, tcolor, fill) = if e.disabled {
@@ -938,6 +946,13 @@ impl Pagination {
                     .with_font(Font::new(theme.font_family.clone(), FONT));
                 let tdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tcolor)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, tdraw)));
+
+                if show_size_arrow {
+                    crate::common::icon_draw::draw_chevron(
+                        render, e.x + e.w - 12.0, e.y + e.h / 2.0, 3.0, 3.0, 1.6,
+                        tcolor, if self.size_expanded { b'u' } else { b'd' },
+                    );
+                }
 
                 // 聚焦光标（输入文本后绘制竖线）
                 if jumper_active {

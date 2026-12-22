@@ -197,7 +197,7 @@ pub struct TextVertex {
 
 /// 文字管线 WGSL：从 **R8 灰度 atlas** 采样单通道覆盖度 `cov`，与逐顶点预乘色相乘
 /// 得预乘输出（`color.rgb * cov`、`color.a * cov`），与图元/图像同一 `ONE/ONE_MINUS_SRC_ALPHA` over 混合。
-/// 放弃 LCD 子像素（`TEXT_SUBPIXEL`）：字形以 cosmic-text `Format::Alpha` 灰度光栅，覆盖度自带 AA。
+/// 不采用 LCD 子像素：字形以 cosmic-text `Format::Alpha` 灰度光栅，覆盖度自带 AA。
 pub const TEXT_SHADER: &str = r#"
 @group(0) @binding(0)
 var tex_sampler: sampler;

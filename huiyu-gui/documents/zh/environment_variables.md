@@ -37,7 +37,7 @@ flowchart TD
     ROOT["运行期配置"] --> DIAG["A.2 诊断开关（15）<br/>插桩 / 看门狗 / 门禁 / 泵让出"]
     ROOT --> CPU["A.3 CPU 渲染（3）<br/>并行光栅 / 带数 / 脏区拆分"]
     ROOT --> GPU["A.4 GPU 直出（2）<br/>MSAA 逃生 / 流层上限"]
-    ROOT --> LINK["A.5 链路选择（3）<br/>软渲 / 渲染缩放 / 子像素序"]
+    ROOT --> LINK["A.5 链路选择（2）<br/>软渲 / 渲染缩放"]
     ROOT --> DSL["A.6 DSL 语义（3）<br/>严格档 / 重放对照"]
     ROOT --> BUILD["A.7 构建工具（4）<br/>项目根 / 签名目录 / 预压缩 / JDK"]
     ROOT --> OTHER["非前缀（3）<br/>WGPU_BACKEND / RUST_LOG / RUST_BACKTRACE"]
@@ -255,13 +255,12 @@ flowchart TD
 
 ---
 
-## 6. 链路选择与平台（A.5，3 个）
+## 6. 链路选择与平台（A.5，2 个）
 
 | 环境变量 | 作用 | 取值 / 缺省 |
 |---|---|---|
 | `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | **只认一个字面量**：trim 后大小写不敏感等于 `softbuffer`；其余任意值等同未设置 |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`，越界或解析失败 ⇒ 回退入参缺省；**OnceLock 只在建窗时读一次**，运行期动态切换走 `global_api::set_*_render_scale` |
-| `HYGUI_TEXT_SUBPIXEL_ORDER` | LCD 子像素排列（BGR 扩展屏彩边抑制） | `bgr` ⇒ BGR；其余（含未设置）⇒ RGB；OnceLock 进程内读一次 |
 
 ---
 
@@ -310,6 +309,7 @@ flowchart TD
 |---|---|---|
 | CPU | `HYGUI_PAR_COPY`、`HYGUI_BAND_CULL`、`HYGUI_OVERLAY_PARTIAL_BG`、`HYGUI_TEXT_CACHE_CAP`、`HYGUI_TEXT_SHAPE_CACHE`、`HYGUI_BLIT_CLIP_HOIST`、`HYGUI_C3_HOVER_CLIP`、`HYGUI_WIDGET_ROW_DIRTY`、`HYGUI_SCROLL_BLIT`、`HYGUI_CHILD_COAT`、`HYGUI_LABEL_TEXT_INCR` | 固化恒开 |
 | CPU | `HYGUI_CURSOR_ENTER_DEDUP_MS` | 固化为常量 200 |
+| CPU | `HYGUI_TEXT_SUBPIXEL_ORDER` | 2026-12-22 子像素路径整体删除（实测比灰度 AA 更糊）；文字统一走灰度 + 桌面 100% 屏 2× 超采样 |
 | GPU | `HYGUI_GPU_COMPOSITE_SCISSOR`、`HYGUI_GPU_BATCH`、`HYGUI_GPU_TEXT_CACHE`、`HYGUI_GPU_PREMULTIPLY` | 固化恒开 |
 | GPU | `HYGUI_GPU_MSAA_1X`、`HYGUI_GPU_PRESENT_SAMPLE` | 实验开关删除（默认 4×，呈现恒走原 copy 通路） |
 | 平台 | `HYGUI_METAL_XACT`、`HYGUI_METAL_RESIDENT` | 前者恒 false、后者通路保留但产品档恒关 |

@@ -1452,15 +1452,12 @@ impl Select {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
             }
 
-            // 多选：为已选项绘制勾选标记
+            // 多选：为已选项绘制勾选标记（几何对勾，不依赖字体字形）
             if self.is_multiple && self.is_option_selected(orig_idx) {
-                let check = Text::new(
-                    (list_x + 8.0) as i32,
-                    (option_y + (item_h - self.font_size) / 2.0) as i32,
-                    "✓".to_string(),
-                ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
+                let cy = option_y + (item_h - self.font_size) / 2.0;
+                crate::common::icon_draw::draw_check(
+                    render, list_x + 8.0, cy, self.font_size, 2.0, label_color,
+                );
             }
 
             let text = Text::new(
@@ -1577,15 +1574,12 @@ impl Select {
                         render.draw_shape(Shape::Rectangle(ShapeAttr(option_rect, draw_attr)));
                     }
 
-                    // 多选：为已选项绘制勾选标记
+                    // 多选：为已选项绘制勾选标记（几何对勾，不依赖字体字形）
                     if is_multiple && is_selected {
-                        let check = Text::new(
-                            (px + 10.0) as i32,
-                            (option_y + (item_h - font_size) / 2.0) as i32,
-                            "✓".to_string(),
-                        ).with_font(Font::new(theme.font_family.clone(), font_size));
-                        let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
-                        render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
+                        let cy = option_y + (item_h - font_size) / 2.0;
+                        crate::common::icon_draw::draw_check(
+                            render, px + 10.0, cy, font_size, 2.0, label_color,
+                        );
                     }
 
                     let text = Text::new(

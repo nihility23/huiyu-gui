@@ -4538,9 +4538,8 @@ overlay_toggle / all_three / idle）：
 |---|---|---|
 | `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | **只认一个字面量**：trim 后大小写不敏感等于 `softbuffer`（`env_raw` 手比，不走布尔口径）；其余任意值等同未设置 |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`，越界或解析失败 ⇒ 回退入参缺省；**`OnceLock` 只在建窗时读一次**，故它只是「初值」——运行期动态切换走 `global_api::set_*_render_scale` |
-| `HYGUI_TEXT_SUBPIXEL_ORDER` | LCD 子像素排列（BGR 扩展屏彩边抑制） | `bgr` ⇒ BGR；其余（含未设置）⇒ RGB；`OnceLock` 进程内读一次 |
 
-已删除：`HYGUI_METAL_XACT`（`presentsWithTransaction` 恒为 false，present 恒可在任意单线程执行）与 `HYGUI_METAL_RESIDENT`（驻留纹理通路保留在代码内，但环境变量通道已删除、产品档位恒关）。
+已删除：`HYGUI_METAL_XACT`（`presentsWithTransaction` 恒为 false，present 恒可在任意单线程执行）与 `HYGUI_METAL_RESIDENT`（驻留纹理通路保留在代码内，但环境变量通道已删除、产品档位恒关）；`HYGUI_TEXT_SUBPIXEL_ORDER`（2026-12-22 子像素路径整体删除，实测比灰度 AA 更糊，文字统一走灰度 + 桌面 100% 屏 2× 超采样）。
 
 ### A.6 DSL 语义与绑定重放的对照开关（正确性，不是性能）
 

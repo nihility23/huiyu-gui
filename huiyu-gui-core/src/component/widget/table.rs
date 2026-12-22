@@ -5157,12 +5157,17 @@ impl Table {
         let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
 
-        let arrow = if collapsed { "▸" } else { "▾" };
-        let label = format!("{} {}（{}）", arrow, g.key, g.members.len());
+        // 分组展开箭头几何绘制（▸/▾ 在 web 字体下缺字）；文本去掉箭头前缀并右移让位。
         let font_size = 13.0;
-        let avail_w = (self.width - 24.0).max(0.0);
+        let cy = y + self.row_height / 2.0;
+        crate::common::icon_draw::draw_chevron(
+            render, self.x + 12.0, cy, 3.0, 3.0, 1.6, theme.on_surface_color.clone(),
+            if collapsed { b'r' } else { b'd' },
+        );
+        let label = format!("{}（{}）", g.key, g.members.len());
+        let avail_w = (self.width - 40.0).max(0.0);
         let text = self.fit_text(&*render, &label, font_size, avail_w);
-        let tx = self.x + 10.0;
+        let tx = self.x + 24.0;
         let ty = y + (self.row_height - font_size) / 2.0;
         let text_obj = Text::new(tx as i32, ty as i32, text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -5312,14 +5317,12 @@ impl Table {
                 let depth = self.tree_indent_of(row_idx);
                 let has_kids = self.tree_has_children.get(row_idx).copied().unwrap_or(false);
                 if has_kids {
-                    let arrow = if self.tree_row_expanded(row_idx) { "▾" } else { "▸" };
                     let ax = x_offset + 4.0 + depth as f32 * 14.0;
-                    let ay = y + (self.row_height - 12.0) / 2.0;
-                    let obj = Text::new(ax as i32, ay as i32, arrow.to_string())
-                        .with_font(Font::new(theme.font_family.clone(), 12.0));
-                    let attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
-                    render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
+                    let ay = y + self.row_height / 2.0;
+                    crate::common::icon_draw::draw_chevron(
+                        render, ax, ay, 3.0, 3.0, 1.6, theme.on_surface_color.clone(),
+                        if self.tree_row_expanded(row_idx) { b'd' } else { b'r' },
+                    );
                 }
             }
 

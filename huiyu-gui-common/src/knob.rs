@@ -29,7 +29,7 @@
 //! 其后第三阶段 SCROLL_BLIT 缺陷修复转正，`HYGUI_SCROLL_BLIT` 同批固化删除环境变量通道。
 //! 详情见 ReadMe 附录 A「已固化」标记行。
 //!
-//! 复杂格式开关（如 `HYGUI_CALLBACK_GATE` 的门表、`HYGUI_TEXT_SUBPIXEL_ORDER` 的枚举、
+//! 复杂格式开关（如 `HYGUI_CALLBACK_GATE` 的门表、已移除的 `HYGUI_TEXT_SUBPIXEL_ORDER` 枚举、
 //! `HYGUI_SURFACE=softbuffer` 的字面量匹配）不走布尔口径，由各自模块用 [`env_raw`] 解析，
 //! 但取值口径仍以本文档为准并记录在 ReadMe「运行期开关速查」。
 

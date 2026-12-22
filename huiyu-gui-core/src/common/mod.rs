@@ -27,3 +27,5 @@ pub mod perf;
 pub mod win_client;
 /// Overlay 整帧离屏导出（P2-10）：内容树 + 常驻层 + 全部 Overlay 合成到 RGBA / PNG。
 pub mod frame_export;
+/// 框架自绘图标（✓/✕/▸/▾/⌄）的几何绘制收口：不依赖字体，消除 web 缺字方框。
+pub mod icon_draw;

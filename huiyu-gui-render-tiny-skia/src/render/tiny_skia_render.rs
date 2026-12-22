@@ -54,10 +54,6 @@ pub struct TinySkiaRender {
     height: u32,
     /// 缩放因子（用于高 DPI 显示）
     scale_factor: f32,
-    /// LCD 子像素物理排列（见 [`SubpixelOrder`]）。初始值取进程级环境变量
-    /// `HYGUI_TEXT_SUBPIXEL_ORDER`（缺省 RGB，与既有行为一致）。渲染实例本就 per-window，
-    /// 故每个窗口各持一份，为将来「按屏配置」预留结构：BGR 面板的窗口据其在 blit 时交换 R/B。
-    subpixel_order: SubpixelOrder,
     /// 像素图缓冲区（线程安全）
     pixmap: RwLock<Pixmap>,
     /// 字体系统（用于文本渲染）
@@ -199,19 +195,12 @@ pub struct TinySkiaRender {
     last_profile: Mutex<RasterProfile>,
 }
 
-/// 缓存的单行文本光栅化结果。
-/// - 灰度模式（subpixel=false）：data 为物理像素 RGBA，长度 = w*h*4（沿用既有预乘约定）。
-/// - 子像素模式（subpixel=true）：data 为每像素 3 字节的 R/G/B 子像素覆盖度，长度 = w*h*3；
-///   text_rgb 保存文字颜色，blit 时按子像素通道分别混合到背景。
+/// 缓存的单行文本光栅化结果。data 为物理像素预乘 RGBA，长度 = w*h*4。
 struct CachedTextBitmap {
     w: u32,
     h: u32,
-    /// 像素数据（灰度 RGBA 4/像素，或子像素覆盖度 RGB 3/像素）
+    /// 像素数据（预乘 RGBA，4 字节/像素）
     data: Vec<u8>,
-    /// 是否为子像素(ClearType 风格)光栅化结果
-    subpixel: bool,
-    /// 子像素模式下的文字颜色 RGB（灰度模式忽略）
-    text_rgb: [u8; 3],
 }
 
 /// 文本位图缓存的键：(文本内容, 字体族, 字号 bits, 颜色 bits, 缩放因子 bits, 字重, 样式)。
@@ -665,95 +654,40 @@ const TEXT_CACHE_PAD: i32 = 8;
 /// 超限的处理见 [`TinySkiaRender::cache_text_insert`]。
 const TEXT_CACHE_CAP: usize = 512;
 
-/// 文字光栅化的超采样倍率。以 `TEXT_SUPERSAMPLE×` 物理分辨率先光栅化字形，再盒式降采样
-/// 回物理尺寸缓存。
+/// 文字超采样倍率的**全局强制覆盖**（A/B 用）。`None` = 按平台 + 缩放动态决定，
+/// 见 [`TinySkiaRender::text_supersample`]。置 `Some(1)` / `Some(2)` 可强制全场景 1× / 2×。
 ///
-/// 【2026-12-22 收敛为单次超采样】web 低 DPI 已启用整体超采样（render_scale=2，canvas 后备缓冲
-/// 2×、浏览器降采样回 1×），这本身已是 2× 超采样；若再置 2，字形会以 4× 光栅化并经历
-/// 4×→2×（盒式）→2×→1×（浏览器）两级降采样，笔画被反复平均而变粗、发灰、褪色（实测）。
-/// 置 1 后字形在 2× 物理网格光栅化一次、只经浏览器一次降采样，保留 canvas 2× 对报告图的
-/// 清晰度收益，同时消除字形侧那一级盒式模糊；`TEXT_GRAY_CONTRAST` 补偿也随之自动停用。
-/// 置 2 可随时回到「字形 2× 超采样 + 对比度补偿」双级方案做 A/B。
-const TEXT_SUPERSAMPLE: usize = 1;
+/// 【2026-12-22 第三次调校：桌面 100% 屏改走字形 2× 超采样】
+/// 上一轮对桌面 100% 屏启用 cosmic hinting，实测仍发虚——根因是 13px 中文在 1× 网格上
+/// 笔画被 snap 到像素边界，斜笔画（撇/捺）阶梯化。改走超采样：字形先在 2× 网格光栅化
+/// 保留真实轮廓，盒式降采样回 1× 并用 `TEXT_GRAY_CONTRAST` 收窄半灰边缘。桌面端只有字形
+/// 这一级降采样（不像 web 还有 canvas 第二级），不会两级叠加把字压粗。
+/// - 桌面 100% 屏（scale_factor < 1.5）：2×。
+/// - 桌面 200% 主屏（scale_factor >= 1.5）：1× —— 2× 网格本身已足够清晰。
+/// - web（wasm32）：1× —— canvas 后备缓冲已 2× 降采样，字形侧不再叠加。
+const TEXT_SUPERSAMPLE_OVERRIDE: Option<usize> = None;
 
-/// 灰度 AA 路径的字形 hinting 开关（方案2）。
+/// 灰度 AA 路径字形 hinting 的**全局强制覆盖开关**（A/B 用）。
 ///
-/// cosmic-text 0.14.2 的 `SwashCache::get_image → swash_image` 硬编码 `.hint(true)`，
-/// 外部无法配置；在 web 低 DPI 整体超采样（render_scale=2）下字形以 2× 字号光栅化，
-/// autohint 会把笔画量化到 2× 网格。中文小字在该网格上的 autohint 易造成笔画粗细不均
-/// （「毛刺」/「加粗」），关掉后保留字形真实轮廓，由 2× canvas 降采样出干净边缘。
+/// 实际是否启用由 [`TinySkiaRender::gray_hint_enabled`] 按平台 + 缩放动态决定：桌面 100% 屏
+/// 启用（1× 网格需要 hinting 对齐笔画恢复锐度），200% 主屏与 web 端恒关闭。本常量置 true
+/// 可强制所有场景启用、置 false 交回动态判断。
 ///
-/// 置 false 时走本文件自建的 swash `Format::Alpha` 灰度光栅化循环（结构与子像素路径
-/// 一致，但输出单通道灰度掩码），以 `.hint(false)` 保留字形真实轮廓；置 true 则退回
-/// cosmic-text 自带 hinting 的 `SwashCache::with_pixels` 路径，便于 A/B 对比。
+/// 历史背景（方案2）：cosmic-text 0.14.2 的 `SwashCache::get_image → swash_image` 硬编码
+/// `.hint(true)`，外部无法配置；web 低 DPI 整体超采样（render_scale=2）下字形以 2× 字号
+/// 光栅化，autohint 把笔画量化到 2× 网格，中文小字易笔画粗细不均（「毛刺」/「加粗」），
+/// 故 web 端走本文件自建的 swash `Format::Alpha` 灰度光栅化（`.hint(false)`，保留真实轮廓）。
 const TEXT_GRAY_HINT: bool = false;
 
 /// 字形超采样盒式降采样后的覆盖度对比度补偿（百分比，100 = 不补偿）。
 ///
-/// `TEXT_SUPERSAMPLE=2` 的 2×2 盒式平均等效于一次轻微模糊：笔画边缘的半灰覆盖度被摊向
+/// 2× 超采样的 2×2 盒式平均等效于一次轻微模糊：笔画边缘的半灰覆盖度被摊向
 /// 邻像素，视觉上字变粗、发灰、蓝色被冲淡。以 [`TEXT_GRAY_MIDPOINT`] 为不动点做线性拉伸，
 /// 把边缘半灰压回 0、把笔画芯推向实色，同时按 `a'/a` 同步缩放预乘 RGB（颜色不变淡）。
-/// 仅在 `TEXT_SUPERSAMPLE > 1` 时生效，1× 路径逐位不变。
+/// 仅在超采样倍率 > 1（当前桌面 100% 屏）时生效，1× 路径逐位不变。
 const TEXT_GRAY_CONTRAST: i32 = 135;
 /// 覆盖度补偿的中性点（>128 时笔画略微收细，抵消降采样带来的加粗）。
 const TEXT_GRAY_MIDPOINT: i32 = 140;
-
-/// 是否启用 ClearType 风格 LCD 子像素文字渲染。
-/// 【2026-12-21 默认关闭】此前启用时仅在低 DPI（scale_factor < 1.5，典型 100% 屏）生效，
-/// 但扩展屏（100%）实测子像素路径观感比灰度 AA 更糊：swash 子像素覆盖度与 cosmic-text 布局口径
-/// 存在偏差，彩边抑制不足以抵消。现默认关闭，低 DPI 统一走灰度 AA（与高 DPI 一致）。
-/// 代码结构与 `HYGUI_TEXT_SUBPIXEL_ORDER` 配置保留，便于后续改进后重新启用；如需恢复置 true。
-const TEXT_SUBPIXEL: bool = false;
-
-/// 子像素彩边抑制强度（0~100）。把每个像素的 R/G/B 三子像素覆盖度向它们的均值靠拢：
-/// 0 = 纯子像素（最锐利，但笔画边缘彩色纹最明显）；100 = 三通道等覆盖（等价灰度，无彩边但
-/// 失去子像素锐度）。取中间值可在保留大部分横向锐度的同时压掉"毛刺"般的彩色描边。默认 40。
-const TEXT_SUBPIXEL_FRINGE: u32 = 40;
-
-/// LCD 物理子像素排列。swash 的 `Format::Subpixel` 恒按 [左,中,右]→[R,G,B] 约定输出每像素
-/// 三通道覆盖度，该约定仅在 RGB 排列面板上正确；BGR 面板物理最左子像素是蓝，须把最左/最右
-/// 两槽对调（即写像素时交换 R/B 覆盖度），否则笔画边缘出现方向相反的彩色纹，观感比灰度 AA 更糊。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SubpixelOrder {
-    Rgb,
-    Bgr,
-}
-
-/// 从环境变量 `HYGUI_TEXT_SUBPIXEL_ORDER` 读取子像素排列：值为 `bgr`（不区分大小写）→ Bgr，
-/// 其余（含 `rgb` / 未设置）→ Rgb。**默认 Rgb 与既有行为完全一致**，不影响绝大多数 RGB 屏；
-/// BGR 扩展屏（低 DPI 才触发子像素）设为 `bgr` 即可消除彩边并恢复横向锐度。进程级读取一次缓存。
-/// Windows 无公开 API 可靠查询每显示器排列，故无法自动检测，只能显式配置。
-fn subpixel_order_from_env() -> SubpixelOrder {
-    static ORDER: std::sync::OnceLock<SubpixelOrder> = std::sync::OnceLock::new();
-    *ORDER.get_or_init(|| match std::env::var("HYGUI_TEXT_SUBPIXEL_ORDER") {
-        Ok(v) if v.trim().eq_ignore_ascii_case("bgr") => SubpixelOrder::Bgr,
-        _ => SubpixelOrder::Rgb,
-    })
-}
-
-/// 判断文本是否包含彩色位图字形（emoji / 符号象形）。
-///
-/// LCD 子像素光栅化路径（[`rasterize_text_subpixel`]）以每像素 3 字节灰度覆盖度存储，
-/// 无法合成彩色位图字形——它对 `Content::Color` 直接跳过，导致 emoji 被画成空白（仍占位宽）。
-/// 含此类字符的文本改走灰度 AA 路径（cosmic-text `Buffer::draw` 能绘制彩色 emoji）。代价仅是
-/// 这些少量标签在低 DPI 下失去子像素横向锐度，普通中英文文本仍走子像素路径保持清晰。
-fn contains_color_emoji(text: &str) -> bool {
-    text.chars().any(|c| {
-        let cp = c as u32;
-        // 星平面码点几乎全是 emoji（📋🎨…）；BMP 内再覆盖技术/几何/装饰符号及变体选择符。
-        // 注意：不纳入箭头区 0x2190..=0x21FF（→ ← ↑ ↔ 等）——该段全部为文本呈现的单色
-        // 字形（无默认 emoji），子像素路径可正确光栅化；若误列入会让「进入 →」这类按钮
-        // 在低 DPI（100% 扩展屏）退回灰度 AA，比相邻子像素文字明显发虚。
-        cp > 0xFFFF
-            || matches!(cp,
-                0x200D            // ZWJ（组合 emoji）
-                | 0x2300..=0x23FF // 杂项技术符号（⏳  等）
-                | 0x25A0..=0x27BF // 几何图形/杂项符号与装饰符（★ ▶ ● ☑ ✍ 等）
-                | 0x2B00..=0x2BFF // 杂项符号与箭头
-                | 0xFE00..=0xFE0F // 变体选择符（emoji 呈现）
-            )
-    })
-}
 
 /// **P2-9 字体回退实现**：在 cosmic-text 平台默认回退（`PlatformFallback`）之上，把
 /// [`fallback_font_families`]（CJK → 符号/图标 → 彩色 emoji）作为 `common_fallback` 返回。
@@ -983,6 +917,79 @@ fn upscale_row_swizzle(src_row: &[u8], dst_row: &mut [u32], xmap: &[usize], x0: 
         }
         let rgba = &src_row[i..i + 4];
         *slot = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+    }
+}
+
+/// 高质量降采样的**一维 taps**：输出第 `i` 个像素覆盖源区间
+/// `[i*src/dst, (i+1)*src/dst)`，返回落在该区间内的源下标及其面积权重。
+///
+/// 仅用于 `src > dst`（渲染面比呈现面大，即 `render_scale>1` 的矢量超采样）。
+/// 权重按真实覆盖宽度计算，边界像素可以只占一部分，比最近邻抽样保留更多笔画信息。
+/// 整幅只算一次两张表（表长 = 输出宽/高），避免逐像素重复做浮点除。
+fn downscale_axis_taps(dst: usize, src: usize) -> Vec<Vec<(usize, f32)>> {
+    let scale = src as f32 / dst.max(1) as f32;
+    (0..dst)
+        .map(|i| {
+            let f0 = i as f32 * scale;
+            let f1 = f0 + scale;
+            let mut taps = Vec::new();
+            let mut s = f0.floor() as usize;
+            let e = f1.ceil() as usize;
+            while s < e && s < src {
+                let w = ((s + 1) as f32).min(f1) - (s as f32).max(f0);
+                if w > 0.0 {
+                    taps.push((s, w));
+                }
+                s += 1;
+            }
+            taps
+        })
+        .collect()
+}
+
+/// 面积平均降采样一行：对 `ytaps` 覆盖的若干源行、`xtaps[ox]` 覆盖的若干源列做
+/// 二维加权平均，结果重排为 softbuffer 的 0RGB 写入 `dst_row` 的 `[x0, x1)`。
+///
+/// pixmap 是**预乘 RGBA8**，在预乘空间做 box filter 即为正确的 alpha 合成降采样；
+/// 与 `swizzle_rgba_to_0rgb` 一致丢弃 alpha（桌面窗口有 clear color、恒不透明）。
+/// 这样 `render_scale>1` 时字形轮廓与细线条图标以更细网格光栅化后平滑收敛，
+/// 而不是被 `upscale_axis_map` 的最近邻抽样丢掉像素。
+#[inline]
+fn downscale_row_swizzle(
+    pixmap_data: &[u8],
+    pw: usize,
+    ytaps: &[(usize, f32)],
+    xtaps: &[Vec<(usize, f32)>],
+    dst_row: &mut [u32],
+    x0: usize,
+    x1: usize,
+) {
+    for ox in x0..x1 {
+        let (mut rs, mut gs, mut bs, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &(sy, wy) in ytaps {
+            let start = sy * pw * 4;
+            let end = start + pw * 4;
+            if end > pixmap_data.len() {
+                continue;
+            }
+            let row = &pixmap_data[start..end];
+            for &(sx, wx) in &xtaps[ox] {
+                let w = wx * wy;
+                let i = sx * 4;
+                if i + 4 > row.len() {
+                    continue;
+                }
+                rs += row[i] as f32 * w;
+                gs += row[i + 1] as f32 * w;
+                bs += row[i + 2] as f32 * w;
+                wsum += w;
+            }
+        }
+        let inv = 1.0 / wsum.max(f32::EPSILON);
+        let r = (rs * inv) as u32;
+        let g = (gs * inv) as u32;
+        let b = (bs * inv) as u32;
+        dst_row[ox] = b | (g << 8) | (r << 16);
     }
 }
 
@@ -1618,7 +1625,6 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(false),
             clear_rgba: self.clear_rgba,
-            subpixel_order: self.subpixel_order,
             output_size: (self.width, h),
             present_rects: Mutex::new(None),
             last_phases_us: Mutex::new((0.0, 0.0)),
@@ -2160,7 +2166,6 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
             clear_rgba: [30, 30, 35, 255],
-            subpixel_order: subpixel_order_from_env(),
             output_size: (width, height),
             present_rects: Mutex::new(None),
             last_phases_us: Mutex::new((0.0, 0.0)),
@@ -3063,6 +3068,46 @@ impl TinySkiaRender {
     /// 不同 DPI 的屏幕移动时，同一逻辑字号对应不同的物理光栅，若不纳入 key 会复用错误分辨率
     /// 的位图（表现为文字发虚或过小）。含 weight/style 判别值是因为富文本的同一段文本可能以
     /// 不同字重/样式绘制，需区分缓存。
+    /// 灰度 AA 路径是否启用字形 hinting（2026-12-22）。
+    ///
+    /// 桌面端 100% 扩展屏（scale_factor < 1.5）字形以 1× 网格直接光栅化，无 hinting 时笔画边缘
+    /// 覆盖度粗糙、发虚；启用 cosmic-text 自带 hinting（`with_pixels`，内部 `.hint(true)`）让
+    /// 笔画对齐像素网格，恢复锐度。
+    ///
+    /// 零回归隔离：
+    /// - web 端（wasm32）恒 false——web 低 DPI 已由 `render_scale=2` 把 `self.scale_factor`
+    ///   提到 2.0，本身就不满足 <1.5；此处再显式排除，确保 web 路径逐字节不变。
+    /// - 桌面 200% 主屏（scale_factor=2.0）不满足 <1.5，继续走无 hinting 自建路径，不变。
+    /// - 缓存键含 scale_factor，两档位图互不串味（见 `text_cache_key`）。
+    ///
+    /// 全局常量 [`TEXT_GRAY_HINT`] 置 true 可强制全场景启用（A/B 用）。
+    #[inline]
+    fn gray_hint_enabled(&self) -> bool {
+        if TEXT_GRAY_HINT {
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        { false }
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.scale_factor < 1.5 }
+    }
+
+    /// 当前的字形超采样倍率：桌面 100% 屏（scale_factor < 1.5）走 2×，200% 主屏与 web 恒 1×。
+    ///
+    /// 与 hinting 互斥：超采样靠 2× 网格保留真实轮廓、降采样取锐度，hinting 会把笔画量化回
+    /// 网格导致加粗，故 `rasterize_text_bitmap` 中 `ss>1` 时强制关闭 hinting。缓存键含
+    /// scale_factor，两档位图天然隔离。全局常量 [`TEXT_SUPERSAMPLE_OVERRIDE`] 可 A/B 覆盖。
+    #[inline]
+    fn text_supersample(&self) -> usize {
+        if let Some(v) = TEXT_SUPERSAMPLE_OVERRIDE {
+            return v;
+        }
+        #[cfg(target_arch = "wasm32")]
+        { let _ = self; 1 }
+        #[cfg(not(target_arch = "wasm32"))]
+        { if self.scale_factor < 1.5 { 2 } else { 1 } }
+    }
+
     fn text_cache_key(&self, text: &Text, color_bits: u32) -> TextCacheKey {
         (
             text.content.clone(),
@@ -3171,21 +3216,16 @@ impl TinySkiaRender {
     /// 单行文本的实际光栅化（从 `draw_text_shape` 抽出的「需独占字体状态」段）。
     ///
     /// 抽成独立方法是为了让两趟法的第一趟（[`TinySkiaRender::warm_text_snapshot`]）能在
-    /// 串行阶段直接调用它预热缓存，而不必为了预热伪造一次绘制。子像素分支也一并放在这里。
+    /// 串行阶段直接调用它预热缓存，而不必为了预热伪造一次绘制。
     fn rasterize_text_bitmap(&self, text: &Text, color: CosmicColor) -> CachedTextBitmap {
         // 缓存位图四周预留 TEXT_CACHE_PAD 像素，用于容纳字形的 side bearing /
         // 上下伸部（如 g、y、p 的下沉），避免最后一个字或字符边缘被裁切。
-        // 文字超采样：以 TEXT_SUPERSAMPLE× 物理分辨率光栅化字形，再盒式降采样回物理尺寸。
+        // 文字超采样：以动态倍率（桌面 100% 屏 2×）光栅化字形，再盒式降采样回物理尺寸。
         // 灰度 AA 在小字号 / 低 DPI（如 100% 屏）下边缘覆盖度计算粗糙、笔画发虚；先在更高分辨率
         // 求覆盖度再平均，可得到更平滑、更接近字形真实轮廓的边缘过渡，缓解发虚。位图仍按物理尺寸
         // 缓存与 blit，故对滚动、脏区、缓存 key 等下游逻辑完全透明。倍率为 1 时等价于原始 1× 路径。
-        // 子像素路径已默认关闭（2026-12-21）：低 DPI（scale_factor < 1.5，典型 100% 扩展屏）
-        // 实测子像素观感比灰度 AA 更糊，故统一走灰度 AA。保留开关与代码，便于后续改进后重新启用。
-        // 含彩色 emoji/符号的文本强制走 AA 路径——子像素路径无法合成彩色位图字形会画成空白。
-        if TEXT_SUBPIXEL && self.scale_factor < 1.5 && !contains_color_emoji(&text.content) {
-            return self.rasterize_text_subpixel(text, color);
-        }
-        let ss = TEXT_SUPERSAMPLE as f32;
+        let ss_n = self.text_supersample();
+        let ss = ss_n as f32;
         let physical_font_size = text.font.size * self.scale_factor;
         let render_font_size = physical_font_size * ss;
         let render_line_height = render_font_size * 1.2;
@@ -3253,7 +3293,7 @@ impl TinySkiaRender {
         };
 
         // 高分辨率临时位图（render 空间）：尺寸 = render 文本尺寸 + 两侧各 PAD×ss 余量
-        let pad_r = TEXT_CACHE_PAD * TEXT_SUPERSAMPLE as i32;
+        let pad_r = TEXT_CACHE_PAD * ss_n as i32;
         let rw = ((text_line_w.ceil() as i32) + pad_r * 2).max(1) as u32;
         let rh = ((text_block_h.ceil() as i32) + pad_r * 2).max(1) as u32;
         let mut rdata = vec![0u8; (rw * rh * 4) as usize];
@@ -3263,7 +3303,10 @@ impl TinySkiaRender {
         // 而 GlyphJob 存的正是 cosmic-text 的 (physical_glyph.x, line_y + physical_glyph.y)。
         let mut font_system = self.font_system.lock().unwrap();
         let (base_r, base_g, base_b, _) = color.as_rgba_tuple();
-        if TEXT_GRAY_HINT {
+        // hinting 与超采样互斥：ss>1 时字形在 2× 网格保留真实轮廓，若再 hint 会把笔画
+        // 量化回网格、降采样后加粗（web 端实测）。桌面 100% 屏走超采样路径，关闭 hinting。
+        let use_hint = self.gray_hint_enabled() && ss_n == 1;
+        if use_hint {
             let mut swash_cache = self.swash_cache.lock().unwrap();
             for job in jobs.iter() {
                 swash_cache.with_pixels(&mut font_system, job.cache_key, color, |dx, dy, px_color| {
@@ -3388,17 +3431,17 @@ impl TinySkiaRender {
         drop(font_system);
 
         // 盒式降采样：render 空间 rw×rh → 物理空间 fw×fh（每 ss×ss 块求平均），保持位图与 blit 契约不变
-        let fw = (rw / TEXT_SUPERSAMPLE as u32).max(1);
-        let fh = (rh / TEXT_SUPERSAMPLE as u32).max(1);
+        let fw = (rw / ss_n as u32).max(1);
+        let fh = (rh / ss_n as u32).max(1);
         let mut bmp_data = vec![0u8; (fw * fh * 4) as usize];
-        let n = (TEXT_SUPERSAMPLE * TEXT_SUPERSAMPLE) as u32;
+        let n = (ss_n * ss_n) as u32;
         for fy in 0..fh {
             for fx in 0..fw {
                 let mut acc = [0u32; 4];
-                for sy in 0..TEXT_SUPERSAMPLE as u32 {
-                    for sx in 0..TEXT_SUPERSAMPLE as u32 {
-                        let ry = fy * TEXT_SUPERSAMPLE as u32 + sy;
-                        let rx = fx * TEXT_SUPERSAMPLE as u32 + sx;
+                for sy in 0..ss_n as u32 {
+                    for sx in 0..ss_n as u32 {
+                        let ry = fy * ss_n as u32 + sy;
+                        let rx = fx * ss_n as u32 + sx;
                         if ry < rh && rx < rw {
                             let i = ((ry as usize) * (rw as usize) + rx as usize) * 4;
                             for c in 0..4 {
@@ -3416,7 +3459,7 @@ impl TinySkiaRender {
 
         // 盒式降采样对比度补偿：收窄半灰边缘、推实笔画芯，抵消 ss×ss 平均带来的加粗与褪色。
         // bmp_data 为预乘 RGBA，故 alpha 变化时 RGB 按 a'/a 同步缩放以保持字色不变。
-        if TEXT_SUPERSAMPLE > 1 && (TEXT_GRAY_CONTRAST != 100 || TEXT_GRAY_MIDPOINT != 128) {
+        if ss_n > 1 && (TEXT_GRAY_CONTRAST != 100 || TEXT_GRAY_MIDPOINT != 128) {
             for o in (0..bmp_data.len()).step_by(4) {
                 let a = bmp_data[o + 3] as i32;
                 if a == 0 {
@@ -3439,7 +3482,7 @@ impl TinySkiaRender {
             }
         }
 
-        CachedTextBitmap { w: fw, h: fh, data: bmp_data, subpixel: false, text_rgb: [0, 0, 0] }
+        CachedTextBitmap { w: fw, h: fh, data: bmp_data }
     }
 
     /// 两趟法的第一趟：串行把所有待绘文本预热进位图缓存，取出本帧的只读快照，
@@ -3549,173 +3592,6 @@ impl TinySkiaRender {
         }
     }
 
-    /// 以 ClearType 风格 LCD 子像素（swash `Format::Subpixel`）光栅化单行文本，返回子像素缓存位图。
-    ///
-    /// 绕过 cosmic-text 的 `Buffer::draw`（其内部 `with_pixels` 只处理灰度 `Content::Mask`，
-    /// 对 `Content::SubpixelMask` 直接忽略），改为逐字形自建 `ScaleContext` 并以 `hint(true)` +
-    /// `Format::Subpixel` 渲染，得到每像素 R/G/B 三子像素覆盖度。因 `get_font` 需 `&mut font_system`
-    /// 与 `buffer` 的可变借用冲突，故先在布局阶段把字形收集为 `GlyphJob` 列表、释放借用后再光栅化。
-    fn rasterize_text_subpixel(&self, text: &Text, color: CosmicColor) -> CachedTextBitmap {
-        let physical_font_size = text.font.size * self.scale_factor;
-        let line_height = physical_font_size * 1.2;
-        let metrics = Metrics::new(physical_font_size, line_height);
-
-        // **C4 第一级**：子像素路径同样复用 shaping 结果（mode=1，物理字号坐标系）。
-        let layout_key = self.text_layout_key(text, 1);
-        let (jobs, text_line_w, text_block_h) = match self.cached_text_layout(&layout_key) {
-            Some(layout) => (Arc::clone(&layout.jobs), layout.line_w, layout.block_h),
-            None => {
-                let (jobs, line_w, block_h) = {
-                    let mut font_system = self.font_system.lock().unwrap();
-                    let mut buffer = Buffer::new(&mut font_system, metrics);
-                    let mut buffer = buffer.borrow_with(&mut font_system);
-                    let max_width = text.max_width.map(|w| w as f32 * self.scale_factor);
-                    buffer.set_size(max_width, None);
-                    // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体
-                    // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
-                    let (style, flags) = self.style_attrs(text.font.style);
-                    let attrs = Attrs::new()
-                        .family(self.family_for(&text.font.family))
-                        .weight(map_weight(text.font.weight))
-                        .style(style)
-                        .cache_key_flags(flags);
-                    buffer.set_text(&text.content, &attrs, Shaping::Advanced);
-                    buffer.shape_until_scroll(true);
-
-                    let mut line_w = 0.0f32;
-                    // 与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
-                    // 否则多行文本只有首行进得了位图。
-                    let mut block_h = line_height;
-                    let mut jobs: Vec<GlyphJob> = Vec::new();
-                    for run in buffer.layout_runs() {
-                        if run.line_w > line_w {
-                            line_w = run.line_w;
-                        }
-                        let bottom = run.line_top + run.line_height;
-                        if bottom > block_h {
-                            block_h = bottom;
-                        }
-                        let line_y = run.line_y as i32;
-                        for glyph in run.glyphs.iter() {
-                            let pg = glyph.physical((0., 0.), 1.0);
-                            jobs.push(GlyphJob {
-                                cache_key: pg.cache_key,
-                                x: pg.x,
-                                y: line_y + pg.y,
-                            });
-                        }
-                    }
-                    (jobs, line_w, block_h)
-                }; // font_system 可变借用在此释放
-                let jobs = Arc::new(jobs);
-                self.store_text_layout(layout_key, Arc::new(TextLayout {
-                    jobs: Arc::clone(&jobs),
-                    line_w,
-                    block_h,
-                }));
-                (jobs, line_w, block_h)
-            }
-        };
-
-        let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
-        let bmp_h = ((text_block_h.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
-        // 每像素 3 字节子像素覆盖度（R/G/B）
-        let mut cov = vec![0u8; (bmp_w * bmp_h * 3) as usize];
-
-        let mut font_system = self.font_system.lock().unwrap();
-        let mut context = swash::scale::ScaleContext::new();
-        for job in jobs.iter() {
-            let ck = job.cache_key;
-            let font = match font_system.get_font(ck.font_id) {
-                Some(f) => f,
-                None => continue,
-            };
-            let sfont = font.as_swash();
-            let size = f32::from_bits(ck.font_size_bits);
-            let mut scaler = context.builder(sfont).size(size).hint(true).build();
-            let offset = swash::zeno::Vector::new(ck.x_bin.as_float(), ck.y_bin.as_float());
-            let transform = if ck.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
-                Some(swash::zeno::Transform::skew(
-                    swash::zeno::Angle::from_degrees(14.0),
-                    swash::zeno::Angle::from_degrees(0.0),
-                ))
-            } else {
-                None
-            };
-            let image = swash::scale::Render::new(&[
-                swash::scale::Source::ColorOutline(0),
-                swash::scale::Source::ColorBitmap(swash::scale::StrikeWith::BestFit),
-                swash::scale::Source::Outline,
-            ])
-            .format(swash::zeno::Format::Subpixel)
-            .offset(offset)
-            .transform(transform)
-            .render(&mut scaler, ck.glyph_id);
-
-            let img = match image {
-                Some(i) => i,
-                None => continue,
-            };
-            let gx = job.x + img.placement.left + TEXT_CACHE_PAD;
-            let gy = job.y - img.placement.top + TEXT_CACHE_PAD;
-            let w = img.placement.width as usize;
-            let h = img.placement.height as usize;
-            match img.content {
-                // LCD 子像素掩码：每像素 4 字节（R/G/B 覆盖度 + A=0）
-                swash::scale::image::Content::SubpixelMask => {
-                    for oy in 0..h {
-                        for ox in 0..w {
-                            let px = gx + ox as i32;
-                            let py = gy + oy as i32;
-                            if px < 0 || py < 0 || px as u32 >= bmp_w || py as u32 >= bmp_h {
-                                continue;
-                            }
-                            let si = (oy * w + ox) * 4;
-                            let di = ((py as usize) * (bmp_w as usize) + px as usize) * 3;
-                            for c in 0..3 {
-                                let src = img.data[si + c];
-                                if src > cov[di + c] {
-                                    cov[di + c] = src;
-                                }
-                            }
-                        }
-                    }
-                }
-                // 灰度掩码（位图 emoji 等）：把单通道覆盖度复制到 R/G/B
-                swash::scale::image::Content::Mask => {
-                    for oy in 0..h {
-                        for ox in 0..w {
-                            let px = gx + ox as i32;
-                            let py = gy + oy as i32;
-                            if px < 0 || py < 0 || px as u32 >= bmp_w || py as u32 >= bmp_h {
-                                continue;
-                            }
-                            let si = oy * w + ox;
-                            let di = ((py as usize) * (bmp_w as usize) + px as usize) * 3;
-                            let src = img.data[si];
-                            for c in 0..3 {
-                                if src > cov[di + c] {
-                                    cov[di + c] = src;
-                                }
-                            }
-                        }
-                    }
-                }
-                // 彩色位图（emoji）：子像素路径无法处理，跳过（极少见）
-                swash::scale::image::Content::Color => {}
-            }
-        }
-
-        let (cr, cg, cb, _) = color.as_rgba_tuple();
-        CachedTextBitmap {
-            w: bmp_w,
-            h: bmp_h,
-            data: cov,
-            subpixel: true,
-            text_rgb: [cr, cg, cb],
-        }
-    }
-
     /// 将缓存的文本位图 blit 到 pixmap 的目标物理坐标，并应用 clip 裁剪
     fn blit_cached_text(&self, cached: &CachedTextBitmap, physical_x: i32, physical_y: i32, clip_rect: &Option<(i32, i32, i32, i32)>) {
         let mut pixmap = self.pixmap.write().unwrap();
@@ -3759,70 +3635,6 @@ impl TinySkiaRender {
             (0, bmp_w)
         };
         perf::bump_by(&perf::BLIT_HOIST_FRAMES, hoist as u64);
-
-        // 子像素分支：data 为每像素 3 字节 R/G/B 覆盖度，pixmap 为 RGBA 字节序（byte0=R）。
-        // 把红/绿/蓝子像素覆盖度分别混合到背景对应通道：dst = dst*(255-cov)/255 + text*cov/255。
-        if cached.subpixel {
-            let [tr, tg, tb] = cached.text_rgb;
-            // BGR 面板：swash 覆盖度按 [左,中,右]=[R,G,B] 约定产出，须把最左/最右两槽对调
-            // （即数据里 byte0 的 R 覆盖度送去写 B、byte2 的 B 覆盖度送去写 R），文字颜色 tr/tg/tb
-            // 不交换——颜色属于墨水本身，与物理子像素位置无关。均值型彩边抑制对调前后等价。
-            let bgr = self.subpixel_order == SubpixelOrder::Bgr;
-            for by in by_lo..by_hi {
-                let draw_y = origin_y + by;
-                if !hoist {
-                    if draw_y < 0 || (draw_y as u32) >= pixmap_height {
-                        continue;
-                    }
-                    if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                        if draw_y < *clip_y1 || draw_y >= *clip_y2 {
-                            continue;
-                        }
-                    }
-                }
-                let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
-                let src_row_start = (by as usize) * (bmp_w as usize);
-                for bx in bx_lo..bx_hi {
-                    let draw_x = origin_x + bx;
-                    if !hoist {
-                        if draw_x < 0 || (draw_x as u32) >= pixmap_width {
-                            continue;
-                        }
-                        if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                            if draw_x < *clip_x1 || draw_x >= *clip_x2 {
-                                continue;
-                            }
-                        }
-                    }
-                    let src_idx = (src_row_start + bx as usize) * 3;
-                    let (cov_r, cov_g, cov_b) = if bgr {
-                        (cached.data[src_idx + 2], cached.data[src_idx + 1], cached.data[src_idx])
-                    } else {
-                        (cached.data[src_idx], cached.data[src_idx + 1], cached.data[src_idx + 2])
-                    };
-                    if cov_r == 0 && cov_g == 0 && cov_b == 0 {
-                        continue;
-                    }
-                    // 彩边抑制：将三通道覆盖度向均值靠拢（fr=0 时保持纯子像素，fr=100 时退化为灰度）。
-                    let (cr, cg, cb) = if TEXT_SUBPIXEL_FRINGE == 0 {
-                        (cov_r as u32, cov_g as u32, cov_b as u32)
-                    } else {
-                        let fr = TEXT_SUBPIXEL_FRINGE;
-                        let mean = (cov_r as u32 + cov_g as u32 + cov_b as u32) / 3;
-                        (
-                            (cov_r as u32 * (100 - fr) + mean * fr) / 100,
-                            (cov_g as u32 * (100 - fr) + mean * fr) / 100,
-                            (cov_b as u32 * (100 - fr) + mean * fr) / 100,
-                        )
-                    };
-                    let dst_idx = (dst_row_start + draw_x as usize) * 4;
-                    pixmap_data[dst_idx]     = ((pixmap_data[dst_idx]     as u32 * (255 - cr) + tr as u32 * cr) / 255) as u8;
-                    pixmap_data[dst_idx + 1] = ((pixmap_data[dst_idx + 1] as u32 * (255 - cg) + tg as u32 * cg) / 255) as u8;
-                    pixmap_data[dst_idx + 2] = ((pixmap_data[dst_idx + 2] as u32 * (255 - cb) + tb as u32 * cb) / 255) as u8;
-                }
-            }
-            return;
-        }
 
         for by in by_lo..by_hi {
             let draw_y = origin_y + by;
@@ -4926,20 +4738,49 @@ impl Render for TinySkiaRender {
             return;
         }
 
-        // 呈现面尺寸（`set_output_size`）与渲染尺寸不等时，本帧要把低分辨率 pixmap
-        // 最近邻上采样铺满呈现缓冲，否则 softbuffer 只会在左上角 1:1 贴出一小块画面。
+        // 呈现面尺寸（`set_output_size`）与渲染尺寸不等时要重采样，否则 softbuffer
+        // 只会在左上角 1:1 贴出一小块画面。两种方向必须分开：
+        //   * 渲染面 < 呈现面（render_scale<1 的性能档）：最近邻上采样铺满；
+        //   * 渲染面 > 呈现面（render_scale>1 的矢量超采样）：面积平均降采样，
+        //     让高分辨率光栅化的字形与细线条平滑收敛，而非被最近邻抽样丢掉像素。
         let (out_w, out_h) = (self.output_size.0.max(1) as usize, self.output_size.1.max(1) as usize);
-        let upscale = out_w != pw || out_h != ph;
-        let (xmap, ymap) = if upscale {
+        let resample = out_w != pw || out_h != ph;
+        let downscale = pw > out_w || ph > out_h;
+        let (xmap, ymap) = if resample && !downscale {
             (upscale_axis_map(out_w, pw), upscale_axis_map(out_h, ph))
         } else {
             (Vec::new(), Vec::new())
+        };
+        let dtaps = if downscale {
+            Some((
+                downscale_axis_taps(out_w, pw),
+                downscale_axis_taps(out_h, ph),
+            ))
+        } else {
+            None
         };
 
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
             if use_full {
-                if upscale {
+                if let Some((xt, yt)) = &dtaps {
+                    // 矢量超采样降采样：整幅按面积加权收敛到呈现面尺寸。
+                    for oy in 0..out_h {
+                        let base = oy * out_w;
+                        if base + out_w > buffer.len() {
+                            break;
+                        }
+                        downscale_row_swizzle(
+                            pixmap_data,
+                            pw,
+                            &yt[oy],
+                            xt,
+                            &mut buffer[base..base + out_w],
+                            0,
+                            out_w,
+                        );
+                    }
+                } else if resample {
                     for oy in 0..out_h {
                         let base = oy * out_w;
                         // 边界判据必须是 buffer.len()：输出比 pixmap 大时若拿 pixmap 字节数
@@ -4993,9 +4834,10 @@ impl Render for TinySkiaRender {
                     if rw == 0 || rh == 0 {
                         continue;
                     }
-                    if upscale {
-                        // 脏区从渲染空间放大映射到输出空间：起点向下取整、终点向上取整，
-                        // 保证放大后每个受影响输出像素都被覆盖（局部提交不残缺）。
+                    if resample {
+                        // 脏区从渲染空间映射到输出空间：起点向下取整、终点向上取整，
+                        // 保证重采样后每个受影响的输出像素都被覆盖（局部提交不残缺）。
+                        // 该取整口径对放大与降采样两个方向都成立。
                         let ox0 = rx * out_w / pw;
                         let oy0 = ry * out_h / ph;
                         let ox1 = (((rx + rw) * out_w) + pw - 1) / pw;
@@ -5008,15 +4850,27 @@ impl Render for TinySkiaRender {
                             if base + out_w > buf_len {
                                 break;
                             }
-                            let sy = ymap[oy];
-                            let src_row = &pixmap_data[sy * pw * 4..(sy * pw + pw) * 4];
-                            upscale_row_swizzle(
-                                src_row,
-                                &mut buffer[base..base + out_w],
-                                &xmap,
-                                ox0,
-                                ox1,
-                            );
+                            if let Some((xt, yt)) = &dtaps {
+                                downscale_row_swizzle(
+                                    pixmap_data,
+                                    pw,
+                                    &yt[oy],
+                                    xt,
+                                    &mut buffer[base..base + out_w],
+                                    ox0,
+                                    ox1,
+                                );
+                            } else {
+                                let sy = ymap[oy];
+                                let src_row = &pixmap_data[sy * pw * 4..(sy * pw + pw) * 4];
+                                upscale_row_swizzle(
+                                    src_row,
+                                    &mut buffer[base..base + out_w],
+                                    &xmap,
+                                    ox0,
+                                    ox1,
+                                );
+                            }
                         }
                         perf::bump_by(&perf::SWIZZLE_PX, ((ox1 - ox0) * (oy1 - oy0)) as u64);
                         out.push(DamageRect {
@@ -5803,11 +5657,8 @@ mod text_style_tests {
 mod p2_9_font_fallback_tests {
     use super::*;
 
-    /// 非透明像素个数（仅灰度/彩色 RGBA 位图；子像素位图不参与统计）。
+    /// 非透明像素个数（预乘 RGBA 位图）。
     fn alpha_pixels(bmp: &CachedTextBitmap) -> usize {
-        if bmp.subpixel {
-            return 0;
-        }
         let n = (bmp.w as usize) * (bmp.h as usize);
         (0..n)
             .filter(|i| bmp.data.get(i * 4 + 3).copied().unwrap_or(0) > 0)
@@ -5816,9 +5667,6 @@ mod p2_9_font_fallback_tests {
 
     /// 彩色像素个数（预乘 RGBA 下 alpha>0 且三通道不全相等）。
     fn colored_pixels(bmp: &CachedTextBitmap) -> usize {
-        if bmp.subpixel {
-            return 0;
-        }
         let n = (bmp.w as usize) * (bmp.h as usize);
         (0..n)
             .filter(|i| {
@@ -5893,7 +5741,6 @@ mod p2_9_font_fallback_tests {
         let r1 = TinySkiaRender::new(160, 96);
         let t = Text::new(0, 0, "😀".to_string());
         let bmp1 = r1.rasterize_text_bitmap(&t, CosmicColor::rgba(255, 255, 255, 255));
-        assert!(!bmp1.subpixel, "含彩色 emoji 的文本必须走灰度/彩色合成路径而非子像素路径");
         assert!(bmp1.w > 0 && bmp1.h > 0, "emoji 位图尺寸应非零");
         if has_family(&r1, "emoji") {
             assert!(alpha_pixels(&bmp1) > 0, "emoji 字形应排出非透明像素");
@@ -6382,6 +6229,88 @@ mod upscale_output_tests {
             "out==pixmap 时必须走恒等分支（默认 1.0 档逐位零回归）"
         );
         assert!(r.take_present_damage().is_none(), "全量提交应返回 None");
+    }
+}
+
+/// `render_scale>1` 矢量超采样的降采样门禁：面积平均必须真的收敛细线条，
+/// 而不是退化成最近邻抽样把像素丢掉。
+#[cfg(test)]
+mod downscale_output_tests {
+    use super::*;
+
+    #[test]
+    fn axis_taps_cover_exact_source_width() {
+        // 16 → 8：每个输出像素恰好覆盖 2 个源像素，权重和为 2.0。
+        let taps = downscale_axis_taps(8, 16);
+        assert_eq!(taps.len(), 8);
+        for (i, t) in taps.iter().enumerate() {
+            assert_eq!(t.len(), 2, "输出 {i} 应覆盖 2 个源像素");
+            let sum: f32 = t.iter().map(|&(_, w)| w).sum();
+            assert!((sum - 2.0).abs() < 1e-4, "输出 {i} 的覆盖宽度应为 2，实际 {sum}");
+        }
+        // 非整数倍也要按真实边界切分（16 → 6，每像素覆盖 2.667）。
+        let frac = downscale_axis_taps(6, 16);
+        let total: f32 = frac.iter().flat_map(|t| t.iter().map(|&(_, w)| w)).sum();
+        assert!((total - 16.0).abs() < 1e-3, "全表权重和应等于源宽 16，实际 {total}");
+    }
+
+    #[test]
+    fn row_swizzle_area_averages_thin_line() {
+        // 16×16 预乘 RGBA：第 8 列是一条 1px 白色细线，其余黑色不透明。
+        let pw = 16usize;
+        let mut data = vec![0u8; pw * 16 * 4];
+        for y in 0..16 {
+            let o = (y * pw + 8) * 4;
+            data[o] = 255;
+            data[o + 1] = 255;
+            data[o + 2] = 255;
+            data[o + 3] = 255;
+        }
+        let xt = downscale_axis_taps(8, pw);
+        let yt = downscale_axis_taps(8, 16);
+        let mut row = vec![0u32; 8];
+        downscale_row_swizzle(&data, pw, &yt[0], &xt, &mut row, 0, 8);
+        // 输出第 4 列覆盖源 x=8,9（白 + 黑）→ 半灰 ≈127；最近邻抽样会取到纯白 255 或纯黑 0。
+        let mid = row[4];
+        let r = (mid >> 16) & 0xff;
+        assert!(
+            (110..=145).contains(&r),
+            "细线应被面积平均成半灰（约127），实际 {r}；若为 255/0 说明退化成最近邻抽样"
+        );
+        assert_eq!(row[0], 0, "远处背景应保持纯黑");
+        assert_eq!(row[7], 0, "远处背景应保持纯黑");
+    }
+
+    #[test]
+    fn render_scale_over_one_fills_output_with_averaged_line() {
+        // 端到端：渲染面 16×16 > 呈现面 8×8，走 dtaps 分支而非最近邻。
+        let mut r = TinySkiaRender::new(16, 16);
+        r.pixmap
+            .write()
+            .unwrap()
+            .fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
+        // 直接用 pixmap 画一列白线（fill_rect 走 tiny-skia 光栅，等价于超采样后的字形笔画）
+        let mut pix = r.pixmap.write().unwrap();
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+        pix.fill_rect(
+            tiny_skia::Rect::from_xywh(8.0, 0.0, 1.0, 16.0).unwrap(),
+            &paint,
+            tiny_skia::Transform::identity(),
+            None,
+        );
+        drop(pix);
+        r.set_output_size(8, 8);
+        r.force_full_damage();
+        let mut buf = vec![0u32; 8 * 8];
+        r.render_to_buffer(&mut buf);
+        let rr = (buf[4] >> 16) & 0xff;
+        assert!(
+            (110..=145).contains(&rr),
+            "降采样后细线应为半灰（约127），实际 {rr}"
+        );
+        assert_eq!(buf[0], 0, "背景应铺满且不串色");
+        assert_eq!(buf[7], 0, "背景应铺满且不串色");
     }
 }
 

@@ -815,15 +815,21 @@ impl ColorPicker {
         render.draw_shape(Shape::Rectangle(ShapeAttr(chip_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)))
                 .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.border_color))))));
-        let chip_text = format!("{} ⌄", vis.format.label());
+        // chip 文本不含箭头（⌄ U+2304 在 web 字体下缺字）；箭头几何绘制在文字右侧。
+        let chip_text = vis.format.label().to_string();
         let chip_tw = render.get_text_width(&chip_text, 10.0);
+        let chip_cx = panel_x + pad + 54.0 / 2.0;
         let chip_text_shape = Text::new(
-            (panel_x + pad + (54.0 - chip_tw) / 2.0) as i32,
+            (chip_cx - chip_tw / 2.0 - 3.0) as i32,
             (box_y + (Self::BOX_H - 10.0) / 2.0) as i32,
             chip_text,
         ).with_font(font.clone());
         render.draw_shape(Shape::Text(ShapeAttr(chip_text_shape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+        crate::common::icon_draw::draw_chevron(
+            render, chip_cx + chip_tw / 2.0 + 5.0, box_y + Self::BOX_H / 2.0,
+            3.0, 2.0, 1.4, theme.on_surface_color.clone(), b'd',
+        );
 
         // 数值框：正在编辑的格子显示输入缓冲区（§84），否则显示当前颜色值。
         let (r, g, b) = (cr, cg, cb);

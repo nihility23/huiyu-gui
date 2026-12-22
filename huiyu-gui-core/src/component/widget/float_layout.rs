@@ -579,20 +579,16 @@ impl FloatLayout {
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(grip_color.clone())))));
             }
 
-            // 右上角「收起」小圆钮 + 字形「▾」（`collapsible: false` 时整块不绘）
-            if collapsible {
-                let (ccx, ccy) = (x + width - COLLAPSE_R - 6.0, y + COLLAPSE_R + 6.0);
-                let btn = Circle::new(ccx, ccy, COLLAPSE_R);
-                render.draw_shape(Shape::Circle(ShapeAttr(btn,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 40)))))));
-                let cg = "▾";
-                let cfs = 12.0;
-                let cgw = render.get_text_width(cg, cfs);
-                let ct = Text::new((ccx - cgw / 2.0) as i32, (ccy - cfs / 2.0) as i32, cg.to_string())
-                    .with_font(Font::new(theme.font_family.clone(), cfs));
-                render.draw_shape(Shape::Text(ShapeAttr(ct,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
-            }
+                // 右上角「收起」小圆钮 + 几何向下箭头（`collapsible: false` 时整块不绘）
+                if collapsible {
+                    let (ccx, ccy) = (x + width - COLLAPSE_R - 6.0, y + COLLAPSE_R + 6.0);
+                    let btn = Circle::new(ccx, ccy, COLLAPSE_R);
+                    render.draw_shape(Shape::Circle(ShapeAttr(btn,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 40)))))));
+                    crate::common::icon_draw::draw_chevron(
+                        render, ccx, ccy, 4.0, 2.5, 1.6, theme.on_surface_color.clone(), b'd',
+                    );
+                }
         });
 
         // 点击命中：收起态判球外接框，否则判面板矩形

@@ -630,50 +630,13 @@ impl Image {
         if spix.len() < sw * sh * 4 {
             return None;
         }
-        let mut premultiplied: Vec<u8> = vec![0u8; twu * thu * 4];
-        let fx_scale = sw as f32 / twu as f32;
-        let fy_scale = sh as f32 / thu as f32;
-        for dy in 0..thu {
-            let fy0 = dy as f32 * fy_scale;
-            let fy1 = fy0 + fy_scale;
-            let ys = fy0.floor().max(0.0) as usize;
-            let ye = (fy1.ceil() as usize).min(sh);
-            for dx in 0..twu {
-                let fx0 = dx as f32 * fx_scale;
-                let fx1 = fx0 + fx_scale;
-                let xs = fx0.floor().max(0.0) as usize;
-                let xe = (fx1.ceil() as usize).min(sw);
-                let (mut rs, mut gs, mut bs, mut asum, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-                for sy in ys..ye {
-                    let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
-                    if wy <= 0.0 {
-                        continue;
-                    }
-                    for sx in xs..xe {
-                        let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
-                        if wx <= 0.0 {
-                            continue;
-                        }
-                        let w = wx * wy;
-                        let idx = (sy * sw + sx) * 4;
-                        rs += spix[idx] as f32 * w;
-                        gs += spix[idx + 1] as f32 * w;
-                        bs += spix[idx + 2] as f32 * w;
-                        asum += spix[idx + 3] as f32 * w;
-                        wsum += w;
-                    }
-                }
-                let inv = 1.0 / wsum.max(f32::EPSILON);
-                let a = (asum * inv) as u8;
-                let af = a as f32 / 255.0;
-                let o = (dy * twu + dx) * 4;
-                // 面积平均得到直通 alpha 的 RGB，随即预乘 alpha（render 期望预乘格式）。
-                premultiplied[o] = ((rs * inv) * af) as u8;
-                premultiplied[o + 1] = ((gs * inv) * af) as u8;
-                premultiplied[o + 2] = ((bs * inv) * af) as u8;
-                premultiplied[o + 3] = a;
-            }
-        }
+        // 细线保底仅对「小目标图标 + 带 alpha 的源图」生效：
+        // - 目标尺寸超阈值（照片/大图）→ 逐位不变，零回归；
+        // - 源图 alpha 恒 255（不透明照片）→ 无透明区，保底无意义，跳过以免白付 solid_cov 统计。
+        let preserve_thin_lines = tw <= THIN_LINE_MAX_TARGET
+            && th <= THIN_LINE_MAX_TARGET
+            && spix[3..(sw * sh * 4)].chunks_exact(4).any(|p| p[3] < 255);
+        let premultiplied = box_resample_premultiplied(spix, sw, sh, twu, thu, preserve_thin_lines);
         let data = Arc::new(premultiplied);
         *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
         // 写入全局缓存：供整树重建后的新 Image 实例跨访问复用（仅对有源路径的加载生效）。
@@ -960,10 +923,157 @@ pub fn is_decoding_inflight(path: &str) -> bool {
     DECODE_INFLIGHT.lock().map(|set| set.contains(path)).unwrap_or(false)
 }
 
+/// 细线图标降采样的「最小 1px 保底」强度（百分比）。
+///
+/// 线框图标（圆圈/打印机/人形）源图 256px、线条仅数像素宽，缩到 14px 时 box 平均把
+/// 线条 alpha 摊到 1/18 以下、几乎透明 —— 画面表现为图标发虚甚至消失。保底逻辑：
+/// 若目标像素覆盖区内确有实心线条（存在 alpha≥200 的源像素），则把该目标像素的
+/// alpha 至少抬到 `max_a * THIN_LINE_ALPHA_FLOOR / 100`，并按 a'/a 同步缩放预乘 RGB
+/// 保持字色不变。细线在 14px 下通常只占目标像素覆盖面积 5%~20%，抬到 55% 可保证
+/// 至少留下一个可见像素，又不会把圆圈内部透明区填实。
+const THIN_LINE_ALPHA_FLOOR: i32 = 75;
+/// 触发保底的「实心源像素加权占比」上限：超过说明这是大面积实心区（照片/色块），
+/// 不该保底（否则整幅被抬亮）。细线图标该值远小于此。
+const THIN_LINE_SOLID_COV_MAX: f32 = 0.5;
+/// 源像素被视为「实心线条」的 alpha 阈值。
+const THIN_LINE_SOLID_ALPHA: u8 = 200;
+/// 启用细线保底的目标尺寸上限（物理像素）：只对小图标生效，照片/大图逐位不变。
+const THIN_LINE_MAX_TARGET: u32 = 64;
+
+/// 面积平均(box)重采样 + 预乘 alpha，可选「细线保底」。
+///
+/// 抽成纯函数便于单测：给定直通 RGBA 源像素与源/目标尺寸，输出预乘 RGBA。
+/// `preserve_thin_lines=true` 时，对压到实心细线的目标像素做 alpha 保底（见常量注释）。
+fn box_resample_premultiplied(
+    spix: &[u8],
+    sw: usize,
+    sh: usize,
+    tw: usize,
+    th: usize,
+    preserve_thin_lines: bool,
+) -> Vec<u8> {
+    let mut out = vec![0u8; tw * th * 4];
+    let fx_scale = sw as f32 / tw as f32;
+    let fy_scale = sh as f32 / th as f32;
+    for dy in 0..th {
+        let fy0 = dy as f32 * fy_scale;
+        let fy1 = fy0 + fy_scale;
+        let ys = fy0.floor().max(0.0) as usize;
+        let ye = (fy1.ceil() as usize).min(sh);
+        for dx in 0..tw {
+            let fx0 = dx as f32 * fx_scale;
+            let fx1 = fx0 + fx_scale;
+            let xs = fx0.floor().max(0.0) as usize;
+            let xe = (fx1.ceil() as usize).min(sw);
+            let (mut rs, mut gs, mut bs, mut asum, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            let (mut solid_cov, mut max_a) = (0.0f32, 0u8);
+            for sy in ys..ye {
+                let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                for sx in xs..xe {
+                    let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
+                    if wx <= 0.0 {
+                        continue;
+                    }
+                    let w = wx * wy;
+                    let idx = (sy * sw + sx) * 4;
+                    let sa = spix[idx + 3];
+                    rs += spix[idx] as f32 * w;
+                    gs += spix[idx + 1] as f32 * w;
+                    bs += spix[idx + 2] as f32 * w;
+                    asum += sa as f32 * w;
+                    wsum += w;
+                    if sa >= THIN_LINE_SOLID_ALPHA {
+                        solid_cov += w;
+                    }
+                    if sa > max_a {
+                        max_a = sa;
+                    }
+                }
+            }
+            let inv = 1.0 / wsum.max(f32::EPSILON);
+            let mut a = (asum * inv) as u8;
+            let rr = rs * inv;
+            let gg = gs * inv;
+            let bb = bs * inv;
+            // 细线保底：压到实心细线（0<solid_cov≤上限）但平均 alpha 被摊薄时抬升。
+            if preserve_thin_lines && solid_cov > 0.0 && solid_cov / wsum <= THIN_LINE_SOLID_COV_MAX {
+                let floor = (max_a as i32 * THIN_LINE_ALPHA_FLOOR / 100) as u8;
+                if a < floor {
+                    a = floor;
+                }
+            }
+            let af = a as f32 / 255.0;
+            let o = (dy * tw + dx) * 4;
+            // 直通 RGB 预乘 alpha；保底抬升 a 后若 RGB 未同步会被 render 当作更实的同色，
+            // 这里 rr/gg/bb 来自直通 RGB 平均，乘新 af 即为正确预乘值（颜色不变淡）。
+            out[o] = (rr * af) as u8;
+            out[o + 1] = (gg * af) as u8;
+            out[o + 2] = (bb * af) as u8;
+            out[o + 3] = a;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Image, SCALED_CACHE, clear_scaled_cache, invalidate_scaled, invalidate_scaled_prefix};
+    use super::{Image, SCALED_CACHE, box_resample_premultiplied, clear_scaled_cache, invalidate_scaled, invalidate_scaled_prefix};
     use std::sync::Arc;
+
+    /// 构造一张 256×256 的线框圆图标（蓝色 #409EFF，环宽 8px，内部透明），模拟 info_blue。
+    fn thin_ring_src() -> Vec<u8> {
+        const S: usize = 256;
+        let mut p = vec![0u8; S * S * 4];
+        let (cx, cy, r_out, r_in) = (128.0f32, 128.0f32, 120.0f32, 112.0f32);
+        for y in 0..S {
+            for x in 0..S {
+                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                if d <= r_out && d >= r_in {
+                    let o = (y * S + x) * 4;
+                    p[o] = 0x40; p[o + 1] = 0x9E; p[o + 2] = 0xFF; p[o + 3] = 255;
+                }
+            }
+        }
+        p
+    }
+
+    /// 细线保底：256px 线框圆缩到 14px，关闭保底时线条被摊成半透明（几乎看不见），
+    /// 开启后至少留下一圈可见的实心像素，且圆内部透明区不被填实。
+    #[test]
+    fn thin_line_downsample_keeps_visible_pixels() {
+        let src = thin_ring_src();
+        let (sw, sh, t) = (256usize, 256usize, 14usize);
+        let plain = box_resample_premultiplied(&src, sw, sh, t, t, false);
+        let kept = box_resample_premultiplied(&src, sw, sh, t, t, true);
+        // 统计可见像素（预乘后 alpha Channel）与环内部中心像素
+        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 180).count();
+        let v_plain = visible(&plain);
+        let v_kept = visible(&kept);
+        assert!(v_plain < v_kept, "保底前可见像素 {v_plain} 应少于保底后 {v_kept}");
+        assert!(v_kept >= t * 2, "14px 圆环保底后至少一圈可见像素（{v_kept}）");
+        // 圆心位于 (7,7)，必须在环内部、保持透明（保底不得把大面积实心区填实）
+        let center_alpha = kept[(7 * t + 7) * 4 + 3];
+        assert!(center_alpha < 60, "圆心应透明，实际 alpha={center_alpha}");
+    }
+
+    /// 不透明照片（alpha 恒 255）在保底开关下输出必须与关闭逐位一致，确保零回归。
+    #[test]
+    fn thin_line_floor_noop_for_opaque_photo() {
+        let (sw, sh, t) = (64usize, 64usize, 16usize);
+        let mut photo = vec![0u8; sw * sh * 4];
+        for i in 0..(sw * sh) {
+            photo[i * 4] = (i % 256) as u8;
+            photo[i * 4 + 1] = 128;
+            photo[i * 4 + 2] = 64;
+            photo[i * 4 + 3] = 255;
+        }
+        let plain = box_resample_premultiplied(&photo, sw, sh, t, t, false);
+        let kept = box_resample_premultiplied(&photo, sw, sh, t, t, true);
+        assert_eq!(plain, kept, "不透明图保底开关不得改变任何像素");
+    }
 
     /// 空串 src 按「未指定图片」处理：`src` 保持 None（不进渲染的 Loading... 分支）、
     /// 不起后台解码线程（不产生 `资源图片加载失败 ''` 告警）。

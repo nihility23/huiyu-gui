@@ -758,10 +758,10 @@ impl MenuBar {
             // 勾选前缀（DSL checked:true）：项文字前画 ✓ 标记，文本右移 16px
             let mut text_x = x + 10.0;
             if item.checked {
-                let check = Text::new((x + 6.0) as i32, (item_y + (item_height - 14.0) / 2.0) as i32, "✓".to_string())
-                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-                let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.item_text.clone())));
-                render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
+                let cy = item_y + item_height / 2.0;
+                crate::common::icon_draw::draw_check(
+                    render, x + 6.0, cy - 6.0, 12.0, 1.8, pal.item_text.clone(),
+                );
                 text_x += 16.0;
             }
             let text = Text::new(text_x as i32, (item_y + (item_height - 14.0) / 2.0) as i32, item.label.clone())
@@ -777,12 +777,13 @@ impl MenuBar {
                 render.draw_shape(Shape::Text(ShapeAttr(shortcut_text, shortcut_draw_attr)));
             }
 
-            // 级联分支项右侧箭头 ▸（提示悬停展开子面板）
+            // 级联分支项右侧箭头（几何右向 chevron，提示悬停展开子面板）
             if item.submenu.as_ref().map_or(false, |s| !s.is_empty()) {
-                let arrow = Text::new((x + menu_width - 22.0) as i32, (item_y + (item_height - 14.0) / 2.0) as i32, "▸".to_string())
-                    .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-                let arrow_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.shortcut_text.clone())));
-                render.draw_shape(Shape::Text(ShapeAttr(arrow, arrow_attr)));
+                let acx = x + menu_width - 16.0;
+                let acy = item_y + item_height / 2.0;
+                crate::common::icon_draw::draw_chevron(
+                    render, acx, acy, 3.5, 4.0, 1.6, pal.shortcut_text.clone(), b'r',
+                );
             }
         }
     }

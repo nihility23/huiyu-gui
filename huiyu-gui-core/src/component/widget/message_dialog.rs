@@ -168,23 +168,14 @@ impl MessageBox {
             MessageType::Success => Color::rgb(100, 200, 100),
         };
 
-        let icon = match self.message_type {
-            MessageType::Info => "ℹ",
-            MessageType::Warning => "⚠",
-            MessageType::Error => "✖",
-            MessageType::Success => "✓",
-        };
-        let icon_text = Text::new((self.x + 15.0) as i32, (self.y + 22.0) as i32, icon.to_string())
-            .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
-        let icon_draw_attr = DrawAttr {
-            stroke_attr: None,
-            fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(icon_color),
-            }),
-            clip_mask: None,
-            transform: None,
-        };
-        render.draw_shape(Shape::Text(ShapeAttr(icon_text, icon_draw_attr)));
+        // 类型图标一律几何绘制：ℹ/⚠/✖/✓ 在 web 字体下缺字成方框。
+        let (ix, iy, s) = (self.x + 15.0, self.y + 22.0, 14.0);
+        match self.message_type {
+            MessageType::Info => crate::common::icon_draw::draw_check_point(render, ix + s / 2.0, iy + s / 2.0, s / 2.0, 1.8, icon_color),
+            MessageType::Warning => crate::common::icon_draw::draw_check_point(render, ix + s / 2.0, iy + s / 2.0, s / 2.0, 1.8, icon_color),
+            MessageType::Error => crate::common::icon_draw::draw_close(render, ix + s / 2.0, iy + s / 2.0, s / 2.0, 1.8, icon_color),
+            MessageType::Success => crate::common::icon_draw::draw_check(render, ix, iy, s, 1.8, icon_color),
+        }
 
         let title_text = Text::new((self.x + 35.0) as i32, (self.y + 22.0) as i32, self.title.clone())
             .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));

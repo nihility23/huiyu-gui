@@ -366,23 +366,23 @@ pub fn draw_notification_shape(
         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(accent_color)));
     render.draw_shape(Shape::Circle(ShapeAttr(icon_circle, icon_circle_attr)));
 
-    let glyph = match message_type {
-        MessageType::Info => "i",
-        MessageType::Warning => "!",
-        MessageType::Error => "✕",
-        MessageType::Success => "✓",
-    };
-    let glyph_font_size = 11.0;
-    let glyph_w = render.get_text_width(glyph, glyph_font_size);
-    let glyph_text = Text::new(
-        (icon_cx - glyph_w / 2.0) as i32,
-        (icon_cy - glyph_font_size / 2.0) as i32,
-        glyph.to_string(),
-    )
-    .with_font(Font::new(font_family.clone(), glyph_font_size));
-    let glyph_attr = DrawAttr::new()
-        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(white)));
-    render.draw_shape(Shape::Text(ShapeAttr(glyph_text, glyph_attr)));
+    // 圆内字形一律几何绘制：✕/✓ 在 web 字体下缺字成方框；i/! 虽是 ASCII，
+    // 但同口径几何化可保证跨端视觉一致（i=竖线+点，!=竖线+点）。
+    let gs = icon_radius * 0.55; // 字形半高
+    match message_type {
+        MessageType::Info | MessageType::Warning => {
+            // 竖线 + 下方点（i / !）
+            crate::common::icon_draw::draw_check_point(render, icon_cx, icon_cy, gs, 1.8, white);
+        }
+        MessageType::Error => {
+            crate::common::icon_draw::draw_close(render, icon_cx, icon_cy, gs, 1.8, white);
+        }
+        MessageType::Success => {
+            crate::common::icon_draw::draw_check(
+                render, icon_cx - gs, icon_cy - gs, gs * 2.0, 1.8, white,
+            );
+        }
+    }
 
     // 文字区（左内缘起点 38px；右侧按是否有关闭按钮留白），超宽则省略号截断
     let text_x = x + 38.0;
@@ -430,21 +430,12 @@ pub fn draw_notification_shape(
         }
     }
 
-    // 关闭按钮（同色系淡色 ✕）
+    // 关闭按钮（同色系淡色 ✕）：几何叉，不依赖字形
     if show_close_button {
-        let close_font_size = 12.0;
-        let close_glyph = "✕";
-        let close_w = render.get_text_width(close_glyph, close_font_size);
         let close_color = Color::rgba(accent.red, accent.green, accent.blue, (alpha as u16 * 160 / 255) as u8);
-        let close_text = Text::new(
-            (x + width - 16.0 - close_w / 2.0) as i32,
-            (y + (height - close_font_size) / 2.0) as i32,
-            close_glyph.to_string(),
-        )
-        .with_font(Font::new("Microsoft YaHei".to_string(), close_font_size));
-        let close_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(close_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(close_text, close_attr)));
+        crate::common::icon_draw::draw_close(
+            render, x + width - 16.0, y + height / 2.0, 4.0, 1.6, close_color,
+        );
     }
 }
 
