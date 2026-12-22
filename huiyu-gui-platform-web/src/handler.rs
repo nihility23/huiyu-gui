@@ -371,7 +371,7 @@ impl WebApp {
         {
             // 软渲回退（feature `soft`，或未开 `wgpu`）：WebCanvasSurface + create_render（tiny-skia），
             // 维持既有同步建窗流程。
-            let surface = WebCanvasSurface::new(canvas);
+            let surface = WebCanvasSurface::new(canvas, render_scale);
             let win = Window {
                 winit_window: arc_win.clone(),
                 id: window_id,

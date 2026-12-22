@@ -667,11 +667,36 @@ const TEXT_CACHE_CAP: usize = 512;
 
 /// 文字光栅化的超采样倍率。以 `TEXT_SUPERSAMPLE×` 物理分辨率先光栅化字形，再盒式降采样
 /// 回物理尺寸缓存。
-/// 实测结论：在 100% 屏上 2× 与 1× 视觉几乎无差（灰度 AA 发虚的根因是笔画落在像素之间被摊薄，
-/// 超采样只是把摊薄算得更精确，并不会把笔画吸附回像素网格），对锐利度无可感知提升却多花约 ss² 的
-/// 一次性光栅化开销，故默认置 1（等价原始 1× 路径，零开销）。渲染空间的基础设施保留于此，供后续
-/// 直接驱动 swash 做 hinting / LCD 子像素时复用。
+///
+/// 【2026-12-22 收敛为单次超采样】web 低 DPI 已启用整体超采样（render_scale=2，canvas 后备缓冲
+/// 2×、浏览器降采样回 1×），这本身已是 2× 超采样；若再置 2，字形会以 4× 光栅化并经历
+/// 4×→2×（盒式）→2×→1×（浏览器）两级降采样，笔画被反复平均而变粗、发灰、褪色（实测）。
+/// 置 1 后字形在 2× 物理网格光栅化一次、只经浏览器一次降采样，保留 canvas 2× 对报告图的
+/// 清晰度收益，同时消除字形侧那一级盒式模糊；`TEXT_GRAY_CONTRAST` 补偿也随之自动停用。
+/// 置 2 可随时回到「字形 2× 超采样 + 对比度补偿」双级方案做 A/B。
 const TEXT_SUPERSAMPLE: usize = 1;
+
+/// 灰度 AA 路径的字形 hinting 开关（方案2）。
+///
+/// cosmic-text 0.14.2 的 `SwashCache::get_image → swash_image` 硬编码 `.hint(true)`，
+/// 外部无法配置；在 web 低 DPI 整体超采样（render_scale=2）下字形以 2× 字号光栅化，
+/// autohint 会把笔画量化到 2× 网格。中文小字在该网格上的 autohint 易造成笔画粗细不均
+/// （「毛刺」/「加粗」），关掉后保留字形真实轮廓，由 2× canvas 降采样出干净边缘。
+///
+/// 置 false 时走本文件自建的 swash `Format::Alpha` 灰度光栅化循环（结构与子像素路径
+/// 一致，但输出单通道灰度掩码），以 `.hint(false)` 保留字形真实轮廓；置 true 则退回
+/// cosmic-text 自带 hinting 的 `SwashCache::with_pixels` 路径，便于 A/B 对比。
+const TEXT_GRAY_HINT: bool = false;
+
+/// 字形超采样盒式降采样后的覆盖度对比度补偿（百分比，100 = 不补偿）。
+///
+/// `TEXT_SUPERSAMPLE=2` 的 2×2 盒式平均等效于一次轻微模糊：笔画边缘的半灰覆盖度被摊向
+/// 邻像素，视觉上字变粗、发灰、蓝色被冲淡。以 [`TEXT_GRAY_MIDPOINT`] 为不动点做线性拉伸，
+/// 把边缘半灰压回 0、把笔画芯推向实色，同时按 `a'/a` 同步缩放预乘 RGB（颜色不变淡）。
+/// 仅在 `TEXT_SUPERSAMPLE > 1` 时生效，1× 路径逐位不变。
+const TEXT_GRAY_CONTRAST: i32 = 135;
+/// 覆盖度补偿的中性点（>128 时笔画略微收细，抵消降采样带来的加粗）。
+const TEXT_GRAY_MIDPOINT: i32 = 140;
 
 /// 是否启用 ClearType 风格 LCD 子像素文字渲染。
 /// 【2026-12-21 默认关闭】此前启用时仅在低 DPI（scale_factor < 1.5，典型 100% 屏）生效，
@@ -3237,40 +3262,129 @@ impl TinySkiaRender {
         // `with_pixels` 回调给的是相对字形原点的 (dx, dy, color)，
         // 而 GlyphJob 存的正是 cosmic-text 的 (physical_glyph.x, line_y + physical_glyph.y)。
         let mut font_system = self.font_system.lock().unwrap();
-        let mut swash_cache = self.swash_cache.lock().unwrap();
-        for job in jobs.iter() {
-            swash_cache.with_pixels(&mut font_system, job.cache_key, color, |dx, dy, px_color| {
-                let x = job.x + dx;
-                let y = job.y + dy;
-                let (w, h) = (1i32, 1i32);
-                let (cr, cg, cb, ca) = px_color.as_rgba_tuple();
-                if ca == 0 {
-                    return;
-                }
-                let bx = x + pad_r;
-                let by = y + pad_r;
-                let inv_a = 255u16.saturating_sub(ca as u16);
-                for row in 0..h {
-                    let py = by + row;
-                    if py < 0 || py as u32 >= rh {
-                        continue;
+        let (base_r, base_g, base_b, _) = color.as_rgba_tuple();
+        if TEXT_GRAY_HINT {
+            let mut swash_cache = self.swash_cache.lock().unwrap();
+            for job in jobs.iter() {
+                swash_cache.with_pixels(&mut font_system, job.cache_key, color, |dx, dy, px_color| {
+                    let x = job.x + dx;
+                    let y = job.y + dy;
+                    let (cr, cg, cb, ca) = px_color.as_rgba_tuple();
+                    if ca == 0 {
+                        return;
                     }
-                    let row_start = (py as usize) * (rw as usize);
-                    for col in 0..w {
-                        let px = bx + col;
-                        if px < 0 || px as u32 >= rw {
-                            continue;
+                    let bx = x + pad_r;
+                    let by = y + pad_r;
+                    if bx < 0 || by < 0 || bx as u32 >= rw || by as u32 >= rh {
+                        return;
+                    }
+                    let dst_idx = ((by as usize) * (rw as usize) + bx as usize) * 4;
+                    let inv_a = 255u16.saturating_sub(ca as u16);
+                    rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                    rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                    rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                    rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                });
+            }
+            drop(swash_cache);
+        } else {
+            // 方案2：自建 swash Alpha 灰度光栅化，关闭 autohint（见 `TEXT_GRAY_HINT`）。
+            // 与子像素路径同一套 source / offset / fake-italic 口径，只是输出 Format::Alpha；
+            // 合成公式与 cosmic-text `with_pixels` 逐像素等价（rdata 为预乘 RGBA）。
+            let mut context = swash::scale::ScaleContext::new();
+            for job in jobs.iter() {
+                let ck = job.cache_key;
+                let font = match font_system.get_font(ck.font_id) {
+                    Some(f) => f,
+                    None => continue,
+                };
+                let sfont = font.as_swash();
+                let size = f32::from_bits(ck.font_size_bits);
+                let mut scaler = context.builder(sfont).size(size).hint(TEXT_GRAY_HINT).build();
+                let offset = swash::zeno::Vector::new(ck.x_bin.as_float(), ck.y_bin.as_float());
+                let transform = if ck.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+                    Some(swash::zeno::Transform::skew(
+                        swash::zeno::Angle::from_degrees(14.0),
+                        swash::zeno::Angle::from_degrees(0.0),
+                    ))
+                } else {
+                    None
+                };
+                let image = swash::scale::Render::new(&[
+                    swash::scale::Source::ColorOutline(0),
+                    swash::scale::Source::ColorBitmap(swash::scale::StrikeWith::BestFit),
+                    swash::scale::Source::Outline,
+                ])
+                .format(swash::zeno::Format::Alpha)
+                .offset(offset)
+                .transform(transform)
+                .render(&mut scaler, ck.glyph_id);
+                let img = match image {
+                    Some(i) => i,
+                    None => continue,
+                };
+                let gx = job.x + img.placement.left + pad_r;
+                let gy = job.y - img.placement.top + pad_r;
+                let w = img.placement.width as usize;
+                let h = img.placement.height as usize;
+                match img.content {
+                    // 单通道灰度覆盖度：与 cosmic-text `Content::Mask` 同口径
+                    swash::scale::image::Content::Mask => {
+                        for oy in 0..h {
+                            let py = gy + oy as i32;
+                            if py < 0 || py as u32 >= rh {
+                                continue;
+                            }
+                            let row_start = (py as usize) * (rw as usize);
+                            for ox in 0..w {
+                                let px = gx + ox as i32;
+                                if px < 0 || px as u32 >= rw {
+                                    continue;
+                                }
+                                let ca = img.data[oy * w + ox];
+                                if ca == 0 {
+                                    continue;
+                                }
+                                let dst_idx = (row_start + px as usize) * 4;
+                                let inv_a = 255u16.saturating_sub(ca as u16);
+                                rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * base_r as u32) >> 8) as u8;
+                                rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * base_g as u32) >> 8) as u8;
+                                rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * base_b as u32) >> 8) as u8;
+                                rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                            }
                         }
-                        let dst_idx = (row_start + px as usize) * 4;
-                        rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
-                        rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
-                        rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
-                        rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
                     }
+                    // 彩色位图（emoji）：RGBA 直接按 alpha 合成，与 `with_pixels` 的 `Color::rgba` 一致
+                    swash::scale::image::Content::Color => {
+                        for oy in 0..h {
+                            let py = gy + oy as i32;
+                            if py < 0 || py as u32 >= rh {
+                                continue;
+                            }
+                            let row_start = (py as usize) * (rw as usize);
+                            for ox in 0..w {
+                                let px = gx + ox as i32;
+                                if px < 0 || px as u32 >= rw {
+                                    continue;
+                                }
+                                let si = (oy * w + ox) * 4;
+                                let (cr, cg, cb, ca) = (img.data[si], img.data[si + 1], img.data[si + 2], img.data[si + 3]);
+                                if ca == 0 {
+                                    continue;
+                                }
+                                let dst_idx = (row_start + px as usize) * 4;
+                                let inv_a = 255u16.saturating_sub(ca as u16);
+                                rdata[dst_idx]     = ((inv_a as u32 * rdata[dst_idx]     as u32 + ca as u32 * cr as u32) >> 8) as u8;
+                                rdata[dst_idx + 1] = ((inv_a as u32 * rdata[dst_idx + 1] as u32 + ca as u32 * cg as u32) >> 8) as u8;
+                                rdata[dst_idx + 2] = ((inv_a as u32 * rdata[dst_idx + 2] as u32 + ca as u32 * cb as u32) >> 8) as u8;
+                                rdata[dst_idx + 3] = ((inv_a as u32 * rdata[dst_idx + 3] as u32 + ca as u32 * ca as u32) >> 8) as u8;
+                            }
+                        }
+                    }
+                    swash::scale::image::Content::SubpixelMask => {}
                 }
-            });
+            }
         }
-        drop(swash_cache);
         drop(font_system);
 
         // 盒式降采样：render 空间 rw×rh → 物理空间 fw×fh（每 ss×ss 块求平均），保持位图与 blit 契约不变
@@ -3296,6 +3410,31 @@ impl TinySkiaRender {
                 let o = ((fy as usize) * (fw as usize) + fx as usize) * 4;
                 for c in 0..4 {
                     bmp_data[o + c] = (acc[c] / n) as u8;
+                }
+            }
+        }
+
+        // 盒式降采样对比度补偿：收窄半灰边缘、推实笔画芯，抵消 ss×ss 平均带来的加粗与褪色。
+        // bmp_data 为预乘 RGBA，故 alpha 变化时 RGB 按 a'/a 同步缩放以保持字色不变。
+        if TEXT_SUPERSAMPLE > 1 && (TEXT_GRAY_CONTRAST != 100 || TEXT_GRAY_MIDPOINT != 128) {
+            for o in (0..bmp_data.len()).step_by(4) {
+                let a = bmp_data[o + 3] as i32;
+                if a == 0 {
+                    continue;
+                }
+                let a2 = ((a - TEXT_GRAY_MIDPOINT) * TEXT_GRAY_CONTRAST / 100 + TEXT_GRAY_MIDPOINT)
+                    .clamp(0, 255) as u32;
+                if a2 == 0 {
+                    bmp_data[o] = 0;
+                    bmp_data[o + 1] = 0;
+                    bmp_data[o + 2] = 0;
+                    bmp_data[o + 3] = 0;
+                } else if a2 != a as u32 {
+                    let a0 = a as u32;
+                    for c in 0..3 {
+                        bmp_data[o + c] = ((bmp_data[o + c] as u32 * a2 + a0 / 2) / a0).min(255) as u8;
+                    }
+                    bmp_data[o + 3] = a2 as u8;
                 }
             }
         }

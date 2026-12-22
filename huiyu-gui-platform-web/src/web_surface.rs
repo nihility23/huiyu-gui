@@ -22,10 +22,10 @@
 
 use huiyu_gui_core::window::window::PresentSurface;
 use huiyu_gui_graphics::render::{DamageRect, Render};
-use js_sys::Uint8ClampedArray;
+use js_sys::{Reflect, Uint8ClampedArray};
 use wasm_bindgen::prelude::wasm_bindgen;
-use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{CanvasRenderingContext2d, Document, HtmlCanvasElement, ImageData};
 
 // web_sys 的 `ImageData::data()` 签名是 `Clamped<Vec<u8>>`——把整幅像素**拷出**到 Rust，
 // 拿不到可写的 JS 侧引用，无法实现「常驻 ImageData + 原位增量写入」。
@@ -59,17 +59,30 @@ fn write_rows(data: &Uint8ClampedArray, px: &[u8], start: usize, end: usize) {
 }
 
 /// web `<canvas>` 呈现表面。
+///
+/// 低 DPI 超采样（`downsample > 1`）时采用「离屏超采样画布 + 高质量降采样」两段式：
+/// - 离屏 canvas 承载 `width×height`（2× 物理）的渲染 pixmap，`putImageData` 逐脏区原位写入；
+/// - 可见 canvas 的 backing store 为物理 1× 尺寸（CSS 100vw/100vh 与之 1:1，不再叠加
+///   浏览器合成器的默认缩放），每帧用 `drawImage` + `imageSmoothingQuality='high'` 把离屏
+///   脏区高质量缩回，把最后一次降采样从"不可控的浏览器合成器"换成"可指定的 Canvas 2D 高质量档"。
+/// `downsample <= 1` 时无离屏画布，维持原直接 `putImageData` 路径、零回归。
 pub struct WebCanvasSurface {
-    /// 目标 canvas 元素（尺寸/上传都写它）。
+    /// 目标 canvas 元素（最终呈现，backing store = 物理尺寸）。
     canvas: HtmlCanvasElement,
-    /// 缓存的 2D 上下文（避免每帧再 `get_context`）。
+    /// 可见 canvas 的 2D 上下文（执行高质量 drawImage 降采样）。
     ctx: CanvasRenderingContext2d,
+    /// 离屏超采样画布（尺寸 = 渲染面 2× 物理）；仅 downsample>1 时存在。
+    offscreen: Option<HtmlCanvasElement>,
+    /// 离屏画布的 2D 上下文（`putImageData` 的写入目标）。
+    off_ctx: Option<CanvasRenderingContext2d>,
+    /// 超采样降采样倍率（建窗时的 render_scale）。
+    downsample: f32,
     /// 常驻全屏 `ImageData`：始终镜像**最近一帧已提交的画面**。每帧只把脏区行原位
     /// 写入，再按脏区 `putImageData`；resize 后置空，下次 present 重新按新尺寸创建。
     img: Option<ImageData>,
-    /// 当前物理宽（0 表示尚未 resize）。
+    /// 当前渲染面宽（0 表示尚未 resize）。
     width: u32,
-    /// 当前物理高（0 表示尚未 resize）。
+    /// 当前渲染面高（0 表示尚未 resize）。
     height: u32,
     /// 是否已至少提交过一帧（充当 softbuffer 的 `age()==1` 角色：首帧/resize 后置 false，
     /// 令下一次 present 走 `force_full_damage` 整幅提交）。
@@ -78,7 +91,10 @@ pub struct WebCanvasSurface {
 
 impl WebCanvasSurface {
     /// 由 winit 窗口的 canvas 元素构建（解析一次 2D 上下文并缓存）。
-    pub fn new(canvas: HtmlCanvasElement) -> Self {
+    ///
+    /// `downsample`：建窗时的 `render_scale`。低 DPI 屏为 2.0 → 启用离屏高质量降采样；
+    /// 高 DPI 屏为 1.0 → 直接 `putImageData`，不走离屏。
+    pub fn new(canvas: HtmlCanvasElement, downsample: f32) -> Self {
         let ctx: CanvasRenderingContext2d = canvas
             .get_context("2d")
             .ok()
@@ -86,14 +102,85 @@ impl WebCanvasSurface {
             .expect("wasm: 无法获取 canvas 的 2d 上下文")
             .dyn_into()
             .expect("wasm: getContext('2d') 未返回 CanvasRenderingContext2d");
+        let (offscreen, off_ctx) = if downsample > 1.0 + f32::EPSILON {
+            let doc: Document = web_sys::window()
+                .expect("wasm: 无 window")
+                .document()
+                .expect("wasm: 无 document");
+            let off: HtmlCanvasElement = doc
+                .create_element("canvas")
+                .expect("wasm: 创建离屏 canvas 失败")
+                .dyn_into()
+                .expect("wasm: createElement('canvas') 类型异常");
+            let off_c: CanvasRenderingContext2d = off
+                .get_context("2d")
+                .ok()
+                .flatten()
+                .expect("wasm: 无法获取离屏 canvas 的 2d 上下文")
+                .dyn_into()
+                .expect("wasm: 离屏 getContext('2d') 类型异常");
+            // web-sys 0.3.106 未绑定 imageSmoothingQuality，直接写 JS 属性。
+            ctx.set_image_smoothing_enabled(true);
+            if let Err(e) = Reflect::set(&ctx, &JsValue::from_str("imageSmoothingQuality"), &JsValue::from_str("high")) {
+                tracing::warn!("wasm: 设置 imageSmoothingQuality='high' 失败 {e:?}");
+            }
+            (Some(off), Some(off_c))
+        } else {
+            (None, None)
+        };
         Self {
             canvas,
             ctx,
+            offscreen,
+            off_ctx,
+            downsample,
             img: None,
             width: 0,
             height: 0,
             presented: false,
         }
+    }
+
+    /// `putImageData` / `createImageData` 的目标上下文：有离屏画布时写离屏，否则写可见画布。
+    fn target_ctx(&self) -> &CanvasRenderingContext2d {
+        self.off_ctx.as_ref().unwrap_or(&self.ctx)
+    }
+
+    /// 把离屏超采样画布按脏区高质量降采样到可见 canvas。
+    /// 无离屏画布时直接返回 true（数据已在 `putImageData` 时落到可见画布）。
+    fn blit_offscreen(&self, rects: Option<&[DamageRect]>) -> bool {
+        let Some(off) = self.offscreen.as_ref() else {
+            return true;
+        };
+        let ds = self.downsample as f64;
+        let dw = self.canvas.width() as f64;
+        let dh = self.canvas.height() as f64;
+        match rects {
+            None => {
+                if let Err(e) = self.ctx.draw_image_with_html_canvas_element_and_dw_and_dh(off, 0.0, 0.0, dw, dh) {
+                    tracing::warn!("wasm present: 离屏整幅降采样失败 {e:?}");
+                    return false;
+                }
+            }
+            Some(rects) => {
+                for r in rects {
+                    let sx = r.x as f64;
+                    let sy = r.y as f64;
+                    let sw = r.width as f64;
+                    let sh = r.height as f64;
+                    if sw <= 0.0 || sh <= 0.0 {
+                        continue;
+                    }
+                    if let Err(e) = self.ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                        off, sx, sy, sw, sh, sx / ds, sy / ds, sw / ds, sh / ds,
+                    ) {
+                        tracing::warn!("wasm present: 离屏脏区降采样失败 {e:?}");
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// 取（必要时按当前尺寸重建）常驻 `ImageData`。重建只发生在首帧/resize，代价是一次
@@ -105,7 +192,7 @@ impl WebCanvasSurface {
         };
         if stale {
             self.img = match self
-                .ctx
+                .target_ctx()
                 .create_image_data_with_sw_and_sh(width as f64, height as f64)
             {
                 Ok(d) => Some(d),
@@ -130,11 +217,11 @@ impl WebCanvasSurface {
             return false;
         };
         write_rows(&pixels_of(&img), px, 0, px.len());
-        if let Err(e) = self.ctx.put_image_data(&img, 0.0, 0.0) {
+        if let Err(e) = self.target_ctx().put_image_data(&img, 0.0, 0.0) {
             tracing::warn!("wasm present: 整幅 putImageData 失败 {e:?}");
             return false;
         }
-        true
+        self.blit_offscreen(None)
     }
 
     /// 逐矩形提交：先把各脏区行原位写入常驻 ImageData，再对每个矩形按 dirty 区域上传。
@@ -169,7 +256,7 @@ impl WebCanvasSurface {
         // 2) 逐矩形上传：dirty 参数只刷各自小块，避免并集包围盒把小脏区放大成大块传输。
         for r in rects {
             if let Err(e) = self
-                .ctx
+                .target_ctx()
                 .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
                     &img,
                     0.0,
@@ -184,7 +271,7 @@ impl WebCanvasSurface {
                 return false;
             }
         }
-        true
+        self.blit_offscreen(Some(rects))
     }
 }
 
@@ -194,8 +281,18 @@ impl PresentSurface for WebCanvasSurface {
             return;
         }
         // 尺寸变化：canvas 后备缓冲重设（浏览器随之清空画布），旧像素与旧 ImageData 作废。
-        self.canvas.set_width(width);
-        self.canvas.set_height(height);
+        // 离屏画布承载 2× 渲染面；可见画布设为物理 1×，CSS 100vw/100vh 与 backing store 1:1，
+        // 由 drawImage 做唯一一次高质量降采样（不再由浏览器合成器叠加默认缩放）。
+        if let Some(off) = &self.offscreen {
+            off.set_width(width);
+            off.set_height(height);
+            let ds = self.downsample as f64;
+            self.canvas.set_width((width as f64 / ds).round() as u32);
+            self.canvas.set_height((height as f64 / ds).round() as u32);
+        } else {
+            self.canvas.set_width(width);
+            self.canvas.set_height(height);
+        }
         self.width = width;
         self.height = height;
         self.img = None;
