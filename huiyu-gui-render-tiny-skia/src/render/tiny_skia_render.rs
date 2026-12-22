@@ -998,6 +998,38 @@ fn downscale_row_swizzle(
     }
 }
 
+/// 串行降采样一个输出矩形。整幅与脏区两条路径共用此函数，保证并行接管前后
+/// 使用完全相同的 taps、累加顺序与 0RGB 打包口径（逐字节等价）。
+#[inline]
+fn downscale_region_serial(
+    pixmap_data: &[u8],
+    pw: usize,
+    out_w: usize,
+    ytaps: &[Vec<(usize, f32)>],
+    xtaps: &[Vec<(usize, f32)>],
+    buffer: &mut [u32],
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) {
+    for oy in y0..y1 {
+        let base = oy * out_w;
+        if base + out_w > buffer.len() {
+            break;
+        }
+        downscale_row_swizzle(
+            pixmap_data,
+            pw,
+            &ytaps[oy],
+            xtaps,
+            &mut buffer[base..base + out_w],
+            x0,
+            x1,
+        );
+    }
+}
+
 /// 降采样后的**轻度反锐化掩模**（unsharp mask），专治矢量超采样「平滑了锯齿、
 /// 也把边缘连同整幅画面低通成一层薄雾」的观感。
 ///
@@ -1375,6 +1407,13 @@ const DAMAGE_SPLIT_DOWNSCALE_PERMILLE: i64 = 950;
 #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
 const PAR_COPY_MIN_PX: usize = 512 * 1024;
 
+/// 面积降采样切带并行所需的最少**输出**像素数。降采样每输出像素要跑
+/// `ytaps × xtaps × 3` 次 f32 乘加（1.5× 档约 12 次），单像素成本约为普通
+/// swizzle 的 10 倍，故门槛取 [`PAR_COPY_MIN_PX`] 的一半即可覆盖线程起停开销。
+/// `HYGUI_PAR_RASTER=0` 与 [`Self::par_band_override`] 同口径一键回退。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+const PAR_DOWNSCALE_MIN_PX: usize = 256 * 1024;
+
 /// 单测用的并行开关覆写：0=按环境变量，1=强制启用，2=强制禁用。
 ///
 /// 只在测试里存在：正确性测试必须能「同一帧、同一实例参数，只切换并行开关」做逐字节对照，
@@ -1669,6 +1708,71 @@ impl TinySkiaRender {
                 let sub = &src[k * band_px * 4..][..chunk.len() * 4];
                 s.spawn(move || {
                     swizzle_rgba_to_0rgb(sub, chunk);
+                });
+            }
+        });
+        true
+    }
+
+    /// 面积降采样按**输出行**切带并行。
+    ///
+    /// 与普通 swizzle 不同，降采样每个输出像素要读取 `ytaps × xtaps` 个源像素；
+    /// 在扩展屏 1.5× 档，滚动脏带常覆盖大半个视口，串行执行会直接把输入帧率拉低。
+    /// 各带只写互不相交的输出行，源 pixmap 与 taps 表只读共享，无需中间缓冲。
+    /// 带内仍调用 [`downscale_region_serial`]，因此与串行路径逐字节一致。
+    ///
+    /// 返回 `false` = 未接管（并行关闭 / 输出像素低于门槛 / 单核 / 矩形无效），
+    /// 调用方必须走串行兜底。`HYGUI_PAR_RASTER=0` 与
+    /// `HYGUI_PAR_RASTER_BANDS=1` 均可一键回退。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn downscale_region_parallel(
+        &self,
+        pixmap_data: &[u8],
+        pw: usize,
+        out_w: usize,
+        ytaps: &[Vec<(usize, f32)>],
+        xtaps: &[Vec<(usize, f32)>],
+        buffer: &mut [u32],
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    ) -> bool {
+        if !self.par_raster_requested() || out_w == 0 {
+            return false;
+        }
+        let x1 = x1.min(out_w);
+        let y1 = y1.min(ytaps.len()).min(buffer.len() / out_w);
+        if x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) < PAR_DOWNSCALE_MIN_PX {
+            return false;
+        }
+        let cores = match Self::par_band_override() {
+            Some(n) => n,
+            None => std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+        };
+        let bands = cores.min(page_adapt::PAR_RASTER_MAX_BANDS).min(y1 - y0);
+        if bands < 2 {
+            return false;
+        }
+        let band_rows = (y1 - y0).div_ceil(bands);
+        std::thread::scope(|s| {
+            for sy0 in (y0..y1).step_by(band_rows) {
+                let sy1 = (sy0 + band_rows).min(y1);
+                s.spawn(move || {
+                    downscale_region_serial(
+                        pixmap_data,
+                        pw,
+                        out_w,
+                        ytaps,
+                        xtaps,
+                        buffer,
+                        x0,
+                        sy0,
+                        x1,
+                        sy1,
+                    );
                 });
             }
         });
@@ -4930,20 +5034,18 @@ impl Render for TinySkiaRender {
             let pixmap_data = pix.data();
             if use_full {
                 if let Some((xt, yt)) = &dtaps {
-                    // 矢量超采样降采样：整幅按面积加权收敛到呈现面尺寸。
-                    for oy in 0..out_h {
-                        let base = oy * out_w;
-                        if base + out_w > buffer.len() {
-                            break;
-                        }
-                        downscale_row_swizzle(
-                            pixmap_data,
-                            pw,
-                            &yt[oy],
-                            xt,
-                            &mut buffer[base..base + out_w],
-                            0,
-                            out_w,
+                    // 矢量超采样降采样：整幅按面积加权收敛到呈现面尺寸。输出行互不重叠，
+                    // 达到工作量门槛时按行切带并行；未接管则走同一串行核，像素逐位一致。
+                    let mut parallel = false;
+                    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+                    {
+                        parallel = self.downscale_region_parallel(
+                            pixmap_data, pw, out_w, yt, xt, buffer, 0, 0, out_w, out_h,
+                        );
+                    }
+                    if !parallel {
+                        downscale_region_serial(
+                            pixmap_data, pw, out_w, yt, xt, buffer, 0, 0, out_w, out_h,
                         );
                     }
                     sharpen_0rgb_region(buffer, out_w, out_h, 0, 0, out_w, out_h, sharpen_k);
@@ -5012,22 +5114,29 @@ impl Render for TinySkiaRender {
                         if ox1 <= ox0 || oy1 <= oy0 {
                             continue;
                         }
-                        for oy in oy0..oy1 {
-                            let base = oy * out_w;
-                            if base + out_w > buf_len {
-                                break;
-                            }
-                            if let Some((xt, yt)) = &dtaps {
-                                downscale_row_swizzle(
-                                    pixmap_data,
-                                    pw,
-                                    &yt[oy],
-                                    xt,
-                                    &mut buffer[base..base + out_w],
-                                    ox0,
-                                    ox1,
+                        if let Some((xt, yt)) = &dtaps {
+                            // 每个输出矩形独立切带；滚动脏带覆盖大半个视口时，避免串行
+                            // 面积平均把输入帧率拉低。阈值以下仍走零线程开销的串行核。
+                            let mut parallel = false;
+                            #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+                            {
+                                parallel = self.downscale_region_parallel(
+                                    pixmap_data, pw, out_w, yt, xt, buffer,
+                                    ox0, oy0, ox1, oy1,
                                 );
-                            } else {
+                            }
+                            if !parallel {
+                                downscale_region_serial(
+                                    pixmap_data, pw, out_w, yt, xt, buffer,
+                                    ox0, oy0, ox1, oy1,
+                                );
+                            }
+                        } else {
+                            for oy in oy0..oy1 {
+                                let base = oy * out_w;
+                                if base + out_w > buf_len {
+                                    break;
+                                }
                                 let sy = ymap[oy];
                                 let src_row = &pixmap_data[sy * pw * 4..(sy * pw + pw) * 4];
                                 upscale_row_swizzle(
@@ -7263,6 +7372,52 @@ mod par_raster_tests {
             !r.copy_full_swizzle(&src[..1024 * 4], &mut par[..1024]),
             "低于 PAR_COPY_MIN_PX 应回退串行"
         );
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+    }
+
+    /// 降采样并行必须与串行核**逐字节一致**，且只写指定输出矩形；关闭并行或
+    /// 低于工作量门槛时必须返回 false 并保持 dst 原样。覆盖非整除尾带与局部脏区。
+    #[test]
+    fn downscale_region_parallel_matches_serial() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if single_core() {
+            return;
+        }
+        let r = new_render();
+        let (pw, ph, out_w, out_h) = (1152usize, 648usize, 768usize, 432usize);
+        let src: Vec<u8> = (0..pw * ph * 4)
+            .map(|i| ((i * 37 + i / 257) % 256) as u8)
+            .collect();
+        let xt = downscale_axis_taps(out_w, pw);
+        let yt = downscale_axis_taps(out_h, ph);
+
+        // 整幅：输出像素数高于 PAR_DOWNSCALE_MIN_PX，强制开时必须接管。
+        let mut par = vec![0u32; out_w * out_h];
+        let mut ser = vec![0u32; out_w * out_h];
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        assert!(
+            r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut par, 0, 0, out_w, out_h),
+            "达门槛+强制开：整幅降采样应被并行接管"
+        );
+        downscale_region_serial(&src, pw, out_w, &yt, &xt, &mut ser, 0, 0, out_w, out_h);
+        assert_eq!(par, ser, "整幅降采样并行/串行必须逐字节一致");
+
+        // 局部脏区：非带数整除，且矩形界外像素必须原样保留。
+        let (x0, y0, x1, y1) = (31usize, 20usize, 731usize, 410usize);
+        let mut par = vec![0xAABBCCDDu32; out_w * out_h];
+        let mut ser = par.clone();
+        assert!(
+            r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut par, x0, y0, x1, y1),
+            "达门槛+强制开：局部降采样应被并行接管"
+        );
+        downscale_region_serial(&src, pw, out_w, &yt, &xt, &mut ser, x0, y0, x1, y1);
+        assert_eq!(par, ser, "局部降采样并行/串行必须逐字节一致（含矩形界外）");
+
+        // 关闭并行：不得接管，也不得触碰 dst。
+        let mut off = vec![0x12345678u32; out_w * out_h];
+        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
+        assert!(!r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut off, 0, 0, out_w, out_h));
+        assert!(off.iter().all(|&v| v == 0x12345678), "并行关闭时不得改写 dst");
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
     }
 
