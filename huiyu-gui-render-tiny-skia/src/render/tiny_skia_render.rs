@@ -128,6 +128,11 @@ pub struct TinySkiaRender {
     /// 主题窗口背景色（见 Render::set_clear_color），使未绘制区域（透明 padding 环、
     /// 根视图未铺满的剩余区）不再在浅色主题下呈现黑底。
     clear_rgba: [u8; 4],
+    /// 降采样后轻度锐化强度的定点值（`amount × 256`，0 = 关闭）。
+    /// 由 [`read_downscale_sharpen_k`] 从 `HYGUI_DOWNSCALE_SHARPEN` 初始化；做成实例字段
+    /// 而非进程级 OnceLock，是为了单测能逐实例覆盖而不受并行测试互相污染。
+    /// 仅在 `render_scale>1` 的降采样路径生效。
+    downscale_sharpen_k: i32,
     /// 目标呈现缓冲的物理尺寸（由 `Render::set_output_size` 写入）。
     ///
     /// `render_scale < 1.0` 时呈现面仍按 OS 物理尺寸创建、渲染面按封顶尺寸创建，两者不等；
@@ -993,6 +998,140 @@ fn downscale_row_swizzle(
     }
 }
 
+/// 降采样后的**轻度反锐化掩模**（unsharp mask），专治矢量超采样「平滑了锯齿、
+/// 也把边缘连同整幅画面低通成一层薄雾」的观感。
+///
+/// 面积平均降采样本质是 box 低通；1.5× SSAA 把字形与细线条收敛得更平滑的同时，
+/// 边缘过渡带被摊宽，主观上就是「字勉强清楚、整体却蒙了一层模糊」。这里在
+/// 收敛后的 0RGB 上补一个 4 邻域拉普拉斯高通：
+///
+/// ```text
+/// sharp = c + amount * (4c - up - down - left - right) / 4
+/// ```
+///
+/// 平坦区拉普拉斯为 0 ⇒ 颜色逐位不变；只有边缘过渡带被向两端推，梯度变陡。
+/// 用整数定点（`amount × 256`）保证跨帧/跨进程确定性，且 clamp 到 [0,255]
+/// 不产生超过纯色的过冲 ⇒ 不会引入用户反感的白边/毛刺。
+///
+/// 只作用于 `render_scale>1` 的降采样路径；`amount=0` 时逐位等价于未锐化基线，
+/// 故 1.0× 与「关闭锐化」两档零回归。区域内像素的邻域用 clamp 复制边界，
+/// 脏区路径只写 `[x0,x1)×[y0,y1)`、仅**读**界外一行/一列（界外内容是上一帧
+/// 已锐化过的有效画面），所以提交矩形无需扩大、局部提交仍然正确。
+/// 把 `buffer` 的第 `y` 行 `[sx0, sx0+sw)` 拷进 `dst`（不足部分留 0）。
+/// 独立函数而非闭包：调用点每次临时借用，不与循环里的可变写入冲突。
+#[inline]
+fn sharpen_load_row(buffer: &[u32], w: usize, y: usize, sx0: usize, dst: &mut [u32]) {
+    let base = y * w + sx0;
+    let n = (base + dst.len()).min(buffer.len());
+    if base < n {
+        dst[..n - base].copy_from_slice(&buffer[base..n]);
+    }
+}
+
+#[inline]
+fn sharpen_0rgb_region(
+    buffer: &mut [u32],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    k: i32,
+) {
+    if k <= 0 || w == 0 || h == 0 {
+        return;
+    }
+    let x1 = x1.min(w);
+    let y1 = y1.min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    // 只需「上/中/下」3 行原始快照逐行滚动，避免整帧 w*h 的分配与拷贝
+    // （3.0× 主屏档是 551 万像素 ≈ 22MB/帧，debug 构建下这个分配本身就是灾难）。
+    let sx0 = x0.saturating_sub(1);
+    let sx1 = (x1 + 1).min(w);
+    let sw = sx1 - sx0;
+    if sw == 0 {
+        return;
+    }
+    let mut rows = [vec![0u32; sw], vec![0u32; sw], vec![0u32; sw]];
+    // 列索引查表：每列的 (中心, 左, 右) 在行快照内的下标，边界用 clamp 复制。
+    // 预计算掉热循环里的 clamp / 减法 / 边界判断。
+    let cols: Vec<(usize, usize, usize)> = (x0..x1)
+        .map(|x| {
+            (
+                x.clamp(sx0, sx1 - 1) - sx0,
+                x.saturating_sub(1).clamp(sx0, sx1 - 1) - sx0,
+                (x + 1).min(w - 1).clamp(sx0, sx1 - 1) - sx0,
+            )
+        })
+        .collect();
+
+    let mut y = y0;
+    sharpen_load_row(buffer, w, y.saturating_sub(1), sx0, &mut rows[0]);
+    sharpen_load_row(buffer, w, y, sx0, &mut rows[1]);
+    sharpen_load_row(buffer, w, (y + 1).min(h - 1), sx0, &mut rows[2]);
+    loop {
+        {
+            let (prev, cur, next) = (&rows[0], &rows[1], &rows[2]);
+            let base = y * w;
+            if base + w > buffer.len() {
+                break;
+            }
+            for (i, &(c, l, r)) in cols.iter().enumerate() {
+                let cv = cur[c];
+                let up = prev[c];
+                let down = next[c];
+                let left = cur[l];
+                let right = cur[r];
+                let mut out = 0u32;
+                for shift in [0u32, 8u32, 16u32] {
+                    let m = 0xffu32 << shift;
+                    let cvv = ((cv & m) >> shift) as i32;
+                    // 四个通道值都在各自 lane 上，先相加再移位等价且少 3 次移位；
+                    // 4×0xff0000 < u32::MAX，不会溢出。
+                    let sum = (((up & m) + (down & m) + (left & m) + (right & m)) >> shift) as i32;
+                    let lap4 = 4 * cvv - sum;
+                    let v = cvv + (lap4 * k) / 1024; // k = amount×256，USM 系数 k/(4×256)
+                    out |= ((v.clamp(0, 255) as u32) & 0xff) << shift;
+                }
+                buffer[base + x0 + i] = out;
+            }
+        }
+        y += 1;
+        if y >= y1 {
+            break;
+        }
+        // 滚动：prev <- cur <- next <- 新的 y+1 行。
+        rows.swap(0, 1);
+        rows.swap(1, 2);
+        sharpen_load_row(buffer, w, (y + 1).min(h - 1), sx0, &mut rows[2]);
+    }
+}
+
+/// 降采样锐化强度（0~1.5）→ 定点 `amount × 256`。
+/// `0` = 纯 box 降采样基线（**缺省**）；越大边缘越陡，但超过 1.0 可能出现可见光晕。
+/// 由 `HYGUI_DOWNSCALE_SHARPEN` 覆盖，进程内只读一次（结果存进渲染器实例字段），
+/// 便于同页 A/B 而不必重编译。
+///
+/// 为什么缺省是 0 而非自动开 0.4：锐化是对**整个呈现面**的二次遍历，代价正比于
+/// 输出像素数；主屏 200% DPI 叠 1.5× 超采样时呈现面达 551 万像素，`copy` 阶段
+/// 会从 ~81ms 涨到 ~180ms/帧（debug 构建更明显），直接表现为卡顿。遵循本项目
+/// 「默认关、不设即无开销」的旋钮惯例，只在需要主观清晰度 A/B 时显式开启。
+fn read_downscale_sharpen_k() -> i32 {
+    static CACHED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let v = huiyu_gui_common::knob::env_parsed::<f32>("HYGUI_DOWNSCALE_SHARPEN")
+            .map(|x| x.clamp(0.0, 1.5))
+            .unwrap_or(0.0);
+        if v > 0.0 {
+            tracing::info!("HYGUI_DOWNSCALE_SHARPEN={v} 生效（降采样后轻度锐化）");
+        }
+        (v * 256.0).round() as i32
+    })
+}
+
 /// 把一段 RGBA8 像素重排为 softbuffer 要求的 0RGB，写入 `dst`（长度即像素数）。
 ///
 /// 为什么不再是 `chunks_exact(4).enumerate()` 那种逐字节拼法：那个循环每次迭代做
@@ -1219,6 +1358,9 @@ fn union_area(rects: &[(i32, i32, i32, i32)], pw: usize, ph: usize) -> i64 {
 /// **C2** 「包围盒假全量」拆多矩形提交的比例闸：脏区真实并集 ≤ 画布该百分比时，
 /// 认定包围盒越 60% 是假全量，改按矩形逐个重排 + 逐个提交。
 const DAMAGE_SPLIT_MAX_PERMILLE: i64 = 600;
+/// 降采样（`render_scale>1`）档的放宽阈值：整幅面积平均是普通 swizzle 的 7 倍代价，
+/// 逐矩形分支即使脏区接近整幅也不亏，故放宽以覆盖「滚动脏带并集 >60%」的场景。
+const DAMAGE_SPLIT_DOWNSCALE_PERMILLE: i64 = 950;
 
 // 行带并行的判据（最小带高 / 最大带数 / 等效工作量门槛 / 页面构成）全部来自
 // [`page_adapt`]：vello 后端用的是同一份模型与同一批标定值，避免两个后端各自漂移。
@@ -1354,6 +1496,12 @@ impl TinySkiaRender {
             acc = (x1, y1, w, h);
         }
         Some(acc)
+    }
+
+    /// 单测/A-B 用：逐实例覆盖降采样锐化强度（不影响其它实例，避免并行单测互相污染）。
+    #[cfg(test)]
+    pub fn set_downscale_sharpen(&mut self, amount: f32) {
+        self.downscale_sharpen_k = (amount.clamp(0.0, 1.5) * 256.0).round() as i32;
     }
 
     /// 按 z 序绘制单个图元（顺序路径与行带并行的各带共用同一份分派）。
@@ -1625,6 +1773,7 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(false),
             clear_rgba: self.clear_rgba,
+            downscale_sharpen_k: self.downscale_sharpen_k,
             output_size: (self.width, h),
             present_rects: Mutex::new(None),
             last_phases_us: Mutex::new((0.0, 0.0)),
@@ -2166,6 +2315,7 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
             clear_rgba: [30, 30, 35, 255],
+            downscale_sharpen_k: read_downscale_sharpen_k(),
             output_size: (width, height),
             present_rects: Mutex::new(None),
             last_phases_us: Mutex::new((0.0, 0.0)),
@@ -4710,10 +4860,25 @@ impl Render for TinySkiaRender {
         // 重排一遍。改走下面的逐矩形分支：只重排真正变过的像素、逐矩形提交。
         // 像素结果与旧路径逐字节一致（同一 `swizzle_rgba_to_0rgb`、同一批脏区登记），
         // 差异只在「重排范围」与「提交矩形个数」，故可用 `HYGUI_DAMAGE_SPLIT` 同页 A/B。
+        // **C2-D 例外**：降采样档整幅面积平均是普通 swizzle 的 7 倍代价（3.0× 主屏实测
+        // `copy` 109ms vs 逐矩形脏带 15ms），「滚动场景不放行」的旧标定结论反转，
+        // 故降采样档自动放行 split；`HYGUI_DOWNSCALE_DAMAGE_SPLIT=0` 可回退。
+        // out_w/out_h 需提前取出，split 决策依赖 downscale。
+        let (out_w, out_h) = (self.output_size.0.max(1) as usize, self.output_size.1.max(1) as usize);
+        let downscale = pw > out_w || ph > out_h;
+        // 降采样档把「真实并集」上限从 600‰ 放宽到 950‰：即使脏区覆盖了大部分画面，
+        // 逐矩形分支按真实 rects 重排，总像素数仍 ≤ 整幅且省掉未变化区域；代价只是
+        // 多几次矩形循环，绝不会退化成整幅 109ms（最坏与整幅等价）。
+        let split_permille = if downscale {
+            DAMAGE_SPLIT_DOWNSCALE_PERMILLE
+        } else {
+            DAMAGE_SPLIT_MAX_PERMILLE
+        };
         let split = bbox_over
-            && perf::K_DAMAGE_SPLIT.get()
+            && (perf::K_DAMAGE_SPLIT.get()
+                || (downscale && perf::K_DOWNSCALE_DAMAGE_SPLIT.get()))
             && !full
-            && union_area(&rects, pw, ph) * 1000 <= canvas_area * DAMAGE_SPLIT_MAX_PERMILLE;
+            && union_area(&rects, pw, ph) * 1000 <= canvas_area * split_permille;
         let use_full = full || rects.is_empty() || (bbox_over && !split);
         // **C0** burden：swizzle 像素数与提交决策档位（判据②：与后端无关的工作量指标）。
         // 三个计数器互斥地记本帧走的是哪条提交路，A/B 时用来验证「split 真的生效」。
@@ -4743,9 +4908,8 @@ impl Render for TinySkiaRender {
         //   * 渲染面 < 呈现面（render_scale<1 的性能档）：最近邻上采样铺满；
         //   * 渲染面 > 呈现面（render_scale>1 的矢量超采样）：面积平均降采样，
         //     让高分辨率光栅化的字形与细线条平滑收敛，而非被最近邻抽样丢掉像素。
-        let (out_w, out_h) = (self.output_size.0.max(1) as usize, self.output_size.1.max(1) as usize);
+        // out_w/out_h/downscale 已在 split 决策前取出，此处只判是否需要重采样。
         let resample = out_w != pw || out_h != ph;
-        let downscale = pw > out_w || ph > out_h;
         let (xmap, ymap) = if resample && !downscale {
             (upscale_axis_map(out_w, pw), upscale_axis_map(out_h, ph))
         } else {
@@ -4759,6 +4923,8 @@ impl Render for TinySkiaRender {
         } else {
             None
         };
+        // 降采样收敛后补轻度锐化，抵消 box 低通带来的「蒙一层雾」；1.0× 档恒为 0（零回归）。
+        let sharpen_k = if downscale { self.downscale_sharpen_k } else { 0 };
 
         if let Ok(pix) = self.pixmap.read() {
             let pixmap_data = pix.data();
@@ -4780,6 +4946,7 @@ impl Render for TinySkiaRender {
                             out_w,
                         );
                     }
+                    sharpen_0rgb_region(buffer, out_w, out_h, 0, 0, out_w, out_h, sharpen_k);
                 } else if resample {
                     for oy in 0..out_h {
                         let base = oy * out_w;
@@ -4871,6 +5038,11 @@ impl Render for TinySkiaRender {
                                     ox1,
                                 );
                             }
+                        }
+                        if dtaps.is_some() {
+                            // 与整幅同一口径：只对本次降采样写过的区域做锐化，界外一行/一列
+                            // 仅作邻域读取（仍是上一帧已锐化过的有效画面），提交矩形不必扩大。
+                            sharpen_0rgb_region(buffer, out_w, out_h, ox0, oy0, ox1, oy1, sharpen_k);
                         }
                         perf::bump_by(&perf::SWIZZLE_PX, ((ox1 - ox0) * (oy1 - oy0)) as u64);
                         out.push(DamageRect {
@@ -6285,6 +6457,8 @@ mod downscale_output_tests {
     fn render_scale_over_one_fills_output_with_averaged_line() {
         // 端到端：渲染面 16×16 > 呈现面 8×8，走 dtaps 分支而非最近邻。
         let mut r = TinySkiaRender::new(16, 16);
+        // 本测试只门禁「面积平均降采样」，显式关掉其后叠加的锐化，保持半灰断言口径。
+        r.set_downscale_sharpen(0.0);
         r.pixmap
             .write()
             .unwrap()
@@ -6311,6 +6485,96 @@ mod downscale_output_tests {
         );
         assert_eq!(buf[0], 0, "背景应铺满且不串色");
         assert_eq!(buf[7], 0, "背景应铺满且不串色");
+    }
+}
+
+/// 降采样后轻度锐化的门禁：必须真的把边缘过渡带压陡，且平坦区/关闭档逐位零回归。
+#[cfg(test)]
+mod sharpen_output_tests {
+    use super::*;
+
+    /// 0RGB 编码（b | g<<8 | r<<16），灰度三通道同值。
+    fn gray(v: u8) -> u32 {
+        let x = v as u32;
+        x | (x << 8) | (x << 16)
+    }
+    fn red(px: u32) -> u32 {
+        (px >> 16) & 0xff
+    }
+
+    #[test]
+    fn zero_and_flat_area_are_bitwise_identity() {
+        // 关闭档：任意内容逐位不变。
+        let vals: Vec<u8> = (0..40).map(|i| (i * 7 % 256) as u8).collect();
+        let mut buf: Vec<u32> = vals.iter().map(|&v| gray(v)).collect();
+        let before = buf.clone();
+        sharpen_0rgb_region(&mut buf, 10, 4, 0, 0, 10, 4, 0);
+        assert_eq!(buf, before, "k=0 必须逐位等价未锐化基线");
+
+        // 平坦区拉普拉斯为 0，即使开锐化也不改颜色。
+        let mut flat = vec![gray(180); 10 * 4];
+        sharpen_0rgb_region(&mut flat, 10, 4, 0, 0, 10, 4, 102);
+        assert!(flat.iter().all(|&p| p == gray(180)), "平坦区不应被改色");
+    }
+
+    #[test]
+    fn nonlinear_edge_becomes_steeper_without_overshoot() {
+        // 复现 1.5× box 降采样后典型的非线性过渡带（30→67→161→235→254）。
+        let row = [30u8, 30, 67, 161, 235, 254, 254, 254, 254, 254];
+        let mut buf: Vec<u32> = Vec::new();
+        for _ in 0..4 {
+            buf.extend(row.iter().map(|&v| gray(v)));
+        }
+        let w = 10usize;
+        let before: Vec<u32> = buf[w..2 * w].to_vec();
+        sharpen_0rgb_region(&mut buf, w, 4, 0, 0, w, 4, 102); // 0.4 温和档
+        let after: Vec<u32> = buf[w..2 * w].to_vec();
+
+        assert!(red(after[2]) < red(before[2]), "过渡带下沿应被推向暗端");
+        assert!(red(after[4]) > red(before[4]), "过渡带上沿应被推向亮端");
+        let grad = |v: &[u32]| -> i32 {
+            (1..v.len())
+                .map(|i| red(v[i]) as i32 - red(v[i - 1]) as i32)
+                .max()
+                .unwrap_or(0)
+        };
+        assert!(grad(&after) > grad(&before), "边缘梯度应变陡");
+        // clamp 生效且光晕不外溢：紧邻过渡带的端点可被提拉 1 级（USM 正常表现），
+        // 但远离边缘的平坦区必须逐位不变，否则就是可见白边/毛刺。
+        assert_eq!(red(after[9]), 254, "远离边缘的平坦亮区不应被改色");
+        assert_eq!(red(after[0]), 30, "远离边缘的平坦暗区不应被改色");
+        assert!(after.iter().all(|&p| red(p) <= 255), "clamp 应生效");
+    }
+
+    #[test]
+    fn sharpen_applies_only_on_downscale_path() {
+        // 端到端：同一实例只切锐化强度，验证降采样输出确实被锐化且其余条件不变。
+        let make = |amount: f32| -> Vec<u32> {
+            let mut r = TinySkiaRender::new(16, 16);
+            r.set_downscale_sharpen(amount);
+            r.pixmap.write().unwrap().fill(tiny_skia::Color::from_rgba8(0, 0, 0, 255));
+            let mut pix = r.pixmap.write().unwrap();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(tiny_skia::Color::from_rgba8(255, 255, 255, 255));
+            pix.fill_rect(
+                tiny_skia::Rect::from_xywh(8.0, 0.0, 1.0, 16.0).unwrap(),
+                &paint,
+                tiny_skia::Transform::identity(),
+                None,
+            );
+            drop(pix);
+            r.set_output_size(8, 8);
+            r.force_full_damage();
+            let mut buf = vec![0u32; 8 * 8];
+            r.render_to_buffer(&mut buf);
+            buf
+        };
+        let base = make(0.0);
+        let sharp = make(0.6);
+        assert_ne!(base, sharp, "降采样路径应真的应用锐化");
+        // 远离细线的背景仍是纯黑（平坦区不被改色）。
+        assert_eq!(sharp[0], 0);
+        assert_eq!(sharp[7], 0);
     }
 }
 

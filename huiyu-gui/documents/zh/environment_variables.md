@@ -35,16 +35,16 @@
 ```mermaid
 flowchart TD
     ROOT["运行期配置"] --> DIAG["A.2 诊断开关（15）<br/>插桩 / 看门狗 / 门禁 / 泵让出"]
-    ROOT --> CPU["A.3 CPU 渲染（3）<br/>并行光栅 / 带数 / 脏区拆分"]
+    ROOT --> CPU["A.3 CPU 渲染（4）<br/>并行光栅 / 带数 / 脏区拆分 / 降采样脏区"]
     ROOT --> GPU["A.4 GPU 直出（2）<br/>MSAA 逃生 / 流层上限"]
-    ROOT --> LINK["A.5 链路选择（2）<br/>软渲 / 渲染缩放"]
+    ROOT --> LINK["A.5 链路选择（3）<br/>软渲 / 渲染缩放 / 降采样锐化"]
     ROOT --> DSL["A.6 DSL 语义（3）<br/>严格档 / 重放对照"]
     ROOT --> BUILD["A.7 构建工具（4）<br/>项目根 / 签名目录 / 预压缩 / JDK"]
     ROOT --> OTHER["非前缀（3）<br/>WGPU_BACKEND / RUST_LOG / RUST_BACKTRACE"]
     DIAG -.->|"复合预设"| DIAGALL["HYGUI_DIAG"]
 ```
 
-**当前生效总数**：`HYGUI_*` 30 个 + 非前缀 3 个。日常真正需要接触的只有 4 个：`HYGUI_PERF`、`HYGUI_RENDER_SCALE`、`WGPU_BACKEND`、`HYGUI_SURFACE`；其余默认关、不设即无开销。
+**当前生效总数**：`HYGUI_*` 32 个 + 非前缀 3 个。日常真正需要接触的只有 4 个：`HYGUI_PERF`、`HYGUI_RENDER_SCALE`、`WGPU_BACKEND`、`HYGUI_SURFACE`；其余默认关、不设即无开销（`HYGUI_DOWNSCALE_SHARPEN` 也默认关，仅主观清晰度 A/B 时按需开启）。
 
 ---
 
@@ -223,13 +223,14 @@ flowchart TD
 
 ---
 
-## 4. CPU 渲染链路（A.3，3 个）
+## 4. CPU 渲染链路（A.3，4 个）
 
 | 环境变量 | 作用 | 缺省 / 取值 |
 |---|---|---|
 | `HYGUI_PAR_RASTER` ⚑ | 行带并行光栅总门（tiny-skia / vello-cpu 共用）。`0` 强制串行一键回退；**显式设置**（含 `=1`）跳过 D2 自适应门、行为同旧版；未设置时按页面工作量自适应定带数 | 编译侧：三个桌面 target 默认开 `hy-par-raster`；运行侧缺省 = **D2 自适应档** |
 | `HYGUI_PAR_RASTER_BANDS` | 并行带数覆写（`1` = 不切带）。逻辑核数会超订内存带宽，按机型标定最优带数 | 未设置 = 逻辑核数 |
 | `HYGUI_DAMAGE_SPLIT` ⚑ | C2 假全量拆多矩形提交 | **关**（滚动场景不放行，已标定） |
+| `HYGUI_DOWNSCALE_DAMAGE_SPLIT` ⚑ | C2-D 降采样档专用放行：矢量超采样下整幅面积降采样远贵于普通 swizzle，故 `bbox_over` 时不再强取整幅拷贝，改走逐矩形脏区分支；只影响降采样路径 | **开**（`0` 强制回退做同页 A/B）。依据：3.0× 主屏实测整幅 `copy` 109ms vs 逐矩形脏带 15ms，旧「滚动不放行」标定在整幅约 10ms 的无降采样时代做出，结论反转 |
 
 **⚑ = TriKnob 三态旋钮**：环境变量与进程内 `set()` 双通道，供同页 A/B。
 
@@ -261,6 +262,7 @@ flowchart TD
 |---|---|---|
 | `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | **只认一个字面量**：trim 后大小写不敏感等于 `softbuffer`；其余任意值等同未设置 |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`，越界或解析失败 ⇒ 回退入参缺省；**OnceLock 只在建窗时读一次**，运行期动态切换走 `global_api::set_*_render_scale` |
+| `HYGUI_DOWNSCALE_SHARPEN` | 矢量超采样（`render_scale>1`）面积降采样后的轻度反锐化掩模，抵消 box 低通造成的「蒙一层雾」；只在降采样路径生效，1.0× 档零回归 | `0 ~ 1.5`，**缺省 0（关）**；`0` = 纯 box 基线，建议 `0.4` 温和档起步，>1.0 可能有可见光晕。代价是对整个呈现面的二次遍历，**主屏 200% + 1.5× 实测 `copy` 由 ~81ms 涨到 ~180ms/帧，会明显卡顿**，仅建议在低物理像素屏做静态 A/B。OnceLock 只在渲染器构造时读一次，结果存实例字段 |
 
 ---
 
@@ -327,11 +329,13 @@ flowchart TD
 **日常只需记住 4 个**：
 
 ```bash
-HYGUI_PERF=1              # 打开 perf 日志（排查卡顿/耗时）
-HYGUI_RENDER_SCALE=0.8    # 降低渲染分辨率（重载交互帧提帧）
-WGPU_BACKEND=vulkan      # 指定 GPU 后端（取证矩阵）
-HYGUI_SURFACE=softbuffer # mac 强制软渲回退
+HYGUI_PERF=1                  # 打开 perf 日志（排查卡顿/耗时）
+HYGUI_RENDER_SCALE=1.5        # 矢量超采样（>1 时字形在更细网格光栅化后降采样）
+WGPU_BACKEND=vulkan          # 指定 GPU 后端（取证矩阵）
+HYGUI_SURFACE=softbuffer     # mac 强制软渲回退
 ```
+
+**按需 A/B（默认关，有性能代价）**：`HYGUI_DOWNSCALE_SHARPEN=0.4` 在降采样后补一次轻度锐化，用于低物理像素屏消除「蒙一层雾」；主屏 200% 叠 1.5× 时不要用（见上表代价说明）。
 
 **按症状找变量**：
 

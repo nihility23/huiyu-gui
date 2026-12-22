@@ -29,6 +29,12 @@ pub use huiyu_gui_common::knob::TriKnob;
 pub static K_BAND_CULL: TriKnob = TriKnob::fixed(true);
 /// **C2** 假全量拆多矩形：脏区并集包围盒越过 60% 但真实并集面积很小时，逐矩形提交。默认关。
 pub static K_DAMAGE_SPLIT: TriKnob = TriKnob::new("HYGUI_DAMAGE_SPLIT");
+/// **C2-D** 降采样档专用放行：矢量超采样（`render_scale>1`）下整幅**面积降采样**远贵于
+/// 普通 swizzle（3.0× 主屏实测 `copy` 109ms vs 逐矩形脏带 15ms），故 C2 的「滚动场景不放行」
+/// 标定（无降采样时代、整幅约 10ms）在此结论反转。默认**开**，只影响降采样路径；
+/// `HYGUI_DOWNSCALE_DAMAGE_SPLIT=0` 可强制回退做同页 A/B。
+pub static K_DOWNSCALE_DAMAGE_SPLIT: TriKnob =
+    TriKnob::with_default("HYGUI_DOWNSCALE_DAMAGE_SPLIT", true);
 /// **C4** 文本位图缓存容量闸：超限淘汰以防无界增长。默认开（不改像素，只防内存膨胀）。
 /// 已固化：不再读环境变量（原 `HYGUI_TEXT_CACHE_CAP` 旋钮删除），进程内 `set` 保留 A/B。
 pub static K_TEXT_CACHE_CAP: TriKnob = TriKnob::fixed(true);

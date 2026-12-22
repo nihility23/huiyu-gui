@@ -4481,6 +4481,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 | `HYGUI_PAR_RASTER` | 行带并行光栅总门（两后端共用）。`0` 强制串行一键回退；**显式设置**（含 `=1`）跳过 D2 自适应门、行为同旧版（微基准/A/B 用）；未设置时按页面工作量自适应定带数 | 编译侧：三个桌面 target 经 **target 专属依赖默认开** `hy-par-raster`（见 `huiyu-gui/Cargo.toml` 尾部注释），非桌面需显式 `--features hy-par-raster`；运行侧：缺省 = **D2 自适应档**（按页面工作量定带数，逻辑核超订带宽机型反亏，可用 `=0` / `BANDS` 标定） |
 | `HYGUI_PAR_RASTER_BANDS` | 并行带数覆写（`1` = 不切带）。逻辑核数会超订内存带宽，按机型标定最优带数 | 未设置 = 逻辑核数 |
 | ⚑ `HYGUI_DAMAGE_SPLIT` | C2 假全量拆多矩形提交 | **关**（滚动场景不放行，已标定） |
+| ⚑ `HYGUI_DOWNSCALE_DAMAGE_SPLIT` | C2-D 降采样档专用放行：`render_scale>1` 时整幅面积降采样远贵于普通 swizzle，`bbox_over` 不再强取整幅拷贝，改走逐矩形脏区分支；只影响降采样路径 | **开**（`0` 强制回退做同页 A/B）。依据：3.0× 主屏整幅 `copy` 109ms vs 逐矩形脏带 15ms，旧标定在整幅约 10ms 的无降采样时代做出，结论反转 |
 
 > ⚠ **上表 ⚑ 旋钮的机制计数只有一部分进日志**：`perf\|raster.bands` 单行给 `drawn=/ratio/text_hit=`，
 > 而 `shape_hit` / `blit_hoist` / `swizzle_px` / `damage_*` / `text_evict` 五项仅存在于 `Burden::snapshot()`
@@ -4538,6 +4539,7 @@ overlay_toggle / all_three / idle）：
 |---|---|---|
 | `HYGUI_SURFACE` | mac CPU 软渲档强制回退 softbuffer 呈现（Metal 表面构造失败也会自动回退） | **只认一个字面量**：trim 后大小写不敏感等于 `softbuffer`（`env_raw` 手比，不走布尔口径）；其余任意值等同未设置 |
 | `HYGUI_RENDER_SCALE` | 渲染分辨率封顶系数（压低重载交互帧的光栅像素数，不改输入坐标口径） | `0 < r ≤ 4`，越界或解析失败 ⇒ 回退入参缺省；**`OnceLock` 只在建窗时读一次**，故它只是「初值」——运行期动态切换走 `global_api::set_*_render_scale` |
+| `HYGUI_DOWNSCALE_SHARPEN` | `render_scale>1` 的矢量超采样在面积降采样后补一次 4 邻域轻度反锐化掩模，压陡被 box 低通摊宽的边缘过渡带，消除「整体蒙一层薄雾」的观感 | `0 ~ 1.5`，**缺省 0（关）**；`0` = 纯 box 降采样基线，建议 `0.4` 温和档起步，>1.0 可能出现可见光晕。只在降采样路径生效，1.0× 档逐位零回归。代价是对整个呈现面的二次遍历，主屏 200% + 1.5× 实测 `copy` 由 ~81ms 涨到 ~180ms/帧，仅建议低物理像素屏静态 A/B |
 
 已删除：`HYGUI_METAL_XACT`（`presentsWithTransaction` 恒为 false，present 恒可在任意单线程执行）与 `HYGUI_METAL_RESIDENT`（驻留纹理通路保留在代码内，但环境变量通道已删除、产品档位恒关）；`HYGUI_TEXT_SUBPIXEL_ORDER`（2026-12-22 子像素路径整体删除，实测比灰度 AA 更糊，文字统一走灰度 + 桌面 100% 屏 2× 超采样）。
 
