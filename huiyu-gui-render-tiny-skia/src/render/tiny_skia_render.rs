@@ -128,10 +128,10 @@ pub struct TinySkiaRender {
     /// 主题窗口背景色（见 Render::set_clear_color），使未绘制区域（透明 padding 环、
     /// 根视图未铺满的剩余区）不再在浅色主题下呈现黑底。
     clear_rgba: [u8; 4],
-    /// 降采样后轻度锐化强度的定点值（`amount × 256`，0 = 关闭）。
-    /// 由 [`read_downscale_sharpen_k`] 从 `HYGUI_DOWNSCALE_SHARPEN` 初始化；做成实例字段
+    /// 输出轻度锐化强度的定点值（`amount × 256`，0 = 关闭）。
+    /// 由 [`read_downscale_sharpen_k`] 从 `HYGUI_DOWNSCALE_SHARPEN` 初始化（缺省 0.4）；做成实例字段
     /// 而非进程级 OnceLock，是为了单测能逐实例覆盖而不受并行测试互相污染。
-    /// 仅在 `render_scale>1` 的降采样路径生效。
+    /// 仅在 100% DPI 原生 1.0× 档与降采样路径生效，高 DPI 原生档与最近邻放大档不锐化。
     downscale_sharpen_k: i32,
     /// 目标呈现缓冲的物理尺寸（由 `Render::set_output_size` 写入）。
     ///
@@ -1303,28 +1303,25 @@ fn lighten_light_text(bmp: &mut [u8], base: (u8, u8, u8), ss_n: usize) {
     }
 }
 
-/// 降采样锐化强度（0~1.5）→ 定点 `amount × 256`。
-/// `0` = 纯 box 降采样基线（**缺省**）；越大边缘越陡，但超过 1.0 可能出现可见光晕。
+/// 输出轻度锐化强度（0~1.5）→ 定点 `amount × 256`。
+/// **缺省 0.4**：越大边缘越陡，但超过 1.0 可能出现可见光晕；`0` = 不锐化基线。
 /// 由 `HYGUI_DOWNSCALE_SHARPEN` 覆盖，进程内只读一次（结果存进渲染器实例字段），
-/// 便于同页 A/B 而不必重编译。
+/// 便于同页 A/B 而不必重编译。显式设 `=0` 即可完全退回基线。
 ///
-/// 为什么缺省是 0 而非自动开 0.4：锐化是对**整个呈现面**的二次遍历，代价正比于
-/// 输出像素数；主屏 200% DPI 叠 1.5× 超采样时呈现面达 551 万像素，`copy` 阶段
-/// 会从 ~81ms 涨到 ~180ms/帧（debug 构建更明显），直接表现为卡顿。遵循本项目
-/// 「默认关、不设即无开销」的旋钮惯例，只在需要主观清晰度 A/B 时显式开启。
-///
-/// 1.0× 档同样生效（不设 `HYGUI_RENDER_SCALE`、窗口在 100% DPI 屏上时）：低 DPI 屏只开本
-/// 旋钮即可让灰度反锯齿字形变清晰，且滚动帧不必付 2.25 倍像素的降采样代价——这是
-/// 「清晰 + 流畅」同时成立的推荐用法。高 DPI 屏（scale>1 且不降采样）与最近邻放大档
-/// 不锐化。
+/// 为什么可以默认开 0.4：锐化只在 100% DPI 原生 1.0× 档与降采样路径生效，而
+/// 高 DPI 屏（scale>1 且不降采样）与最近邻放大档直接短路为 0，不会在 200% 主屏
+/// 叠 1.5× 超采样时付出整幅二次遍历的代价。低 DPI 屏只靠本旋钮即可让灰度反锯齿
+/// 字形变清晰，滚动帧只多约 2ms，不必付 2.25 倍像素的降采样代价——「清晰 + 流畅」
+/// 同时成立。若目标机器 CPU 很弱可用 `HYGUI_DOWNSCALE_SHARPEN=0` 退回基线。
 fn read_downscale_sharpen_k() -> i32 {
     static CACHED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        let v = huiyu_gui_common::knob::env_parsed::<f32>("HYGUI_DOWNSCALE_SHARPEN")
-            .map(|x| x.clamp(0.0, 1.5))
-            .unwrap_or(0.0);
-        if v > 0.0 {
+        let raw = huiyu_gui_common::knob::env_parsed::<f32>("HYGUI_DOWNSCALE_SHARPEN");
+        let v = raw.map(|x| x.clamp(0.0, 1.5)).unwrap_or(0.4);
+        if raw.is_some() {
             tracing::info!("HYGUI_DOWNSCALE_SHARPEN={v} 生效（输出轻度锐化：降采样与 1.0× 档均适用）");
+        } else {
+            tracing::info!("输出轻度锐化缺省 {v} 生效（仅 100% DPI 原生 1.0× 与降采样档；设 HYGUI_DOWNSCALE_SHARPEN=0 可关闭）");
         }
         (v * 256.0).round() as i32
     })

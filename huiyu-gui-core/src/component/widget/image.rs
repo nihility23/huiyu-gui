@@ -930,12 +930,14 @@ pub fn is_decoding_inflight(path: &str) -> bool {
 /// 线条 alpha 摊到 1/18 以下、几乎透明 —— 画面表现为图标发虚甚至消失。保底逻辑：
 /// 若目标像素覆盖区内确有实心线条（存在 alpha≥200 的源像素），则把该目标像素的
 /// alpha 至少抬到 `max_a * THIN_LINE_ALPHA_FLOOR / 100`，并按 a'/a 同步缩放预乘 RGB
-/// 保持字色不变。细线在 14px 下通常只占目标像素覆盖面积 5%~20%，抬到 50% 可保证
+/// 保持字色不变。细线在 14px 下通常只占目标像素覆盖面积 5%~20%，抬到 35% 可保证
 /// 至少留下一个可见像素，又不会把圆圈内部透明区填实。
 ///
-/// 取 50 而非更高的 75：颜色改按预乘累加后（见 [`box_resample_premultiplied`]）半透明像素
-/// 不再发黑，线条以真色呈现，保底太高会把 1px 细线顶成全实心——表现为图标「太粗」。
-const THIN_LINE_ALPHA_FLOOR: i32 = 50;
+/// 取 35 而非 50 / 75：颜色改按预乘累加后（见 [`box_resample_premultiplied`]）半透明像素
+/// 不再发黑，线条以真色呈现，保底太高会把压到线条的 1px 像素顶成 2px 实心——
+/// 表格状态列的 14px ⓘ 图标实测 50% 时圆环与「i」竖线都涨成 2px 实心蓝，35% 时
+/// 回到 1px 带抗锯齿过渡，打印机等更细的线框仍完整可见。
+const THIN_LINE_ALPHA_FLOOR: i32 = 35;
 /// 触发保底的「实心源像素加权占比」上限：超过说明这是大面积实心区（照片/色块），
 /// 不该保底（否则整幅被抬亮）。细线图标该值远小于此。
 const THIN_LINE_SOLID_COV_MAX: f32 = 0.5;
@@ -1161,8 +1163,8 @@ mod tests {
         let (sw, sh, t) = (256usize, 256usize, 14usize);
         let plain = box_resample_premultiplied(&src, sw, sh, t, t, false);
         let kept = box_resample_premultiplied(&src, sw, sh, t, t, true);
-        // 统计可见像素（alpha Channel）；保底为实心线 alpha 的 50%，阈值取保底值以下。
-        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 110).count();
+        // 统计可见像素（alpha Channel）；保底为实心线 alpha 的 35%，阈值取保底值以下。
+        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 80).count();
         let v_plain = visible(&plain);
         let v_kept = visible(&kept);
         assert!(v_plain < v_kept, "保底前可见像素 {v_plain} 应少于保底后 {v_kept}");
