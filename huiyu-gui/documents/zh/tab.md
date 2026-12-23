@@ -151,6 +151,36 @@ tab.set_pages_from_data(vec![
 ]);
 ```
 
+## 业务键值、隐藏绑定与视图内联
+
+当一组独立设置页要改由单个 `Tab` 承载时，用 `value` + `active-value` + `hidden` + `src` 四项即可完整表达：
+
+```qml
+# ui/setting_shell.ui
+Tab {
+    width: match_parent
+    height: match_parent
+    tab-style: "line"
+    tab-height: 44
+    tab-bg-color: "#ffffff"
+    tab-text-color: "#606266"
+    tab-text-active-color: "#409EFF"
+    tab-font-size: 14
+    tab-active-font-weight: "bold"
+    tab-item-spacing: 8
+    active-value: "sys"
+
+    TabPage { title: "用户管理" value: "user" src: "ui/user_manage" }
+    TabPage { title: "危急值维护" value: "critical" hidden: {{sub_tabs_locked}} src: "ui/critical_maintain" }
+    TabPage { title: "系统设置" value: "sys" src: "ui/settings" }
+}
+```
+
+- **`active-value`**：建帧时按 `TabPage.value` 选中初始页；运行期 `select_page_by_value("critical")` 按值切换，不受页序变化影响。
+- **`hidden`**：`TabPage` 自身的 `hidden` 现已纳入 `layout_bindings`，支持 `{{field}}` / `{{表达式}}`；隐藏页不渲染页签、不占命中槽位，选中项被隐藏时自动就近钳制到可见页，隐藏页不可被点击或程序化选中。
+- **`src`（`view` 别名）**：与 `Include` 共用编译期展开器，把目标 `.ui` 文本递归展开后内联为该页内容子树，并移除 `src` 属性；`include_bytes!` 依赖追踪与热重载自动覆盖。路径支持 `ui/xxx` / `xxx.ui` / 相对路径，循环引用有检测。内联页的 `@click` / `{{field}}` 归属**宿主 View**（与 `Include` 同口径）——即用单 View 承载多个 TabPage 的内容与逻辑，而不是在 Tab 内另起独立 View 实例。
+- **导航 fragment**：`nav("ui/setting_shell#critical")` 剥出 `#critical`，目标视图建好后按 `TabPage.value` 自动选中对应页，顶层导航条的高亮仍按基名 `ui/setting_shell` 同步。
+
 ## Tab Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -160,6 +190,12 @@ tab.set_pages_from_data(vec![
 | tab-item-width | **整条等宽页签**宽：所有页签主轴宽统一取该值，配合 `elide` 即得「窄页签省略号」 | number (px) | ≥ 40 | 无（按标题估算） |
 | tab-padding | 页签内边距：页签宽 = 标题文字宽 + 2×该值，下限 40 | number (px) | — | 无（按标题估算） |
 | tab-overflow | 溢出形态：`scroll` 两端出 `<` `>` 滚动箭头；`ellipsis` 不出箭头，页签等分压回视口、标题自动 `…` 截断（仅横向 `top`/`bottom` 生效，竖向回落 `scroll`） | string | `"scroll"` / `"ellipsis"` | `"scroll"` |
+| tab-font-size | 页签字号（同时影响宽度估算与绘制） | number | — | 13 |
+| tab-active-font-weight | 选中页签字重（`"bold"` 加粗，其余不加粗） | string | `"bold"` / `"normal"` | `"normal"` |
+| tab-item-spacing | 相邻页签间距（同时作用于布局与命中） | number (px) | ≥ 0 | 4 |
+| tab-active-bg-color | 选中页签底色（可选，行内标签高亮用） | string | 颜色值 | 无 |
+| tab-active-pressed-bg-color | 选中页签按压底色（可选，覆盖 `tab-active-bg-color`） | string | 颜色值 | 无 |
+| active-value | 初始选中的业务键值（匹配 `TabPage.value`，见「业务键值与视图内联」） | string | — | 无 |
 | tab-style | 标签栏风格（值需加引号） | string | `"card"`（圆角卡片）/ `"line"`（无边框下划线，别名 `"underline"`） | `"card"` |
 | tab-position | 标签栏摆放方位（值需加引号） | string | `"top"` / `"bottom"` / `"left"` / `"right"` | `"top"` |
 | closable | 每个标签显示 × 删除按钮 | bool | true / false | false |
@@ -180,6 +216,9 @@ tab.set_pages_from_data(vec![
 | title | 标签标题（`text` / `label` 为别名） | string | — | `""` |
 | width | 该页签的固定宽（逐枚口径，下限 40）；未写走 Tab 级策略（`tab-item-width` / `tab-padding` / 标题估算） | number (px) | ≥ 40 | 无 |
 | type | 引用 `TabTemplate` 命名内容模板的键（`template` / `key` 为别名）；无内联子组件时生效 | string | — | 无 |
+| value | 该页业务键值（`active-value` 别名亦可），供 `active-value` 与 `select_page_by_value` 定位 | string | — | 无 |
+| src | 内联另一个视图的 `.ui` 内容作本页内容（`view` 为别名，`ui/xxx` 或 `xxx.ui` 均可）；编译期展开，详见下节 | string | 相对路径 | — |
+| hidden | 隐藏该页：不渲染页签、不参与命中；支持 `{{field}}` / `{{表达式}}` 模型绑定，选中项被隐藏时自动钳制到最近可见页 | bool | true / false | false |
 | disabled | 该页禁用：页签灰显、悬停不高亮、点击不切换（`select_page` 程序化切换不受限） | bool | true / false | false |
 
 标签页的**子组件**作为该页内容模板（多个子组件自动包裹进 `VLayout` 整段渲染）；无子组件时，若带 `type` 键则引用命名模板作内容，否则该页仅显示标题占位。
@@ -374,9 +413,9 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
 
 两条硬约束：
 
-1. **`TabPage` 自身的属性不吃模型绑定**：写在 `TabPage` 上的 `title` / `type` / `hidden` 只按字面量消费，
-   不会登记任何绑定表——该组件 id 没有承接它的 widget，登记只会造出永不命中的死项。要做「按模型显隐
-   整页」请走 `Tab` 宿主的命令式 API（`select_page` / `set_pages_from_data`），或把内容块放在页外用 `hidden` 控。
+1. **`TabPage` 自身仅 `hidden` 支持模型绑定**：`hidden: {{field}}` / `{{表达式}}` 收进 `layout_bindings`，
+   求值烘回字面量后由 Tab 建件臂消费（隐藏页签、跳过命中、钳制选中索引）；`title` / `type` / `value`
+   仍按字面量消费，不登记绑定表。程序化显隐亦可走 `set_page_hidden(index, hidden)`。
 2. **页内 `{{field}}` 与 `set_pages_from_data` 的 `vars` 实例化是两套语义**：后者在 `instantiate_template`
    阶段就把 `{{…}}` 烘成字面值，那条路径上的模板不再参与模型回灌；同一份模板不要混写两种期望。
 

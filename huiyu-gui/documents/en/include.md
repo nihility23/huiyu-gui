@@ -45,11 +45,97 @@ VLayout {
 }
 ```
 
+### Slots: parameterized placeholders
+
+Any `key: value` besides `src` replaces `{{key}}` inside the included file's text:
+
+```qml
+# common/setting_tab_bar.ui
+HLayout {
+    width: match_parent
+    Button { text: "Basic" active-value: "basic" active-group: "settab" @click: "tab_basic" }
+    Button { text: "Critical" active-value: "{{active}}" active-group: "settab" @click: "tab_critical" }
+}
+```
+
+```qml
+# Each settings page supplies its own active tab value
+Include { src: "common/setting_tab_bar.ui" active: "critical" }
+```
+
+Values may be quoted strings, bare literals (including `#409EFF` colors), `{{view_field}}` runtime
+bindings, or `{ ... }` subtree content slots. Arguments may be separated by whitespace or commas,
+and `#` line comments are allowed.
+
+### Slots: content insertion
+
+Insert a subtree at `{{slot}}` / `{{content}}` in the template — handy for a shared page shell:
+
+```qml
+# common/setting_shell.ui
+VLayout {
+    width: match_parent
+    Include { src: "setting_tab_bar.ui" active: "{{active}}" }
+    {{content}}
+}
+```
+
+```qml
+# Named content slot (brace-balanced scanning; nested braces and strings are safe)
+Include {
+    src: "common/setting_shell.ui"
+    active: "critical"
+    content: {
+        Label { text: "Critical values" }
+        Button { text: "Add" @click: "add_critical" }
+    }
+}
+
+# Anonymous slot shorthand: template writes {{slot}}
+Include { src: "common/setting_shell.ui" active: "critical" } {
+    Label { text: "Critical values" }
+}
+```
+
+### Conditional slots: select an attribute fragment
+
+Templates may use `{{if key == "value"}}...{{else}}...{{end}}` to choose a text branch based on an
+argument (`!=` is also supported, `{{else}}` is optional, nesting is supported). An unmatched
+condition without `{{else}}` yields an empty string — handy for turning an entire attribute on/off:
+
+```qml
+# common/setting_tab_bar.ui
+HLayout { width: wrap_content height: match_parent space: 8px v-align: center
+    Button { text: "Log"
+        {{if active == "log"}}font-weight: bold color: #409EFF active: true{{else}}color: #606266{{end}}
+        {{if lock == "yes"}}hidden: {{sub_tabs_locked}}{{end}}
+        background-color: transparent border-width: 0 border-radius: 6px width: wrap_content
+        height: 32px v-align: center active-group: "settab" active-value: "log"
+        :hover { color: #303133 background-color: transparent }
+        :active { color: #303133 background-color: #f0f2f5 }
+        @click: "tab_log"
+    }
+    # ...remaining 6 buttons follow the same pattern
+}
+```
+
+```qml
+# Each settings page replaces the entire tab bar with one line
+Include { src: "common/setting_tab_bar.ui" active: "log" }
+# user_manage.ui additionally enables permission hiding (bound only on non-current buttons)
+Include { src: "common/setting_tab_bar.ui" active: "user" lock: "yes" }
+```
+
+> Conditions are evaluated **before** text inlining. Unmatched `{{view_field}}` inside the chosen
+> branch stays for host View runtime binding; an absent condition key never matches (with no
+> `{{else}}`, the whole block disappears cleanly).
+
 ## Include attributes
 
 | Attribute | Description | Type | Accepted values | Default |
 |-----------|-------------|------|-----------------|---------|
 | `src` | Included file path (`file` / `path` are aliases) | string | relative path string | — |
+| any other key | slot name, replaces `{{key}}` in the template | string / literal / `{{binding}}` / `{ subtree }` | — | unmatched `{{key}}` stays for View runtime binding |
 
 > The key may be omitted: `Include { "path.ui" }`.
 
@@ -66,8 +152,14 @@ VLayout {
 - **Cycles** are detected and reported (`compile_error!` at build time).
 - A recursion depth limit of `32` guards against runaway includes.
 - A **missing** included file is also a compile-time error.
-- An `Include` block should not nest braces (the body ends at the first `}`); keep the simple
-  `Include { src: "..." }` form.
+- `Include` bodies are now brace-balanced (skipping strings, backtick templates and `#` comments),
+  so `{ ... }` content slots may contain arbitrary nested subtrees; the legacy
+  `Include { src: "..." }` form is fully compatible.
+- Slot substitution is **single-pass**: unmatched `{{key}}` stays for host View runtime binding, and
+  `{{field}}` inside an argument is not re-substituted (so runtime bindings pass through). Slots are
+  **not inherited** across nested includes — pass them explicitly.
+- `Include` tags inside a content slot are resolved relative to the **host** file's directory, so
+  relative paths do not drift; dependency tracking still covers the main file and every included file.
 
 ## Expansion timing
 
@@ -163,6 +255,20 @@ Dispatch rules (three-level fallback, implemented in `WidgetFactory::invoke_call
 > `dispatch_event` returning `false` means "this widget has no callback for that event" and the
 > caller **continues bubbling** (an unbound child click goes to the parent) — normal semantics. A
 > `warn!` there would be flooded by per-frame hover / move events.
+
+## TabPage src: inline a view as a tab page
+
+The `Include` expander also serves `src` (`view` alias) on `Tab` / `TabItem`:
+
+```qml
+Tab {
+    active-value: "sys"
+    TabPage { title: "Users" value: "user" src: "ui/user_manage" }
+    TabPage { title: "System" value: "sys" src: "ui/settings" }
+}
+```
+
+The target `.ui` is recursively expanded and inlined as the page's content subtree, with `src` removed. Paths accept `ui/xxx`, `xxx.ui` and relative paths; dependency tracking, cycle detection and hot reload follow `Include`. See [Tab](tab.md#business-keys-hidden-bindings-and-view-inlining).
 
 ## Related components
 

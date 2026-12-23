@@ -44,11 +44,94 @@ VLayout {
 }
 ```
 
+### 带 slot：参数化占位
+
+`Include` 块内除 `src` 外可写任意 `key: value`，在被引用文件文本中就地替换 `{{key}}`：
+
+```qml
+# common/setting_tab_bar.ui
+HLayout {
+    width: match_parent
+    Button { text: "基本设置" active-value: "basic" active-group: "settab" @click: "tab_basic" }
+    Button { text: "危急值维护" active-value: "{{active}}" active-group: "settab" @click: "tab_critical" }
+}
+```
+
+```qml
+# 各基础设置子页：一份标签栏模板，各自传入当前页高亮值
+Include { src: "common/setting_tab_bar.ui" active: "critical" }
+```
+
+值的写法支持带引号字符串、裸字面量（含 `#409EFF` 颜色）、`{{view_field}}` 运行期绑定插值，
+以及 `{ ... }` 子树内容槽；参数之间可用空白或逗号分隔，允许 `#` 行注释。
+
+### 带 slot：内容插槽
+
+把调用处的子树塞进模板的 `{{slot}}` / `{{content}}` 位置，适合统一页面骨架（页头 + 标签栏 + 正文）：
+
+```qml
+# common/setting_shell.ui
+VLayout {
+    width: match_parent
+    Include { src: "setting_tab_bar.ui" active: "{{active}}" }
+    {{content}}
+}
+```
+
+```qml
+# 具名内容槽（花括号配平扫描，子树内可含任意嵌套与字符串）
+Include {
+    src: "common/setting_shell.ui"
+    active: "critical"
+    content: {
+        Label { text: "危急值维护正文" }
+        Button { text: "新增" @click: "add_critical" }
+    }
+}
+
+# 匿名内容槽简写：模板里写 {{slot}}
+Include { src: "common/setting_shell.ui" active: "critical" } {
+    Label { text: "危急值维护正文" }
+}
+```
+
+### 条件占位：按实参选择属性片段
+
+模板里可用 `{{if key == "value"}}...{{else}}...{{end}}` 根据实参选择文本分支（`!=` 亦可用，
+`{{else}}` 可省，支持嵌套）。未命中且无 `{{else}}` 时产出空串，适合把整段属性按需开关：
+
+```qml
+# common/setting_tab_bar.ui
+HLayout { width: wrap_content height: match_parent space: 8px v-align: center
+    Button { text: "日志管理"
+        {{if active == "log"}}font-weight: bold color: #409EFF active: true{{else}}color: #606266{{end}}
+        {{if lock == "yes"}}hidden: {{sub_tabs_locked}}{{end}}
+        background-color: transparent border-width: 0 border-radius: 6px width: wrap_content
+        height: 32px v-align: center active-group: "settab" active-value: "log"
+        :hover { color: #303133 background-color: transparent }
+        :active { color: #303133 background-color: #f0f2f5 }
+        @click: "tab_log"
+    }
+    # ...其余 6 颗按钮同理
+}
+```
+
+```qml
+# 各基础设置页：一行替换整条标签栏
+Include { src: "common/setting_tab_bar.ui" active: "log" }
+# user_manage.ui 额外开启权限隐藏（仅非当前页按钮带 hidden 绑定）
+Include { src: "common/setting_tab_bar.ui" active: "user" lock: "yes" }
+```
+
+> 条件块在**文本内联前**求值，分支内未命中的 `{{view_field}}` 原样保留交宿主 View 运行期绑定；
+> 未传的条件键恒为不相等（无 `{{else}}` 即整段消失），不会残留 `{{if ...}}` 或未知占位符。
+
 ## Include 属性
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | src | 被引用文件路径（也可写 `file` / `path`） | string | 相对路径字符串 | — |
+| 其它任意键 | slot 形参名，替换模板中的 `{{key}}` | string / 字面量 / `{{绑定}}` / `{ 子树 }` | — | 未传则保留原 `{{key}}` 交 View 运行期绑定 |
 
 > 也可省略键，直接写 `Include { "path.ui" }`。
 
@@ -65,7 +148,12 @@ VLayout {
 - **循环引用**会被检测并报错（编译期直接 `compile_error!`）。
 - 设有递归深度上限（`32`）作为失控兜底。
 - 引用文件**缺失**同样在编译期报错。
-- `Include` 块内不应再嵌套花括号（块体以首个 `}` 结束），保持 `Include { src: "..." }` 的简单形态。
+- `Include` 块体现在按花括号配平扫描（跳过字符串/反引号模板串与 `#` 注释），因此 `{ ... }`
+  内容槽可包含任意嵌套子树；旧写法 `Include { src: "..." }` 完全兼容。
+- slot 替换是**单遍文本替换**：未命中的 `{{key}}` 原样保留交宿主 View 运行期绑定；实参自身的
+  `{{field}}` 不会被二次替换，可自然透传。slot **不跨层自动继承**，嵌套 `Include` 需显式传参。
+- 内容槽文本以**宿主文件目录**为基准展开其中的 `Include`，避免相对路径漂移；依赖追踪同样覆盖
+  主文件与所有被 `Include` 的文件。
 
 ## 展开时机
 
@@ -148,6 +236,20 @@ global_api::register_global_callback_fn("mc_toggle", |view, _event| {
 > ⚠ **不**在「路由表里根本查不到这个 `(widget_id, event_type)`」时告警：`dispatch_event` 返回 `false`
 > 的语义是「该件未注册这一事件的回调」，调用方据此**继续向上冒泡**（子件没绑 click 就交给父容器），
 > 那是正常语义；在此 `warn!` 会被 hover / move 一类每帧都来的事件刷屏。
+
+## TabPage src：把独立视图内联为标签页
+
+`Include` 的展开器同时服务 `Tab` / `TabItem` 的 `src`（`view` 别名）：
+
+```qml
+Tab {
+    active-value: "sys"
+    TabPage { title: "用户管理" value: "user" src: "ui/user_manage" }
+    TabPage { title: "系统设置" value: "sys" src: "ui/settings" }
+}
+```
+
+目标 `.ui` 递归展开后内联为该页内容子树，`src` 属性被移除；路径支持 `ui/xxx`、`xxx.ui` 与相对路径，依赖追踪、循环检测与热重载同 `Include`。详见 [Tab 标签页](tab.md#业务键值隐藏绑定与视图内联)。
 
 ## 相关组件
 

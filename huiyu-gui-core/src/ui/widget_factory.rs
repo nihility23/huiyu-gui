@@ -2755,6 +2755,12 @@ impl WidgetFactory {
         false
     }
 
+    /// 导航 fragment 的目标视图内按 `TabPage.value` 选中对应页。
+    pub(crate) fn select_tab_by_value(view_id: ViewId, value: &str) -> bool {
+        let Some(reg) = Self::get_widget_registry_sync(view_id) else { return false };
+        reg.lock().unwrap().select_tab_by_value(value)
+    }
+
     /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），
     /// 命中后自动标脏宿主 widget 触发重绘。返回是否命中。
     pub(crate) fn with_list_by_id<F>(id: &str, mut f: F) -> bool
@@ -11045,6 +11051,9 @@ impl WidgetFactory {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
+                if component.tag == "TabPage" || component.tag == "TabItem" {
+                    Self::collect_tab_page_hidden_binding(component, layout_bindings);
+                }
                 continue;
             }
 
@@ -11310,6 +11319,9 @@ impl WidgetFactory {
             // 页内 Code 的 @input 与 text:{{...}} 重放都依子件 component.id 登记才能命中）
             if component.tag == "Tab" && !component.children.is_empty() {
                 for tab_page in &component.children {
+                    if tab_page.tag == "TabPage" || tab_page.tag == "TabItem" {
+                        Self::collect_tab_page_hidden_binding(tab_page, layout_bindings);
+                    }
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
                         // 与上面主递归跳过臂同步改为 include_click=true（两处同语义、易漏其一）。
                         Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
@@ -11570,6 +11582,31 @@ impl WidgetFactory {
     /// 与建件登记的唯一已知差异：`hidden: {{表达式}}` 尚未解析时无法判定隐藏子树
     /// （[`huiyu_gui_ui::tree::locate::is_hidden_component`] 只看具体值），故首帧隐藏的子树的
     /// 布局绑定也会被收集——它们不参与建件，值不随模型变化时签名保持稳定，稳态零额外重建。
+    /// 收集 `TabPage`/`TabItem` 自身的 `hidden` 绑定（不建件的结构子标签）。
+    /// 布局重放将表达式烘成 `AttrValue::String("true"/"false")` 后，Tab 建件臂读到它并
+    /// 调用 `set_page_hidden`，使页签显隐、命中跳过与选中钳制随模型变化。
+    fn collect_tab_page_hidden_binding(
+        component: &Component,
+        out: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        if let Some(attr_value) = component.attributes.get("hidden") {
+            match attr_value {
+                AttrValue::Interpolation(field) => {
+                    Self::push_layout_binding(out, component.id, "hidden", field);
+                }
+                AttrValue::Expression(expr) => {
+                    if let Some(wrapped) = Self::wrap_expr_binding("hidden", expr) {
+                        Self::push_layout_binding(out, component.id, "hidden", &wrapped);
+                    }
+                }
+                AttrValue::Template(tmpl) if tmpl.contains("{{") => {
+                    Self::push_layout_binding(out, component.id, "hidden", tmpl);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn collect_layout_bindings_from_tree(
         components: &[Component],
         out: &mut HashMap<u64, Vec<(String, String)>>,
@@ -11595,6 +11632,11 @@ impl WidgetFactory {
                 "Repeater" => (true, false),
                 _ => (true, true),
             };
+            // TabPage/TabItem 自身不建件，但其 `hidden: {{field}}` 必须进布局绑定表
+            // （与 `build_widgets_recursive` 的跳过臂共用同一收集器，两条建表路径同口径）。
+            if matches!(component.tag.as_str(), "TabPage" | "TabItem") {
+                Self::collect_tab_page_hidden_binding(component, out);
+            }
             if collect_self {
                 for (attr_name, attr_value) in &component.attributes {
                     let is_data_slot = matches!(attr_name.as_str(), "options" | "data" | "model");
@@ -18959,6 +19001,42 @@ mod inner_layout_binding_tests {
         );
         assert!(built.attr.get(&2).map(|v| v.iter().all(|(k, _)| k != "hidden")).unwrap_or(true),
             "表达式形态的布局属性不得再落进 attr_bindings");
+    }
+
+    /// TabPage 自身的 `hidden: {{sub_tabs_locked}}` 也必须进布局表：
+    /// 烘回成字面量后由 Tab 建件臂读成页签隐藏/跳过命中/选中钳制。
+    #[test]
+    fn tab_page_own_hidden_binding_is_collected() {
+        let mut page = Component::new("TabPage".to_string());
+        page.id = 8;
+        page.attributes.insert("title".to_string(), AttrValue::String("危急值维护".to_string()));
+        page.attributes.insert("value".to_string(), AttrValue::String("critical".to_string()));
+        page.attributes.insert("hidden".to_string(), AttrValue::Interpolation("sub_tabs_locked".to_string()));
+
+        let mut active = Component::new("TabPage".to_string());
+        active.id = 9;
+        active.attributes.insert("title".to_string(), AttrValue::String("用户管理".to_string()));
+        active.attributes.insert("value".to_string(), AttrValue::String("user".to_string()));
+
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 1;
+        tab.attributes.insert("active-value".to_string(), AttrValue::String("user".to_string()));
+        tab.children.push(active);
+        tab.children.push(page);
+
+        let built = build(tab.clone(), lay(1, "Tab", Vec::new()));
+        assert_eq!(
+            built.layout.get(&8).cloned().unwrap_or_default(),
+            vec![("hidden".to_string(), "sub_tabs_locked".to_string())],
+            "TabPage 自身的 hidden 绑定应进布局表"
+        );
+        let mut resolved = HashMap::new();
+        resolved.insert(8, vec![("hidden".to_string(), "true".to_string())]);
+        let mut substituted = vec![tab];
+        WidgetFactory::substitute_layout_attrs(&mut substituted, &resolved);
+        let tab_node = &substituted[0].children[1];
+        assert!(matches!(tab_node.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "true"),
+            "烘回后应落成字符串字面量 true");
     }
 
     /// 同一登记器服务全部宿主：抽屉 / 对话框里的布局绑定同样进布局表（钉住口径不再按宿主分叉）。

@@ -10,7 +10,7 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::font::{Font, FontWeight};
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
@@ -345,6 +345,12 @@ pub struct TabPage {
     pub custom_width: bool,
     /// 该页是否禁用：页签灰显、悬停不高亮、点击不切换（`select_page` 程序化切换不受限）
     pub disabled: bool,
+    /// 该页是否被模型绑定隐藏：不渲染页签、不参与点击；选中项因隐藏而失效时自动钳制到可见页。
+    /// 与 `disabled` 的区别：`disabled` 仍显示且可程序化选中，`hidden` 从标签条彻底消失。
+    pub hidden: bool,
+    /// 页的业务键值（DSL `value` / `active-value`），供 `Tab` 的 `active-value` 与
+    /// `select_page_by_value` 定位，避免依赖易变的页序下标。
+    pub value: String,
     /// 已创建的内容 widget 列表（用于交互，非容器模板的直接子组件）
     pub content_widgets: Vec<WidgetPtr>,
     /// content_widgets 中每个 widget 对应的 template_id（component.id）
@@ -382,6 +388,8 @@ impl TabPage {
             width,
             custom_width: false,
             disabled: false,
+            hidden: false,
+            value: String::new(),
             content_widgets: Vec::new(),
             content_widget_ids: Vec::new(),
             content_dsl_ids: Vec::new(),
@@ -505,6 +513,20 @@ pub struct TabControl {
     /// 选中标签文本色（DSL `tab-text-active-color`）：选中页签的文字色。
     /// 未声明时用主题主色（与选中强调条/下划线同源），存量零回归。
     pub tab_text_active_color: Option<String>,
+    /// 页签字号（DSL `tab-font-size`）：缺省 [`TAB_FONT`]，同时作用于宽度估算与文字绘制。
+    pub tab_font_size: f32,
+    /// 选中页签加粗（DSL `tab-active-font-weight: "bold"`）：缺省 false（零回归）。
+    pub tab_active_font_weight: bool,
+    /// 页签间距（DSL `tab-item-spacing`）：缺省 [`TAB_GAP`]，同时作用于布局与命中。
+    pub tab_item_spacing: f32,
+    /// 选中页签底色（DSL `tab-active-bg-color`）：可选，用于白底行内标签的选中/按压高亮。
+    pub tab_active_bg_color: Option<String>,
+    /// 选中页签按下底色（DSL `tab-active-pressed-bg-color`）：可选，按压时覆盖 `tab-active-bg-color`。
+    pub tab_active_pressed_bg_color: Option<String>,
+    /// 当前按下的页签索引（供按压底色与 `:active` 语义使用）；未按下为 None。
+    pub pressed_tab: Option<usize>,
+    /// 当前选中的业务键值（DSL `active-value`）：建帧时据 `TabPage.value` 选中对应页。
+    pub active_value: String,
     /// 边框圆角
     pub border_radius: f32,
     /// 内容区域滚动偏移
@@ -601,6 +623,13 @@ impl TabControl {
             tab_bg_color: None,
             tab_text_color: None,
             tab_text_active_color: None,
+            tab_font_size: TAB_FONT,
+            tab_active_font_weight: false,
+            tab_item_spacing: TAB_GAP,
+            tab_active_bg_color: None,
+            tab_active_pressed_bg_color: None,
+            pressed_tab: None,
+            active_value: String::new(),
             border_radius: 0.0,
             scroll_offset: 0.0,
             strip_scroll: 0.0,
@@ -644,7 +673,7 @@ impl TabControl {
         if !mode.is_active() && self.max_lines == 0 {
             return title.to_string();
         }
-        text_overflow::wrap_and_elide(render, title, TAB_FONT, avail_w.max(1.0), Some(1), mode)
+        text_overflow::wrap_and_elide(render, title, self.font_size(), avail_w.max(1.0), Some(1), mode)
             .into_iter()
             .next()
             .unwrap_or_else(|| title.to_string())
@@ -660,9 +689,9 @@ impl TabControl {
             return w.max(TAB_ITEM_MIN_WIDTH);
         }
         if let Some(pad) = self.tab_padding {
-            return (estimate_text_width(title, TAB_FONT) + pad * 2.0).max(TAB_ITEM_MIN_WIDTH);
+            return (estimate_text_width(title, self.font_size()) + pad * 2.0).max(TAB_ITEM_MIN_WIDTH);
         }
-        (20.0 + estimate_text_width(title, TAB_FONT)).max(28.0)
+        (20.0 + estimate_text_width(title, self.font_size())).max(28.0)
     }
 
     ///  按当前声明重算各页主轴宽（横向）。声明过逐枚 `width` 的页保留声明值；
@@ -682,7 +711,7 @@ impl TabControl {
         if self.tab_overflow == TabOverflow::Ellipsis && !self.is_vertical() && !pages.is_empty() {
             let n = pages.len() as f32;
             // 页签总长 = Σ宽 + n×TAB_GAP ≤ strip_main_extent 才不出箭头，故单页份额 = (extent − n×gap)/n
-            let cap = ((self.strip_main_extent() - TAB_GAP * n) / n).max(1.0);
+            let cap = ((self.strip_main_extent() - self.item_spacing() * n) / n).max(1.0);
             for p in pages.iter_mut() {
                 p.width = p.width.min(cap);
             }
@@ -883,8 +912,8 @@ impl TabControl {
                 .iter()
                 .map(|c| self.estimate_node_height(c, title))
                 .fold(0.0f32, f32::max),
-            "Label" | "Text" => self.get_attr_px(comp, "font-size").unwrap_or(TAB_FONT),
-            _ => self.get_attr_px(comp, "height").unwrap_or(TAB_FONT),
+            "Label" | "Text" => self.get_attr_px(comp, "font-size").unwrap_or(self.font_size()),
+            _ => self.get_attr_px(comp, "height").unwrap_or(self.font_size()),
         }
     }
 
@@ -909,14 +938,14 @@ impl TabControl {
                     return w;
                 }
                 let text = self.resolve_item_text(comp, title);
-                let fs = self.get_attr_px(comp, "font-size").unwrap_or(TAB_FONT);
+                let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
                 estimate_text_width(&text, fs)
             }
             _ => {
                 if let Some(w) = self.get_attr_px(comp, "width") {
                     w
                 } else {
-                    estimate_text_width(title, TAB_FONT)
+                    estimate_text_width(title, self.font_size())
                 }
             }
         }
@@ -980,7 +1009,7 @@ impl TabControl {
             }
             "Label" | "Text" => {
                 let text = self.resolve_item_text(comp, title);
-                let fs = self.get_attr_px(comp, "font-size").unwrap_or(TAB_FONT);
+                let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
                 let explicit = comp
                     .attributes
                     .get("color")
@@ -1023,13 +1052,106 @@ impl TabControl {
         }
     }
 
-    /// 选择标签页
+    /// 页签字号（DSL `tab-font-size`，缺省 [`TAB_FONT`]）。
+    #[inline]
+    pub fn font_size(&self) -> f32 {
+        self.tab_font_size
+    }
+
+    /// 页签间距（DSL `tab-item-spacing`，缺省 [`TAB_GAP`]）。
+    #[inline]
+    pub fn item_spacing(&self) -> f32 {
+        self.tab_item_spacing
+    }
+
+    /// 选择标签页（隐藏页不可选中）。
     pub fn select_page(&mut self, index: usize) {
-        if index < self.pages.borrow().len() && index != self.selected_index {
+        let pages = self.pages.borrow();
+        if pages.get(index).map(|p| p.hidden).unwrap_or(true) {
+            return;
+        }
+        drop(pages);
+        if index != self.selected_index {
             self.selected_index = index;
             // 横向滚出视口的标签被程序化选中时，滚动标签条使其可见
             self.ensure_strip_visible(index);
         }
+    }
+
+    /// 是否存在指定业务键值的可见页。
+    pub fn pages_contain_value(&self, value: &str) -> bool {
+        self.pages.borrow().iter().any(|p| p.value == value && !p.hidden)
+    }
+
+    /// 按业务键值（`TabPage.value` / `active-value`）选中页；命中可见页返回 true。
+    pub fn select_page_by_value(&mut self, value: &str) -> bool {
+        if value.is_empty() {
+            return false;
+        }
+        let index = self.pages.borrow().iter().position(|p| p.value == value && !p.hidden);
+        match index {
+            Some(i) => {
+                self.select_page(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 当前选中页的业务键值（`TabPage.value`）。
+    pub fn active_value(&self) -> Option<String> {
+        self.pages.borrow().get(self.selected_index)
+            .filter(|p| !p.value.is_empty())
+            .map(|p| p.value.clone())
+    }
+
+    /// 设置某页的隐藏态并钳制选中索引：隐藏页不可见、不可点选，选中项被隐藏时
+    /// 就近落到仍可见的页（先向前、再向后）；全隐藏时选中索引归 0 但不渲染页签。
+    pub fn set_page_hidden(&mut self, index: usize, hidden: bool) -> bool {
+        let changed_flag = {
+            let mut pages = self.pages.borrow_mut();
+            let Some(page) = pages.get_mut(index) else { return false };
+            if page.hidden == hidden {
+                return false;
+            }
+            page.hidden = hidden;
+            true
+        };
+        if changed_flag {
+            self.clamp_selected_locked();
+            self.refresh_page_widths();
+        }
+        true
+    }
+
+    /// 按索引取可变页定义（DSL 构建期写入 `value` 等属性用）。
+    pub fn page_mut(&self, index: usize) -> Option<std::cell::RefMut<'_, TabPage>> {
+        let pages = self.pages.borrow_mut();
+        if index >= pages.len() {
+            return None;
+        }
+        Some(std::cell::RefMut::map(pages, |p| &mut p[index]))
+    }
+
+    /// 建件完成后统一钳制：若当前选中页为隐藏页，就近落到可见页。
+    pub fn clamp_selection(&mut self) {
+        self.clamp_selected_locked();
+    }
+
+    /// 把选中索引钳制到一个可见页（先向前、再向后查找），返回是否发生变更。
+    fn clamp_selected_locked(&mut self) -> bool {
+        let pages = self.pages.borrow();
+        if pages.get(self.selected_index).map(|p| !p.hidden).unwrap_or(false) {
+            return false;
+        }
+        let next = (0..self.selected_index).rev()
+            .chain(self.selected_index..pages.len())
+            .find(|&i| !pages[i].hidden);
+        drop(pages);
+        if let Some(i) = next {
+            self.selected_index = i;
+        }
+        true
     }
 
     /// 获取标签页数量
@@ -1644,7 +1766,7 @@ impl TabControl {
     /// 竖向(Left/Right)× 改占交叉轴，不占主轴，槽位仅 `page_main_extent`。
     fn slot_bounds(&self, page: &TabPage, main_offset: f32) -> (f32, f32) {
         let slot_len = self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
-        let start = main_offset + TAB_GAP * 0.5;
+        let start = main_offset + self.item_spacing() * 0.5;
         (start, start + slot_len)
     }
 
@@ -1666,7 +1788,7 @@ impl TabControl {
         let pages = self.pages.borrow();
         pages
             .iter()
-            .map(|p| self.page_main_extent(p) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + TAB_GAP)
+            .map(|p| self.page_main_extent(p) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + self.item_spacing())
             .sum()
     }
 
@@ -1680,7 +1802,7 @@ impl TabControl {
     /// 作为「是否溢出/是否显示箭头」的判定基准，与 `strip_arrows_shown` 无循环依赖。
     fn strip_viewport_main_raw(&self) -> f32 {
         if self.strip_add_pinned() {
-            (self.strip_main_extent() - TAB_ADD_W - TAB_GAP).max(0.0)
+            (self.strip_main_extent() - TAB_ADD_W - self.item_spacing()).max(0.0)
         } else {
             self.strip_main_extent()
         }
@@ -2038,11 +2160,12 @@ impl TabControl {
             let pages = self.pages.borrow();
             let mut acc = 0.0f32; // 相对条带主轴起始的内容空间偏移
             for (i, page) in pages.iter().enumerate() {
+                if page.hidden { continue; }
                 let slot_len = self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
                 if i == index {
                     break 'find (acc, acc + slot_len);
                 }
-                acc += slot_len + TAB_GAP;
+                acc += slot_len + self.item_spacing();
             }
             // index 越界兜底：滚到条尾
             break 'find (acc, acc);
@@ -2119,6 +2242,7 @@ impl TabControl {
             let pages = self.pages.borrow();
             let mut main_offset = self.strip_content_main_start();
             for (i, page) in pages.iter().enumerate() {
+                if page.hidden { continue; }
                 let (card_left, card_right) = self.slot_bounds(page, main_offset);
                 if main >= card_left && main <= card_right {
                     // 竖向：× 在交叉轴(x)末侧，按 mx 命中；横向：× 在主轴末侧，按 main 命中
@@ -2130,7 +2254,7 @@ impl TabControl {
                     hit = if on_close { Hit::Close(i) } else { Hit::Sel(i) };
                     break;
                 }
-                main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
+                main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + self.item_spacing();
             }
             if let Hit::None = hit {
                 if self.addable && main >= main_offset && main <= main_offset + TAB_ADD_W {
@@ -2149,6 +2273,7 @@ impl TabControl {
                 }
                 self.select_page(i);
                 self.is_pressed = true;
+                self.pressed_tab = Some(i);
                 TabStripAction::Selected(i)
             }
             Hit::Close(i) => match self.remove_page_at(i) {
@@ -2181,13 +2306,14 @@ impl TabControl {
         let pages = self.pages.borrow();
         let mut main_offset = self.strip_content_main_start();
         for (i, page) in pages.iter().enumerate() {
+            if page.hidden { continue; }
             let (card_left, card_right) = self.slot_bounds(page, main_offset);
             if main >= card_left && main <= card_right {
                 return Some(i);
             }
             main_offset += self.page_main_extent(page)
                 + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
-                + TAB_GAP;
+                + self.item_spacing();
         }
         None
     }
@@ -2276,6 +2402,7 @@ impl TabControl {
                 let pages = self.pages.borrow();
                 let mut main_offset = self.strip_content_main_start();
                 for (i, page) in pages.iter().enumerate() {
+                    if page.hidden { continue; }
                     let (card_left, card_right) = self.slot_bounds(page, main_offset);
                     if sx >= card_left && sx <= card_right {
                         // 竖向：× 在交叉轴(x)末侧，按 mx 命中；横向：× 在主轴末侧，按 sx(main) 命中
@@ -2292,7 +2419,7 @@ impl TabControl {
                         }
                         break;
                     }
-                    main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
+                    main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + self.item_spacing();
                 }
                 if h_tab.is_none() && h_close.is_none() {
                     if self.addable && sx >= main_offset && sx <= main_offset + TAB_ADD_W {
@@ -2311,6 +2438,7 @@ impl TabControl {
     pub fn handle_mouse_release(&mut self, x: f32, y: f32) -> bool {
         let was_pressed = self.is_pressed;
         self.is_pressed = false;
+        self.pressed_tab = None;
 
         let mut any_released = false;
 
@@ -4489,13 +4617,34 @@ impl TabControl {
             render.push_clip(content_main_start as i32, sy as i32, viewport_main as u32, sh as u32);
         }
         for (i, page) in pages.iter().enumerate() {
+            if page.hidden { continue; }
             let is_selected = i == self.selected_index;
             let is_hovered = self.hovered_tab == Some(i);
             let close_hover = self.hovered_close == Some(i);
             let main_extent = self.page_main_extent(page);
             let slot_len = main_extent + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
-            let main_pos = main_offset + TAB_GAP * 0.5;
+            let main_pos = main_offset + self.item_spacing() * 0.5;
 
+            // 选中/按压底色（DSL `tab-active-bg-color` / `tab-active-pressed-bg-color`）：
+            // 仅当选中有显式底色时画一枚轻量矩形，未声明则零绘制（存量零回归）。
+            let active_bg = self.tab_active_bg_color.as_ref()
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                .or_else(|| if self.tab_active_pressed_bg_color.is_some() {
+                    Some(strip_bg_color)
+                } else { None });
+            if is_selected {
+                let pressed_bg = self.tab_active_pressed_bg_color.as_ref()
+                    .and_then(|c| crate::component::widget::widget_trait::parse_color(c));
+                if let Some(bg) = if self.pressed_tab == Some(i) { pressed_bg.or(active_bg) } else { active_bg } {
+                    let rect = if vertical {
+                        Rectangle::new(sx as i32, main_pos as i32, sw as i32, main_extent as i32)
+                    } else {
+                        Rectangle::new(main_pos as i32, sy as i32, main_extent as i32, sh as i32)
+                    };
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+                }
+            }
             // 文字色：选中主色 / 禁用弱化灰 / 悬停实色 / 其余半透明常规色
             // （`tab-text-active-color` 覆盖选中色，`tab-text-color` 覆盖常规/悬停色）
             let text_color = if is_selected {
@@ -4523,11 +4672,13 @@ impl TabControl {
                     // 竖向：× 占交叉轴(x)末侧，标题在剩余宽度 [sx, 关闭区左缘] 内水平居中
                     let title_right = self.vertical_close_x().map(|(a, _)| a).unwrap_or(sx + sw);
                     let shown = self.display_title(&*render, &page.title, title_right - sx);
-                    let tw = render.get_text_width(&shown, TAB_FONT);
+                    let tw = render.get_text_width(&shown, self.font_size());
                     let tx = sx + (title_right - sx - tw) * 0.5;
-                    let ty = main_pos + (main_extent - TAB_FONT) * 0.5;
+                    let ty = main_pos + (main_extent - self.font_size()) * 0.5;
+                    let mut font = Font::new(theme.font_family.clone(), self.font_size());
+                    if is_selected && self.tab_active_font_weight { font.weight = FontWeight::Bold; }
                     let text = Text::new(tx as i32, ty as i32, shown)
-                        .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
+                        .with_font(font);
                     render.draw_shape(Shape::Text(ShapeAttr(text,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
                 }
@@ -4564,11 +4715,13 @@ impl TabControl {
                     self.render_tab_item(render, it, main_pos, sy, main_extent, sh, &page.title, is_selected);
                 } else {
                     let shown = self.display_title(&*render, &page.title, main_extent);
-                    let tw = render.get_text_width(&shown, TAB_FONT);
+                    let tw = render.get_text_width(&shown, self.font_size());
                     let tx = main_pos + (main_extent - tw) * 0.5;
-                    let text_y = sy + (sh - TAB_FONT) / 2.0;
+                    let text_y = sy + (sh - self.font_size()) / 2.0;
+                    let mut font = Font::new(theme.font_family.clone(), self.font_size());
+                    if is_selected && self.tab_active_font_weight { font.weight = FontWeight::Bold; }
                     let text = Text::new(tx as i32, text_y as i32, shown)
-                        .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
+                        .with_font(font);
                     render.draw_shape(Shape::Text(ShapeAttr(text,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
                 }
@@ -4599,12 +4752,12 @@ impl TabControl {
                 }
             }
 
-            main_offset += slot_len + TAB_GAP;
+            main_offset += slot_len + self.item_spacing();
         }
 
         // 添加按钮 +（纯文字，无边框）：未溢出时留在流内，溢出时改由裁剪外钉住绘制
         if self.addable && !self.strip_add_pinned() {
-            let add_main = main_offset + TAB_GAP * 0.5;
+            let add_main = main_offset + self.item_spacing() * 0.5;
             if vertical {
                 self.render_add_button_v(render, add_main, false, sx, sw);
             } else {
@@ -4657,6 +4810,7 @@ impl TabControl {
         let pages = self.pages.borrow();
         let mut main_offset = self.strip_content_main_start();
         for (i, page) in pages.iter().enumerate() {
+            if page.hidden { continue; }
             let (card_left, card_right) = self.slot_bounds(page, main_offset);
             // 横向：× 占主轴末侧，越过标题区不算主体
             let on_close = !vertical && self.closable && main >= card_left + self.page_main_extent(page);
@@ -4665,7 +4819,7 @@ impl TabControl {
             }
             main_offset += self.page_main_extent(page)
                 + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
-                + TAB_GAP;
+                + self.item_spacing();
         }
         None
     }
@@ -4681,6 +4835,7 @@ impl TabControl {
         let pages = self.pages.borrow();
         let mut main_offset = self.strip_content_main_start();
         for (i, page) in pages.iter().enumerate() {
+            if page.hidden { continue; }
             let (card_left, card_right) = self.slot_bounds(page, main_offset);
             let mid = (card_left + card_right) * 0.5;
             if main < mid {
@@ -4688,7 +4843,7 @@ impl TabControl {
             }
             main_offset += self.page_main_extent(page)
                 + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
-                + TAB_GAP;
+                + self.item_spacing();
         }
         Some(pages.len())
     }
@@ -4705,6 +4860,7 @@ impl TabControl {
         let mut last_right = main_offset;
         let mut bound: Option<f32> = None;
         for (i, page) in pages.iter().enumerate() {
+            if page.hidden { continue; }
             let (card_left, card_right) = self.slot_bounds(page, main_offset);
             if i == index {
                 bound = Some(card_left);
@@ -4713,7 +4869,7 @@ impl TabControl {
             last_right = card_right;
             main_offset += self.page_main_extent(page)
                 + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
-                + TAB_GAP;
+                + self.item_spacing();
         }
         let bound = bound.unwrap_or(last_right);
         let screen_main = bound - self.strip_scroll;
@@ -4889,6 +5045,7 @@ impl TabControl {
         {
             let pages = self.split_pages.borrow();
             for (i, page) in pages.iter().enumerate() {
+                if page.hidden { continue; }
                 let Some((tx, tw, close_x, close_w)) = self.split_strip_slot(i) else {
                     break;
                 };
@@ -4903,12 +5060,12 @@ impl TabControl {
                 } else {
                     Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
                 };
-                let measured = render.get_text_width(&page.title, TAB_FONT);
+                let measured = render.get_text_width(&page.title, self.font_size());
                 let gx = (tx + (tw - measured) * 0.5).max(tx);
-                let gy = ssy + (ssh - TAB_FONT) * 0.5;
+                let gy = ssy + (ssh - self.font_size()) * 0.5;
                 render.draw_shape(Shape::Text(ShapeAttr(
                     Text::new(gx as i32, gy as i32, page.title.clone())
-                        .with_font(Font::new(theme.font_family.clone(), TAB_FONT)),
+                        .with_font(Font::new(theme.font_family.clone(), self.font_size())),
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
                 // × 合回把手（与 closable 无关，恒为“合回主栏”）
                 let xcol = Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 170);
@@ -4973,6 +5130,8 @@ pub struct TabRuntimeState {
     pub selected: usize,
     /// 副栏（分屏）当前选中页下标
     pub split_selected: usize,
+    /// 当前选中页的业务键值；隐藏页变化导致下标漂移时按值优先恢复
+    pub active_value: String,
 }
 
 impl Widget for TabControl {
@@ -5040,13 +5199,17 @@ impl Widget for TabControl {
         Some(Box::new(TabRuntimeState {
             selected: self.selected_index,
             split_selected: self.split_selected,
+            active_value: self.active_value().unwrap_or_default(),
         }))
     }
 
     fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
         let Ok(st) = state.downcast::<TabRuntimeState>() else { return };
-        // `select_page` 自带越界保护（页变少则整体不动），且不派发回调——与旧回注路径同口径。
-        self.select_page(st.selected);
+        // 有业务键值时优先按值恢复（隐藏页变化会让下标漂移），否则回退旧下标口径；
+        // `select_page` 自带隐藏/越界保护，且不派发回调——与旧回注路径同口径。
+        if st.active_value.is_empty() || !self.select_page_by_value(&st.active_value) {
+            self.select_page(st.selected);
+        }
         if st.split_selected < self.split_pages.borrow().len() {
             self.split_selected = st.split_selected;
         }
@@ -5376,12 +5539,13 @@ impl Widget for TabControl {
             let mut main_offset = content_main_start - self.strip_scroll;
 
             for (i, page) in pages.iter().enumerate() {
+                if page.hidden { continue; }
                 let is_selected = i == self.selected_index;
                 let is_hovered = self.hovered_tab == Some(i);
                 let close_hover = self.hovered_close == Some(i);
                 let main_extent = self.page_main_extent(page);
                 let slot_len = main_extent + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
-                let main_pos = main_offset + TAB_GAP * 0.5;
+                let main_pos = main_offset + self.item_spacing() * 0.5;
                 let (mx0, my0, mw, mh) = if vertical {
                     (cross_lo_sel, main_pos, cross_len_sel, slot_len)
                 } else {
@@ -5459,8 +5623,8 @@ impl Widget for TabControl {
                     self.render_tab_item(render, it, ta_x, ta_y, ta_w, ta_h, &page.title, is_selected);
                 } else {
                 let shown = self.display_title(&*render, &page.title, ta_w);
-                let text_y = ta_y + (ta_h - TAB_FONT) / 2.0;
-                let tw = render.get_text_width(&shown, TAB_FONT);
+                let text_y = ta_y + (ta_h - self.font_size()) / 2.0;
+                let tw = render.get_text_width(&shown, self.font_size());
                 let tx = ta_x + (ta_w - tw) * 0.5;
                 // 文字色：选中主色 / 禁用弱化灰 / 悬停实色 / 其余半透明常规色
                 // （`tab-text-active-color` 覆盖选中色，`tab-text-color` 覆盖常规/悬停色）
@@ -5480,7 +5644,7 @@ impl Widget for TabControl {
                         })
                 };
                 let text = Text::new(tx as i32, text_y as i32, shown)
-                    .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size()));
                 render.draw_shape(Shape::Text(ShapeAttr(text,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
                 }
@@ -5506,7 +5670,7 @@ impl Widget for TabControl {
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(xcol))))));
                 }
 
-                main_offset += slot_len + TAB_GAP;
+                main_offset += slot_len + self.item_spacing();
             }
 
             // 添加按钮 +：未溢出时留在流内（紧跟最后一张标签），溢出时改由裁剪外钉住绘制
@@ -7009,5 +7173,67 @@ mod page_scroll_anim_tick_tests {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
         assert!(!tab.has_animation(), "动画结束后应回落，避免空闲常驻空转");
+    }
+}
+
+#[cfg(test)]
+mod tab_option_capability_tests {
+    use super::TabControl;
+
+    #[test]
+    fn page_value_and_active_value_select_stable_across_reorder() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        let names = ["日志管理", "用户管理", "设备管理", "危急值维护", "系统设置"];
+        let values = ["log", "user", "device", "critical", "sys"];
+        for (t, v) in names.iter().zip(values.iter()) {
+            let idx = tab.add_page(t);
+            tab.page_mut(idx).unwrap().value = (*v).to_string();
+        }
+        assert!(tab.select_page_by_value("critical"), "应按业务键值选中危急值维护");
+        assert_eq!(tab.active_value().as_deref(), Some("critical"));
+        assert_eq!(tab.get_selected_title().as_deref(), Some("危急值维护"));
+        assert!(!tab.select_page_by_value("missing"), "未知键值不得改变选中态");
+        assert_eq!(tab.active_value().as_deref(), Some("critical"));
+    }
+
+    #[test]
+    fn hidden_page_is_skipped_in_hit_test_and_selection_clamps() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        let ids = ["log", "user", "device", "sys"];
+        for v in ids {
+            let idx = tab.add_page(v);
+            tab.page_mut(idx).unwrap().value = v.to_string();
+        }
+        assert!(tab.select_page_by_value("device"));
+        assert!(tab.set_page_hidden(2, true), "隐藏当前选中页应生效");
+        assert_eq!(tab.active_value().as_deref(), Some("user"), "选中项被隐藏后应就近落到前一可见页");
+        assert!(!tab.select_page_by_value("device"), "隐藏页不可被选中");
+        assert_eq!(tab.get_selected_title().as_deref(), Some("user"));
+
+        // 隐藏页不参与页签命中：点第 2 个可见页签原位置应命中原来的第 3 页（sys）
+        let first_mid = tab.strip_content_main_start() + tab.item_spacing() * 0.5 + 4.0;
+        let sel = tab.strip_index_at(first_mid, 10.0);
+        assert_eq!(sel, Some(0), "首枚页签仍应命中 log");
+        let w0 = tab.page_mut(0).unwrap().width;
+        let w1 = tab.page_mut(1).unwrap().width;
+        let spacing = tab.item_spacing();
+        let x_sys = tab.strip_content_main_start() + w0 + spacing + w1 + spacing + 4.0;
+        assert_eq!(tab.strip_index_at(x_sys, 10.0), Some(3), "隐藏页不应占命中槽位");
+        tab.set_page_hidden(2, false);
+        assert!(tab.select_page_by_value("device"), "恢复可见后应可再次选中");
+    }
+
+    #[test]
+    fn visual_options_default_to_legacy_and_can_be_overridden() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        assert_eq!(tab.font_size(), 13.0);
+        assert_eq!(tab.item_spacing(), 4.0);
+        assert!(!tab.tab_active_font_weight);
+        tab.tab_font_size = 14.0;
+        tab.tab_item_spacing = 8.0;
+        tab.tab_active_font_weight = true;
+        assert_eq!(tab.font_size(), 14.0);
+        assert_eq!(tab.item_spacing(), 8.0);
+        assert!(tab.tab_active_font_weight);
     }
 }

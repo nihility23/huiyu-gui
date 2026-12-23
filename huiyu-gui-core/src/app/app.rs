@@ -1128,6 +1128,11 @@ impl Application {
                                     }
                                 }
 
+                                // 导航 fragment（`ui/settings#user`）：按业务键值直达目标 Tab 页
+                                if let Some(tab_value) = crate::app::nav_context::take("__tab_active_value") {
+                                    WidgetFactory::select_tab_by_value(new_view_id, &tab_value);
+                                }
+
                                 // 导航后同步常驻层高亮：把当前内容视图 ui_name 映射为 rail 上应 active 的按钮。
                                 // 按窗门控：本窗不显示 rail 时不改写那条共享 rail 的高亮（否则弹层窗里的
                                 // 导航会把主窗侧边栏的当前项拽走）。
@@ -2214,9 +2219,18 @@ impl Application {
     /// 抽成独立函数是为了让「定点窗口」这一层有单测门禁——投递本身要真实消息泵，
     /// 无头环境只能验到消息构造，验不到谁收、收到后切哪扇窗。
     fn navigate_message(ui_name: &str, window_id: u64) -> UiMessage {
+        // fragment 直达：`nav("ui/settings#user")` 剥出 `user` 存入一次性上下文，
+        // 导航臂在目标视图建好后按 `TabPage.value` 选中对应页（不影响 rail 高亮映射）。
+        let (base, fragment) = match ui_name.split_once('#') {
+            Some((b, f)) if !b.is_empty() && !f.is_empty() => (b, Some(f)),
+            _ => (ui_name, None),
+        };
+        if let Some(f) = fragment {
+            crate::app::nav_context::set("__tab_active_value", f);
+        }
         UiMessage::NavigateToView {
             window_id,
-            ui_name: ui_name.to_string(),
+            ui_name: base.to_string(),
             new_window: false,
         }
     }

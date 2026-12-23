@@ -15795,6 +15795,31 @@ impl WidgetRegistry {
     /// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（如运行时切换 `tab_position`），
     /// 命中后标脏宿主 widget 触发重绘。先查主注册表，未命中再穿透插槽 ScrollView 内部缓存
     /// （示例里 Tab 常作为片段注入 content_slot ScrollView，故需内部路径）。返回是否命中。
+    /// 按业务键值（`TabPage.value`）选中本视图内首个命中的 Tab，供导航 fragment
+    /// `nav("ui/settings#user")` 直达指定子页。命中可见页返回 true 并标脏重绘。
+    pub fn select_tab_by_value(&self, value: &str) -> bool {
+        let mut hit: Option<WidgetPtr> = None;
+        for ptr in self.widgets.values() {
+            if let Ok(w) = ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.active_value().as_deref() == Some(value)
+                        || tab.pages_contain_value(value)
+                    {
+                        hit = Some(ptr.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(ptr) = hit else { return false };
+        if let Ok(mut w) = ptr.lock() {
+            if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                return tab.select_page_by_value(value);
+            }
+        }
+        false
+    }
+
     pub fn with_tab_by_id<F>(&mut self, id: &str, mut f: F) -> bool
     where
         F: FnMut(&mut crate::component::widget::tab::TabControl),
@@ -21719,6 +21744,24 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(c) = get_attr_string(component, "tab-text-active-color") {
                 tab.tab_text_active_color = Some(c);
             }
+            if let Some(c) = get_attr_string(component, "tab-active-bg-color") {
+                tab.tab_active_bg_color = Some(c);
+            }
+            if let Some(c) = get_attr_string(component, "tab-active-pressed-bg-color") {
+                tab.tab_active_pressed_bg_color = Some(c);
+            }
+            if let Some(fs) = get_attr_float(component, "tab-font-size") {
+                if fs > 0.0 { tab.tab_font_size = fs; }
+            }
+            if let Some(sp) = get_attr_float(component, "tab-item-spacing") {
+                if sp >= 0.0 { tab.tab_item_spacing = sp; }
+            }
+            if let Some(w) = get_attr_string(component, "tab-active-font-weight") {
+                tab.tab_active_font_weight = matches!(w.as_str(), "bold" | "700" | "600" | "true");
+            }
+            if let Some(av) = get_attr_string(component, "active-value") {
+                tab.active_value = av;
+            }
             // T2/T3：标签栏摆放方位（top/bottom/left/right，缺省 top）
             if let Some(pos) = get_attr_string(component, "tab-position") {
                 tab.tab_position = match pos.as_str() {
@@ -21805,6 +21848,23 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                         if page_disabled {
                             tab.set_page_disabled(page_idx, true);
                         }
+                        // 兼容字面 Bool 与布局绑定烘回的 String("true"/"false") 两种形态
+                        let page_hidden = match child.attributes.get("hidden") {
+                            Some(AttrValue::Bool(b)) => *b,
+                            Some(AttrValue::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+                            _ => false,
+                        };
+                        if page_hidden {
+                            tab.set_page_hidden(page_idx, true);
+                        }
+                        // 业务键值（`value` / `active-value`），供 `active-value` 与 `select_page_by_value` 定位
+                        if let Some(v) = get_attr_string(child, "value")
+                            .or_else(|| get_attr_string(child, "active-value"))
+                        {
+                            if let Some(mut page) = tab.page_mut(page_idx) {
+                                page.value = v;
+                            }
+                        }
                         // 逐枚页签宽（`TabPage { width: 96 }`）
                         if let Some(w) = get_attr_float(child, "width") {
                             tab.set_page_width(page_idx, w);
@@ -21812,6 +21872,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     }
                     _ => {}
                 }
+            }
+
+            // 建件完成后统一钳制 + 按 `active-value` 选中初始业务页
+            tab.clamp_selection();
+            if !tab.active_value.is_empty() {
+                tab.select_page_by_value(&tab.active_value.clone());
             }
 
             // T1：应用标签项模板（此时所有页已加入，据模板重算各页宽度）

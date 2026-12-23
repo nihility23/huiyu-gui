@@ -151,6 +151,35 @@ tab.set_pages_from_data(vec![
 ]);
 ```
 
+## Business keys, hidden bindings and view inlining
+
+A group of independent setting pages can be hosted by a single `Tab` using `value` + `active-value` + `hidden` + `src`:
+
+```qml
+Tab {
+    width: match_parent
+    height: match_parent
+    tab-style: "line"
+    tab-height: 44
+    tab-bg-color: "#ffffff"
+    tab-text-color: "#606266"
+    tab-text-active-color: "#409EFF"
+    tab-font-size: 14
+    tab-active-font-weight: "bold"
+    tab-item-spacing: 8
+    active-value: "sys"
+
+    TabPage { title: "Users" value: "user" src: "ui/user_manage" }
+    TabPage { title: "Critical" value: "critical" hidden: {{sub_tabs_locked}} src: "ui/critical_maintain" }
+    TabPage { title: "System" value: "sys" src: "ui/settings" }
+}
+```
+
+- **`active-value`**: selects the initial page by `TabPage.value`; `select_page_by_value("critical")` switches by key at runtime, stable across page reordering.
+- **`hidden`**: `TabPage`'s own `hidden` is now collected into `layout_bindings` (`{{field}}` / `{{expr}}`). Hidden pages render no tab, occupy no hit slot, cannot be selected, and the selected index clamps to the nearest visible page.
+- **`src` (`view` alias)**: shares the compile-time `Include` expander — the target `.ui` is recursively expanded and inlined as the page's content subtree, with the `src` attribute removed. `include_bytes!` dependency tracking and hot reload apply automatically. Inlined `@click` / `{{field}}` bindings belong to the **host View** (same semantics as `Include`), i.e. one View hosts multiple TabPages rather than instantiating separate View objects.
+- **Navigation fragment**: `nav("ui/setting_shell#critical")` strips `#critical` and selects the matching `TabPage.value` after the target view is built; the top-level rail highlight still follows the base name `ui/setting_shell`.
+
 ## Tab Attributes
 
 | Attribute | Description | Type | Values | Default |
@@ -160,6 +189,12 @@ tab.set_pages_from_data(vec![
 | tab-item-width | **Uniform tab width**: every tab's main-axis width takes this value; combined with `elide` gives "narrow tabs with ellipsis" | number (px) | ≥ 40 | unset (estimated from title) |
 | tab-padding | Tab inner padding: tab width = title text width + 2×value, floor 40 | number (px) | — | unset (estimated from title) |
 | tab-overflow | Overflow form: `scroll` shows `<` `>` arrows at both ends; `ellipsis` shows no arrows, tabs share the viewport equally with titles auto-`…`-truncated (horizontal `top`/`bottom` only; vertical falls back to `scroll`) | string | `"scroll"` / `"ellipsis"` | `"scroll"` |
+| tab-font-size | Tab title font size (affects both width estimation and drawing) | number | — | 13 |
+| tab-active-font-weight | Font weight of the selected tab title (`"bold"` for bold) | string | `"bold"` / `"normal"` | `"normal"` |
+| tab-item-spacing | Gap between adjacent tabs (layout and hit testing) | number (px) | ≥ 0 | 4 |
+| tab-active-bg-color | Selected tab background colour (optional, for inline tab highlight) | string | colour value | none |
+| tab-active-pressed-bg-color | Selected tab pressed colour (overrides `tab-active-bg-color`) | string | colour value | none |
+| active-value | Initial selected business key (matches `TabPage.value`) | string | — | unset |
 | tab-style | Tab bar style (value needs quotes) | string | `"card"` (rounded cards) / `"line"` (borderless underline, alias `"underline"`) | `"card"` |
 | tab-position | Tab bar placement (value needs quotes) | string | `"top"` / `"bottom"` / `"left"` / `"right"` | `"top"` |
 | closable | Show a × delete button per tab | bool | true / false | false |
@@ -180,6 +215,9 @@ tab.set_pages_from_data(vec![
 | title | Tab title (`text` / `label` aliases) | string | — | `""` |
 | width | This tab's fixed width (per-tab semantics, floor 40); unset falls to Tab-level policy (`tab-item-width` / `tab-padding` / title estimation) | number (px) | ≥ 40 | unset |
 | type | Key referencing a `TabTemplate` named content template (`template` / `key` aliases); effective when there are no inline children | string | — | unset |
+| value | Business key of this page (`active-value` alias also accepted), used by `active-value` and `select_page_by_value` | string | — | unset |
+| src | Inline another view's `.ui` content as this page's content (`view` alias; `ui/xxx` or `xxx.ui` accepted), expanded at compile time | string | relative path | — |
+| hidden | Hide this page: no tab rendered, no hit slot; supports `{{field}}` / `{{expr}}` model bindings; selection clamps to the nearest visible page | bool | true / false | false |
 | disabled | Disable this page: tab greyed, no hover highlight, click doesn't switch (`select_page` programmatic switching unaffected) | bool | true / false | false |
 
 A page's **children** serve as its content template (multiple children auto-wrapped into a `VLayout` rendered as a whole); without children, a `type` key references the named template as content, otherwise the page shows only a title placeholder.
@@ -358,7 +396,7 @@ Page content doesn't enter the main registry, but **all three binding tiers are 
 
 Two hard constraints:
 
-1. **`TabPage`'s own attributes don't take model bindings**: `title` / `type` / `hidden` written on `TabPage` are consumed literally and register no binding table — that component id has no widget to receive it; registering would only create dead entries that never hit. To show/hide a whole page by model, use the `Tab` host's imperative API (`select_page` / `set_pages_from_data`), or put the content block outside the page and control it with `hidden`.
+1. **Only `TabPage`'s own `hidden` takes model bindings**: `hidden: {{field}}` / `{{expr}}` is collected into `layout_bindings`, evaluated and baked back to a literal for the Tab builder (hide tab, skip hit testing, clamp selection); `title` / `type` / `value` remain literal and register no binding table. Imperative control is also available via `set_page_hidden(index, hidden)`.
 2. **Page-inner `{{field}}` and `set_pages_from_data`'s `vars` instantiation are two semantics**: the latter bakes `{{…}}` into literals at `instantiate_template`; templates on that path no longer participate in model restore. Don't mix both expectations on one template.
 
 Also note: when the same named template (`TabTemplate` + `type` key) is reused by multiple pages, each page's instances **share the same `id:`s** ⇒ binding restore writes to all instances at once. For per-page independent data use `data`-driven pages, or give each page's children different `id:`s.

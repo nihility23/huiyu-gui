@@ -316,18 +316,71 @@ pub fn normalize_include_path(includer: &str, src: &str) -> String {
 }
 
 /// 从单个 `Include { ... }` 块体解析被引路径：支持 `src|file|path : "x"` 与简写 `"x"`。
+///
+/// 允许 slot 实参（`key: value`、逗号、`#` 注释、`{ ... }` 子树）与 `src` 混排，
+/// 与框架 `huiyu_gui_ui::tree::include` 的展开口径一致。
 fn parse_include_block_src(body: &str) -> Option<String> {
     let b = body.trim();
-    for key in ["src", "file", "path"] {
-        if let Some(rest) = b.strip_prefix(key) {
-            let rest = rest.trim_start();
-            if let Some(rest) = rest.strip_prefix(':') {
-                let rest = rest.trim_start();
-                return extract_quoted(rest);
+    // 简写：整块体即被引路径
+    if b.len() >= 2 && b.starts_with('"') && b.ends_with('"') {
+        return extract_quoted(b);
+    }
+    let chars: Vec<char> = b.chars().collect();
+    let n = chars.len();
+    let is_key_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut i = 0usize;
+    while i < n {
+        let key_start = i;
+        while i < n && is_key_char(chars[i]) {
+            i += 1;
+        }
+        let key: String = chars[key_start..i].iter().collect();
+        while i < n && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i < n && chars[i] == ':' {
+            i += 1;
+            while i < n && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if matches!(key.as_str(), "src" | "file" | "path") {
+                let rest: String = chars[i..].iter().collect();
+                if let Some(src) = extract_quoted(&rest) {
+                    return Some(src);
+                }
+            }
+            // 跳过该值（引号串 / 花括号块 / 裸字面量），继续找下一个键
+            if i < n && (chars[i] == '"' || chars[i] == '\'') {
+                let quote = chars[i];
+                i += 1;
+                while i < n && chars[i] != quote {
+                    if chars[i] == '\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            } else if i < n && chars[i] == '{' {
+                if let Some(end) = find_matching_brace(&chars, i) {
+                    i = end + 1;
+                } else {
+                    break;
+                }
+            } else {
+                while i < n && !chars[i].is_whitespace() && chars[i] != ',' {
+                    i += 1;
+                }
+            }
+        } else {
+            while i < n && !chars[i].is_whitespace() && chars[i] != ',' {
+                i += 1;
             }
         }
+        while i < n && (chars[i].is_whitespace() || chars[i] == ',') {
+            i += 1;
+        }
     }
-    extract_quoted(b)
+    None
 }
 
 /// 取以 `"` 开头串的首个双引号包裹内容；非引号开头返回 `None`。
@@ -341,10 +394,51 @@ fn extract_quoted(s: &str) -> Option<String> {
     Some(after[..end].to_string())
 }
 
+/// 从 `open` 处的 `{` 起找配平右花括号，跳过字符串/反引号模板串与 `#` 注释。
+fn find_matching_brace(chars: &[char], open: usize) -> Option<usize> {
+    let n = chars.len();
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < n {
+        match chars[i] {
+            '"' | '`' => {
+                let quote = chars[i];
+                i += 1;
+                while i < n && chars[i] != quote {
+                    if chars[i] == '\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            '#' if (i == 0 || chars[i - 1].is_whitespace()) => {
+                while i < n && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '{' => {
+                depth += 1;
+                i += 1;
+            }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 /// 扫描一段 `.ui` 文本，按序返回所有 `Include` 块的 `src` 原文（未解析路径）。
 ///
 /// 手写轻量扫描（无正则）：定位 `Include` 标识符（两侧非标识符字符）→ 跳过空白至 `{` →
-/// 取到首个 `}` 为块体 → 解析 src。仅支持块体内不含 `}` 的常规 DSL 写法（与框架展开同限）。
+/// 花括号配平截取块体（跳过字符串/反引号模板串与 `#` 注释）→ 解析 src。
+/// 与框架展开一样支持 slot 实参及 `{ ... }` 内容槽，且跳过整块避免误扫 slot 内的 Include。
 pub fn scan_include_srcs(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let chars: Vec<char> = content.chars().collect();
@@ -363,17 +457,12 @@ pub fn scan_include_srcs(content: &str) -> Vec<String> {
                 j += 1;
             }
             if j < n && chars[j] == '{' {
-                let body_start = j + 1;
-                let mut k = body_start;
-                while k < n && chars[k] != '}' {
-                    k += 1;
-                }
-                if k < n {
-                    let body: String = chars[body_start..k].iter().collect();
+                if let Some(end) = find_matching_brace(&chars, j) {
+                    let body: String = chars[j + 1..end].iter().collect();
                     if let Some(src) = parse_include_block_src(&body) {
                         out.push(src);
                     }
-                    i = k + 1;
+                    i = end + 1;
                     continue;
                 }
             }
@@ -383,6 +472,85 @@ pub fn scan_include_srcs(content: &str) -> Vec<String> {
         i += 1;
     }
     out
+}
+
+/// 扫描 `TabPage`/`TabItem` 的 `src` / `view` 视图内联路径（与框架 `expand_tab_page_views` 同口径）。
+pub fn scan_tab_page_view_srcs(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = content.chars().collect();
+    let n = chars.len();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    for word in ["TabPage", "TabItem"] {
+        let w: Vec<char> = word.chars().collect();
+        let wl = w.len();
+        let mut i = 0usize;
+        while i + wl <= n {
+            if chars[i..i + wl] == w[..]
+                && (i == 0 || !is_ident(chars[i - 1]))
+                && (i + wl >= n || !is_ident(chars[i + wl]))
+            {
+                let mut j = i + wl;
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && chars[j] == '{' {
+                    if let Some(end) = find_matching_brace(&chars, j) {
+                        let body: String = chars[j + 1..end].iter().collect();
+                        if let Some(src) = parse_tab_view_src(&body) {
+                            out.push(src);
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                i += wl;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 从 `TabPage`/`TabItem` 块体取 `src` / `view` 的引号串。
+fn parse_tab_view_src(body: &str) -> Option<String> {
+    let chars: Vec<char> = body.chars().collect();
+    let n = chars.len();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    for key in ["src", "view"] {
+        let k: Vec<char> = key.chars().collect();
+        let kl = k.len();
+        for i in 0..n.saturating_sub(kl) {
+            if chars[i..i + kl] == k[..]
+                && (i == 0 || !is_ident(chars[i - 1]))
+            {
+                let mut j = i + kl;
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && chars[j] == ':' {
+                    j += 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && (chars[j] == '"' || chars[j] == '`') {
+                        let quote = chars[j];
+                        j += 1;
+                        let mut val = String::new();
+                        while j < n && chars[j] != quote {
+                            if chars[j] == '\\' && j + 1 < n {
+                                j += 1;
+                            }
+                            val.push(chars[j]);
+                            j += 1;
+                        }
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 一个工程根的 Include 引用图：`by_includer` 记录每个文件指向的已存在目标（出边，含重复）。
@@ -403,10 +571,26 @@ impl IncludeGraph {
         for (p, content) in files {
             let np = norm_path_sep(p);
             let mut outs = Vec::new();
-            for src in scan_include_srcs(content) {
-                let resolved = normalize_include_path(&np, &src);
-                if resolved != np && known.contains(&resolved) {
-                    outs.push(resolved);
+            let mut srcs = scan_include_srcs(content);
+            srcs.extend(scan_tab_page_view_srcs(content));
+            for src in srcs {
+                let mut candidates = Vec::new();
+                let trimmed = src.strip_prefix("ui/").or_else(|| src.strip_prefix("assets/ui/"));
+                for raw in [Some(src.as_str()), trimmed].into_iter().flatten() {
+                    if raw.ends_with(".ui") {
+                        candidates.push(raw.to_string());
+                    } else {
+                        candidates.push(format!("{raw}.ui"));
+                    }
+                }
+                // 同一 src 只取首个命中的候选，避免 `ui/xxx` 与 `xxx` 双算；
+                // 重复 src 仍保留重复出边（与既有 IncludeGraph 语义一致）。
+                for cand in candidates {
+                    let resolved = normalize_include_path(&np, &cand);
+                    if resolved != np && known.contains(&resolved) {
+                        outs.push(resolved);
+                        break;
+                    }
                 }
             }
             by_includer.insert(np, outs);
@@ -552,6 +736,28 @@ mod tests {
     }
 
     #[test]
+    fn scan_parses_include_with_slots() {
+        // 具名 slot / 内容槽 / src 后置 / 匿名 slot 混排，均只提取真正的 Include 出边。
+        let content = r#"
+HLayout {
+    Include {
+        active: "critical"
+        content: { Label { text: "含 } 与 \"引号\"" } }
+        src: "shell.ui"
+    }
+    Include { src: "tabs.ui", active: "critical" } {
+        Include { src: "must_not_be_double_counted.ui" }
+    }
+}
+"#;
+        // 匿名 slot 内的 Include 以宿主目录解析，属于宿主的真实出边，应被计入。
+        assert_eq!(
+            scan_include_srcs(content),
+            vec!["shell.ui", "tabs.ui", "must_not_be_double_counted.ui"]
+        );
+    }
+
+    #[test]
     fn normalize_resolves_relative_to_includer_dir() {
         // 引用方 proj/ui/main.ui，src 相对其目录 proj/ui。
         assert_eq!(normalize_include_path("proj/ui/main.ui", "pages/d.ui"), "proj/ui/pages/d.ui");
@@ -630,6 +836,28 @@ mod tests {
         // 一次性消费：再取应为 None。
         assert!(take_scan_result().is_none(), "结果应被一次性取走");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tab_page_view_srcs_feed_include_graph() {
+        let content = r#"Tab {
+    TabPage { title: "用户" value: "user" src: "ui/user_manage" }
+    TabPage { title: "系统" value: "sys" view: "ui/settings.ui" }
+}"#;
+        assert_eq!(
+            scan_tab_page_view_srcs(content),
+            vec!["ui/user_manage", "ui/settings.ui"]
+        );
+        let files = vec![
+            ("assets/ui/shell.ui".to_string(), content.to_string()),
+            ("assets/ui/user_manage.ui".to_string(), "VLayout {}".to_string()),
+            ("assets/ui/settings.ui".to_string(), "VLayout {}".to_string()),
+        ];
+        let graph = IncludeGraph::from_files(&files);
+        assert_eq!(
+            graph.outgoing("assets/ui/shell.ui"),
+            vec!["assets/ui/settings.ui", "assets/ui/user_manage.ui"]
+        );
     }
 }
 
