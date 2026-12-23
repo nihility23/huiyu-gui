@@ -193,6 +193,13 @@ impl PresentSurface for SoftbufferSurface {
         let perf_on = crate::common::perf::enabled();
         let wait_start = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
+        // 输出尺寸以**实际呈现缓冲**为准。窗口刚建的首帧、跨屏 DPI 切换的时序下，渲染器可能
+        // 先于 `resize_surface` 按**光栅**尺寸构造（`output_size == pixmap`）；超采样档下
+        // `pixmap` 比缓冲大（如 4608×2693 对 3072×1795），直接 `render_to_buffer` 会把
+        // 大图按线性顺序塞进小缓冲——首帧错位放大。此处每次取缓冲后对齐一次：尺寸已
+        // 一致时是纯比较（零回归），不一致时同步并自动置全量提交。不支持上采样的后端
+        // 该方法是空操作。
+        render.set_output_size(buffer.width().get(), buffer.height().get());
         let t_bm = Instant::now();
         let wait_us = (t_bm - wait_start).as_micros() as f64;
         // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，

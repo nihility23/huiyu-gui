@@ -940,6 +940,9 @@ pub struct Table {
 
     /// 列模板内 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA，避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
+    /// 单元格图标的**预缩放**位图缓存：`(src, 物理宽, 物理高)` → 预乘 RGBA。
+    /// 与 [`icon_cache` 的原图] 分开存，同一张 256px 源图可按不同 DPI 尺寸各留一份。
+    icon_scaled_cache: RefCell<HashMap<(String, u32, u32), Arc<Vec<u8>>>>,
 
     ///  表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
     /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
@@ -1073,6 +1076,7 @@ impl Table {
             checked_rows: HashSet::new(),
             span_method: None,
             icon_cache: RefCell::new(HashMap::new()),
+            icon_scaled_cache: RefCell::new(HashMap::new()),
             drag_col_source: Cell::new(None),
             group_column: None,
             groups: Vec::new(),
@@ -3027,7 +3031,26 @@ impl Table {
         let dh = ih * scale;
         let dx = x + (width - dw) / 2.0;
         let dy = y + (height - dh) / 2.0;
-        let img = ImageData::new(Arc::clone(&decoded.data), decoded.width, decoded.height, dx, dy, dw, dh);
+        // 先按物理尺寸做面积平均(box)预缩放，再 1:1 落到像素——不能把 256px 原图直接交给
+        // 后端缩到 14px：那是对原图做点采样，256px 里只有几像素宽的线条落在采样点之间就
+        // 整段丢失（打印机图标的出纸口两侧、底部横线会缺，表现为「图标显示不全」）。
+        // 与 `Image` 控件走同一个重采样函数（含细线保底），两张路的图标观感一致。
+        let sf = render.get_scale_factor().max(1.0);
+        let tw = (dw * sf).round().max(1.0) as u32;
+        let th = (dh * sf).round().max(1.0) as u32;
+        let key = (path, tw, th);
+        let scaled = {
+            let mut cache = self.icon_scaled_cache.borrow_mut();
+            if let Some(d) = cache.get(&key) {
+                Arc::clone(d)
+            } else {
+                let (sw, sh) = (decoded.width as usize, decoded.height as usize);
+                let data = Arc::new(super::image::prefilter_icon(decoded.data.as_ref(), sw, sh, tw, th));
+                cache.insert(key, Arc::clone(&data));
+                data
+            }
+        };
+        let img = ImageData::new_premultiplied(scaled, tw, th, dx, dy, dw, dh);
         render.draw_shape(Shape::Image(img));
     }
 
@@ -5570,7 +5593,7 @@ impl Table {
         }
 
         let bg = Rectangle::new(bx as i32, by as i32, box_w as i32, box_h as i32);
-        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(48, 48, 54, 240))));
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(48, 48, 54))));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
         let border = Rectangle::new(bx as i32, by as i32, box_w as i32, 1);
         let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));

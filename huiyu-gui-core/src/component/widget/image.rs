@@ -636,7 +636,8 @@ impl Image {
         let preserve_thin_lines = tw <= THIN_LINE_MAX_TARGET
             && th <= THIN_LINE_MAX_TARGET
             && spix[3..(sw * sh * 4)].chunks_exact(4).any(|p| p[3] < 255);
-        let premultiplied = box_resample_premultiplied(spix, sw, sh, twu, thu, preserve_thin_lines);
+        let slim = if preserve_thin_lines { slim_radius(spix, sw, sh, tw, th) } else { 0 };
+        let premultiplied = resample_icon(spix, sw, sh, twu, thu, slim, preserve_thin_lines);
         let data = Arc::new(premultiplied);
         *self.scaled_cache.borrow_mut() = Some(ScaledCache { dst_w: tw, dst_h: th, data: Arc::clone(&data) });
         // 写入全局缓存：供整树重建后的新 Image 实例跨访问复用（仅对有源路径的加载生效）。
@@ -929,9 +930,12 @@ pub fn is_decoding_inflight(path: &str) -> bool {
 /// 线条 alpha 摊到 1/18 以下、几乎透明 —— 画面表现为图标发虚甚至消失。保底逻辑：
 /// 若目标像素覆盖区内确有实心线条（存在 alpha≥200 的源像素），则把该目标像素的
 /// alpha 至少抬到 `max_a * THIN_LINE_ALPHA_FLOOR / 100`，并按 a'/a 同步缩放预乘 RGB
-/// 保持字色不变。细线在 14px 下通常只占目标像素覆盖面积 5%~20%，抬到 55% 可保证
+/// 保持字色不变。细线在 14px 下通常只占目标像素覆盖面积 5%~20%，抬到 50% 可保证
 /// 至少留下一个可见像素，又不会把圆圈内部透明区填实。
-const THIN_LINE_ALPHA_FLOOR: i32 = 75;
+///
+/// 取 50 而非更高的 75：颜色改按预乘累加后（见 [`box_resample_premultiplied`]）半透明像素
+/// 不再发黑，线条以真色呈现，保底太高会把 1px 细线顶成全实心——表现为图标「太粗」。
+const THIN_LINE_ALPHA_FLOOR: i32 = 50;
 /// 触发保底的「实心源像素加权占比」上限：超过说明这是大面积实心区（照片/色块），
 /// 不该保底（否则整幅被抬亮）。细线图标该值远小于此。
 const THIN_LINE_SOLID_COV_MAX: f32 = 0.5;
@@ -944,7 +948,115 @@ const THIN_LINE_MAX_TARGET: u32 = 64;
 ///
 /// 抽成纯函数便于单测：给定直通 RGBA 源像素与源/目标尺寸，输出预乘 RGBA。
 /// `preserve_thin_lines=true` 时，对压到实心细线的目标像素做 alpha 保底（见常量注释）。
-fn box_resample_premultiplied(
+/// 小图标预缩放入口（表格单元格图标等「自绘」路径共用）：按目标**物理像素**尺寸做面积平均
+/// 并预乘，小目标 + 带透明通道的源图自动启用细线保底，口径与 `Image` 控件完全一致。
+pub(crate) fn prefilter_icon(spix: &[u8], sw: usize, sh: usize, tw: u32, th: u32) -> Vec<u8> {
+    let preserve_thin_lines = tw <= THIN_LINE_MAX_TARGET
+        && th <= THIN_LINE_MAX_TARGET
+        && spix[3..(sw * sh * 4)].chunks_exact(4).any(|p| p[3] < 255);
+    let slim = if preserve_thin_lines { slim_radius(spix, sw, sh, tw, th) } else { 0 };
+    resample_icon(spix, sw, sh, tw as usize, th as usize, slim, preserve_thin_lines)
+}
+
+/// 带透明小图标的统一降采样：可选先减细（`slim>0`，见 [`slim_radius`]），再做面积平均 +
+/// 预乘 + 细线保底。`Image` 控件与表格自绘图标共用这一条路。
+fn resample_icon(
+    spix: &[u8],
+    sw: usize,
+    sh: usize,
+    tw: usize,
+    th: usize,
+    slim: usize,
+    preserve_thin_lines: bool,
+) -> Vec<u8> {
+    let eroded;
+    let src = if slim > 0 {
+        eroded = erode_alpha(spix, sw, sh, slim);
+        eroded.as_slice()
+    } else {
+        spix
+    };
+    box_resample_premultiplied(src, sw, sh, tw, th, preserve_thin_lines)
+}
+
+/// 线条减细半径（源像素）；0 = 不减细。
+///
+/// 图标源图多为 256px、笔画 12~18px 宽，缩到 14~16px 时笔画恰好占满 1 个像素、成了一条
+/// 实心线，与旁边 13px 的正文相比显得「太粗」。缩放前先对 alpha 做一次形态学腐蚀，笔画
+/// 每侧收掉若干源像素，缩到目标尺寸后笔画落在 0.75px 左右，边缘带出正常的抗锯齿过渡，
+/// 观感即「稍微细一点」。
+///
+/// 半径按源图**实际笔画宽度**取（见 [`estimate_stroke_px`]），而不是按缩放比一刀切：
+/// 粗笔画（>10px）才收，每超 1px 收 0.3px；本就纤细的图标（打印机 9px 线框）不减细，
+/// 否则会被收得发虚。只在缩小 ≥ 8 倍的小图标上生效，其余路径逐位不变。
+fn slim_radius(spix: &[u8], sw: usize, sh: usize, tw: u32, th: u32) -> usize {
+    if tw == 0 || th == 0 {
+        return 0;
+    }
+    let k = (sw / tw as usize).max(sh / th as usize);
+    if k < 8 {
+        return 0;
+    }
+    let stroke = estimate_stroke_px(spix, sw, sh);
+    (((stroke - 10.0) * 0.3).round() as i32).clamp(0, 3) as usize
+}
+
+/// 估算线框图标的笔画宽度（源像素）：`2 × 实心面积 / 轮廓周长`。
+/// 一条宽 w、长 L 的线，面积 = w·L、周长 = 2L，代入即得 w，与形状的弯直无关。
+fn estimate_stroke_px(spix: &[u8], sw: usize, sh: usize) -> f32 {
+    let solid = |x: usize, y: usize| spix[(y * sw + x) * 4 + 3] >= 128;
+    let (mut area, mut edge) = (0u32, 0u32);
+    for y in 0..sh {
+        for x in 0..sw {
+            if !solid(x, y) {
+                continue;
+            }
+            area += 1;
+            if x == 0 || !solid(x - 1, y) {
+                edge += 1;
+            }
+            if x + 1 == sw || !solid(x + 1, y) {
+                edge += 1;
+            }
+            if y == 0 || !solid(x, y - 1) {
+                edge += 1;
+            }
+            if y + 1 == sh || !solid(x, y + 1) {
+                edge += 1;
+            }
+        }
+    }
+    if edge == 0 {
+        return 0.0;
+    }
+    2.0 * area as f32 / edge as f32
+}
+
+/// 对直通 RGBA 的 alpha 做可分离的方形腐蚀（半径 `r`），RGB 原样保留，返回新缓冲。
+fn erode_alpha(spix: &[u8], sw: usize, sh: usize, r: usize) -> Vec<u8> {
+    let n = sw * sh;
+    let alpha = |i: usize| spix[i * 4 + 3];
+    let mut tmp = vec![0u8; n];
+    for y in 0..sh {
+        let row = y * sw;
+        for x in 0..sw {
+            let lo = x.saturating_sub(r);
+            let hi = (x + r + 1).min(sw);
+            tmp[row + x] = (lo..hi).map(|i| alpha(row + i)).min().unwrap_or(0);
+        }
+    }
+    let mut out = spix.to_vec();
+    for y in 0..sh {
+        let lo = y.saturating_sub(r);
+        let hi = (y + r + 1).min(sh);
+        for x in 0..sw {
+            out[(y * sw + x) * 4 + 3] = (lo..hi).map(|i| tmp[i * sw + x]).min().unwrap_or(0);
+        }
+    }
+    out
+}
+
+pub(crate) fn box_resample_premultiplied(
     spix: &[u8],
     sw: usize,
     sh: usize,
@@ -980,9 +1092,13 @@ fn box_resample_premultiplied(
                     let w = wx * wy;
                     let idx = (sy * sw + sx) * 4;
                     let sa = spix[idx + 3];
-                    rs += spix[idx] as f32 * w;
-                    gs += spix[idx + 1] as f32 * w;
-                    bs += spix[idx + 2] as f32 * w;
+                    // RGB 按**预乘**值累加（R·A/255）：透明像素（RGBA 常见为 0,0,0,0）不再以其
+                    // 黑色 RGB 参与平均。旧实现累加直通 RGB，白线只占目标像素 20% 时平均出
+                    // 51/255 的「深灰」再乘 alpha ⇒ 细线图标边缘全是黑灰轮廓（顶栏白图标尤甚）。
+                    let premul = sa as f32 / 255.0;
+                    rs += spix[idx] as f32 * premul * w;
+                    gs += spix[idx + 1] as f32 * premul * w;
+                    bs += spix[idx + 2] as f32 * premul * w;
                     asum += sa as f32 * w;
                     wsum += w;
                     if sa >= THIN_LINE_SOLID_ALPHA {
@@ -994,10 +1110,8 @@ fn box_resample_premultiplied(
                 }
             }
             let inv = 1.0 / wsum.max(f32::EPSILON);
-            let mut a = (asum * inv) as u8;
-            let rr = rs * inv;
-            let gg = gs * inv;
-            let bb = bs * inv;
+            let a_orig = asum * inv;
+            let mut a = a_orig as u8;
             // 细线保底：压到实心细线（0<solid_cov≤上限）但平均 alpha 被摊薄时抬升。
             if preserve_thin_lines && solid_cov > 0.0 && solid_cov / wsum <= THIN_LINE_SOLID_COV_MAX {
                 let floor = (max_a as i32 * THIN_LINE_ALPHA_FLOOR / 100) as u8;
@@ -1005,13 +1119,12 @@ fn box_resample_premultiplied(
                     a = floor;
                 }
             }
-            let af = a as f32 / 255.0;
             let o = (dy * tw + dx) * 4;
-            // 直通 RGB 预乘 alpha；保底抬升 a 后若 RGB 未同步会被 render 当作更实的同色，
-            // 这里 rr/gg/bb 来自直通 RGB 平均，乘新 af 即为正确预乘值（颜色不变淡）。
-            out[o] = (rr * af) as u8;
-            out[o + 1] = (gg * af) as u8;
-            out[o + 2] = (bb * af) as u8;
+            // rs/gs/bs 已是预乘值的面积平均；保底抬升 a 后按 a/a_orig 同比放大，字色不变。
+            let scale = inv * (if a_orig > 0.0 { a as f32 / a_orig } else { 0.0 });
+            out[o] = (rs * scale) as u8;
+            out[o + 1] = (gs * scale) as u8;
+            out[o + 2] = (bs * scale) as u8;
             out[o + 3] = a;
         }
     }
@@ -1048,8 +1161,8 @@ mod tests {
         let (sw, sh, t) = (256usize, 256usize, 14usize);
         let plain = box_resample_premultiplied(&src, sw, sh, t, t, false);
         let kept = box_resample_premultiplied(&src, sw, sh, t, t, true);
-        // 统计可见像素（预乘后 alpha Channel）与环内部中心像素
-        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 180).count();
+        // 统计可见像素（alpha Channel）；保底为实心线 alpha 的 50%，阈值取保底值以下。
+        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 110).count();
         let v_plain = visible(&plain);
         let v_kept = visible(&kept);
         assert!(v_plain < v_kept, "保底前可见像素 {v_plain} 应少于保底后 {v_kept}");
@@ -1057,6 +1170,37 @@ mod tests {
         // 圆心位于 (7,7)，必须在环内部、保持透明（保底不得把大面积实心区填实）
         let center_alpha = kept[(7 * t + 7) * 4 + 3];
         assert!(center_alpha < 60, "圆心应透明，实际 alpha={center_alpha}");
+    }
+
+    /// 带透明的细线图标降采样后，半透明像素的颜色必须仍是线条原色（预乘 R=G=B=A），
+    /// 不得被透明像素的黑色 RGB 拉成深灰——旧实现累加直通 RGB 再平均，白色线框缩到 14px
+    /// 时边缘像素变成「alpha 不低但 RGB 很暗」的黑灰轮廓（顶栏白色铃铛/人形图标即此表现）。
+    #[test]
+    fn transparent_thin_line_keeps_its_color_on_downsample() {
+        let mut src = thin_ring_src();
+        for px in src.chunks_exact_mut(4) {
+            if px[3] == 255 {
+                px[0] = 255;
+                px[1] = 255;
+                px[2] = 255;
+            }
+        }
+        let out = box_resample_premultiplied(&src, 256, 256, 14, 14, true);
+        let mut checked = 0;
+        for p in out.chunks_exact(4) {
+            let a = p[3] as i32;
+            if a == 0 || a == 255 {
+                continue;
+            }
+            for c in 0..3 {
+                assert!(
+                    (p[c] as i32 - a).abs() <= 1,
+                    "半透明像素应保持线条原色（预乘 RGB=A），实际 rgba={p:?}"
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0, "14px 线框圆应存在半透明边缘像素");
     }
 
     /// 不透明照片（alpha 恒 255）在保底开关下输出必须与关闭逐位一致，确保零回归。
@@ -1073,6 +1217,72 @@ mod tests {
         let plain = box_resample_premultiplied(&photo, sw, sh, t, t, false);
         let kept = box_resample_premultiplied(&photo, sw, sh, t, t, true);
         assert_eq!(plain, kept, "不透明图保底开关不得改变任何像素");
+    }
+
+    /// 自绘图标入口 [`prefilter_icon`]：源图里落在两个目标像素交界处的 4px 竖线，点采样会
+    /// 整条丢掉，面积平均预缩放后相邻两列各分到一半覆盖、仍清晰可见（表格打印机图标
+    /// 「出纸口两侧缺失」即点采样丢线的表现）。
+    #[test]
+    fn prefilter_icon_keeps_lines_that_point_sampling_misses() {
+        const S: usize = 256;
+        let mut p = vec![0u8; S * S * 4];
+        // 竖线位于 x=120..136（256→14 时每目标像素宽 18.3px，它正好骑在第 7 列边界上）
+        for y in 0..S {
+            for x in 120..136 {
+                let o = (y * S + x) * 4;
+                p[o] = 255;
+                p[o + 1] = 255;
+                p[o + 2] = 255;
+                p[o + 3] = 255;
+            }
+        }
+        let out = super::prefilter_icon(&p, S, S, 14, 14);
+        let col_alpha = |c: usize| (0..14).map(|r| out[(r * 14 + c) * 4 + 3] as u32).sum::<u32>();
+        let strongest = (0..14).map(col_alpha).max().unwrap();
+        assert!(strongest >= 14 * 60, "竖线所在列应保持可见，实际 alpha 合计 {strongest}");
+        // 其余列全透明：线没有糊成一片
+        assert_eq!((0..14).map(col_alpha).filter(|v| *v > 0).count(), 2, "只应有相邻两列承载这条线");
+    }
+
+    /// 减细：256px、笔画 16px 宽的竖线正好对齐一个目标像素列（x=112..128），缩到 16px 不减细
+    /// 时笔画占满 1 像素（alpha=255），减细后每侧收掉 2 个源像素，笔画落到 0.75px（191）。
+    #[test]
+    fn slimming_makes_bold_strokes_thinner() {
+        const S: usize = 256;
+        let mut p = vec![0u8; S * S * 4];
+        for y in 0..S {
+            for x in 112..128 {
+                let o = (y * S + x) * 4;
+                p[o] = 255;
+                p[o + 1] = 255;
+                p[o + 2] = 255;
+                p[o + 3] = 255;
+            }
+        }
+        let plain = super::resample_icon(&p, S, S, 16, 16, 0, true);
+        let slim = super::resample_icon(&p, S, S, 16, 16, 2, true);
+        let col_peak = |buf: &[u8]| (0..16).map(|c| (0..16).map(|r| buf[(r * 16 + c) * 4 + 3] as u32).sum::<u32>()).max().unwrap();
+        let (a, b) = (col_peak(&plain), col_peak(&slim));
+        assert_eq!(a, 16 * 255, "不减细时笔画应占满 1 像素");
+        assert!(b < a * 85 / 100 && b > a * 50 / 100, "减细后笔画应变细但仍可见：{a} → {b}");
+        // 不透明图 / 大图不减细：`prefilter_icon` 对不透明源逐位等于纯面积平均
+        let mut photo = vec![0u8; S * S * 4];
+        for i in 0..S * S {
+            photo[i * 4..i * 4 + 3].copy_from_slice(&[200, 100, 50]);
+            photo[i * 4 + 3] = 255;
+        }
+        assert_eq!(super::prefilter_icon(&photo, S, S, 16, 16), super::box_resample_premultiplied(&photo, S, S, 16, 16, false));
+        // 半径按实际笔画宽度取：16px 宽 → 估得约 16、半径 2；本就纤细的线（4px）不减细。
+        assert!((super::estimate_stroke_px(&p, S, S) - 16.0).abs() < 1.5);
+        assert_eq!(super::slim_radius(&p, S, S, 16, 16), 2);
+        let mut thin = vec![0u8; S * S * 4];
+        for y in 0..S {
+            for x in 112..116 {
+                thin[(y * S + x) * 4 + 3] = 255;
+            }
+        }
+        assert_eq!(super::slim_radius(&thin, S, S, 16, 16), 0, "细线图标不应被减细");
+        assert_eq!(super::slim_radius(&p, S, S, 128, 128), 0, "缩小不足 8 倍不减细");
     }
 
     /// 空串 src 按「未指定图片」处理：`src` 保持 None（不进渲染的 Loading... 分支）、
