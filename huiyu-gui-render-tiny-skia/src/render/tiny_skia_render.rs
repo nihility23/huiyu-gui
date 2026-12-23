@@ -1194,6 +1194,7 @@ fn sharpen_0rgb_band(
 /// 各段只写自己独占的行切片；段的上邻行 / 下邻行（正被相邻线程改写，或在本段切片
 /// 之外）在开线程前统一快照，各段经 [`sharpen_0rgb_band`] 的 halo 参数读取原始值，
 /// 因而每个像素读到的输入与串行完全相同。`bands < 2` 或区域过小时原样走串行。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
 fn sharpen_0rgb_split(
     buffer: &mut [u32],
     w: usize,
