@@ -1062,7 +1062,7 @@ fn sharpen_load_row(buffer: &[u32], w: usize, y: usize, sx0: usize, dst: &mut [u
     }
 }
 
-/// 整段串行锐化 `[x0,x1)×[y0,y1)`（基准实现，逐字节结果的参照）。
+/// 串行锐化 `[x0,x1)×[y0,y1)`：在 0RGB 缓冲上做 4 邻域 USM，`k = amount×256`。
 #[inline]
 fn sharpen_0rgb_region(
     buffer: &mut [u32],
@@ -1073,30 +1073,6 @@ fn sharpen_0rgb_region(
     x1: usize,
     y1: usize,
     k: i32,
-) {
-    sharpen_0rgb_band(buffer, w, h, x0, y0, x1, y1, k, None, None, 0);
-}
-
-/// 锐化一段输出行 `[y0,y1)`，`buffer` 只需覆盖 `[row_base, y1)` 这些行
-/// （串行时 `row_base=0` 即整幅缓冲；并行分段时是本段独占的切片，`row_base=y0`）。
-///
-/// 每行要读**原始**的上/中/下三行。分段并行时，上邻行 `y0-1` 与下邻行 `y1`
-/// 正被相邻线程改写，不能直接读缓冲，由调用方在开线程前快照成 `up_halo` /
-/// `down_halo`（列范围 `sx0..sx1`）传入；串行整段调用传 `None`，直接读缓冲
-/// （邻行不在本段改写范围内，仍是原值）。两条路读取的是同一批原始值，故逐字节一致。
-#[inline]
-fn sharpen_0rgb_band(
-    buffer: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
-    k: i32,
-    up_halo: Option<&[u32]>,
-    down_halo: Option<&[u32]>,
-    row_base: usize,
 ) {
     if k <= 0 || w == 0 || h == 0 {
         return;
@@ -1127,34 +1103,14 @@ fn sharpen_0rgb_band(
         })
         .collect();
 
-    // 取第 `row` 行的原始值：命中边界邻行时用调用方的快照，否则读本段缓冲
-    // （此时 `row >= row_base`，换算成段内相对行号；传进来的 `buf` 从 `row_base` 行起）。
-    let up_row = y0.checked_sub(1).filter(|_| up_halo.is_some());
-    let down_row = Some(y1).filter(|_| down_halo.is_some());
-    let load = |row: usize, buf: &[u32], dst: &mut [u32]| {
-        let halo = if Some(row) == up_row {
-            up_halo
-        } else if Some(row) == down_row {
-            down_halo
-        } else {
-            None
-        };
-        match halo {
-            Some(s) => dst.copy_from_slice(s),
-            None => {
-                let rel = row - row_base;
-                sharpen_load_row(&buf[rel * w..], w, 0, sx0, dst)
-            }
-        }
-    };
     let mut y = y0;
-    load(y.saturating_sub(1), buffer, &mut rows[0]);
-    load(y, buffer, &mut rows[1]);
-    load((y + 1).min(h - 1), buffer, &mut rows[2]);
+    sharpen_load_row(buffer, w, y.saturating_sub(1), sx0, &mut rows[0]);
+    sharpen_load_row(buffer, w, y, sx0, &mut rows[1]);
+    sharpen_load_row(buffer, w, (y + 1).min(h - 1), sx0, &mut rows[2]);
     loop {
         {
             let (prev, cur, next) = (&rows[0], &rows[1], &rows[2]);
-            let base = (y - row_base) * w;
+            let base = y * w;
             if base + w > buffer.len() {
                 break;
             }
@@ -1185,65 +1141,8 @@ fn sharpen_0rgb_band(
         // 滚动：prev <- cur <- next <- 新的 y+1 行。
         rows.swap(0, 1);
         rows.swap(1, 2);
-        load((y + 1).min(h - 1), buffer, &mut rows[2]);
+        sharpen_load_row(buffer, w, (y + 1).min(h - 1), sx0, &mut rows[2]);
     }
-}
-
-/// 锐化按输出行分段并行，结果与 [`sharpen_0rgb_region`] **逐字节一致**。
-///
-/// 各段只写自己独占的行切片；段的上邻行 / 下邻行（正被相邻线程改写，或在本段切片
-/// 之外）在开线程前统一快照，各段经 [`sharpen_0rgb_band`] 的 halo 参数读取原始值，
-/// 因而每个像素读到的输入与串行完全相同。`bands < 2` 或区域过小时原样走串行。
-#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-fn sharpen_0rgb_split(
-    buffer: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
-    k: i32,
-    bands: usize,
-) {
-    let y1 = y1.min(h);
-    let rows = y1.saturating_sub(y0);
-    // 缓冲覆盖不到 `[y0,y1)` 全部行时切片会越界，交串行（内部按缓冲长度安全截断）。
-    if k <= 0 || x1.min(w) <= x0 || rows < 2 || bands < 2 || y1 * w > buffer.len() {
-        sharpen_0rgb_region(buffer, w, h, x0, y0, x1, y1, k);
-        return;
-    }
-    let bands = bands.min(rows);
-    let sx0 = x0.saturating_sub(1);
-    let sw = (x1.min(w) + 1).min(w) - sx0;
-    let band_rows = rows.div_ceil(bands);
-    let starts: Vec<usize> = (y0..y1).step_by(band_rows).collect();
-    let ends: Vec<usize> = starts.iter().map(|&s| (s + band_rows).min(y1)).collect();
-    // 开线程前快照各段的上/下邻行——此刻没有任何一行被改写，读到的都是原始值。
-    let snap = |row: usize| -> Vec<u32> {
-        let mut v = vec![0u32; sw];
-        sharpen_load_row(buffer, w, row, sx0, &mut v);
-        v
-    };
-    let ups: Vec<Option<Vec<u32>>> = starts
-        .iter()
-        .map(|&s| (s > 0).then(|| snap(s - 1)))
-        .collect();
-    let downs: Vec<Option<Vec<u32>>> = ends
-        .iter()
-        .map(|&e| (e < h).then(|| snap(e)))
-        .collect();
-    std::thread::scope(|scope| {
-        for (i, dst) in buffer[y0 * w..y1 * w].chunks_mut(band_rows * w).enumerate() {
-            let (up, down) = (ups[i].as_deref(), downs[i].as_deref());
-            let (band_y0, band_y1) = (starts[i], ends[i]);
-            scope.spawn(move || {
-                sharpen_0rgb_band(
-                    dst, w, h, x0, band_y0, x1, band_y1, k, up, down, band_y0,
-                );
-            });
-        }
-    });
 }
 
 /// 亮字覆盖度提亮指数，由 `HYGUI_TEXT_LIGHT_GAMMA` 覆盖，**缺省 2.2**；置 `1` 关闭。
@@ -1946,41 +1845,6 @@ impl TinySkiaRender {
             }
         });
         true
-    }
-
-    /// 降采样后的锐化按输出行分段并行（见 [`sharpen_0rgb_split`]）。
-    ///
-    /// 锐化是对整个呈现面的二次遍历，1.5× 档实测它与降采样本身同量级
-    /// （扩展屏 2880×1526→1920×1017：降采样 ~7.5ms、锐化 ~10ms，均 release 串行口径），
-    /// 只并行降采样时滚动帧仍被锐化拖住。门槛与回退口径同
-    /// [`Self::downscale_region_parallel`]：`HYGUI_PAR_RASTER=0` 恒串行。
-    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-    fn sharpen_0rgb_parallel(
-        &self,
-        buffer: &mut [u32],
-        w: usize,
-        h: usize,
-        x0: usize,
-        y0: usize,
-        x1: usize,
-        y1: usize,
-        k: i32,
-    ) {
-        let x1 = x1.min(w);
-        let y1 = y1.min(h);
-        let enough = x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) >= PAR_DOWNSCALE_MIN_PX;
-        if k <= 0 || !self.par_raster_requested() || !enough {
-            sharpen_0rgb_region(buffer, w, h, x0, y0, x1, y1, k);
-            return;
-        }
-        let cores = match Self::par_band_override() {
-            Some(n) => n,
-            None => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-        };
-        let bands = cores.min(page_adapt::PAR_RASTER_MAX_BANDS);
-        sharpen_0rgb_split(buffer, w, h, x0, y0, x1, y1, k, bands);
     }
 
     /// 第 `i` 带的带高：常规带为 `band_h`，最后一带截到画布底部。
@@ -5264,9 +5128,6 @@ impl Render for TinySkiaRender {
                             pixmap_data, pw, out_w, yt, xt, buffer, 0, 0, 0, out_w, out_h,
                         );
                     }
-                    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                    self.sharpen_0rgb_parallel(buffer, out_w, out_h, 0, 0, out_w, out_h, sharpen_k);
-                    #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                     sharpen_0rgb_region(buffer, out_w, out_h, 0, 0, out_w, out_h, sharpen_k);
                 } else if resample {
                     for oy in 0..out_h {
@@ -5300,9 +5161,6 @@ impl Render for TinySkiaRender {
                     }
                     // 1.0× 整幅：重排后按同一强度锐化（k=0 时为空操作）。
                     let buf_h = buffer.len() / out_w.max(1);
-                    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                    self.sharpen_0rgb_parallel(buffer, out_w, buf_h, 0, 0, out_w, buf_h, sharpen_k);
-                    #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                     sharpen_0rgb_region(buffer, out_w, buf_h, 0, 0, out_w, buf_h, sharpen_k);
                 }
                 // 包围盒触发的整幅拷贝：像素虽整幅重排，实际变化的只有包围盒那一块，
@@ -5375,9 +5233,6 @@ impl Render for TinySkiaRender {
                         if dtaps.is_some() {
                             // 与整幅同一口径：只对本次降采样写过的区域做锐化，界外一行/一列
                             // 仅作邻域读取（仍是上一帧已锐化过的有效画面），提交矩形不必扩大。
-                            #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                            self.sharpen_0rgb_parallel(buffer, out_w, out_h, ox0, oy0, ox1, oy1, sharpen_k);
-                            #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                             sharpen_0rgb_region(buffer, out_w, out_h, ox0, oy0, ox1, oy1, sharpen_k);
                         }
                         perf::bump_by(&perf::SWIZZLE_PX, ((ox1 - ox0) * (oy1 - oy0)) as u64);
@@ -5401,12 +5256,9 @@ impl Render for TinySkiaRender {
                         // 走 lane-wise 快路（脏区行数多时同样受益）。
                         swizzle_rgba_to_0rgb(s, d);
                     }
-                    // 1.0× 脏区：只锐化本矩形（界外一行/一列仅读，见 `sharpen_0rgb_band`）。
+                    // 1.0× 脏区：只锐化本矩形（界外一行/一列仅读，见 `sharpen_0rgb_region`）。
                     if sharpen_k > 0 {
                         let buf_h = buffer.len() / pw.max(1);
-                        #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                        self.sharpen_0rgb_parallel(buffer, pw, buf_h, rx, ry, rx + rw, ry + rh, sharpen_k);
-                        #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                         sharpen_0rgb_region(buffer, pw, buf_h, rx, ry, rx + rw, ry + rh, sharpen_k);
                     }
                     out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
@@ -7740,11 +7592,9 @@ mod par_raster_tests {
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
     }
 
-    /// 分段并行锐化与整段串行逐字节一致：覆盖整幅、局部脏区、单行/贴边/贴底区域、
-    /// 非整除尾段与多种段数（含超过行数的段数、单段退化）。
-    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    /// 串行锐化对照有效性：0.4 档确实改变边缘像素，k=0 逐位不变。
     #[test]
-    fn sharpen_split_matches_serial() {
+    fn sharpen_region_effect_and_zero_k() {
         let (w, h) = (197usize, 131usize);
         let mut src: Vec<u32> = (0..w * h)
             .map(|i| (i.wrapping_mul(2654435761) & 0x00ff_ffff) as u32)
@@ -7757,28 +7607,6 @@ mod par_raster_tests {
                 }
             }
         }
-        let regions = [
-            (0usize, 0usize, w, h),
-            (3, 5, 120, 90),
-            (0, 0, w, 1),
-            (10, h - 1, 60, h),
-            (5, 0, w - 7, h),
-        ];
-        for (x0, y0, x1, y1) in regions {
-            for bands in [1usize, 2, 3, 5, 8, 64] {
-                for k in [0i32, 102, 384] {
-                    let mut serial = src.clone();
-                    let mut split = src.clone();
-                    sharpen_0rgb_region(&mut serial, w, h, x0, y0, x1, y1, k);
-                    sharpen_0rgb_split(&mut split, w, h, x0, y0, x1, y1, k, bands);
-                    assert_eq!(
-                        serial, split,
-                        "region=({x0},{y0},{x1},{y1}) bands={bands} k={k}"
-                    );
-                }
-            }
-        }
-        // 对照有效性：0.4 档确实改变了画面，k=0 逐位不变（否则上面的相等断言是空话）。
         let mut sharpened = src.clone();
         sharpen_0rgb_region(&mut sharpened, w, h, 0, 0, w, h, 102);
         assert_ne!(sharpened, src, "锐化 0.4 档应改变边缘像素");
@@ -7872,24 +7700,16 @@ mod par_raster_tests {
                 sharpen_0rgb_region(&mut parallel, out_w, out_h, 0, 0, out_w, out_h, 102);
                 t_sharp[i] = t.elapsed().as_micros();
             }
-            let mut t_sharp_par = [0u128; N];
-            for i in 0..N {
-                let t = std::time::Instant::now();
-                sharpen_0rgb_split(&mut parallel, out_w, out_h, 0, 0, out_w, out_h, 102, 16);
-                t_sharp_par[i] = t.elapsed().as_micros();
-            }
             t_taps.sort_unstable();
             t_sharp.sort_unstable();
-            t_sharp_par.sort_unstable();
             t_serial.sort_unstable();
             t_parallel.sort_unstable();
             let (ms, mp) = (t_serial[N / 2], t_parallel[N / 2]);
             eprintln!(
-                "[perf_probe_downscale] {label}: {pw}x{ph} -> {out_w}x{out_h} | 采样表 {} us | 串行 {ms} us | 并行 {mp} us | 加速 {:.2}× | 锐化 串行 {} us / 并行 {} us",
+                "[perf_probe_downscale] {label}: {pw}x{ph} -> {out_w}x{out_h} | 采样表 {} us | 串行 {ms} us | 并行 {mp} us | 加速 {:.2}× | 锐化 {} us",
                 t_taps[N / 2],
                 ms as f64 / mp.max(1) as f64,
-                t_sharp[N / 2],
-                t_sharp_par[N / 2]
+                t_sharp[N / 2]
             );
         }
     }
