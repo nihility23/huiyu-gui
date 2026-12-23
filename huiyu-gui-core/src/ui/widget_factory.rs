@@ -1850,7 +1850,7 @@ impl WidgetFactory {
     /// 目的：根除「持 VIEW_REGISTRY 锁的同时再锁 widget_registry」的嵌套。全局锁层级约定为
     /// `windows(tokio) → window → VIEW_REGISTRY → widget_registry → 单 widget`；一旦某路径「持 widget
     /// 再取 VIEW」即与嵌套路径构成 ABBA 锁序反转死锁。范式参见 [`Self::register_global_shortcut`]。
-    fn snapshot_widget_registries() -> Vec<Arc<Mutex<WidgetRegistry>>> {
+    pub(crate) fn snapshot_widget_registries() -> Vec<Arc<Mutex<WidgetRegistry>>> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.views.values().map(|v| v.widget_registry.clone()).collect()
     }
@@ -2759,6 +2759,49 @@ impl WidgetFactory {
     pub(crate) fn select_tab_by_value(view_id: ViewId, value: &str) -> bool {
         let Some(reg) = Self::get_widget_registry_sync(view_id) else { return false };
         reg.lock().unwrap().select_tab_by_value(value)
+    }
+
+    /// 皮肤分组切换后，对**所有已建视图**重放 Style 样式属性（不重建 widget）。
+    ///
+    /// 组件树缓存的是「已烘样式」的版本，故这里先克隆、由 `style_sheet::apply_to_tree`
+    /// 按 inline 快照 + 新分组重算，再逐属性 diff 下发到活 widget 并请求全量重绘。
+    pub(crate) fn reapply_styles_to_live_views() {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        for view in view_registry.views.values_mut() {
+            let mut styled = view.components.clone();
+            crate::ui::style_sheet::apply_to_tree(&mut styled);
+            let mut changes: Vec<(u64, String, String)> = Vec::new();
+            fn collect(
+                old: &[Component],
+                new: &[Component],
+                changes: &mut Vec<(u64, String, String)>,
+            ) {
+                for (o, n) in old.iter().zip(new.iter()) {
+                    if o.id != n.id {
+                        continue;
+                    }
+                    let ov = huiyu_gui_ui::tree::style::current_style_values(o);
+                    let nv = huiyu_gui_ui::tree::style::current_style_values(n);
+                    for (key, val) in &nv {
+                        if ov.get(key) != Some(val) {
+                            changes.push((n.id, key.clone(), val.clone()));
+                        }
+                    }
+                    collect(&o.children, &n.children, changes);
+                }
+            }
+            collect(&view.components, &styled, &mut changes);
+            view.components = styled;
+            if changes.is_empty() {
+                continue;
+            }
+            let mut reg = view.widget_registry.lock().unwrap();
+            for (id, key, val) in changes {
+                let widget_key = huiyu_gui_ui::tree::style::widget_attr_for_style_prop(&key);
+                reg.set_widget_attr(id, widget_key, &val);
+            }
+            reg.request_full_render();
+        }
     }
 
     /// 按 DSL 字符串 `id` 命中一个 List 并执行回调（如命令式设置选中项索引以同步高亮），

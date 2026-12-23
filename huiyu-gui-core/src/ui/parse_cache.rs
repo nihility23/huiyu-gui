@@ -47,7 +47,10 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
             .filter(|entry| entry.content_hash == hash)
             .map(|entry| entry.components.clone())
     };
-    if let Some(components) = cached {
+    if let Some(mut components) = cached {
+        // 缓存保存的是「已摘 Style 块、未烘样式」的原始树；命中时按当前皮肤分组重放一次，
+        // 才能与首次装载及运行期换肤保持同一口径。
+        crate::ui::style_sheet::apply_to_tree(&mut components);
         // 命中也要重新回报 DSL 声明：同一 `.ui` 第二次装载（如 `navigate_to_view`
         // 另开一对话框窗）可能只剩本分支跑到，不能只依赖首次解析的副作用。
         crate::ui::persistent_layer::declare_dsl_retention(ui_name, &components);
@@ -56,6 +59,12 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
 
     // 缓存未命中或内容已变化，执行解析
     let mut components = huiyu_gui_ui::tree::tokenizer::parse_layout(content);
+
+    // M34·T1/T2：先抓拍 inline 样式基线，再摘除 Style 块登记规则、按当前皮肤分组烘进树。
+    // 必须在缓存写入之前做，缓存里存的是「原始 inline 树」，运行期换肤才有幂等重放的起点。
+    crate::ui::style_sheet::capture_inline(&components);
+    crate::ui::style_sheet::extract_dsl_styles(&mut components);
+    crate::ui::style_sheet::apply_to_tree(&mut components);
 
     // 提取并注册 DSL 中声明的 `Theme { ... }` 块（顶层），并从组件树移除，
     // 使主题声明不会进入后续布局/构建。注册后的主题存入全局注册表，可在任意视图按名切换。

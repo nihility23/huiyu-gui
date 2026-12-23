@@ -4377,8 +4377,16 @@ impl Table {
         if hi - lo > 1 {
             return None;
         }
-        let y0 = self.slot_y(lo) - 1.0;
+        // 滚动后 `slot_y(0) = y + header_height - scroll_offset_y` 会落进表头带；
+        // 裁剪顶缘必须钳到表头下缘，否则 C3 增量帧用行底色铺满该带时会涂掉表头下半截、
+        // 再画上首行数据，表现为「有时候表头被盖住半截」。与全量 render() 的数据区
+        // push_clip(self.y + self.header_height) 同口径。
+        let header_bottom = self.y + self.header_height;
+        let y0 = (self.slot_y(lo) - 1.0).max(header_bottom);
         let y1 = self.slot_y(hi) + self.row_height + 1.0;
+        if y1 <= y0 {
+            return None;
+        }
         let rect = (self.x, y0, self.width, y1 - y0);
         // 并集超过表格 30% 时，局部裁剪省不下多少像素，直接走整控件更简单。
         if rect.3 > (self.height * 0.30).max(self.row_pitch() * 2.0)
@@ -5667,7 +5675,13 @@ impl Table {
     /// C3 专用：只重绘旧/新 hover 行，连行以外的图元收集工作也一起省掉。
     /// 普通渲染路径保持原样；合并单元格已在准入阶段排除，故这里不需要 span grid。
     fn render_hover_rows_only(&self, render: &mut dyn Render, clip: (f32, f32, f32, f32)) {
-        let (x, y, w, h) = clip;
+        let (x, y_raw, w, h_raw) = clip;
+        // 防御：表头带永不属于行增量重绘区，与 hover_damage_rect / 全量 render() 同口径。
+        let y = y_raw.max(self.y + self.header_height);
+        let h = (y_raw + h_raw - y).max(0.0);
+        if h <= 0.0 {
+            return;
+        }
         *self.cell_tooltip.borrow_mut() = None;
         let theme = crate::theme::get_theme();
         let bg_style = if let Some(ref color) = self.background_color {
@@ -6476,7 +6490,8 @@ mod tests {
         assert!(t.handle_mouse_move_changed(10.0, t.y + t.header_height + t.row_height + 5.0));
         let clip = t.hover_damage.get().expect("相邻行 hover 应生成一次性裁剪");
         assert_eq!(clip.0, t.x);
-        assert!((clip.3 - (t.row_height * 2.0 + 2.0)).abs() < 0.01);
+        assert!(clip.1 >= t.y + t.header_height, "裁剪顶缘不得侵入表头带");
+        assert!((clip.3 - (t.row_height * 2.0 + 1.0)).abs() < 0.01);
 
         // 远距离跳行回退整控件，避免并集区过大。
         t.hovered_row = Some(0);
@@ -6487,6 +6502,34 @@ mod tests {
         t.hovered_row = Some(1);
         assert!(t.handle_mouse_move_changed(10.0, t.y + 5.0));
         assert!(t.hover_damage.get().is_none());
+    }
+
+    /// 滚动后 `slot_y(0) = y + header_height - scroll_offset_y` 会落进表头带内；
+    /// 若 hover 行裁剪不钳到表头下缘，增量帧会用行底色铺掉表头下半截并画上数据行，
+    /// 表现为「有时候表头被盖住半截」（真机病例管理表实测）。
+    #[test]
+    fn c3_hover_clip_never_intrudes_header_after_scroll() {
+        let mut t = group_fixture();
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.scroll_offset_y = 10.0; // 半行滚动：slot_y(0)=10 < 表头下缘 20
+        t.set_render_incremental(true);
+        assert!(t.handle_mouse_move_changed(10.0, t.y + t.header_height + 5.0));
+        assert_eq!(t.hovered_row, Some(0));
+        assert!(t.handle_mouse_move_changed(10.0, t.y + t.header_height + 30.0));
+        assert_eq!(t.hovered_row, Some(1));
+        let clip = t.hover_damage.get();
+        if let Some((_, cy, _, ch)) = clip {
+            assert!(
+                cy >= t.y + t.header_height,
+                "hover 裁剪顶缘不得侵入表头带: {clip:?}"
+            );
+            assert!(ch > 0.0);
+        }
+        // dirty_region_hint 必须与消费的裁剪同源，也不得越过表头下缘。
+        for r in t.dirty_region_hint().unwrap_or_default() {
+            assert!(r.1 >= t.y + t.header_height, "脏区提示不得侵入表头: {r:?}");
+        }
     }
 
     #[test]

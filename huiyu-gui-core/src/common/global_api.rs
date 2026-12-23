@@ -2999,3 +2999,18 @@ pub fn with_grid_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
 where F: FnMut(&mut crate::component::widget::grid_view::GridView) {
     with_widget_by_id_in_view::<crate::component::widget::grid_view::GridView, _>(view_id, id, f)
 }
+
+/// 按 `active-group` + `active-value` 点亮跨视图的按钮选中态（如换肤对话框的当前皮肤）。
+/// 先经 `has_active_key` 做成员资格守卫，避免把不含该组的视图里的按钮全清掉。
+/// 返回是否至少命中一个视图。
+pub fn set_active_by_key(group: &str, key: &str) -> bool {
+    let mut hit = false;
+    for reg in WidgetFactory::snapshot_widget_registries() {
+        let mut r = reg.lock().unwrap();
+        if r.has_active_key(group, key) {
+            r.set_active_by_key(group, key);
+            hit = true;
+        }
+    }
+    hit
+}

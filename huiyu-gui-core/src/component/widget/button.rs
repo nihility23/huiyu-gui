@@ -136,6 +136,13 @@ impl ButtonType {
 
     /// 该类型在某状态下的三色；[`ButtonType::None`] 返回 `None`（调用方回退主题色）。
     fn colors(&self, plain: bool, state: BtnTypeState) -> Option<TypeColors> {
+        self.colors_with_primary(plain, state, Color::rgb(64, 158, 255))
+    }
+
+    /// 与 [`Self::colors`] 同口径，但 `primary` / `default` 的主色从当前主题取
+    /// （M34 换肤）：`type: "primary"` 按钮的常态/悬停/按下/plain 配色随主题联动，
+    /// 业务无需为每套皮肤重写 `:hover` / `:pressed` 伪类。
+    fn colors_with_primary(&self, plain: bool, state: BtnTypeState, primary: Color) -> Option<TypeColors> {
         let base = match self {
             ButtonType::None => return None,
             // 默认按钮没有语义主色：走 Element 的白底 / 灰边 / 悬停浅蓝体系。
@@ -149,12 +156,12 @@ impl ButtonType {
                     BtnTypeState::Hover => TypeColors {
                         bg: Color::rgb(236, 245, 255),     // #ecf5ff
                         border: Color::rgb(198, 226, 255), // #c6e2ff
-                        text: Color::rgb(64, 158, 255),    // #409eff
+                        text: primary,
                     },
                     BtnTypeState::Active => TypeColors {
                         bg: Color::rgb(236, 245, 255),
-                        border: Color::rgb(64, 158, 255),
-                        text: Color::rgb(64, 158, 255),
+                        border: primary,
+                        text: primary,
                     },
                     BtnTypeState::Disabled => TypeColors {
                         bg: Color::rgb(255, 255, 255),
@@ -163,7 +170,7 @@ impl ButtonType {
                     },
                 });
             }
-            ButtonType::Primary => Color::rgb(64, 158, 255), // #409EFF
+            ButtonType::Primary => primary, // 默认 #409EFF；随主题 primary_color 换肤
             ButtonType::Success => Color::rgb(103, 194, 58), // #67C23A
             ButtonType::Info => Color::rgb(144, 147, 153),   // #909399
             ButtonType::Warning => Color::rgb(230, 162, 60), // #E6A23C
@@ -173,7 +180,7 @@ impl ButtonType {
         // plain 常规态：Element light-9 极浅底 + light-5 边框 + 主色文字；
         // 悬停 / 按下反转为实心（白字），与 Element 一致。
         let plain_bg = match self {
-            ButtonType::Primary => Color::rgb(236, 245, 255), // #ecf5ff
+            ButtonType::Primary => lighten(&base, 0.902), // 默认 #ecf5ff；随主题主色联动
             ButtonType::Success => Color::rgb(240, 249, 235), // #f0f9eb
             ButtonType::Info => Color::rgb(244, 244, 245),    // #f4f4f5
             ButtonType::Warning => Color::rgb(253, 246, 236), // #fdf6ec
@@ -613,10 +620,10 @@ impl Button {
         // 未指定 type 时 `btn_type` 为 None，下列推导全部失效，配色/圆角逐像素沿用历史逻辑。
         let btn_type = ButtonType::from_str(&self.btn_type);
         let with_type = !btn_type.is_none();
-        let t_normal = btn_type.colors(self.is_plain, BtnTypeState::Normal);
-        let t_hover = btn_type.colors(self.is_plain, BtnTypeState::Hover);
-        let t_active = btn_type.colors(self.is_plain, BtnTypeState::Active);
-        let t_disabled = btn_type.colors(self.is_plain, BtnTypeState::Disabled);
+        let t_normal = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Normal, theme.primary_color);
+        let t_hover = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Hover, theme.primary_color);
+        let t_active = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Active, theme.primary_color);
+        let t_disabled = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Disabled, theme.primary_color);
 
         // 背景 ColorStyle：按状态优先级选择「自定义字符串或主题兜底」，字符串可为纯色或渐变；
         // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
@@ -1265,6 +1272,20 @@ mod tests {
         assert!(ButtonType::from_str("").is_none());
         assert!(ButtonType::from_str("whatever").is_none());
         assert!(ButtonType::None.colors(false, BtnTypeState::Normal).is_none());
+    }
+
+    /// 换肤：`type: "primary"` 与 `type: "default"` 悬停强调色随主题 primary_color 联动。
+    #[test]
+    fn type_palette_follows_theme_primary() {
+        let green = Color::rgb(24, 160, 88);
+        let normal = ButtonType::Primary.colors_with_primary(false, BtnTypeState::Normal, green).unwrap();
+        assert_eq!((normal.bg.red, normal.bg.green, normal.bg.blue), (24, 160, 88));
+        let hover = ButtonType::Primary.colors_with_primary(false, BtnTypeState::Hover, green).unwrap();
+        assert!(hover.bg.green > normal.bg.green, "悬停应向白提亮主色");
+        let def_hover = ButtonType::Default.colors_with_primary(false, BtnTypeState::Hover, green).unwrap();
+        assert_eq!((def_hover.text.red, def_hover.text.green, def_hover.text.blue), (24, 160, 88));
+        let plain = ButtonType::Primary.colors_with_primary(true, BtnTypeState::Normal, green).unwrap();
+        assert_eq!((plain.text.red, plain.text.green, plain.text.blue), (24, 160, 88));
     }
 
     /// 记录首个矩形绘制的填充/描边/圆角，用于验证 type 配色与形状真正落到绘制指令上。

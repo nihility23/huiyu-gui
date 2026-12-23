@@ -23,3 +23,4 @@ pub mod edit;
 pub mod scaffold;
 pub mod hitmap;
 pub mod include;
+pub mod style;

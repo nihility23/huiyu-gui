@@ -1,0 +1,687 @@
+//! `Style` 样式块选择器与层叠引擎（M34·T1 / T2）。
+//!
+//! 金标基线：`huiyu-gui/documents/zh/style.md` 的「T2 层叠与优先级」与「金标 20 例」表。
+//! 本模块只做**纯树变换**，不碰 widget / 主题 / 全局状态；运行期样式表注册与换肤重放见
+//! `huiyu-gui-core/src/ui/style_sheet.rs`。
+//!
+//! 语法（四类选择器：tag / `.class` / `#id` / 后代）：
+//!
+//! ```qml
+//! Style { selector: "Button.primary" background-color: "#409EFF" color: "#ffffff" }
+//! VLayout { class: "card" Button { class: "primary" text: "保存" } }
+//! ```
+//!
+//! 优先级：`inline > #id > .class > tag > theme`；三元组 `(id, class, tag)` 大者胜，同层后者胜。
+
+use std::collections::HashMap;
+
+use super::tokenizer::{AttrValue, Component};
+
+/// `Style` 块允许下发的常规样式属性。**仅视觉属性**：布局/数据/事件属性一律不得写进 Style。
+pub const STYLE_PROPS: &[&str] = &[
+    "background-color", "color", "font-size", "font-family", "font-weight",
+    "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
+];
+
+/// 伪类**属性**（不是伪类选择器；选择器仍只做 tag / .class / #id / 后代四类）。
+/// 每项为 `(Style 属性名, 伪类桶, 组件伪类表内的键, 运行期 set_attr 键)`。
+/// 用途：换肤时把 `:hover` / `:active` 等强调色随皮肤分组一并切换，不重建 widget。
+pub const PSEUDO_STYLE_PROPS: &[(&str, &str, &str, &str)] = &[
+    ("hover-background-color", "hover", "background-color", "hover-bg-color"),
+    ("hover-color", "hover", "color", "hover-text-color"),
+    ("hover-border-color", "hover", "border-color", "hover-border-color"),
+    ("pressed-background-color", "pressed", "background-color", "pressed-bg-color"),
+    ("pressed-color", "pressed", "color", "pressed-text-color"),
+    ("pressed-border-color", "pressed", "border-color", "pressed-border-color"),
+    ("clicked-background-color", "clicked", "background-color", "clicked-bg-color"),
+    ("clicked-color", "clicked", "color", "clicked-text-color"),
+    ("clicked-border-color", "clicked", "border-color", "clicked-border-color"),
+    ("active-background-color", "active", "background-color", "active-bg-color"),
+    ("active-color", "active", "color", "active-text-color"),
+    ("active-border-color", "active", "border-color", "active-border-color"),
+];
+
+/// `Style` 块允许下发的全部属性（常规 + 伪类属性）。
+pub const ALL_STYLE_PROPS: &[&str] = &[
+    "background-color", "color", "font-size", "font-family", "font-weight",
+    "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
+    "hover-background-color", "hover-color", "hover-border-color",
+    "pressed-background-color", "pressed-color", "pressed-border-color",
+    "clicked-background-color", "clicked-color", "clicked-border-color",
+    "active-background-color", "active-color", "active-border-color",
+];
+
+/// 把 `Style` 属性名映射到运行期 `set_widget_attr` 的键；常规属性原样返回。
+pub fn widget_attr_for_style_prop(prop: &str) -> &str {
+    PSEUDO_STYLE_PROPS
+        .iter()
+        .find(|(style_key, _, _, _)| *style_key == prop)
+        .map(|(_, _, _, widget_key)| *widget_key)
+        .unwrap_or(prop)
+}
+
+/// 快照键：常规属性原名；伪类属性编码为 `"桶:键"` 以与常规属性区分。
+fn snap_key(prop: &str) -> String {
+    PSEUDO_STYLE_PROPS
+        .iter()
+        .find(|(style_key, _, _, _)| *style_key == prop)
+        .map(|(_, bucket, inner, _)| format!("{bucket}:{inner}"))
+        .unwrap_or_else(|| prop.to_string())
+}
+
+/// 一条编译期样式规则。
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleRule {
+    /// 所属皮肤组；`None` 表示恒启用，仅 `set_style_group(Some(g))` 命中时启用 `Some(g)`。
+    pub group: Option<String>,
+    /// 选择器原文（如 `"Button.primary"` / `"VLayout .card Button"`）。
+    pub selector: String,
+    /// 优先级三元组 `(#id 数, .class 数, tag 数)`。
+    pub specificity: (u32, u32, u32),
+    /// 文档顺序（全局递增，含 `Include` 展开序），同层后者胜。
+    pub order: usize,
+    /// 样式属性（保持声明顺序；同规则内重复键后者覆盖）。
+    pub props: Vec<(String, AttrValue)>,
+}
+
+impl StyleRule {
+    /// 去重标识：`(group, selector, props)`。同一 `.ui` 多次解析/缓存失效时避免重复入表。
+    pub fn dedupe_key(&self) -> String {
+        let mut s = format!("{:?}|{}|", self.group, self.selector);
+        for (k, v) in &self.props {
+            s.push_str(k);
+            s.push('=');
+            s.push_str(&attr_value_repr(v));
+            s.push(';');
+        }
+        s
+    }
+
+    /// 规则在给定分组下是否启用。
+    pub fn enabled_for(&self, active_group: Option<&str>) -> bool {
+        match (&self.group, active_group) {
+            (None, _) => true,
+            (Some(g), Some(a)) => g == a,
+            (Some(_), None) => false,
+        }
+    }
+}
+
+/// `AttrValue` 的稳定字符串表示（用于去重键与运行期 `set_attr` 下发）。
+pub fn attr_value_repr(v: &AttrValue) -> String {
+    match v {
+        AttrValue::Number(n, unit) => format!("{}{}", n, unit.as_deref().unwrap_or("")),
+        AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Url(s) | AttrValue::Template(s) => s.clone(),
+        AttrValue::Interpolation(f) => format!("{{{{{f}}}}}"),
+        AttrValue::Expression(e) => format!("{{{{{e}}}}}"),
+        AttrValue::Bool(b) => b.to_string(),
+        AttrValue::Weight(w) => w.to_string(),
+        AttrValue::MatchParent => "match_parent".to_string(),
+        AttrValue::WrapContent => "wrap_content".to_string(),
+        AttrValue::Border(a, b, c) => format!("{} {} {}", attr_value_repr(a), attr_value_repr(b), attr_value_repr(c)),
+        AttrValue::Values(vs) => vs.iter().map(attr_value_repr).collect::<Vec<_>>().join(" "),
+    }
+}
+
+/// 简单选择器：`tag` / `.class` / `#id` 可任意组合（如 `Button.primary#ok`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleSelector {
+    tag: Option<String>,
+    classes: Vec<String>,
+    id: Option<String>,
+}
+
+impl SimpleSelector {
+    fn parse(raw: &str) -> Option<Self> {
+        let mut tag = None;
+        let mut classes = Vec::new();
+        let mut id = None;
+        let mut i = 0usize;
+        let bytes = raw.as_bytes();
+        while i < raw.len() {
+            match bytes[i] {
+                b'.' | b'#' => {
+                    let kind = bytes[i];
+                    i += 1;
+                    let start = i;
+                    while i < raw.len() && !matches!(bytes[i], b'.' | b'#') {
+                        i += 1;
+                    }
+                    let name = &raw[start..i];
+                    if name.is_empty() {
+                        return None;
+                    }
+                    if kind == b'.' {
+                        classes.push(name.to_string());
+                    } else if id.replace(name.to_string()).is_some() {
+                        return None; // 同一简单选择器里两个 #id 无意义，判非法
+                    }
+                }
+                _ => {
+                    let start = i;
+                    while i < raw.len() && !matches!(bytes[i], b'.' | b'#') {
+                        i += 1;
+                    }
+                    let name = &raw[start..i];
+                    if tag.replace(name.to_string()).is_some() || name.starts_with(':') {
+                        return None; // 不允许双 tag，也不支持伪类
+                    }
+                }
+            }
+        }
+        if tag.is_none() && classes.is_empty() && id.is_none() {
+            return None;
+        }
+        Some(Self { tag, classes, id })
+    }
+
+    fn specificity(&self) -> (u32, u32, u32) {
+        (u32::from(self.id.is_some()), self.classes.len() as u32, u32::from(self.tag.is_some()))
+    }
+
+    fn matches(&self, comp: &Component) -> bool {
+        if let Some(t) = &self.tag {
+            if &comp.tag != t {
+                return false;
+            }
+        }
+        if let Some(want_id) = &self.id {
+            if !matches!(comp.attributes.get("id"), Some(AttrValue::String(s)) if s == want_id) {
+                return false;
+            }
+        }
+        if !self.classes.is_empty() {
+            let have = comp_class_list(comp);
+            if !self.classes.iter().all(|c| have.iter().any(|h| h == c)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 解析选择器：空白分隔的后代链（右端为目标自身，左端为祖先）。返回 `None` 表示非法选择器。
+pub fn parse_selector(selector: &str) -> Option<Vec<SimpleSelector>> {
+    // 明确拒绝四类之外的语法：伪类、子代/相邻/兄弟组合器、属性选择器。
+    if selector.contains([':', '>', '+', '~', '[', ']', ',']) {
+        return None;
+    }
+    let parts: Vec<SimpleSelector> = selector
+        .split_whitespace()
+        .map(SimpleSelector::parse)
+        .collect::<Option<Vec<_>>>()?;
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts)
+}
+
+/// 选择器三元组权重。
+pub fn selector_specificity(selector: &str) -> Option<(u32, u32, u32)> {
+    let parts = parse_selector(selector)?;
+    Some(parts.iter().fold((0, 0, 0), |acc, p| {
+        let s = p.specificity();
+        (acc.0 + s.0, acc.1 + s.1, acc.2 + s.2)
+    }))
+}
+
+/// 从组件 `class` 属性取类名列表（空格分隔，全等匹配，非前缀）。
+pub fn comp_class_list(comp: &Component) -> Vec<&str> {
+    match comp.attributes.get("class") {
+        Some(AttrValue::String(s)) => s.split_whitespace().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 从 `Style` 组件构造规则；缺少 `selector` 或选择器非法返回 `None`。
+pub fn rule_from_component(comp: &Component, order: usize) -> Option<StyleRule> {
+    let selector = match comp.attributes.get("selector") {
+        Some(AttrValue::String(s)) => s.clone(),
+        _ => return None,
+    };
+    let specificity = selector_specificity(&selector)?;
+    let group = match comp.attributes.get("group") {
+        Some(AttrValue::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        _ => None,
+    };
+    let mut props = Vec::new();
+    for key in ALL_STYLE_PROPS {
+        if let Some(v) = comp.attributes.get(*key) {
+            props.push(((*key).to_string(), v.clone()));
+        }
+    }
+    if props.is_empty() {
+        return None;
+    }
+    Some(StyleRule { group, selector, specificity, order, props })
+}
+
+/// 递归摘除树中所有 `Style` 块（顶层 / 容器内均可），按文档顺序返回规则。
+///
+/// 顺序是 T2「同层后者胜」的唯一依据：`order` 由先序遍历的摘除次序决定；
+/// `Include` 内联发生在解析之前，故展开序自然落进本序。
+pub fn extract_style_blocks(components: &mut Vec<Component>, start_order: usize) -> Vec<StyleRule> {
+    let mut rules = Vec::new();
+    let mut order = start_order;
+    let mut i = 0;
+    while i < components.len() {
+        if components[i].tag == "Style" {
+            let comp = components.remove(i);
+            if let Some(rule) = rule_from_component(&comp, order) {
+                rules.push(rule);
+                order += 1;
+            }
+            continue;
+        }
+        let child_rules = extract_style_blocks(&mut components[i].children, order);
+        order += child_rules.len();
+        rules.extend(child_rules);
+        i += 1;
+    }
+    rules
+}
+
+/// 祖先的轻量快照（只保留选择器需要的 tag / id / class），避免递归时同时持有组件树的不可变与可变借用。
+#[derive(Debug, Clone)]
+struct Ancestor {
+    tag: String,
+    id: Option<String>,
+    classes: Vec<String>,
+}
+
+impl Ancestor {
+    fn of(comp: &Component) -> Self {
+        Self {
+            tag: comp.tag.clone(),
+            id: match comp.attributes.get("id") {
+                Some(AttrValue::String(s)) => Some(s.clone()),
+                _ => None,
+            },
+            classes: comp_class_list(comp).into_iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn matches(&self, sel: &SimpleSelector) -> bool {
+        if sel.tag.as_deref().is_some_and(|t| t != self.tag) {
+            return false;
+        }
+        if let Some(want_id) = &sel.id {
+            if self.id.as_deref() != Some(want_id.as_str()) {
+                return false;
+            }
+        }
+        self.classes.iter().all(|c| sel.classes.iter().any(|want| want == c))
+    }
+}
+
+/// 以 `target` + `ancestors`（自近及远）匹配已解析的后代选择器。
+fn matches_chain(parts: &[SimpleSelector], target: &Component, ancestors: &[Ancestor]) -> bool {
+    let Some((last, rest)) = parts.split_last() else { return false };
+    if !last.matches(target) {
+        return false;
+    }
+    let mut ancestor_idx = 0usize;
+    for want in rest.iter().rev() {
+        let mut found = false;
+        while ancestor_idx < ancestors.len() {
+            let c = &ancestors[ancestor_idx];
+            ancestor_idx += 1;
+            if c.matches(want) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
+    true
+}
+
+/// 记录每个组件的**原始 inline 样式属性**（在首次应用 Style 之前抓一次，component.id 全局唯一）。
+/// 运行期切换皮肤分组时先按此表还原 inline，再重放新规则，保证幂等、不把旧皮肤残留当 inline。
+/// 伪类属性以 `"桶:键"` 编码（见 [`snap_key`]）。
+pub type InlineStyleSnapshot = HashMap<u64, HashMap<String, AttrValue>>;
+
+/// 取组件某桶的 inline 样式属性（桶为空表示常规 `attributes`）。
+fn pseudo_map<'a>(comp: &'a Component, bucket: &str) -> &'a HashMap<String, AttrValue> {
+    match bucket {
+        "hover" => &comp.hover_attributes,
+        "clicked" => &comp.clicked_attributes,
+        "pressed" => &comp.pressed_attributes,
+        "active" => &comp.active_attributes,
+        _ => &comp.attributes,
+    }
+}
+
+fn pseudo_map_mut<'a>(comp: &'a mut Component, bucket: &str) -> &'a mut HashMap<String, AttrValue> {
+    match bucket {
+        "hover" => &mut comp.hover_attributes,
+        "clicked" => &mut comp.clicked_attributes,
+        "pressed" => &mut comp.pressed_attributes,
+        "active" => &mut comp.active_attributes,
+        _ => &mut comp.attributes,
+    }
+}
+
+/// 把 inline 样式属性抓进快照（仅首次；已存在则不动）。
+pub fn capture_inline_styles(components: &[Component], snap: &mut InlineStyleSnapshot) {
+    for c in components {
+        snap.entry(c.id).or_insert_with(|| {
+            let mut out = HashMap::new();
+            for k in STYLE_PROPS {
+                if let Some(v) = c.attributes.get(*k) {
+                    out.insert((*k).to_string(), v.clone());
+                }
+            }
+            for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+                if let Some(v) = pseudo_map(c, bucket).get(*inner) {
+                    out.insert(snap_key(style_key), v.clone());
+                }
+            }
+            out
+        });
+        capture_inline_styles(&c.children, snap);
+    }
+}
+
+/// 从组件树取「快照键 → 当前样式值」，供运行期 diff 下发到 widget。
+pub fn current_style_values(comp: &Component) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for k in STYLE_PROPS {
+        if let Some(v) = comp.attributes.get(*k) {
+            out.insert((*k).to_string(), attr_value_repr(v));
+        }
+    }
+    for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+        if let Some(v) = pseudo_map(comp, bucket).get(*inner) {
+            out.insert(snap_key(style_key), attr_value_repr(v));
+        }
+    }
+    out
+}
+
+/// 在组件树上应用启用规则；`inline` 属性永远胜出，同层后者胜。
+///
+/// `snap` 非空时先按快照还原 inline 样式属性（含删掉此前 Style 注入的键），使重复应用幂等；
+/// `snap` 为空时直接以当前树上的属性为 inline（适用于独立单测）。
+pub fn apply_styles(components: &mut [Component], rules: &[StyleRule], active_group: Option<&str>, snap: &InlineStyleSnapshot) {
+    if snap.is_empty() {
+        // 单测 / 未建快照的调用：把当前树上的属性视作 inline 基线。
+        let mut owned = InlineStyleSnapshot::new();
+        capture_inline_styles(components, &mut owned);
+        apply_styles_rec(components, rules, active_group, &owned, &[]);
+    } else {
+        apply_styles_rec(components, rules, active_group, snap, &[]);
+    }
+}
+
+fn apply_styles_rec(
+    components: &mut [Component],
+    rules: &[StyleRule],
+    active_group: Option<&str>,
+    snap: &InlineStyleSnapshot,
+    ancestors: &[Ancestor],
+) {
+    // 收集本层所有启用规则，按 (specificity, order) 稳定排序 —— 同层后者胜。
+    let mut enabled: Vec<&StyleRule> = rules.iter().filter(|r| r.enabled_for(active_group)).collect();
+    enabled.sort_by_key(|r| (r.specificity, r.order));
+    for comp in components.iter_mut() {
+        let mut winners: Vec<(String, AttrValue)> = Vec::new();
+        for rule in &enabled {
+            let Some(parts) = parse_selector(&rule.selector) else { continue };
+            if !matches_chain(&parts, comp, ancestors) {
+                continue;
+            }
+            for (k, v) in &rule.props {
+                if let Some(slot) = winners.iter_mut().find(|(wk, _)| wk == k) {
+                    slot.1 = v.clone();
+                } else {
+                    winners.push((k.clone(), v.clone()));
+                }
+            }
+        }
+
+        // 先按快照还原 inline 样式属性，剔除旧 Style 注入；再逐项应用赢家（inline 恒胜）。
+        let inline = snap.get(&comp.id);
+        let mut keys: Vec<String> = ALL_STYLE_PROPS.iter().map(|k| snap_key(k)).collect();
+        keys.extend(winners.iter().map(|(k, _)| snap_key(k)));
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let (bucket, inner) = PSEUDO_STYLE_PROPS
+                .iter()
+                .find(|(style_key, _, _, _)| snap_key(style_key) == key)
+                .map(|(_, bucket, inner, _)| (*bucket, *inner))
+                .unwrap_or(("", key.as_str()));
+            if let Some(inline_map) = inline {
+                if let Some(v) = inline_map.get(&key) {
+                    pseudo_map_mut(comp, bucket).insert(inner.to_string(), v.clone());
+                    continue;
+                }
+                pseudo_map_mut(comp, bucket).remove(inner);
+            }
+            if let Some((_, v)) = winners.iter().find(|(wk, _)| snap_key(wk) == key) {
+                pseudo_map_mut(comp, bucket).insert(inner.to_string(), v.clone());
+            }
+        }
+        let mut next_ancestors = Vec::with_capacity(ancestors.len() + 1);
+        next_ancestors.push(Ancestor::of(comp));
+        next_ancestors.extend(ancestors.iter().cloned());
+        apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::tokenizer::parse_layout;
+
+    fn parse_rules(dsl: &str) -> (Vec<Component>, Vec<StyleRule>) {
+        let mut comps = parse_layout(dsl);
+        let rules = extract_style_blocks(&mut comps, 0);
+        (comps, rules)
+    }
+
+    fn find<'a>(comps: &'a [Component], tag: &str) -> Option<&'a Component> {
+        comps.iter().find(|c| c.tag == tag).or_else(|| comps.iter().find_map(|c| find(&c.children, tag)))
+    }
+
+    fn get<'a>(c: &'a Component, key: &str) -> Option<&'a str> {
+        match c.attributes.get(key) {
+            Some(AttrValue::String(s)) | Some(AttrValue::Color(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 金标 20+ 例：逐条对应 `documents/zh/style.md` 的「金标 20 例」表。
+    #[test]
+    fn golden_cases() {
+        // 1 / 2：tag 命中与不误伤
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "Button" background-color: "#111111" }
+            VLayout { Button {} Label {} }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        assert_eq!(get(find(&t, "Button").unwrap(), "background-color"), Some("#111111"), "例1");
+        assert_eq!(get(find(&t, "Label").unwrap(), "background-color"), None, "例2");
+
+        // 3 / 4 / 5：class 命中、多值、前缀不误中
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".primary" background-color: "#222222" color: "#333333" }
+            VLayout { Button { class: "primary" } Button { class: "large primary" } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let btns: Vec<&Component> = t[0].children.iter().collect();
+        assert_eq!(get(btns[0], "background-color"), Some("#222222"), "例3");
+        assert_eq!(get(btns[1], "color"), Some("#333333"), "例4");
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".pri" color: "#333333" }
+            VLayout { Button { class: "primary" } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        assert_eq!(get(&t[0].children[0], "color"), None, "例5：类名全等，非前缀");
+
+        // 6 / 7 / 8 / 9：#id 与复合选择器
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "#ok" background-color: "#444444" }
+            Style { selector: "Button.primary" color: "#555555" }
+            Style { selector: "Button#ok.primary" border-color: "#666666" }
+            VLayout {
+                Button { id: "ok" class: "primary" }
+                Label { class: "primary" }
+            }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let b = &t[0].children[0];
+        assert_eq!(get(b, "background-color"), Some("#444444"), "例6");
+        assert_eq!(get(b, "color"), Some("#555555"), "例7");
+        assert_eq!(get(b, "border-color"), Some("#666666"), "例9");
+        assert_eq!(get(&t[0].children[1], "color"), None, "例8：tag 必须同时匹配");
+
+        // 10 / 11 / 12：后代链
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "VLayout .card Button" color: "#777777" }
+            Style { selector: ".card VLayout Button" color: "#111111" }
+            Style { selector: "VLayout Button" font-weight: "bold" }
+            VLayout { HLayout { class: "card" BoxLayout { Button {} } } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let b = find(&t, "Button").unwrap();
+        assert_eq!(get(b, "color"), Some("#777777"), "例10 / 例11：祖先有序且不必相邻");
+        assert_eq!(get(b, "font-weight"), Some("bold"), "例12：后代不要求相邻");
+
+        // 13 / 14 / 15 / 16：优先级三元组
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "Button" background-color: "#111111" }
+            Style { selector: ".primary" background-color: "#222222" }
+            Style { selector: "#ok" background-color: "#444444" }
+            VLayout { HLayout { class: "card" Button { id: "ok" class: "primary" } } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let b = find(&t, "Button").unwrap();
+        assert_eq!(get(b, "background-color"), Some("#444444"), "例13：#id > .class > tag");
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "Button" color: "#111111" }
+            Style { selector: ".primary" color: "#222222" }
+            Style { selector: "Button.primary" color: "#555555" }
+            Style { selector: "VLayout .card Button" color: "#777777" }
+            VLayout { HLayout { class: "card" Button { class: "primary" } } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        assert_eq!(get(find(&t, "Button").unwrap(), "color"), Some("#777777"), "例14/15/16：(0,1,2) 胜出");
+
+        // 17：inline 压过 #id
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "#ok" background-color: "#444444" }
+            VLayout { Button { id: "ok" background-color: "#999999" } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        assert_eq!(get(find(&t, "Button").unwrap(), "background-color"), Some("#999999"), "例17");
+
+        // 18：同层后者胜
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "Button" background-color: "#111111" }
+            Style { selector: "Button" background-color: "#AAAAAA" }
+            VLayout { Button {} }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        assert_eq!(get(find(&t, "Button").unwrap(), "background-color"), Some("#AAAAAA"), "例18");
+
+        // 19：按属性逐项层叠，不整条互斥
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".primary" color: "#BBBBBB" background-color: "#CCCCCC" }
+            Style { selector: "#ok" color: "#DDDDDD" }
+            VLayout { Button { id: "ok" class: "primary" } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let b = find(&t, "Button").unwrap();
+        assert_eq!(get(b, "color"), Some("#DDDDDD"), "例19 color");
+        assert_eq!(get(b, "background-color"), Some("#CCCCCC"), "例19 background-color");
+
+        // 20：theme 回退（未指定属性保持 None）
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".primary" font-weight: "bold" }
+            VLayout { Button { class: "primary" } }
+        "##);
+        apply_styles(&mut t, &r, None, &InlineStyleSnapshot::new());
+        let b = find(&t, "Button").unwrap();
+        assert_eq!(get(b, "font-weight"), Some("bold"), "例20");
+        assert_eq!(get(b, "background-color"), None, "例20：未指定属性回落 theme");
+
+        // 21 / 22 / 23：group 皮肤分组
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: "Button" background-color: "#111111" }
+            Style { group: "green" selector: "Button" background-color: "#00AA55" color: "#00AA55" }
+            Style { group: "green" selector: "#ok" color: "#00AA55" }
+            VLayout { Button {} Button { id: "ok" color: "#999999" } }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        apply_styles(&mut t, &r, None, &snap);
+        let btns: Vec<&Component> = t[0].children.iter().collect();
+        assert_eq!(get(btns[0], "background-color"), Some("#111111"), "例21：组未启用");
+        apply_styles(&mut t, &r, Some("green"), &snap);
+        let btns: Vec<&Component> = t[0].children.iter().collect();
+        assert_eq!(get(btns[0], "background-color"), Some("#00AA55"), "例22：组启用后同层后者胜");
+        assert_eq!(get(btns[1], "color"), Some("#999999"), "例23：group 不越过 inline");
+        apply_styles(&mut t, &r, None, &snap);
+        assert_eq!(get(&t[0].children[0], "background-color"), Some("#111111"), "切回默认组不留残留");
+    }
+
+    /// 伪类属性扩展（选择器仍只四类）：`:hover` / `:active` 强调色随皮肤分组切换，inline 伪类优先。
+    #[test]
+    fn pseudo_style_props_follow_group_without_rebuilding() {
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".toggle" hover-color: "#409EFF" active-background-color: "#ecf5ff" }
+            Style { group: "green" selector: ".toggle" hover-color: "#18A058" active-background-color: "#e8f7ef" }
+            VLayout { Button { class: "toggle" } Button { class: "toggle" :hover { color: "#999999" } } }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        apply_styles(&mut t, &r, None, &snap);
+        let b0 = &t[0].children[0];
+        assert_eq!(b0.hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#409EFF"));
+        assert_eq!(b0.active_attributes.get("background-color").map(attr_value_repr).as_deref(), Some("#ecf5ff"));
+        assert_eq!(widget_attr_for_style_prop("hover-color"), "hover-text-color");
+        assert_eq!(widget_attr_for_style_prop("active-background-color"), "active-bg-color");
+        let b1 = &t[0].children[1];
+        assert_eq!(b1.hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#999999"), "inline 伪类优先");
+
+        apply_styles(&mut t, &r, Some("green"), &snap);
+        let b0 = &t[0].children[0];
+        assert_eq!(b0.hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#18A058"));
+        assert_eq!(b0.active_attributes.get("background-color").map(attr_value_repr).as_deref(), Some("#e8f7ef"));
+        apply_styles(&mut t, &r, None, &snap);
+        assert_eq!(t[0].children[0].hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#409EFF"), "切回不留残留");
+    }
+
+    #[test]
+    fn style_blocks_are_removed_from_widget_tree_at_any_depth() {
+        let mut t = parse_layout(r##"
+            Style { selector: "Button" color: "#123456" }
+            VLayout {
+                Style { selector: ".card" background-color: "#ffffff" }
+                Button { class: "card" }
+            }
+        "##);
+        let rules = extract_style_blocks(&mut t, 0);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].order, 0);
+        assert_eq!(rules[1].order, 1);
+        assert_eq!(t.len(), 1, "顶层 Style 应摘除");
+        assert_eq!(t[0].children.len(), 1, "容器内 Style 应摘除");
+        assert_eq!(t[0].children[0].tag, "Button");
+    }
+
+    #[test]
+    fn rejects_invalid_selectors_and_non_style_props() {
+        assert!(parse_selector("Button:hover").is_none(), "不做伪类");
+        assert!(parse_selector("VLayout > Button").is_none(), "不做子代/组合器");
+        assert!(parse_selector("#a#b").is_none(), "同 simple 选择器不允许多 #id");
+        let comp = parse_layout(r##"Style { selector: "Button" text: "x" width: 10px }"##).remove(0);
+        assert!(rule_from_component(&comp, 0).is_none(), "非样式属性不得构成规则");
+        let comp = parse_layout(r##"Style { selector: "Button" color: "#ff0000" }"##).remove(0);
+        assert_eq!(rule_from_component(&comp, 7).unwrap().specificity, (0, 0, 1));
+    }
+}

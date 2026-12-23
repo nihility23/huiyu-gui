@@ -176,7 +176,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
 /// 但受门禁⑭「每项必须有真实消费点」约束——**登记了却没人读 = 写了不报错也完全不生效**，
 /// 比没有这个属性更糟（起因正是此处漏了守卫）。
 pub const UNIVERSAL_ATTRS: &[&str] = &[
-    "id", "name", "width", "height", "x", "y", "weight", "min-width", "min-height",
+    "id", "name", "class", "width", "height", "x", "y", "weight", "min-width", "min-height",
     // P1-5 容器级缩放：仅容器 tag（VLayout/HLayout/GridLayout/BoxLayout/FloatLayout 等）
     // 消费，按左上角基准等比缩放子树布局几何（消费点 `locate::component_scale`）。
     "scale",
@@ -275,6 +275,10 @@ pub const RESERVED_TAGS: &[&str] = &[
     // （同步移除 components 与 layout_results），解析后按宿主绑定名登记进 `WidgetRegistry`，
     // 运行期由 `reconcile_states` / 隐式动画拦截驱动。均非可创建件、无工厂臂。
     "VisualState", "VisualStateTransition", "ImplicitAnimation",
+    // M34·T1 样式块：`Style` 构建期由 `style_sheet::extract_dsl_styles` 从树摘除、登记进
+    // 全局样式规则表，非可创建件、无工厂臂；`class` 是其类选择器的数据来源（消费点
+    // `huiyu-gui-ui/src/tree/style.rs`）。
+    "Style",
 ];
 
 /// 按 tag 查属性登记项。
@@ -284,6 +288,14 @@ pub fn find_attrs(tag: &str) -> Option<&'static &'static [&'static str]> {
         ("DropdownItem", &["command", "disabled", "divided", "icon", "label", "separator", "text"]),
         ("MenuItem", &["checked", "enabled", "label", "separator", "shortcut"]),
         ("ContextMenuItem", &["disabled", "enabled", "icon", "label", "separator", "shortcut"]),
+        ("Style", &[
+            "selector", "group", "background-color", "color", "font-size", "font-family",
+            "font-weight", "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
+            "hover-background-color", "hover-color", "hover-border-color",
+            "pressed-background-color", "pressed-color", "pressed-border-color",
+            "clicked-background-color", "clicked-color", "clicked-border-color",
+            "active-background-color", "active-color", "active-border-color",
+        ]),
     ];
     ATTRS.iter().chain(STRUCTURAL_ATTRS.iter()).find(|(t, _)| *t == tag).map(|(_, a)| a)
 }
@@ -1685,7 +1697,11 @@ mod tests {
     ///  后本表为空：原先唯一条目 `opacity` 已接上真消费点（渲染层 alpha 作用域，
     /// 见 widget_trait.rs 的 `ALPHA_OWN` 唯一真源）⇒ 依反向追踪门禁必须摘除。
     /// 表体与三条配套门禁刻意保留为空集 —— 它们是机制，不是为某一项而设。
-    const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[];
+    const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[
+        // M34·T1：`class` 的真消费点在 `huiyu-gui-ui/src/tree/style.rs::comp_class_list`
+        // （样式块选择器命中），不在工厂臂 / locate / widget_factory 这三份扫描源码里。
+        ("class", "M34·T1 样式选择器消费点 huiyu-gui-ui/src/tree/style.rs::comp_class_list"),
+    ];
 
     /// 只保留**非测试代码**：逐个删掉 `#[cfg(test)]` 紧随其后的 `mod … { … }` 整块。
     ///

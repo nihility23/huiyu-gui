@@ -11,6 +11,7 @@ pub mod widget_factory;
 pub mod view;
 pub mod hot_reload;
 pub mod parse_cache;
+pub mod style_sheet;
 pub mod gradient_util;
 pub mod attr_parse;
 pub mod persistent_layer;
