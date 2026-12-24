@@ -10,49 +10,49 @@ VLayout {
 
     # 控制条：① 绑定档切页
     HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-        Label { text: "叠放 StackLayout · current 只渲染当前页（懒渲染）" font-size: 15px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
-        Label { text: "① current = {{sl_page}}" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
-        Button { text: "◀ 上一页" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "sl_prev_page" }
-        Button { text: "下一页 ▶" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "sl_next_page" }
+        Label { text: "叠放 StackLayout · current 只渲染当前页（懒渲染）" font-size: 15px font-weight: bold color: "var(--text)" width: wrap_content height: wrap_content }
+        Label { text: "① current = {{sl_page}}" font-size: 13px color: "var(--text)" width: wrap_content height: wrap_content }
+        Button { text: "◀ 上一页" width: 92px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_prev_page" }
+        Button { text: "下一页 ▶" width: 92px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_next_page" }
     }
-    Label { text: "非当前页不建控件、不占位、不进渲染 ⇒ 切走的页瞬时状态（输入态等）丢失" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+    Label { text: "非当前页不建控件、不占位、不进渲染 ⇒ 切走的页瞬时状态（输入态等）丢失" font-size: 12px color: "var(--text-muted)" width: match_parent height: wrap_content multiline: true }
 
     # —— ① 绑定档 current: {{sl_page}} ——
     VLayout {
         width: match_parent height: wrap_content space: 6px padding: 12px
-        background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-        Label { text: "① 绑定档 current: {{sl_page}} —— 随 page 反应式切页，只渲染当前页" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
+        Label { text: "① 绑定档 current: {{sl_page}} —— 随 page 反应式切页，只渲染当前页" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
         StackLayout {
             width: match_parent
             height: 120px
             current: {{sl_page}}
             h-align: center
             v-align: center
-            background-color: #f5f7fa border: 1px dashed #c0c4cc border-radius: 8px
-            Label { text: "叠放页 0（page = 0 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #409EFF h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
-            Label { text: "叠放页 1（page = 1 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
-            Label { text: "叠放页 2（page = 2 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #E6A23C h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+            background-color: "var(--surface-alt)" border: 1px dashed #c0c4cc border-radius: 8px
+            Label { text: "叠放页 0（page = 0 时唯一可见）" font-size: 15px font-weight: bold color: "var(--surface)" background-color: "var(--primary)" h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+            Label { text: "叠放页 1（page = 1 时唯一可见）" font-size: 15px font-weight: bold color: "var(--surface)" background-color: "var(--success)" h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+            Label { text: "叠放页 2（page = 2 时唯一可见）" font-size: 15px font-weight: bold color: "var(--surface)" background-color: "var(--warning)" h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
         }
     }
 
     # —— ② 静态档 current: 1 ——
     VLayout {
         width: match_parent height: wrap_content space: 6px padding: 12px
-        background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-        Label { text: "② 静态档 current: 1 —— 固定显示第 1 页，无绑定、首建即截断其余页" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
+        Label { text: "② 静态档 current: 1 —— 固定显示第 1 页，无绑定、首建即截断其余页" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
         StackLayout {
             width: match_parent
             height: 120px
             current: 1
             h-align: center
             v-align: center
-            background-color: #f5f7fa border: 1px dashed #c0c4cc border-radius: 8px
-            Label { text: "静态页 0（被截断，永不渲染）" font-size: 15px color: #909399 h-align: center v-align: center width: 320px height: 56px }
-            Label { text: "静态页 1（current: 1 命中，唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #7c4dff h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
-            Label { text: "静态页 2（被截断，永不渲染）" font-size: 15px color: #909399 h-align: center v-align: center width: 320px height: 56px }
+            background-color: "var(--surface-alt)" border: 1px dashed #c0c4cc border-radius: 8px
+            Label { text: "静态页 0（被截断，永不渲染）" font-size: 15px color: "var(--text-muted)" h-align: center v-align: center width: 320px height: 56px }
+            Label { text: "静态页 1（current: 1 命中，唯一可见）" font-size: 15px font-weight: bold color: "var(--surface)" background-color: #7c4dff h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+            Label { text: "静态页 2（被截断，永不渲染）" font-size: 15px color: "var(--text-muted)" h-align: center v-align: center width: 320px height: 56px }
         }
     }
 
     # 状态回显
-    Label { text: {{sl_status}} font-size: 14px color: #409EFF width: match_parent height: wrap_content multiline: true }
+    Label { text: {{sl_status}} font-size: 14px color: "var(--primary)" width: match_parent height: wrap_content multiline: true }
 }

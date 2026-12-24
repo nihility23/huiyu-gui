@@ -4,7 +4,7 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Carousel 轮播" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Carousel 轮播" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Carousel {
         width: 420px
         height: 220px
@@ -14,5 +14,5 @@ VLayout {
         CarouselItem { text: "图标 B" image: "assets/image/b.png" }
         CarouselItem { text: "鹦鹉" image: "assets/image/yingwu.png" }
     }
-    Label { text: "提示：左右箭头切换，底部圆点跳转" font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: "提示：左右箭头切换，底部圆点跳转" font-size: 13px color: "var(--text-muted)" width: match_parent height: 24px }
 }

@@ -4,20 +4,20 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "Input 输入框" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Input 输入框" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Input { placeholder: "基本输入框" width: 320px height: 40px font-size: 15px @change: "on_input_change" }
     Input { placeholder: "回车提交搜索（@confirm）" clearable: true width: 320px height: 40px font-size: 15px @confirm: "on_input_confirm" }
     Input { placeholder: "观察按键事件（@keydown / @keyup，支持组合键 Ctrl/Shift/Alt 前缀）" width: 320px height: 40px font-size: 15px @keydown: "on_input_keydown" @keyup: "on_input_keyup" }
-    Label { text: "试试快捷键: Ctrl+Enter 提交 / Ctrl+Shift+D 三段组合 / F2 重命名 / Esc 取消" font-size: 12px color: #909399 width: 320px height: 20px }
-    Label { text: {{key_status}} font-size: 14px color: #409EFF width: 320px height: 24px }
+    Label { text: "试试快捷键: Ctrl+Enter 提交 / Ctrl+Shift+D 三段组合 / F2 重命名 / Esc 取消" font-size: 12px color: "var(--text-muted)" width: 320px height: 20px }
+    Label { text: {{key_status}} font-size: 14px color: "var(--primary)" width: 320px height: 24px }
     Input { placeholder: "可清除" clearable: true width: 320px height: 40px font-size: 15px value: "点我可清除" }
     Input { placeholder: "密码框（点眼睛切换明文）" password: true show-password-icon: true width: 320px height: 40px font-size: 15px }
     Input { placeholder: "密码框（自定义眼睛图标）" password: true show-password-icon: true password-hidden-icon: "👁" password-visible-icon: "🙈" width: 320px height: 40px font-size: 15px }
     Input { placeholder: "只读" readonly: true width: 320px height: 40px font-size: 15px value: "只读内容不可编辑" }
     Input { placeholder: "禁用" disabled: true width: 320px height: 40px font-size: 15px }
-    Label { text: "渐变边框（border-color 支持 linear-gradient，值需加引号）：" font-size: 12px color: #909399 width: 320px height: 20px }
+    Label { text: "渐变边框（border-color 支持 linear-gradient，值需加引号）：" font-size: 12px color: "var(--text-muted)" width: 320px height: 20px }
     Input { placeholder: "渐变边框输入框" width: 320px height: 40px font-size: 15px border-width: 2 border-color: "linear-gradient(to right, #ff6a00, #ee0979)" border-radius: 8px }
-    Label { text: "InputNumber 数字步进器（两侧按钮 / 右侧上下堆叠）：" font-size: 12px color: #909399 width: 320px height: 20px }
+    Label { text: "InputNumber 数字步进器（两侧按钮 / 右侧上下堆叠）：" font-size: 12px color: "var(--text-muted)" width: 320px height: 20px }
     InputNumber { value: 1 min: 0 max: 10 step: 1 width: 180px height: 40px font-size: 15px @change: "on_input_change" }
     InputNumber { value: 1 min: 0 max: 10 step: 0.5 precision: 1 controls-position: "right" width: 180px height: 40px font-size: 15px }
 
@@ -25,7 +25,7 @@ VLayout {
     # Input 与 TextArea/RichEditor/Code 同法：同时声明 draggable + drop-target 即得——
     # 选中一段文字后 拖到本框内别处 = 就地移动；拖到另一个框 = 复制插入（源不变）。
     # 未落在选区上的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架；只读框两侧均不生效。
-    Label { text: "文字选区拖拽（框内拖=移动；跨框拖=复制）" font-size: 14px font-weight: bold color: #1f2329 width: 320px height: 22px }
+    Label { text: "文字选区拖拽（框内拖=移动；跨框拖=复制）" font-size: 14px font-weight: bold color: "var(--text)" width: 320px height: 22px }
     Input { value: "从这里选中几个字，拖到本框别处移动" draggable: true drop-target: true width: 320px height: 40px font-size: 15px }
     Input { placeholder: "把上面选中的文字拖进来 → 复制插入到光标处" draggable: true drop-target: true width: 320px height: 40px font-size: 15px }
 }

@@ -7,31 +7,31 @@ VLayout {
     space: 16px
     padding: 24px
 
-    Label { text: "自绘容器对齐 · gravity / justify-content 落进 List 行模板（宿主绘制循环，G1b）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+    Label { text: "自绘容器对齐 · gravity / justify-content 落进 List 行模板（宿主绘制循环，G1b）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content multiline: true }
 
     # —— ① 交叉轴 gravity：模板 gravity: center ⇒ 28px 子件在 40px 行内居中（偏 6px） ——
     VLayout {
         width: match_parent height: wrap_content space: 6px padding: 12px
-        background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-        Label { text: "① 交叉轴 gravity：List 行模板写 gravity: center ⇒ 28px 子件在 40px 行内垂直居中（偏移 6px，与顶层 BoxLayout 同口径）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
-        Label { text: "行顶/行底各留 6px 空白不可点（命中与绘制共用 child_y_in_row）；G1b 前这行写 gravity 静默不响、子件贴顶。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
+        Label { text: "① 交叉轴 gravity：List 行模板写 gravity: center ⇒ 28px 子件在 40px 行内垂直居中（偏移 6px，与顶层 BoxLayout 同口径）" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content multiline: true }
+        Label { text: "行顶/行底各留 6px 空白不可点（命中与绘制共用 child_y_in_row）；G1b 前这行写 gravity 静默不响、子件贴顶。" font-size: 12px color: "var(--text-muted)" width: match_parent height: wrap_content multiline: true }
         # 尺子：List 宽固定 400px，行高 40px，行内一枚 28px 子件按 gravity: center 居中
         List {
             width: 400px
             height: 130px
             item-count: 3
             row-gap: 6px
-            background-color: #f5f7fa
+            background-color: "var(--surface-alt)"
             border: 1px solid #dcdfe6
             ListItemLayout {
                 HLayout {
                     width: match_parent
                     height: 40px
                     gravity: center
-                    background-color: #ffffff
+                    background-color: "var(--surface)"
                     border-radius: 6px
                     padding-left: 8px
-                    Button { text: "居中" width: 60px height: 28px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
+                    Button { text: "居中" width: 60px height: 28px font-size: 13px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
                 }
             }
         }
@@ -40,15 +40,15 @@ VLayout {
     # —— ② 主轴 justify-content：模板 space-between ⇒ 400px 行 + 三枚 100px 子件 ⇒ x = 0 / 150 / 300 ——
     VLayout {
         width: match_parent height: wrap_content space: 6px padding: 12px
-        background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-        Label { text: "② 主轴 justify-content：List 行模板写 space-between ⇒ 三枚 100px 子件贴两端、每缝追加 50px ⇒ 落位 x = 0 / 150 / 300" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
-        Label { text: "与无头金标 row_justify_content_distributes_main_axis_slack（400px 行 + 三枚 100px，余量恒 100）是同一道算题。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
+        Label { text: "② 主轴 justify-content：List 行模板写 space-between ⇒ 三枚 100px 子件贴两端、每缝追加 50px ⇒ 落位 x = 0 / 150 / 300" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content multiline: true }
+        Label { text: "与无头金标 row_justify_content_distributes_main_axis_slack（400px 行 + 三枚 100px，余量恒 100）是同一道算题。" font-size: 12px color: "var(--text-muted)" width: match_parent height: wrap_content multiline: true }
         List {
             width: 400px
             height: 130px
             item-count: 3
             row-gap: 6px
-            background-color: #f5f7fa
+            background-color: "var(--surface-alt)"
             border: 1px solid #dcdfe6
             ListItemLayout {
                 HLayout {
@@ -56,11 +56,11 @@ VLayout {
                     height: 40px
                     space: 0px
                     justify-content: "space-between"
-                    background-color: #ffffff
+                    background-color: "var(--surface)"
                     border-radius: 6px
-                    Button { text: "甲" width: 100px height: 28px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
-                    Button { text: "乙" width: 100px height: 28px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
-                    Button { text: "丙" width: 100px height: 28px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
+                    Button { text: "甲" width: 100px height: 28px font-size: 13px color: "var(--surface)" background-color: "var(--success)" border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
+                    Button { text: "乙" width: 100px height: 28px font-size: 13px color: "var(--surface)" background-color: "var(--warning)" border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
+                    Button { text: "丙" width: 100px height: 28px font-size: 13px color: "var(--surface)" background-color: #7c4dff border-width: 0 border-radius: 6px @click: "selfdraw_probe" }
                 }
             }
         }
@@ -69,7 +69,7 @@ VLayout {
     # —— 说明：覆盖面（9 类自绘容器）与其余无头金标位置 ——
     VLayout {
         width: match_parent height: wrap_content space: 4px padding: 12px
-        background-color: #fdf6ec border: 1px solid #f5dab1 border-radius: 10px
+        background-color: "var(--warning-light)" border: 1px solid #f5dab1 border-radius: 10px
         Label { text: "覆盖面：以上以 List 行模板为样例现场演示；gravity/justify-content 同样已接入 Tree、Table（行模板）、Tab / Dialog / Drawer / Splitter / ScrollView（隐式竖排/面板）。各容器的交叉轴与主轴落位由 core 内 G1b 无头金标逐条钉住，本页把「宿主绘制循环里的落位」用可命中的子件读回来验证。" font-size: 12px color: #8a6d3b width: match_parent height: wrap_content multiline: true }
     }
 }

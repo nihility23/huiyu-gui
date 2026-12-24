@@ -30,6 +30,8 @@ use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::global_api::{measure_text, MeasureStyle};
 use huiyu_gui::huiyu_gui_macros::{SelectOption, view};
 
+use crate::skin_store::{self, Skin};
+
 /// 左侧分类导航项。字段名须为 `value`：List 模板 `$name` 取 `display_value()`，
 /// 而后者约定读取 `value` 字段（见 list.rs）。`icon` 供模板 `{{icon}}` 插值读取，
 /// 在每个分类名前渲染一枚图标。
@@ -1018,6 +1020,22 @@ impl AllComponents {
     pub async fn goto_examples_home(&mut self) {
         debug!("[AllComponents] Button[返回首页] @click -> goto_examples_home");
         global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
+    }
+
+    /// 顶栏换肤条（与启动中心共用 common/theme_switch_bar.ui）：三套皮肤色板即时切换。
+    #[callback]
+    pub async fn skin_blue(&mut self) {
+        skin_store::apply(Skin::Blue);
+    }
+
+    #[callback]
+    pub async fn skin_green(&mut self) {
+        skin_store::apply(Skin::Green);
+    }
+
+    #[callback]
+    pub async fn skin_purple(&mut self) {
+        skin_store::apply(Skin::Purple);
     }
 
     /// 「画布」页按钮：手动重绘全部示例画布（实现在 AcCanvas::paint_all）。

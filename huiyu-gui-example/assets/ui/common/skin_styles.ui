@@ -1,0 +1,50 @@
+# 示例换肤样式表（语义角色 + var(--token)，仿 ecg-mis 架构：默认蓝 / 护眼绿 / 典雅紫）。
+# 由 launcher.ui / all_components.ui 等视图顶层 Include 本文件内联：
+# 编译期摘除 Style 块、登记进全局样式规则表；皮肤切换时 skin_store::apply 调
+# style_sheet::set_style_tokens(SkinPalette::tokens()) 展开 var(--token) 并重放到
+# 已建视图（含自绘组件模板），不重建 widget、不复制多组色值。
+#
+# 层叠口径：inline > #id > .class > tag > theme；同层后者胜。
+# 因此被标 class 的组件**不得**再内联对应颜色，否则 inline 会压过 Style。
+# 伪类属性（hover-*/pressed-*/active-*）按同一口径层叠，切 token 时经 set_widget_attr 重放。
+#
+# 语义色值唯一真源：src/skin_store.rs 的 SkinPalette（字段名下划线转连字符即 token 名）。
+# 语义角色 class：
+# - .skin-page / .skin-bar / .skin-header：页面渐变 / 品牌栏 / 次级顶栏
+# - .skin-surface / .skin-surface-alt / .skin-card / .skin-divider：容器、卡片与分隔线
+# - .skin-text / .skin-card-title / .skin-card-desc / .skin-muted：文字层级
+# - .skin-primary-btn / .skin-secondary-btn / .skin-accent*：主/次按钮与强调色
+# - .skin-icon-*：卡片图标的 success / warning / danger 语义色
+# - .skin-panel*：深色统计看板（与 ecg-mis 深色看板同口径）
+
+Style { selector: ".skin-page" background-color: "var(--bar-gradient)" }
+Style { selector: ".skin-bar" background-color: "var(--bar-bg)" }
+Style { selector: ".skin-header" background-color: "var(--header-gradient)" }
+Style { selector: ".skin-header-bg" background-color: "var(--header-bg)" }
+Style { selector: ".skin-surface" background-color: "var(--surface)" }
+Style { selector: ".skin-surface-alt" background-color: "var(--surface-alt)" }
+Style { selector: ".skin-scroll" background-color: "var(--surface-alt)" }
+Style { selector: ".skin-card" background-color: "var(--surface)" border-width: 1px border-color: "var(--border)" }
+Style { selector: ".skin-divider" color: "var(--border)" }
+Style { selector: ".skin-text" color: "var(--text)" }
+Style { selector: ".skin-card-title" color: "var(--text)" }
+Style { selector: ".skin-card-desc" color: "var(--text-muted)" }
+Style { selector: ".skin-muted" color: "var(--text-muted)" }
+Style { selector: ".skin-primary-btn" background-color: "var(--primary)" border-color: "var(--primary)" color: "var(--on-primary)" hover-background-color: "var(--primary-hover)" hover-border-color: "var(--primary-hover)" pressed-background-color: "var(--primary-pressed)" pressed-border-color: "var(--primary-pressed)" }
+Style { selector: ".skin-secondary-btn" background-color: "var(--primary-light)" border-color: "var(--primary-border)" color: "var(--primary)" hover-background-color: "var(--primary-light)" hover-border-color: "var(--primary)" hover-color: "var(--primary-pressed)" pressed-background-color: "var(--primary-light)" pressed-border-color: "var(--primary-pressed)" pressed-color: "var(--primary-pressed)" }
+Style { selector: ".skin-accent" color: "var(--primary)" }
+Style { selector: ".skin-accent-bg" background-color: "var(--primary)" }
+Style { selector: ".skin-accent-soft" background-color: "var(--primary-light)" }
+Style { selector: ".skin-accent-border" background-color: "var(--primary-light)" border-color: "var(--primary-border)" }
+Style { selector: ".skin-accent-icon" color: "var(--primary)" background-color: "var(--primary-light)" }
+Style { selector: ".skin-icon-success" color: "var(--success)" background-color: "var(--success-light)" }
+Style { selector: ".skin-icon-warning" color: "var(--warning)" background-color: "var(--warning-light)" }
+Style { selector: ".skin-icon-danger" color: "var(--danger)" background-color: "var(--danger-light)" }
+Style { selector: ".skin-success" color: "var(--success)" }
+Style { selector: ".skin-warning" color: "var(--warning)" }
+Style { selector: ".skin-danger" color: "var(--danger)" }
+Style { selector: ".skin-panel" background-color: "var(--panel-bg)" }
+Style { selector: ".skin-panel-card" background-color: "var(--panel-card)" border-color: "var(--panel-border)" }
+Style { selector: ".skin-panel-text" color: "var(--panel-text)" }
+Style { selector: ".skin-scrollbar" background-color: "var(--scrollbar)" }
+Style { selector: ".skin-chart-primary" colors: "var(--chart-primary)" }

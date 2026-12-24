@@ -4,14 +4,14 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Surface 曲面（独立绘制缓冲区 · 仿 Android SurfaceView）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "每个曲面拥有独立的双缓冲与 created/changed/destroyed 生命周期。绘制命令先写入后备缓冲，经 lockCanvas → 绘制 → unlockCanvasAndPost 提交后才输出到前台并标脏重绘，避免半帧撕裂。切换到本页时自动提交一帧。" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "Surface 曲面（独立绘制缓冲区 · 仿 Android SurfaceView）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "每个曲面拥有独立的双缓冲与 created/changed/destroyed 生命周期。绘制命令先写入后备缓冲，经 lockCanvas → 绘制 → unlockCanvasAndPost 提交后才输出到前台并标脏重绘，避免半帧撕裂。切换到本页时自动提交一帧。" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
 
-    Label { text: "示例 1：波形曲线（lock → 绘制折线 → post 提交）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+    Label { text: "示例 1：波形曲线（lock → 绘制折线 → post 提交）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
     Surface { id: surface_wave width: 460px height: 160px background-color: #101418 border-width: 2 border-color: "linear-gradient(to right, #30cfd0, #330867)" border-radius: 8px }
 
-    Label { text: "示例 2：网格散点（独立缓冲，与上方曲面互不干扰）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
-    Surface { id: surface_scatter width: 460px height: 200px background-color: #14100f border-width: 1 border-color: #E6A23C border-radius: 8px z-order-on-top: false }
+    Label { text: "示例 2：网格散点（独立缓冲，与上方曲面互不干扰）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
+    Surface { id: surface_scatter width: 460px height: 200px background-color: #14100f border-width: 1 border-color: "var(--warning)" border-radius: 8px z-order-on-top: false }
 
-    Button { text: "重新提交曲面帧" width: 160px height: 38px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "draw_demo_surface" }
+    Button { text: "重新提交曲面帧" width: 160px height: 38px background-color: "var(--primary)" color: "var(--surface)" border-width: 0 border-radius: 6px @click: "draw_demo_surface" }
 }

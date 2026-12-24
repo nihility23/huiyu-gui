@@ -3,64 +3,67 @@
 # 右侧 content_slot（ScrollView）子树。ScrollView 内部原生支持点击/悬停/聚焦/键盘输入，
 # 且整页只有一层滚动容器，不存在双重滚动。
 # 根为 VLayout（非 Window），从示例首页 examples_home 经 navigate_to_view 在当前窗口内原地进入。
-VLayout {
+# 换肤：顶层 Include 引入 common/skin_styles.ui，主界面容器/文字/按钮均用语义 class 与 token。
+Include { src: "../common/skin_styles.ui" }
+VLayout { class: "skin-page"
     width: match_parent
     height: match_parent
-    background-color: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)"
     space: 0
     # 应用内全局快捷键（与焦点无关）：无论焦点在哪个组件（甚至无输入框聚焦），
     # 只要窗口在前台收到按键都会进入 on_global_key（event.value=组合编码）。
     @globalkeydown: "on_global_key"
 
     # ===== 顶部标题栏 =====
-    HLayout {
+    HLayout { class: "skin-header"
         width: match_parent
         height: 56px
         space: 6px
         v-align: center
         padding-left: 16px
-        # 背景铺满整条：用两端都保持浅蓝色调的渐变，避免中段褪成近白导致右半段看似无背景。
-        background-color: "linear-gradient(90deg, #dbeafe 0%, #d9e6fb 50%, #e0e7ff 100%)"
         Label {
+            class: "skin-text"
             text: "全部组件示例 All Components"
             font-size: 18px
             font-weight: bold
-            color: #303133
             width: wrap_content
             height: match_parent
             v-align: center
             background-color: transparent
         }
         Label {
+            class: "skin-muted"
             text: "左侧选择组件分类 · 右侧区域展示对应组件并可交互（局部子树刷新）"
             font-size: 13px
-            color: #909399
             width: 0
             height: match_parent
             weight: 1
             v-align: center
             background-color: transparent
         }
-        Button {
+        # 换肤条与启动中心共用，进入组件库后同样可随时切换三套皮肤
+        HLayout {
+            width: wrap_content
+            height: match_parent
+            space: 8px
+            v-align: center
+            Include { src: "../common/theme_switch_bar.ui" }
+        }
+        Button { class: "skin-secondary-btn"
             text: "← 返回首页"
             width: wrap_content
             height: 34px
             font-size: 14px
-            color: #606266
-            background-color: transparent
             border-width: 0
             border-radius: 6px
-            :hover { color: #409EFF background-color: #ecf5ff }
             @click: "goto_examples_home"
 
         }
     }
-    Divider {
+    Divider { class: "skin-divider"
         width: match_parent
         height: 1px
         orientation: horizontal
         style: solid
-        color: #e4e7ed
         thickness: 1px
     }
 
@@ -72,11 +75,10 @@ VLayout {
         space: 0
 
         # 左侧：组件分类列表（点击回调 on_select_category → update_region 切换右侧内容）
-        List {
+        List { class: "skin-surface-alt"
             id: "ac_category_list"
             width: 220px
             height: match_parent
-            background-color: #f6f9fe
             data: {{categories}}
             @click: "on_select_category"
             ListItemLayout {
@@ -90,10 +92,9 @@ VLayout {
                         width: 28px
                         height: match_parent
                     }
-                    Label {
+                    Label { class: "skin-text"
                         text: $name
                         font-size: 15px
-                        color: #303133
                         width: match_parent
                         height: match_parent
                         v-align: center
@@ -105,12 +106,11 @@ VLayout {
         # 右侧：内容插槽。update_region 目标节点（id: content_slot）。
         # 首帧默认内容直接内联「总览」片段（Include 在编译期展开烤入，运行期首帧即完整呈现），
         # 避免旧写法「先铺稀疏占位、on_render 再异步 update_region 换入总览」造成的先空白后跳出闪烁。
-        ScrollView {
+        ScrollView { class: "skin-surface"
             id: "content_slot"
             width: 0
             height: match_parent
             weight: 1
-            background-color: #ffffff
             border-left-width: 1
             border-left-color: #e4e7ed
             @scroll: "on_content_scroll"
@@ -139,13 +139,13 @@ VLayout {
         width: 210
         height: 32
         ContextMenuItem { label: "新建文件" icon: "＋" shortcut: "Ctrl+N" bold: true }
-        ContextMenuItem { label: "复制" icon: "★" shortcut: "Ctrl+C" color: #409eff }
+        ContextMenuItem { label: "复制" icon: "★" shortcut: "Ctrl+C" color: "var(--primary)" }
         ContextMenuItem { label: "粘贴" icon: "✓" shortcut: "Ctrl+V" }
         ContextMenuItem { label: "剪切" icon: "▶" shortcut: "Ctrl+X" font-size: 15px }
         ContextMenuSeparator { }
         ContextMenuItem { label: "另存为" icon: "＋"
             ContextMenuItem { label: "保存为 TXT" shortcut: "Alt+T" }
-            ContextMenuItem { label: "保存为 PDF" shortcut: "Alt+P" color: #67c23a }
+            ContextMenuItem { label: "保存为 PDF" shortcut: "Alt+P" color: "var(--success)" }
             ContextMenuItem { label: "导出" icon: "●"
                 ContextMenuItem { label: "导出为图片" }
                 ContextMenuItem { label: "导出为视频" }
@@ -153,7 +153,7 @@ VLayout {
         }
         ContextMenuItem { label: "重命名" shortcut: "F2" enabled: false }
         ContextMenuSeparator { }
-        ContextMenuItem { label: "删除" icon: "■" shortcut: "Del" color: #f56c6c background-color: #fef0f0 }
+        ContextMenuItem { label: "删除" icon: "■" shortcut: "Del" color: "var(--danger)" background-color: "var(--danger-light)" }
         @select: "on_ctx_menu_select"
     }
     Dialog {
@@ -184,7 +184,7 @@ VLayout {
             Label { text: "姓名：" width: match_parent height: 24px }
             Input { placeholder: "请输入姓名" text: {{dlg_name}} width: match_parent height: 34px }
             CheckBox { text: "启用" checked: {{dlg_enabled}} width: match_parent height: 28px }
-            Button { text: "内部提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_dlg_inner_submit" }
+            Button { class: "skin-primary-btn" text: "内部提交" width: 120px height: 34px @click: "on_dlg_inner_submit" }
         }
     }
 
@@ -214,7 +214,7 @@ VLayout {
             DatePicker { width: match_parent height: 34px placeholder: "选择日期" @change: "on_drawer_field" }
             Slider { width: match_parent height: 30px min: 0 max: 100 show-value: true @input: "on_slider_input" @change: "on_drawer_field" }
             CheckBox { text: "接收通知" checked: {{drawer_enabled}} width: match_parent height: 28px }
-            Button { text: "面板内提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_drawer_submit" }
+            Button { class: "skin-primary-btn" text: "面板内提交" width: 120px height: 34px @click: "on_drawer_submit" }
         }
     }
 
@@ -229,18 +229,18 @@ VLayout {
         height: 220
         min-width: 200
         min-height: 140
-        background-color: #ffffff
-        border-color: #dcdfe6
+        background-color: "var(--surface)"
+        border-color: "var(--border)"
         border-width: 1px
         border-radius: 10px
         VLayout {
             width: match_parent
             height: match_parent
             space: 10px
-            Label { text: "悬浮窗内容" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 26px }
+            Label { text: "悬浮窗内容" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 26px }
             Input { placeholder: "请输入姓名" text: {{float_name}} width: match_parent height: 34px }
             CheckBox { text: "同意条款" checked: {{float_checked}} width: match_parent height: 28px }
-            Button { text: "提交" width: 100px height: 34px background-color: #67c23a color: #ffffff @click: "on_float_submit" }
+            Button { text: "提交" width: 100px height: 34px background-color: "var(--success)" color: "var(--surface)" @click: "on_float_submit" }
         }
     }
 
@@ -255,7 +255,7 @@ VLayout {
         width: 56px
         height: 56px
         icon: "+"
-        background-color: #2196F3
+        background-color: "var(--primary)"
         icon-color: #ffffff
         direction: up
         arrangement: linear
@@ -274,7 +274,7 @@ VLayout {
         width: 56px
         height: 56px
         icon: "☰"
-        background-color: #67C23A
+        background-color: "var(--success)"
         icon-color: #ffffff
         direction: down
         arrangement: linear
@@ -296,7 +296,7 @@ VLayout {
         width: 56px
         height: 56px
         icon: "+"
-        background-color: #E6A23C
+        background-color: "var(--warning)"
         icon-color: #ffffff
         direction: up
         arrangement: grid

@@ -4,7 +4,7 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "List 列表" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "List 列表" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     List {
         width: match_parent
         height: 200px
@@ -18,13 +18,13 @@ VLayout {
         row-gap: 4px
         ListItemLayout {
             HLayout { height: 40px width: match_parent space: 8px padding-left: 8px v-align: center
-                Label { text: $index width: 30px color: #909399 h-align: center v-align: center }
-                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+                Label { text: $index width: 30px color: "var(--text-muted)" h-align: center v-align: center }
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: "var(--text)" }
                 Button { text: "查看" width: 60px height: 28px h-align: center v-align: center @click: "click_list_item" }
             }
         }
     }
-    Label { text: "Tree 树形（行模板由外部 tree_item.ui 引入；默认展开到第 2 层 + 默认选中「子节点 B」）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 树形（行模板由外部 tree_item.ui 引入；默认展开到第 2 层 + 默认选中「子节点 B」）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     Input { id: "ac_tree_search" placeholder: "输入关键词实时过滤树节点" clearable: true width: match_parent height: 38px font-size: 15px @input: "on_tree_search" }
     Tree {
         id: "ac_tree"
@@ -42,7 +42,7 @@ VLayout {
         }
     }
 
-    Label { text: "Tree 带复选框（checkable）+ 默认全展开 + 默认勾选/选中：default-expand-all、default-checked / default-selected 均按 #[key] 匹配" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 带复选框（checkable）+ 默认全展开 + 默认勾选/选中：default-expand-all、default-checked / default-selected 均按 #[key] 匹配" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     Tree {
         id: "ac_tree_defaults"
         width: match_parent
@@ -55,7 +55,7 @@ VLayout {
         @click: "click_tree_item"
     }
 
-    Label { text: "Tree 不带复选框（不写 checkable / 写 checkable: false）：整列不绘制，点行首只选中不勾选，其余默认值不变" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 不带复选框（不写 checkable / 写 checkable: false）：整列不绘制，点行首只选中不勾选，其余默认值不变" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     Tree {
         id: "ac_tree_no_checkbox"
         width: match_parent
@@ -71,7 +71,7 @@ VLayout {
     # 只写一条 `draggable: true` 即得行拖拽换序：无需声明 drop-target、无需写 @drop 回写代码——
     # List/Tree 声明自身为默认落点（dnd_self_target_default），拖动时总线自动接管并在抬起后
     # 把新顺序回写绑定的 Vec 模型（模型仍是权威源，resize 重建后保持拖好的序）。
-    Label { text: "List 行拖拽重排（draggable: true 即得：拖动时跟随光标画插入线，近边缘自动滚动；选中高亮跟行走）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "List 行拖拽重排（draggable: true 即得：拖动时跟随光标画插入线，近边缘自动滚动；选中高亮跟行走）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     List {
         id: "ac_dnd_list"
         width: match_parent
@@ -80,7 +80,7 @@ VLayout {
         data: {{dnd_list_data}}
         ListItemLayout {
             HLayout { height: 38px width: match_parent space: 8px padding-left: 8px v-align: center
-                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: "var(--text)" }
             }
         }
     }
@@ -88,7 +88,7 @@ VLayout {
     # 落点按行高三分区：上/下三分之一是同档位的「插到该行前/后」，中间三分之一是「放进该行节点内部」。
     # 根层源：前/后档走根重排（回写绑定的 Vec 模型）；中间档默认不开，因为根列表与模型条数
     # 一一对应，就地改父子不会回流模型；声明 `drop-into: true` 后中间档才改为父子结构（子节点源不受开关限制）。
-    Label { text: "Tree 拖拽：行上/下沿 = 同级换序（回写模型）；行中间 = 放入该节点内部（开了 drop-into，仅改控件结构）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 拖拽：行上/下沿 = 同级换序（回写模型）；行中间 = 放入该节点内部（开了 drop-into，仅改控件结构）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     Tree {
         id: "ac_dnd_tree"
         width: match_parent
@@ -102,17 +102,17 @@ VLayout {
     # 桌面平台从资源管理器把文件拖进窗口、落在下方区域松手 → 框架合并一批 DroppedFile 后向命中的
     # `drop-target` 组件派发 `@drop`：item_data = 换行拼接的绝对路径文本，item_data_any = Vec<String>快照。
     // 拖出到 OS 不属于本期范围（平台差异大）；未声明 drop-target 的区域不会收到事件。
-    Label { text: "OS 文件拖放（drop-target: true：把文件拖进下面区域松手，路径即时回显；仅桌面）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "OS 文件拖放（drop-target: true：把文件拖进下面区域松手，路径即时回显；仅桌面）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     Label {
         id: "ac_drop_zone"
         text: {{dnd_drop_status}}
         width: match_parent
         height: 90px
         font-size: 14px
-        color: #606266
-        background-color: #f5f7fa
+        color: "var(--text)"
+        background-color: "var(--surface-alt)"
         border-width: 1px
-        border-color: #dcdfe6
+        border-color: "var(--border)"
         border-radius: 8px
         h-align: center
         v-align: center
@@ -124,7 +124,7 @@ VLayout {
     # 模型驱动的二维单元流：与上方 List 共用同一套数据接口（`data:` + 模板内 `$字段` 插值）
     # 和**同一个虚拟化基座**（`virtual_view::visible_cell_range`，把单元折成逻辑行再裁区间）。
     # 200 条 / 视口 220px / 行步进 76px ⇒ 每帧只走屏上那 3~4 行 × 4 列，滚到底也是常数级指令数。
-    Label { text: "GridView 网格视图（columns: 4 + GridItemLayout 委托模板；200 条只画屏上几格，逐格悬停高亮）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "GridView 网格视图（columns: 4 + GridItemLayout 委托模板；200 条只画屏上几格，逐格悬停高亮）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     GridView {
         id: "ac_grid"
         width: match_parent
@@ -143,8 +143,8 @@ VLayout {
                 width: match_parent
                 space: 4px
                 padding: 8px
-                Label { text: $index width: match_parent font-size: 12px color: #909399 }
-                Label { text: $name width: match_parent height: 0 weight: 1 font-size: 15px color: #303133 }
+                Label { text: $index width: match_parent font-size: 12px color: "var(--text-muted)" }
+                Label { text: $name width: match_parent height: 0 weight: 1 font-size: 15px color: "var(--text)" }
             }
         }
     }
@@ -152,7 +152,7 @@ VLayout {
     # 列数自适应档：不写 `columns`、改写 `min-cell-width` ⇒ 列数由宽度反推
     # （`floor((可用宽 + gap) / (min-cell-width + gap))`），拖窗口 / 分屏都不需要应用侧参与。
     # 这里模板直接就是一个 Label（`GridItemLayout { Label { … } }` 与套一层布局两种写法都成立）。
-    Label { text: "GridView 列数自适应（min-cell-width: 160px，不写 columns；拉宽窗口即增列）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "GridView 列数自适应（min-cell-width: 160px，不写 columns；拉宽窗口即增列）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     GridView {
         id: "ac_grid_auto"
         width: match_parent
@@ -163,7 +163,7 @@ VLayout {
         border: false
         data: {{grid_data}}
         GridItemLayout {
-            Label { text: $name font-size: 14px color: #303133 }
+            Label { text: $name font-size: 14px color: "var(--text)" }
         }
     }
 
@@ -173,7 +173,7 @@ VLayout {
     # - `$index` 画的是**视图行号**（筛完仍从 0 连排，不会画出 1、3、7 这种跳号）；
     # - `@click` 回调的 index 与选中态存的是**源数据下标**（排序/过滤后仍指向同一条数据）；
     # - 行拖拽重排在代理生效时明确不接管（见 `List::reorder_row`），避免拖完被排序覆盖。
-    Label { text: "List 排序 / 过滤代理（sort-by + filter-by：换的是视图映射，源 Vec 不重排）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "List 排序 / 过滤代理（sort-by + filter-by：换的是视图映射，源 Vec 不重排）" font-size: 20px font-weight: bold color: "var(--text)" width: match_parent height: 30px }
     HLayout {
         width: match_parent
         height: 34px
@@ -182,7 +182,7 @@ VLayout {
         Button { text: "升序" width: 64px height: 34px @click: "on_ac_list_sort_asc" }
         Button { text: "降序" width: 64px height: 34px @click: "on_ac_list_sort_desc" }
     }
-    Label { text: {{proxy_status}} width: match_parent height: 22px font-size: 13px color: #909399 }
+    Label { text: {{proxy_status}} width: match_parent height: 22px font-size: 13px color: "var(--text-muted)" }
     List {
         id: "ac_proxy_list"
         width: match_parent
@@ -195,8 +195,8 @@ VLayout {
         @click: "click_proxy_item"
         ListItemLayout {
             HLayout { height: 34px width: match_parent space: 8px padding-left: 8px v-align: center
-                Label { text: $index width: 30px color: #909399 h-align: center v-align: center }
-                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+                Label { text: $index width: 30px color: "var(--text-muted)" h-align: center v-align: center }
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: "var(--text)" }
             }
         }
     }

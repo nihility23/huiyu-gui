@@ -42,6 +42,24 @@ Huiyu GUI 把「界面结构」与「业务逻辑」彻底分开：界面用 QML
 | Android | tiny-skia CPU | `AndroidSurface` 零拷贝直写 | NativeActivity 入口 |
 | iOS | tiny-skia CPU | `MetalSurface`（CAMetalLayer） | 代码与打包流水线就绪，真机未全验 |
 
+## 主题换肤
+
+内置 `Style` 样式块与 `var(--token)` 运行期语义色板：一套色板同时驱动命名 `Theme` 与样式 token，切换皮肤时**不重建组件树**，输入、滚动、分页等状态原样保留。运行 `cargo run -p huiyu-gui-example` 即可在顶部一键切换三套内置皮肤：
+
+![Huiyu GUI 三套皮肤对比：默认蓝 / 护眼绿 / 典雅紫](docs/assets/skins-compare.png)
+
+**默认蓝 · `#409EFF`**
+
+![默认蓝皮肤下的 Huiyu GUI 示例中心](docs/assets/skin-blue.png)
+
+**护眼绿 · `#18A058`**
+
+![护眼绿皮肤下的 Huiyu GUI 示例中心](docs/assets/skin-green.png)
+
+**典雅紫 · `#7C5CE0`**
+
+![典雅紫皮肤下的 Huiyu GUI 示例中心](docs/assets/skin-purple.png)
+
 ## 30 秒上手
 
 **1）依赖门面 crate：**

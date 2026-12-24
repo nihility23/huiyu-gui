@@ -37,8 +37,8 @@
 //! 无边框窗口示例不放返回按钮（它本身就是独立新窗，关掉即回）。
 
 use tracing::debug;
+use crate::skin_store::{self, Skin};
 use huiyu_gui::core::common::global_api;
-use huiyu_gui::core::theme::set_theme_by_name;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// 进入目标 home 页：目标根为 `Window` 则新开窗口，否则在当前窗口内原地替换
@@ -48,14 +48,11 @@ fn enter(ui_name: &str) {
     global_api::get_instance().navigate_to_view(ui_name);
 }
 
-/// 切换全局主题并对当前窗口执行一次全量重绘（重绘时各组件按新主题的默认色重建）。
+/// 切换皮肤：由 `skin_store::apply` 同时安装命名 Theme 与 `set_style_tokens`，
+/// 对已建视图重放 Style 规则并请求全量重绘，不重建 widget、不丢输入/滚动/分页状态。
 fn switch_theme(name: &str) {
-    debug!("launcher switch theme: {}", name);
-    if set_theme_by_name(name) {
-        global_api::get_instance().request_redraw();
-    } else {
-        debug!("theme '{}' not registered", name);
-    }
+    debug!("launcher switch skin: {}", name);
+    skin_store::apply(Skin::from_name(name));
 }
 
 /// 启动中心视图模型
@@ -129,12 +126,10 @@ impl Launcher {
         global_api::get_instance().navigate_to_view("ui/ac/borderless_window");
     }
 
-    // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
-    #[callback] pub async fn theme_light(&mut self) { switch_theme("light"); }
-    #[callback] pub async fn theme_gray(&mut self) { switch_theme("gray"); }
-    #[callback] pub async fn theme_dark_gray(&mut self) { switch_theme("dark_gray"); }
-    #[callback] pub async fn theme_ocean(&mut self) { switch_theme("ocean"); }
-    #[callback] pub async fn theme_rose(&mut self) { switch_theme("rose"); }
+    // 换肤演示：三套强调主色（与 ecg-mis 同款：默认蓝 / 护眼绿 / 典雅紫）
+    #[callback] pub async fn skin_blue(&mut self) { switch_theme("blue"); }
+    #[callback] pub async fn skin_green(&mut self) { switch_theme("green"); }
+    #[callback] pub async fn skin_purple(&mut self) { switch_theme("purple"); }
 }
 
 #[cfg(test)]

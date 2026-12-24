@@ -4,17 +4,17 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Tab 标签页" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Tab 标签页" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Tab {
         width: match_parent
         height: 260px
         tab-height: 36
-        TabPage { title: "基本" Label { text: "这是「基本」标签页内容" font-size: 15px color: #606266 } }
+        TabPage { title: "基本" Label { text: "这是「基本」标签页内容" font-size: 15px color: "var(--text)" } }
         TabPage { title: "表单" Input { placeholder: "标签页里的输入框" width: 240px height: 36px } }
-        TabPage { title: "关于" Label { text: "版本 1.0 · Huiyu GUI" font-size: 15px color: #606266 } }
+        TabPage { title: "关于" Label { text: "版本 1.0 · Huiyu GUI" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "卡片式·可关闭/可添加（closable: true 显示 ×，addable: true 显示 +）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "卡片式·可关闭/可添加（closable: true 显示 ×，addable: true 显示 +）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     Tab {
         width: match_parent
         height: 200px
@@ -23,68 +23,68 @@ VLayout {
         addable: true
         @close: "on_tab_close"
         @add: "on_tab_add"
-        TabPage { title: "Tab 1" Label { text: "点击标签右侧 × 可删除该页" font-size: 15px color: #606266 } }
-        TabPage { title: "Tab 2" Label { text: "点击末尾 + 可追加新页" font-size: 15px color: #606266 } }
-        TabPage { title: "Tab 3" Label { text: "选中项为白底蓝字圆角卡片" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab 1" Label { text: "点击标签右侧 × 可删除该页" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "Tab 2" Label { text: "点击末尾 + 可追加新页" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "Tab 3" Label { text: "选中项为白底蓝字圆角卡片" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "无边框下划线风格（tab-style: line，纯文字标签 + 选中项底部主色下划线）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "无边框下划线风格（tab-style: line，纯文字标签 + 选中项底部主色下划线）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     Tab {
         width: match_parent
         height: 200px
         tab-height: 40
         tab-style: "line"
-        TabPage { title: "Tab-0" Label { text: "这是 Tab-0 的内容" font-size: 15px color: #606266 } }
-        TabPage { title: "Tab-1" Label { text: "选中标签为蓝字 + 底部下划线，无卡片边框" font-size: 15px color: #606266 } }
-        TabPage { title: "Tab-2" Label { text: "标签条底部有一条分隔线" font-size: 15px color: #606266 } }
-        TabPage { title: "Tab-3" Label { text: "Tab-3 的内容" font-size: 15px color: #606266 } }
+        TabPage { title: "Tab-0" Label { text: "这是 Tab-0 的内容" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "Tab-1" Label { text: "选中标签为蓝字 + 底部下划线，无卡片边框" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "Tab-2" Label { text: "标签条底部有一条分隔线" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "Tab-3" Label { text: "Tab-3 的内容" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "标签条横向滚动（标签总宽超出 Tab 宽度时，条带底缘出现细滚动条）" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "标签条横向滚动（标签总宽超出 Tab 宽度时，条带底缘出现细滚动条）" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     // 本 Tab 固定宽 520px，而 8 个长标题标签总宽远大于此 → 自动叠加横向滚动条：
     // 可拖拽滑块、点轨道跳转，滚轮/触控板横向亦能推动标签条；点选或新增标签会自动滚入视口。
     Tab {
         width: 520px
         height: 180px
         tab-height: 40
-        TabPage { title: "账户基本信息" Label { text: "标签总宽超出 Tab 宽度时，条带底缘会出现横向滚动条" font-size: 15px color: #606266 } }
-        TabPage { title: "订单明细列表" Label { text: "拖拽滑块即可左右平移标签条，标签卡片随之滚动" font-size: 15px color: #606266 } }
-        TabPage { title: "商品库存盘点" Label { text: "点击轨道空白处可直接跳到该位置" font-size: 15px color: #606266 } }
-        TabPage { title: "仓储物流跟踪" Label { text: "滚轮 / 触控板横向推动同样生效" font-size: 15px color: #606266 } }
-        TabPage { title: "财务报表汇总" Label { text: "被右侧裁切的标签，滚动后即可看到并点中" font-size: 15px color: #606266 } }
-        TabPage { title: "人力资源归档" Label { text: "无溢出时不绘制滚动条，行为与普通标签页完全一致" font-size: 15px color: #606266 } }
-        TabPage { title: "项目进度看板" Label { text: "滚动条为叠加式细条，不占用额外布局高度" font-size: 15px color: #606266 } }
-        TabPage { title: "系统运维日志" Label { text: "这是最后一个标签页的内容" font-size: 15px color: #606266 } }
+        TabPage { title: "账户基本信息" Label { text: "标签总宽超出 Tab 宽度时，条带底缘会出现横向滚动条" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "订单明细列表" Label { text: "拖拽滑块即可左右平移标签条，标签卡片随之滚动" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "商品库存盘点" Label { text: "点击轨道空白处可直接跳到该位置" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "仓储物流跟踪" Label { text: "滚轮 / 触控板横向推动同样生效" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "财务报表汇总" Label { text: "被右侧裁切的标签，滚动后即可看到并点中" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "人力资源归档" Label { text: "无溢出时不绘制滚动条，行为与普通标签页完全一致" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "项目进度看板" Label { text: "滚动条为叠加式细条，不占用额外布局高度" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "系统运维日志" Label { text: "这是最后一个标签页的内容" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "标签栏方位 tab-position: left（竖向标签栏，溢出改竖滚；另支持 top/bottom/right）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "标签栏方位 tab-position: left（竖向标签栏，溢出改竖滚；另支持 top/bottom/right）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     Tab {
         width: match_parent
         height: 180px
         tab-height: 120px
         tab-position: "left"
-        TabPage { title: "常规" Label { text: "标签栏竖排在左侧，内容区在右侧" font-size: 15px color: #606266 } }
-        TabPage { title: "设置" Label { text: "竖向标签项沿垂直方向堆叠" font-size: 15px color: #606266 } }
-        TabPage { title: "关于" Label { text: "左侧标签栏同样支持 Card / line 两种风格" font-size: 15px color: #606266 } }
+        TabPage { title: "常规" Label { text: "标签栏竖排在左侧，内容区在右侧" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "设置" Label { text: "竖向标签项沿垂直方向堆叠" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "关于" Label { text: "左侧标签栏同样支持 Card / line 两种风格" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "标签栏方位 tab-position: bottom（标签栏置于内容区下方）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "标签栏方位 tab-position: bottom（标签栏置于内容区下方）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     Tab {
         width: match_parent
         height: 160px
         tab-height: 36px
         tab-position: "bottom"
-        TabPage { title: "首页" Label { text: "内容在上方，标签栏在下方" font-size: 15px color: #606266 } }
-        TabPage { title: "发现" Label { text: "底部标签栏与顶部完全镜像" font-size: 15px color: #606266 } }
+        TabPage { title: "首页" Label { text: "内容在上方，标签栏在下方" font-size: 15px color: "var(--text)" } }
+        TabPage { title: "发现" Label { text: "底部标签栏与顶部完全镜像" font-size: 15px color: "var(--text)" } }
     }
 
-    Label { text: "命名内容模板池 TabTemplate + type 键引用（closable 显示 × 可删除、addable 显示 + 可添加）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
-    Label { text: "点击下方按钮运行时切换标签栏方位 tab_position（上/下/左/右，命令式按 id 定位本 Tab；本例 tab-style: line）：" font-size: 14px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "命名内容模板池 TabTemplate + type 键引用（closable 显示 × 可删除、addable 显示 + 可添加）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
+    Label { text: "点击下方按钮运行时切换标签栏方位 tab_position（上/下/左/右，命令式按 id 定位本 Tab；本例 tab-style: line）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: wrap_content }
     HLayout { space: 8px width: match_parent height: wrap_content
-        Button { text: "标签栏在上" width: 110px height: 34px background-color: #409eff color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_top" }
-        Button { text: "标签栏在下" width: 110px height: 34px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_bottom" }
-        Button { text: "标签栏在左" width: 110px height: 34px background-color: #e6a23c color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_left" }
-        Button { text: "标签栏在右" width: 110px height: 34px background-color: #f56c6c color: #ffffff border-width: 0 border-radius: 6px @click: "on_tab_pos_right" }
+        Button { text: "标签栏在上" width: 110px height: 34px background-color: "var(--primary)" color: "var(--surface)" border-width: 0 border-radius: 6px @click: "on_tab_pos_top" }
+        Button { text: "标签栏在下" width: 110px height: 34px background-color: "var(--success)" color: "var(--surface)" border-width: 0 border-radius: 6px @click: "on_tab_pos_bottom" }
+        Button { text: "标签栏在左" width: 110px height: 34px background-color: "var(--warning)" color: "var(--surface)" border-width: 0 border-radius: 6px @click: "on_tab_pos_left" }
+        Button { text: "标签栏在右" width: 110px height: 34px background-color: "var(--danger)" color: "var(--surface)" border-width: 0 border-radius: 6px @click: "on_tab_pos_right" }
     }
     Tab {
         id: "tpl_tab"
@@ -97,16 +97,16 @@ VLayout {
         @close: "on_tab_close"
         @add: "on_tab_add"
         // 定义多个命名内容模板（键=detail/summary/settings），供下方各 TabPage 以 type 引用
-        TabTemplate { name: "detail" VLayout { space: 8px Label { text: "共享内容模板渲染的详情页" font-size: 16px font-weight: bold color: #1f2329 } Label { text: "多个标签页引用同一段 TabTemplate，无需重复书写内容" font-size: 14px color: #606266 } } }
-        TabTemplate { name: "summary" VLayout { space: 8px Label { text: "汇总模板 summary" font-size: 16px font-weight: bold color: #409eff } Label { text: "另一段独立命名的模板内容，与 detail 互不干扰" font-size: 14px color: #606266 } } }
-        TabTemplate { name: "settings" VLayout { space: 8px Label { text: "设置模板 settings" font-size: 16px font-weight: bold color: #67c23a } Input { placeholder: "settings 模板里可放交互组件" width: 240px height: 34px } } }
+        TabTemplate { name: "detail" VLayout { space: 8px Label { text: "共享内容模板渲染的详情页" font-size: 16px font-weight: bold color: "var(--text)" } Label { text: "多个标签页引用同一段 TabTemplate，无需重复书写内容" font-size: 14px color: "var(--text)" } } }
+        TabTemplate { name: "summary" VLayout { space: 8px Label { text: "汇总模板 summary" font-size: 16px font-weight: bold color: "var(--primary)" } Label { text: "另一段独立命名的模板内容，与 detail 互不干扰" font-size: 14px color: "var(--text)" } } }
+        TabTemplate { name: "settings" VLayout { space: 8px Label { text: "设置模板 settings" font-size: 16px font-weight: bold color: "var(--success)" } Input { placeholder: "settings 模板里可放交互组件" width: 240px height: 34px } } }
         // type 引用命名模板，无内联内容：不同类型各引用一次/多次
         TabPage { title: "订单 A" type: "detail" }
         TabPage { title: "订单 B" type: "detail" }
         TabPage { title: "汇总" type: "summary" }
         TabPage { title: "参数" type: "settings" }
         // first-child 包裹修复：一个 TabPage 直接放多个子节点，全部渲染（旧版仅首子）
-        TabPage { title: "多子页" Label { text: "第一行：该标签页直接声明了多个子节点" font-size: 15px color: #606266 } Label { text: "第二行：现在都能显示出来" font-size: 15px color: #606266 } }
+        TabPage { title: "多子页" Label { text: "第一行：该标签页直接声明了多个子节点" font-size: 15px color: "var(--text)" } Label { text: "第二行：现在都能显示出来" font-size: 15px color: "var(--text)" } }
     }
 
     # ===== 标签拖拽排序与分屏（框架自动接管）=====
@@ -117,17 +117,17 @@ VLayout {
     #   副栏顶部有迷你标签条，中间分隔条可拖动改分栏比例。
     # · 落在内容区中间（Center）或主栏只剩一页：不介入，拖拽仍照常派发 @drop 交应用侧处理。
     # · 合回：点副栏迷你标签条上该页右侧的 × 把手（与 closable 无关），该页按序合回主栏并选中。
-    Label { text: "标签拖拽排序 + 四缘分屏（draggable: true：条带内拖=排序；拖到内容区四缘=拆到副栏；点副栏 × =合回）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "标签拖拽排序 + 四缘分屏（draggable: true：条带内拖=排序；拖到内容区四缘=拆到副栏；点副栏 × =合回）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Tab {
         id: "ac_dnd_tab"
         width: match_parent
         height: 260px
         tab-height: 36px
         draggable: true
-        TabPage { title: "Alpha" VLayout { space: 8px Label { text: "拖本标签到右侧 1/4 边缘 → 拆成左右分栏" font-size: 15px color: #606266 } Label { text: "在本条带内左右拖动 → 插入线跟随，松手换序" font-size: 14px color: #909399 } } }
-        TabPage { title: "Bravo" VLayout { space: 8px Label { text: "拖本标签到上/下 1/4 边缘 → 拆成上下分栏" font-size: 15px color: #606266 } Label { text: "拖到中间区域不分屏（框架不介入）" font-size: 14px color: #909399 } } }
-        TabPage { title: "Charlie" VLayout { space: 8px Label { text: "副栏里的页：点其迷你标签条上的 × 即合回主栏（副栏标签当前不起拖）" font-size: 15px color: #606266 } Input { placeholder: "副栏内容同样可交互" width: 220px height: 34px } } }
-        TabPage { title: "Delta" Label { text: "这是 Delta 页内容：拖它试试四缘分屏" font-size: 15px color: #606266 } }
+        TabPage { title: "Alpha" VLayout { space: 8px Label { text: "拖本标签到右侧 1/4 边缘 → 拆成左右分栏" font-size: 15px color: "var(--text)" } Label { text: "在本条带内左右拖动 → 插入线跟随，松手换序" font-size: 14px color: "var(--text-muted)" } } }
+        TabPage { title: "Bravo" VLayout { space: 8px Label { text: "拖本标签到上/下 1/4 边缘 → 拆成上下分栏" font-size: 15px color: "var(--text)" } Label { text: "拖到中间区域不分屏（框架不介入）" font-size: 14px color: "var(--text-muted)" } } }
+        TabPage { title: "Charlie" VLayout { space: 8px Label { text: "副栏里的页：点其迷你标签条上的 × 即合回主栏（副栏标签当前不起拖）" font-size: 15px color: "var(--text)" } Input { placeholder: "副栏内容同样可交互" width: 220px height: 34px } } }
+        TabPage { title: "Delta" Label { text: "这是 Delta 页内容：拖它试试四缘分屏" font-size: 15px color: "var(--text)" } }
     }
 
     # ===== 跨组件拖放打开（项目树行 → 编辑区标签条 / 四缘分屏）=====
@@ -135,8 +135,8 @@ VLayout {
     # Drop 路由到落点并携被拖行的原结构体快照（可 downcast 回 AcTreeData）与 value="x,y" 落点坐标。
     # 应用侧一行回写：先 add_page 新标签，再 `Tab::handle_split_drop(index, x, y)`——
     # 落在内容区四缘（各 25%）则把该页拆入副栏（分屏打开），落在标签条/中间区则仅普通打开。
-    Label { text: "跨组件拖放打开（把左树节点拖到右 Tab：标签条/中间=新标签打开；内容区四缘=分屏打开）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: {{c2_open_status}} font-size: 14px color: #606266 width: match_parent height: 26px }
+    Label { text: "跨组件拖放打开（把左树节点拖到右 Tab：标签条/中间=新标签打开；内容区四缘=分屏打开）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: {{c2_open_status}} font-size: 14px color: "var(--text)" width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: 260px
@@ -156,15 +156,15 @@ VLayout {
             tab-height: 36px
             drop-target: true
             @drop: "on_ac_c2_open"
-            TabPage { title: "起始页" VLayout { space: 8px Label { text: "把左侧节点拖到本标签条 → 新开一个标签页" font-size: 15px color: #606266 } Label { text: "拖到内容区左/右/上/下 1/4 边缘 → 该页拆到副栏（分屏打开）" font-size: 14px color: #909399 } } }
-            TabPage { title: "占位二" Label { text: "主栏至少两页才可分屏：本页保证分屏后两侧非空" font-size: 15px color: #606266 } }
+            TabPage { title: "起始页" VLayout { space: 8px Label { text: "把左侧节点拖到本标签条 → 新开一个标签页" font-size: 15px color: "var(--text)" } Label { text: "拖到内容区左/右/上/下 1/4 边缘 → 该页拆到副栏（分屏打开）" font-size: 14px color: "var(--text-muted)" } } }
+            TabPage { title: "占位二" Label { text: "主栏至少两页才可分屏：本页保证分屏后两侧非空" font-size: 15px color: "var(--text)" } }
         }
     }
 
     # ===== 页面模板布局：VLayout / HLayout 的 padding-* 与 space 分配 =====
     # 模板根节点直接是布局组件时，子件由框架按「内容框扣 padding + 相邻可见子件间插 space」排布；
     # hidden 子件不占位也不占 gap。行末按钮贴在 padding-right 内侧。
-    Label { text: "页面模板布局（模板根的 VLayout/HLayout 支持 padding-*；space 只插在相邻子件之间）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "页面模板布局（模板根的 VLayout/HLayout 支持 padding-*；space 只插在相邻子件之间）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Tab {
         id: "ac_tpl_layout_tab"
         width: match_parent
@@ -176,8 +176,8 @@ VLayout {
             padding-bottom: 10px
             padding-left: 16px
             padding-right: 16px
-            Label { text: "VLayout 的 padding-* 现在收缩内容框：本页内容四周各内缩 10~16px" height: 24px font-size: 14px color: #606266 }
-            Label { text: "space 只在相邻可见子件之间插入；本行用 weight 吃掉余高（未声明高度的子件默认填满内容框）" width: 0px height: 0px weight: 1 font-size: 14px color: #909399 }
+            Label { text: "VLayout 的 padding-* 现在收缩内容框：本页内容四周各内缩 10~16px" height: 24px font-size: 14px color: "var(--text)" }
+            Label { text: "space 只在相邻可见子件之间插入；本行用 weight 吃掉余高（未声明高度的子件默认填满内容框）" width: 0px height: 0px weight: 1 font-size: 14px color: "var(--text-muted)" }
             Button { text: "底部按钮" width: 120px height: 32px }
         } }
         TabPage { title: "横向 HLayout" HLayout {

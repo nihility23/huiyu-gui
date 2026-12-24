@@ -7,7 +7,7 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Form 表单" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Form 表单" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Form {
         width: 480px
         height: wrap_content
@@ -73,7 +73,7 @@ VLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "提交" width: 100px height: 36px background-color: #409eff color: #ffffff @click: "on_form_submit" }
+        Button { text: "提交" width: 100px height: 36px background-color: "var(--primary)" color: "var(--surface)" @click: "on_form_submit" }
         Button { text: "重置" width: 100px height: 36px @click: "on_form_reset" }
     }
 }

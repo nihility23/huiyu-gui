@@ -4,29 +4,29 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Divider 分隔线 / Splitter 分割条" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "实线：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 12px orientation: horizontal style: solid color: #dcdfe6 }
-    Label { text: "虚线：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: #c0c4cc }
-    Label { text: "点线：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: #c0c4cc }
-    Label { text: "带文字（居中 / 左 / 右，左·右可配距近端距离 text-offset）：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 20px orientation: horizontal text: "Section Title" text-align: center color: #dcdfe6 }
-    Divider { width: match_parent height: 20px orientation: horizontal text: "左对齐" text-align: left text-offset: 24px color: #dcdfe6 }
-    Divider { width: match_parent height: 20px orientation: horizontal text: "右对齐" text-align: right text-offset: 24px color: #dcdfe6 }
-    Label { text: "粗细（thickness，整数像素；不足 1px 按 1px 绘制）：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 1px color: #c0c4cc }
-    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 2px color: #909399 }
-    Divider { width: match_parent height: 16px orientation: horizontal style: solid thickness: 4px color: #409eff }
-    Label { text: "虚线 / 点线同样可配粗细与颜色：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 12px orientation: horizontal style: dashed thickness: 2px color: #e6a23c }
-    Divider { width: match_parent height: 16px orientation: horizontal style: dotted thickness: 3px color: #67c23a }
-    Label { text: "带文字：文字水平中线压在分割线上，font-size / text-color / thickness 可组合：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Divider { width: match_parent height: 28px orientation: horizontal text: "12px 常规文字" text-align: center color: #dcdfe6 text-color: #606266 }
-    Divider { width: match_parent height: 32px orientation: horizontal text: "18px 文字 + 2px 虚线" text-align: center style: dashed thickness: 2px color: #409eff font-size: 18px text-color: #409eff }
-    Divider { width: match_parent height: 32px orientation: horizontal text: "左对齐 + 3px 橙色线" text-align: left text-offset: 12px thickness: 3px color: #e6a23c font-size: 16px text-color: #e6a23c }
-    Label { text: "可拖拽双面板分栏（内嵌子件）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Label { text: "Divider 分隔线 / Splitter 分割条" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "实线：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid color: "var(--border)" }
+    Label { text: "虚线：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: "var(--text-muted)" }
+    Label { text: "点线：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: "var(--text-muted)" }
+    Label { text: "带文字（居中 / 左 / 右，左·右可配距近端距离 text-offset）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "Section Title" text-align: center color: "var(--border)" }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "左对齐" text-align: left text-offset: 24px color: "var(--border)" }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "右对齐" text-align: right text-offset: 24px color: "var(--border)" }
+    Label { text: "粗细（thickness，整数像素；不足 1px 按 1px 绘制）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 1px color: "var(--text-muted)" }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 2px color: "var(--text-muted)" }
+    Divider { width: match_parent height: 16px orientation: horizontal style: solid thickness: 4px color: "var(--primary)" }
+    Label { text: "虚线 / 点线同样可配粗细与颜色：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dashed thickness: 2px color: "var(--warning)" }
+    Divider { width: match_parent height: 16px orientation: horizontal style: dotted thickness: 3px color: "var(--success)" }
+    Label { text: "带文字：文字水平中线压在分割线上，font-size / text-color / thickness 可组合：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Divider { width: match_parent height: 28px orientation: horizontal text: "12px 常规文字" text-align: center color: "var(--border)" text-color: #606266 }
+    Divider { width: match_parent height: 32px orientation: horizontal text: "18px 文字 + 2px 虚线" text-align: center style: dashed thickness: 2px color: "var(--primary)" font-size: 18px text-color: #409eff }
+    Divider { width: match_parent height: 32px orientation: horizontal text: "左对齐 + 3px 橙色线" text-align: left text-offset: 12px thickness: 3px color: "var(--warning)" font-size: 16px text-color: #e6a23c }
+    Label { text: "可拖拽双面板分栏（内嵌子件）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
     Splitter { width: match_parent height: 180px direction: horizontal ratio: 0.5 min-ratio: 0.2 max-ratio: 0.8
         SplitterPanel {
             TextArea { width: match_parent height: match_parent text: "左侧面板：可拖拽中间分隔条改变宽度；双击分隔条复位" }
@@ -35,54 +35,54 @@ VLayout {
             TextArea { width: match_parent height: match_parent text: "右侧面板内容" }
         }
     }
-    Label { text: "S2 三面板横分（两条分隔条，各自独立拖拽、双击复位）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Label { text: "S2 三面板横分（两条分隔条，各自独立拖拽、双击复位）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
     Splitter { width: match_parent height: 200px direction: horizontal
         SplitterPanel { min-width: 120px
-            Label { text: "面板 A（min-width 120px）" width: match_parent height: 24px color: #1f2329 }
+            Label { text: "面板 A（min-width 120px）" width: match_parent height: 24px color: "var(--text)" }
         }
         SplitterPanel { min-width: 120px
-            Label { text: "面板 B（min-width 120px）" width: match_parent height: 24px color: #1f2329 }
+            Label { text: "面板 B（min-width 120px）" width: match_parent height: 24px color: "var(--text)" }
         }
         SplitterPanel { min-width: 120px
-            Label { text: "面板 C" width: match_parent height: 24px color: #1f2329 }
+            Label { text: "面板 C" width: match_parent height: 24px color: "var(--text)" }
         }
     }
 
     # ===== 三层嵌套（横竖混排拼 L 形，四个区域 A/B/C/D）=====
     # 外层横向分左右；左面板内嵌纵向 Splitter（分上下）；其下面板再嵌横向 Splitter（分左右）。
     # 三层各有一个条，拖哪条只改哪层——内层面板里的子件由内层自行重排。
-    Label { text: "S4 三层嵌套（横→竖→横，四区域；内外分隔条各拖各的）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Label { text: "S4 三层嵌套（横→竖→横，四区域；内外分隔条各拖各的）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
     Splitter {
         width: match_parent height: 360px direction: horizontal bar-color: #9aa4b2 background-color: #f4f6fa
         SplitterPanel {
             Splitter {
                 direction: vertical background-color: #eaf0f8
                 SplitterPanel {
-                    Label { text: "A 区：左上（外层横 + 中层竖的上半）" width: match_parent height: 26px color: #1f2329 padding: 8px }
+                    Label { text: "A 区：左上（外层横 + 中层竖的上半）" width: match_parent height: 26px color: "var(--text)" padding: 8px }
                 }
                 SplitterPanel {
                     Splitter {
                         direction: horizontal background-color: #fdf2e3
                         SplitterPanel {
-                            Label { text: "B 区：左下（三层·里层横的左）" width: match_parent height: 26px color: #1f2329 padding: 8px }
+                            Label { text: "B 区：左下（三层·里层横的左）" width: match_parent height: 26px color: "var(--text)" padding: 8px }
                         }
                         SplitterPanel {
-                            Label { text: "C 区：右下（三层·里层横的右）" width: match_parent height: 26px color: #1f2329 padding: 8px }
+                            Label { text: "C 区：右下（三层·里层横的右）" width: match_parent height: 26px color: "var(--text)" padding: 8px }
                         }
                     }
                 }
             }
         }
         SplitterPanel {
-            Label { text: "D 区：右侧整栏（外层横的右面板）" width: match_parent height: 26px color: #1f2329 padding: 8px }
+            Label { text: "D 区：右侧整栏（外层横的右面板）" width: match_parent height: 26px color: "var(--text)" padding: 8px }
         }
     }
-    Label { text: "交互：拖外层竖条＝只改 A/B/C 与 D 的分界；拖中层横条＝只改 A 与 B/C；拖里层竖条＝只改 B 与 C。双击任一条复位该层。" font-size: 12px color: #909399 width: match_parent height: 22px }
+    Label { text: "交互：拖外层竖条＝只改 A/B/C 与 D 的分界；拖中层横条＝只改 A 与 B/C；拖里层竖条＝只改 B 与 C。双击任一条复位该层。" font-size: 12px color: "var(--text-muted)" width: match_parent height: 22px }
 
     # ===== 面板折叠（collapsible：条上两个箭头按钮，各收起一侧面板）=====
     # 未折叠时箭头指向被收起的那一侧；收起只把面板压到它自己的 min-width（不吃 min-ratio），
     # 再点同一箭头回到折叠前快照。拖走已折叠的条或双击复位都会自动清除折叠态。
-    Label { text: "面板折叠（collapsible: true，点条上箭头收起、再点恢复）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Label { text: "面板折叠（collapsible: true，点条上箭头收起、再点恢复）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
     Splitter { width: match_parent height: 160px direction: horizontal collapsible: true min-ratio: 0.2 max-ratio: 0.8
         SplitterPanel { min-width: 100px
             TextArea { width: match_parent height: match_parent text: "左面板：点分隔条上半段的←收起（只吃本面板 min-width 100px，不吃 min-ratio 0.2）" }

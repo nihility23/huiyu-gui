@@ -14,7 +14,7 @@ VLayout {
         ColorPicker { value: #52C41A width: 32px height: 28px }
         ColorPicker { value: #FA541C width: 32px height: 28px }
         ColorPicker { value: #722ED1 width: 32px height: 28px }
-        Label { text: "← 逐个点开体验取色" font-size: 13px color: #909399 width: wrap_content height: 28px }
+        Label { text: "← 逐个点开体验取色" font-size: 13px color: "var(--text-muted)" width: wrap_content height: 28px }
     }
 
     Label { text: "【半透明色】带 AA 通道的初始值（色块显示棋盘格底纹）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
@@ -37,5 +37,5 @@ VLayout {
         ColorPicker { value: #F5222D format: rgb width: 32px height: 28px }
     }
 
-    Label { text: "交互：色块按下弹层（Overlay）；面板内拖拽 SV/色相/透明度滑条实时取色；点面板外或再点色块收起并派发 @change（hex 字符串）" font-size: 13px color: #909399 width: match_parent height: 26px }
+    Label { text: "交互：色块按下弹层（Overlay）；面板内拖拽 SV/色相/透明度滑条实时取色；点面板外或再点色块收起并派发 @change（hex 字符串）" font-size: 13px color: "var(--text-muted)" width: match_parent height: 26px }
 }

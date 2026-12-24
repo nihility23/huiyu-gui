@@ -9,11 +9,11 @@ VLayout {
     height: wrap_content
     space: 20px
     padding: 28px
-    Label { text: "下拉菜单 Dropdown" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "点击触发按钮弹出菜单面板（Overlay 浮层），点菜单项派发 @command 并自动收起；支持分割按钮、hover 触发、禁用项、自定义方位。" font-size: 14px color: #909399 width: match_parent height: 40px }
-    Label { text: `最近命令：{{dropdown_status}}` font-size: 14px color: #409EFF width: match_parent height: 24px }
+    Label { text: "下拉菜单 Dropdown" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "点击触发按钮弹出菜单面板（Overlay 浮层），点菜单项派发 @command 并自动收起；支持分割按钮、hover 触发、禁用项、自定义方位。" font-size: 14px color: "var(--text-muted)" width: match_parent height: 40px }
+    Label { text: `最近命令：{{dropdown_status}}` font-size: 14px color: "var(--primary)" width: match_parent height: 24px }
 
-    Label { text: "基础用法（点击触发）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "基础用法（点击触发）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {
         width: match_parent
         height: wrap_content
@@ -41,7 +41,7 @@ VLayout {
         }
     }
 
-    Label { text: "分割按钮模式（split: true）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "分割按钮模式（split: true）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {
         width: match_parent
         height: wrap_content
@@ -72,7 +72,7 @@ VLayout {
         }
     }
 
-    Label { text: "悬停触发（trigger: hover）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "悬停触发（trigger: hover）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {
         width: match_parent
         height: wrap_content
@@ -99,7 +99,7 @@ VLayout {
         }
     }
 
-    Label { text: "弹出方位（placement）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "弹出方位（placement）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {
         width: match_parent
         height: wrap_content
@@ -128,8 +128,8 @@ VLayout {
         }
     }
 
-    Label { text: "长列表限高滚动（超过 8 行自动出滚动条）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
-    Label { text: "面板最多显示 8 行，其余项靠滚轮查看；光标落在面板上时滚轮只滚面板，不会带动背后的整页滚动。" font-size: 13px color: #909399 width: match_parent height: 20px }
+    Label { text: "长列表限高滚动（超过 8 行自动出滚动条）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
+    Label { text: "面板最多显示 8 行，其余项靠滚轮查看；光标落在面板上时滚轮只滚面板，不会带动背后的整页滚动。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 20px }
     Dropdown {
         label: "省份（12 项）"
         name: "dd_long"
@@ -150,5 +150,5 @@ VLayout {
         @command: "on_dropdown_command"
     }
 
-    Label { text: "右缘夹取请打开独立 Dropdown 页面，底部触发器直接贴窗边，面板自动留出 4px 边距。" font-size: 13px color: #909399 width: match_parent height: 40px }
+    Label { text: "右缘夹取请打开独立 Dropdown 页面，底部触发器直接贴窗边，面板自动留出 4px 边距。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 40px }
 }

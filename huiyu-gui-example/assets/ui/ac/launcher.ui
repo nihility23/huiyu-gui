@@ -1,51 +1,11 @@
 # 启动中心（Launcher）
 # 应用起始页：以卡片形式汇集各大示例应用的入口，点击卡片按钮进入各自的 home 页。
-# 根为 Window，main.rs 通过 set_start_view("ac/launcher") 作为启动界面。
-# 卡片按钮回调统一走 navigate_to_view，按目标视图根类型分派：Window 根 → 新开顶层窗口，非 Window 根 → 当前窗口内原地替换。
-
-# 演示【DSL 侧扩展自定义主题】：在 .ui 里直接声明一个名为 "ocean" 的主题，
-# extends 指定以已注册的 "dark_gray" 为基准模板，仅需覆盖想改的字段（其余沿用基准）。
-# 该块在解析期被自动提取并注册进全局主题表，不会作为 widget 参与布局；
-# 运行时通过 set_theme_by_name("ocean") 应用（见下方主题切换条按钮）。
-Theme {
-    name: "ocean"
-    extends: "dark_gray"
-    # 海洋青暗色：以 dark_gray（已对齐 Element Plus 暗色）为基准，
-    # 把所有色相相关字段统一改写为青蓝系（主色 #4fc3f7，底 #08202e/#0e2a38，边框 #1b4a61）。
-    # 半透明字段用 8 位 hex（#rrggbbaa，tokenizer 的 Color8 整体识别）。
-    primary-color: #4fc3f7
-    surface-color: #0e2a38
-    background-color: #08202e
-    on-surface-color: #d7f3ff
-    on-background-color: #d7f3ff
-    label-text-color: #e1f5fe
-    border-color: #1b4a61
-    border-focused-color: #4fc3f7
-    focus-ring-color: #4fc3f7
-    button-bg-hover: #4fc3f7
-    button-bg-pressed: #2980b9
-    button-border-hover: #81d4fa
-    button-border-pressed: #2980b9
-    button-text-color: #08202e
-    input-bg-normal: #12384a
-    input-cursor-color: #4fc3f7
-    input-selection-color: #4fc3f750
-    input-border-focused: #4fc3f7
-    select-dropdown-bg: #0e2a38
-    select-option-bg-hover: #1b4a61
-    select-arrow-color: #81d4fa
-    list-item-bg-hover: #12384a
-    list-item-bg-selected: #4fc3f732
-    list-button-bg-hover: #4fc3f7
-    list-button-text-hover: #08202e
-    checkbox-checked-bg: #4fc3f7
-    checkbox-hover-bg: #12384a
-    checkbox-border-hover: #4fc3f7
-    radio-selected-dot: #4fc3f7
-    radio-border-focused: #4fc3f7
-    dialog-title-bg-color: #1b4a61
-    dialog-mask-color: #000000aa
-}
+# 根为 Window，start_view = "ui/ac/launcher"（见 src/lib.rs）。
+#
+# 换肤：顶层 Include 引入 ../common/skin_styles.ui（无分组 Style 规则 + var(--token)）；
+# 三套语义色板（默认蓝/护眼绿/典雅紫，与 ecg-mis 同款）在 src/skin_store.rs，
+# 主题按钮切换 Theme + set_style_tokens 双链路，卡片/文字/边框/按钮均经 Style 语义 class 换肤，不重建 widget。
+Include { src: "../common/skin_styles.ui" }
 
 Window {
     title: "Huiyu GUI - 启动中心"
@@ -53,31 +13,28 @@ Window {
     height: 720px
     min-width: 860px
     min-height: 600px
-    background-color: #eef3fb
+    background-color: "var(--bar-bg)"
 
-    VLayout {
+    VLayout { class: "skin-page"
         width: match_parent
         height: match_parent
         space: 0
-        background-color: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)"
 
         # ===== 顶部品牌栏 =====
-        HLayout {
+        HLayout { class: "skin-surface"
             width: match_parent
             height: 88px
             space: 14px
             padding-left: 40px
             padding-right: 40px
             v-align: center
-            background-color: #ffffff
-            BoxLayout {
+            BoxLayout { class: "skin-bar"
                 width: 48px
                 height: 48px
-                background-color: #409EFF
                 border-radius: 12px
                 h-align: center
                 v-align: center
-                Label { text: "H" font-size: 24px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+                Label { text: "H" font-size: 24px font-weight: bold color: "var(--on-primary)" width: wrap_content height: wrap_content }
             }
             VLayout {
                 width: 0
@@ -85,40 +42,34 @@ Window {
                 weight: 1
                 space: 2px
                 v-align: center
-                Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
-                Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
+                Label { class: "skin-text" text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold width: wrap_content height: 30px }
+                Label { class: "skin-muted" text: "选择一个示例应用进入" font-size: 13px width: wrap_content height: 22px }
             }
             # 验收页快捷入口（回调夹具 / 表达式绑定 / rail+弹层 / 布局口径对比）已整体做成卡片，
             # 与「组件示例库」一起排在下方卡片网格首行（见「网格首行」）。品牌栏不再放固定坐标按钮，
             # 依赖这些 (x,44) 逻辑坐标的截图脚本需改为从运行时按钮矩形现取坐标。
         }
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+        Divider { class: "skin-divider" width: match_parent height: 1px orientation: horizontal style: solid thickness: 1px }
 
         # ===== 主题切换演示条（点击即时切换全局主题并全量重绘当前窗口）=====
-        HLayout {
+        HLayout { class: "skin-header-bg"
             width: match_parent
             height: 56px
             space: 12px
             padding-left: 40px
             padding-right: 40px
             v-align: center
-            background-color: #ffffff
-            Label { text: "主题：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
-            Button { text: "浅色" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px @click: "theme_light" }
-            Button { text: "灰色" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #607d8b border-width: 0 border-radius: 6px @click: "theme_gray" }
-            Button { text: "深灰" width: 84px height: 34px font-size: 13px color: #ffffff background-color: #37474f border-width: 0 border-radius: 6px @click: "theme_dark_gray" }
-            Button { text: "海洋(DSL)" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #0e7490 border-width: 0 border-radius: 6px @click: "theme_ocean" }
-            Button { text: "玫瑰(Rust)" width: 108px height: 34px font-size: 13px color: #ffffff background-color: #e91e63 border-width: 0 border-radius: 6px @click: "theme_rose" }
+            background-color: "var(--surface)"
+            Include { src: "../common/theme_switch_bar.ui" }
         }
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+        Divider { class: "skin-divider" width: match_parent height: 1px orientation: horizontal style: solid thickness: 1px }
 
         # ===== 卡片网格 =====
-        ScrollView {
+        ScrollView { class: "skin-scroll"
             width: match_parent
             height: 0
             weight: 1
             space: 0
-            background-color: #eef4fc
 
             VLayout {
                 width: match_parent
@@ -136,88 +87,88 @@ Window {
                     space: 12px
 
                     # 卡片：组件示例库（ac）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "件" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "组件示例库" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "件" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "组件示例库" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "全部 DSL 组件导航与演示" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "全部 DSL 组件导航与演示" font-size: 11px width: match_parent height: 32px multiline: true }
                         # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_ac_home" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_ac_home" }
                     }
 
                     # 卡片：回调压力夹具（「回调不阻塞 UI 渲染」四端统一验收页，非组件展示）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #eafff3 border-radius: 10px h-align: center v-align: center
-                                Label { text: "压" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
-                            Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "压" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "回调压力夹具" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_callback_stress" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_callback_stress" }
                     }
 
                     # 卡片：表达式绑定（组，`{{}}` 里写算术/比较/三元/函数与模板混排）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
-                            Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "表" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "表达式绑定" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "算术/比较/三元/模板混排" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "算术/比较/三元/模板混排" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_binding_expression" }
                     }
 
                     # 卡片：rail+弹层合成（retain_persistent_on 门控保留的常驻 rail + 全窗遮罩模态 Dialog）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "轨" font-size: 14px font-weight: bold color: #6f9bd8 width: wrap_content height: wrap_content } }
-                            Label { text: "rail+弹层合成" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "轨" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "rail+弹层合成" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "rail 门控保留 · 全窗遮罩压暗对照" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #6f9bd8 background-color: #e8f4ff border-width: 1px border-color: #d3e5f7 border-radius: 6px @click: "goto_rail_overlay" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_rail_overlay" }
                     }
 
                     # 卡片：布局口径对比（同一份 ParityPane 模板落 Tab/Dialog/Drawer/Splitter 四类宿主，统一口径肉眼对照）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "径" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "布局口径对比" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "径" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "布局口径对比" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "一份模板落四类容器 · 口径对照" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "一份模板落四类容器 · 口径对照" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_layout_parity" }
                     }
 
                     # 卡片：窗级模态
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
-                                Label { text: "模" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "窗级模态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "模" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "窗级模态" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "Window modal/owner · 只挡父窗 · 结果回抛" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #7c4dff background-color: #f2ecff border-width: 1px border-color: #e3d9ff border-radius: 6px @click: "goto_modal_window" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_modal_window" }
                     }
                 }
 
@@ -228,87 +179,87 @@ Window {
                     space: 12px
 
                     # 卡片：浮层落位
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f6ee border-radius: 10px h-align: center v-align: center
-                                Label { text: "位" font-size: 14px font-weight: bold color: #2f9e5f width: wrap_content height: wrap_content } }
-                            Label { text: "浮层落位" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "位" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "浮层落位" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "单轴词 / custom / offset / 非法词告警" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "单轴词 / custom / offset / 非法词告警" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #2f9e5f background-color: #e8f6ee border-width: 1px border-color: #cdeeda border-radius: 6px @click: "goto_floating_position" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_floating_position" }
                     }
 
                     # 卡片：奇偶填充蒙版（Canvas 绘图示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f7f5 border-radius: 10px h-align: center v-align: center
-                                Label { text: "蒙" font-size: 14px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
-                            Label { text: "奇偶填充蒙版" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "蒙" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "奇偶填充蒙版" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "Canvas 偶填充聚光灯蒙版" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_evenodd_mask" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_evenodd_mask" }
                     }
 
                     # 卡片：富文本编辑器（RichEditor 示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fef0f0 border-radius: 10px h-align: center v-align: center
-                                Label { text: "富" font-size: 14px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
-                            Label { text: "富文本编辑器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-danger" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-danger" text: "富" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "富文本编辑器" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "加粗/斜体/列表/链接/内联图片" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_richtext" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_richtext" }
                     }
 
                     # 卡片：布局属性绑定（Phase 2 示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "布" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "布局属性绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "布" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "布局属性绑定" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "width/padding 随模型实时重排" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_bind" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_layout_bind" }
                     }
 
                     # 卡片：摄像头实时预览（Camera + Surface 示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #eef0ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "摄" font-size: 14px font-weight: bold color: #5b6bd8 width: wrap_content height: wrap_content } }
-                            Label { text: "摄像头实时预览" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "摄" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "摄像头实时预览" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "Camera 采集 · Surface 帧上屏" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_camera" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_camera" }
                     }
 
                     # 卡片：MouseArea 鼠标交互（拖拽 / 滚轮 / 悬停示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "标" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "标" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_mouse_area" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_mouse_area" }
                     }
                 }
 
@@ -319,87 +270,87 @@ Window {
                     space: 12px
 
                     # 卡片：健康体检系统（exam）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fdf6ec border-radius: 10px h-align: center v-align: center
-                                Label { text: "检" font-size: 14px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
-                            Label { text: "健康体检系统" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-warning" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-warning" text: "检" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "健康体检系统" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "体检医生与导检员工作台" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_exam_home" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_exam_home" }
                     }
 
                     # 卡片：Html 网页嵌入（webview 叠加示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "网" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
-                            Label { text: "Html 网页嵌入" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "网" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "Html 网页嵌入" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_html" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_html" }
                     }
 
                     # 卡片：无边框窗口（Window borderless + 程序化关窗/拖动示例）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
-                                Label { text: "框" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "无边框窗口" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "框" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "无边框窗口" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_borderless_window" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_borderless_window" }
                     }
 
                     # 卡片：麦克风采集（Microphone 非 DSL 组件 + Progress 电平表 + WAV 录音）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e9f9f3 border-radius: 10px h-align: center v-align: center
-                                Label { text: "麦" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
-                            Label { text: "麦克风采集" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "麦" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "麦克风采集" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_microphone" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_microphone" }
                     }
 
                     # 卡片：网卡与网络状态（Network 非 DSL 组件）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #eef1ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "卡" font-size: 14px font-weight: bold color: #6a5acd width: wrap_content height: wrap_content } }
-                            Label { text: "网卡与网络状态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "卡" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "网卡与网络状态" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_network" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_network" }
                     }
 
                     # 卡片：USB 设备接入（Usb 非 DSL 组件，v1 仅桌面 nusb）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
-                                Label { text: "U" font-size: 14px font-weight: bold color: #e6a23c width: wrap_content height: wrap_content } }
-                            Label { text: "USB 设备" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-warning" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-warning" text: "U" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "USB 设备" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_usb" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_usb" }
                     }
                 }
 
@@ -410,87 +361,87 @@ Window {
                     space: 12px
 
                     # 卡片：运行期权限授权页（网络 / 摄像头 / 麦克风，Android 运行期弹框）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #ffeef0 border-radius: 10px h-align: center v-align: center
-                                Label { text: "权" font-size: 14px font-weight: bold color: #d9534f width: wrap_content height: wrap_content } }
-                            Label { text: "运行期权限" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-danger" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-danger" text: "权" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "运行期权限" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_permissions" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_permissions" }
                     }
 
                     # 卡片：自定义组件（M22 A/B 双通道同屏对比）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
-                                Label { text: "件" font-size: 14px font-weight: bold color: #f4a443 width: wrap_content height: wrap_content } }
-                            Label { text: "自定义组件" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-warning" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-warning" text: "件" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "自定义组件" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_custom_component" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_custom_component" }
                     }
 
                     # 卡片：事件冒泡与阻断（外层卡片 @click + 内层按钮三通道阻断演示）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fdeef4 border-radius: 10px h-align: center v-align: center
-                                Label { text: "泡" font-size: 14px font-weight: bold color: #e91e63 width: wrap_content height: wrap_content } }
-                            Label { text: "事件冒泡与阻断" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "泡" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "事件冒泡与阻断" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "内层按钮 @click 冒泡与阻断" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "内层按钮 @click 冒泡与阻断" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_bubble_stop" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_bubble_stop" }
                     }
 
                     # 卡片：Repeater 重复器（model 绑定视图 Vec 字段 · 委托逐项克隆注入父布局）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
-                                Label { text: "重" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "Repeater 重复器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "重" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "Repeater 重复器" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_repeater" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_repeater" }
                     }
 
                     # 卡片：条件分支指令（if / else-if / else 兄弟互斥显隐，复用 hidden 通道）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fff1f0 border-radius: 10px h-align: center v-align: center
-                                Label { text: "分" font-size: 14px font-weight: bold color: #f5222d width: wrap_content height: wrap_content } }
-                            Label { text: "条件分支指令" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-danger" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-danger" text: "分" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "条件分支指令" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "if / else-if / else 互斥显隐 · Repeater 行作用域" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "if / else-if / else 互斥显隐 · Repeater 行作用域" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_conditional_branch" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_conditional_branch" }
                     }
 
                     # 卡片：国际化 i18n（源串即 key + 中英切换全视图重放不重建 + tr / tr_fmt）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f0f9eb border-radius: 10px h-align: center v-align: center
-                                Label { text: "译" font-size: 14px font-weight: bold color: #529b2e width: wrap_content height: wrap_content } }
-                            Label { text: "国际化 i18n" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "译" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "国际化 i18n" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "源串即 key · 中英切换不重建 · tr / tr_fmt" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "源串即 key · 中英切换不重建 · tr / tr_fmt" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_i18n" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_i18n" }
                     }
                 }
 
@@ -501,73 +452,73 @@ Window {
                     space: 12px
 
                     # 卡片：设置持久化 Settings（计数/文本落盘、重启读回；桌面跨会话持久、其它端内存降级）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e6f0ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "存" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "设置持久化 Settings" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "存" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "设置持久化 Settings" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "计数 I64 + 文本 String · 落盘 · 重启读回" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "计数 I64 + 文本 String · 落盘 · 重启读回" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_settings" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_settings" }
                     }
 
                     # 卡片：键盘导航 / 动作 / 无障碍（M33，Tab/Shift-Tab 焦点链 + 模态封闭归还 + Action 三消费 + 无障碍树读数）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f0f9eb border-radius: 10px h-align: center v-align: center
-                                Label { text: "键" font-size: 14px font-weight: bold color: #13c2c2 width: wrap_content height: wrap_content } }
-                            Label { text: "键盘导航 · 动作 · 无障碍" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "键" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "键盘导航 · 动作 · 无障碍" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Tab/Shift-Tab 焦点链 · 模态封闭归还 · Action 三消费 · 无障碍树" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "Tab/Shift-Tab 焦点链 · 模态封闭归还 · Action 三消费 · 无障碍树" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_focus_accessibility" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_focus_accessibility" }
                     }
 
                     # 卡片：文档预览 Preview（pdf/word/excel/markdown 真实视觉页面渲染，纯 Rust 后端，桌面优先）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fff7e6 border-radius: 10px h-align: center v-align: center
-                                Label { text: "预" font-size: 14px font-weight: bold color: #d48806 width: wrap_content height: wrap_content } }
-                            Label { text: "文档预览 Preview" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-warning" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-warning" text: "预" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "文档预览 Preview" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "PDF/Word/Excel/Markdown 渲染成页 · 滚轮/工具栏翻页" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "PDF/Word/Excel/Markdown 渲染成页 · 滚轮/工具栏翻页" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_preview" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_preview" }
                     }
 
                     # 卡片：动态装载 Loader（-L5，运行期按 active 装载/卸载一段 .ui 片段）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #e6fffb border-radius: 10px h-align: center v-align: center
-                                Label { text: "载" font-size: 14px font-weight: bold color: #13a8a8 width: wrap_content height: wrap_content } }
-                            Label { text: "动态装载 Loader" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-success" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-success" text: "载" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "动态装载 Loader" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "active 装载/卸载片段 · source 可换源 · 边沿回调 · 失败不 panic" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "active 装载/卸载片段 · source 可换源 · 边沿回调 · 失败不 panic" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_loader" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_loader" }
                     }
 
                     # 卡片：通用透明度 opacity（渲染层系数 · 级联整棵子树 · 宿主内层件独立生效）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #f4f0ff border-radius: 10px h-align: center v-align: center
-                                Label { text: "透" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "通用透明度 opacity" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-accent-icon" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-accent" text: "透" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "通用透明度 opacity" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "换算尺八档 · 父链相乘级联 · 绑定/状态机/内层穿透 · 0 仍可点" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "换算尺八档 · 父链相乘级联 · 绑定/状态机/内层穿透 · 0 仍可点" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_opacity" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_opacity" }
                     }
 
                     # 透明占位格（保持本行 6 列等宽，不可见、无交互）
@@ -581,17 +532,17 @@ Window {
                     space: 12px
 
                     # 卡片：Tree 搜索 / Table 多行单元格验收（框架侧验收，两段判据同页）
-                    VLayout {
+                    VLayout { class: "skin-card"
                         width: 0 height: match_parent weight: 1 space: 4px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
-                            BoxLayout { width: 32px height: 32px background-color: #fdf0f0 border-radius: 10px h-align: center v-align: center
-                                Label { text: "验" font-size: 14px font-weight: bold color: #c45656 width: wrap_content height: wrap_content } }
-                            Label { text: "Tree 搜索 / Table 多行单元格验收" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                            BoxLayout { class: "skin-icon-danger" width: 32px height: 32px border-radius: 10px h-align: center v-align: center
+                                Label { class: "skin-danger" text: "验" font-size: 14px font-weight: bold width: wrap_content height: wrap_content } }
+                            Label { class: "skin-card-title" text: "Tree 搜索 / Table 多行单元格验收" font-size: 14px font-weight: bold width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Tree 搜索四属性 + 可见行读数 · Table 多行格三档与浮层" font-size: 11px color: #909399 width: match_parent height: 32px multiline: true }
+                        Label { class: "skin-card-desc" text: "Tree 搜索四属性 + 可见行读数 · Table 多行格三档与浮层" font-size: 11px width: match_parent height: 32px multiline: true }
                         VLayout { width: match_parent height: 0 weight: 1 }
-                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #c45656 background-color: #fdf0f0 border-width: 1px border-color: #f7dede border-radius: 6px @click: "goto_verify_59_62" }
+                        Button { class: "skin-secondary-btn" text: "进入 →" width: match_parent height: 22px font-size: 11px border-width: 1px border-radius: 6px @click: "goto_verify_59_62" }
                     }
 
                     # 透明占位格（保持末行 6 列等宽，不可见、无交互）

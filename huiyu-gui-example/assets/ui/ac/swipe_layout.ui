@@ -6,8 +6,8 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "SwipeLayout 滑动操作" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "在条目上向左拖拽，超过阈值松手即吸附展开「删除」动作面板；点击「删除」触发 @click 回调" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "SwipeLayout 滑动操作" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "在条目上向左拖拽，超过阈值松手即吸附展开「删除」动作面板；点击「删除」触发 @click 回调" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
 
     SwipeLayout {
         id: "todo_list"
@@ -15,9 +15,9 @@ VLayout {
         height: 250px
         item-height: 50px
         action-width: 120px
-        background-color: #ffffff
+        background-color: "var(--surface)"
 
-        Button { text: "删除" background-color: #F56C6C @click: "on_swipe_action" }
+        Button { text: "删除" background-color: "var(--danger)" @click: "on_swipe_action" }
 
         Label { text: "任务 1：整理需求文档" }
         Label { text: "任务 2：实现路径动画组件" }

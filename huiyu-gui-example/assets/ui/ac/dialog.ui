@@ -4,12 +4,12 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "Dialog 对话框 / Popup 弹出面板 / Notification 通知" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Dialog 对话框 / Popup 弹出面板 / Notification 通知" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     HLayout { width: match_parent height: wrap_content space: 12px
         Button { text: "显示对话框" width: 130px height: 38px @click: "show_dialog" }
-        Button { text: "显示弹出面板" width: 140px height: 38px background-color: #409eff color: #ffffff @click: "show_popup" }
+        Button { text: "显示弹出面板" width: 140px height: 38px background-color: "var(--primary)" color: "var(--surface)" @click: "show_popup" }
     }
-    Label { text: "消息通知：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    Label { text: "消息通知：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px }
     HLayout { width: match_parent height: wrap_content space: 12px
         Button { text: "Info" width: 90px height: 38px @click: "notify_info" }
         Button { text: "Warning" width: 90px height: 38px @click: "notify_warning" }

@@ -6,11 +6,11 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "Code 代码编辑器" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "支持按语言高亮（rust / ui / toml / plain）、行号、Tab 宽度与只读；可编辑区同样支持选区、拖拽与键盘输入。" font-size: 13px color: #909399 width: match_parent height: 22px multiline: true }
+    Label { text: "Code 代码编辑器" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "支持按语言高亮（rust / ui / toml / plain）、行号、Tab 宽度与只读；可编辑区同样支持选区、拖拽与键盘输入。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 22px multiline: true }
 
     # ===== 基本用法：Rust 高亮 + 行号 + 可编辑 =====
-    Label { text: "Rust（可编辑，显示行号，Tab=4）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+    Label { text: "Rust（可编辑，显示行号，Tab=4）" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     Code {
         text: "fn main() {
     let name = compute(2, 3);
@@ -19,18 +19,18 @@ VLayout {
         language: rust
         width: 520px height: 110px
         font-size: 14px tab-size: 4 show-line-numbers: true
-        background-color: #1e1e23 color: #d7dce4 keyword-color: #c678dd string-color: #98c379 number-color: #d19a66 comment-color: #5c6370 func-color: #61afef type-color: #e5c07b
+        background-color: "var(--text)" color: "var(--border)" keyword-color: #c678dd string-color: #98c379 number-color: #d19a66 comment-color: #5c6370 func-color: #61afef type-color: #e5c07b
     }
 
     # ===== 只读（展示用片段，不可编辑也不参与拖拽）=====
     # `language` 当前支持 rust / ui（Huiyu DSL）/ toml / plain（不识别的取值落 plain，即不高亮）。
-    Label { text: "Huiyu DSL（只读、不显示行号）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+    Label { text: "Huiyu DSL（只读、不显示行号）" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     Code {
         text: "# 本仓 .ui 片段同样可高亮：标签=类型色、属性名=属性色、# 开头=注释色"
         language: ui
         width: 520px height: 88px
         font-size: 14px show-line-numbers: false readonly: true
-        background-color: #1e1e23 color: #d7dce4 comment-color: #5c6370 type-color: #e5c07b
+        background-color: "var(--text)" color: "var(--border)" comment-color: #5c6370 type-color: #e5c07b
     }
     Code {
         text: "Window {
@@ -42,14 +42,14 @@ VLayout {
         language: ui
         width: 520px height: 112px
         font-size: 14px show-line-numbers: false readonly: true
-        background-color: #1e1e23 color: #d7dce4 type-color: #e5c07b keyword-color: #c678dd
+        background-color: "var(--text)" color: "var(--border)" type-color: #e5c07b keyword-color: #c678dd
     }
 
     # ===== 残余：代码编辑器的文字选区拖拽（框架自动接管，零 @drop 代码）=====
     # Code 与 TextArea/RichEditor 同法：同时声明 draggable + drop-target 即得——
     # 选中一段代码后 拖到本框内别处 = 就地移动；拖到另一个框 = 复制插入（源不变）。
     # 未落在选区上的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架；只读框两侧均不生效。
-    Label { text: "选区拖拽（框内拖=移动；跨框拖=复制）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+    Label { text: "选区拖拽（框内拖=移动；跨框拖=复制）" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout {
         space: 16px
         Code {
@@ -60,7 +60,7 @@ VLayout {
             draggable: true drop-target: true
             width: 260px height: 92px
             font-size: 14px show-line-numbers: true
-            background-color: #1e1e23 color: #d7dce4 keyword-color: #c678dd number-color: #d19a66
+            background-color: "var(--text)" color: "var(--border)" keyword-color: #c678dd number-color: #d19a66
         }
         Code {
             text: "fn main() {
@@ -70,8 +70,8 @@ VLayout {
             draggable: true drop-target: true
             width: 260px height: 92px
             font-size: 14px show-line-numbers: true
-            background-color: #1e1e23 color: #d7dce4 keyword-color: #c678dd number-color: #d19a66
+            background-color: "var(--text)" color: "var(--border)" keyword-color: #c678dd number-color: #d19a66
         }
     }
-    Label { text: "把左侧框里选中的代码拖进右侧框 → 复制到落点；在本框内拖动则移动。" font-size: 12px color: #909399 width: match_parent height: 20px }
+    Label { text: "把左侧框里选中的代码拖进右侧框 → 复制到落点；在本框内拖动则移动。" font-size: 12px color: "var(--text-muted)" width: match_parent height: 20px }
 }

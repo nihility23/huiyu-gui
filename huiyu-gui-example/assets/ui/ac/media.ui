@@ -4,26 +4,26 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Audio / Video 音视频" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "Audio 音频（非可视，纯播放组件）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "Audio / Video 音视频" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "Audio 音频（非可视，纯播放组件）" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "播放" width: 90px height: 36px background-color: #67c23a color: #ffffff @click: "audio_play" }
+        Button { text: "播放" width: 90px height: 36px background-color: "var(--success)" color: "var(--surface)" @click: "audio_play" }
         Button { text: "暂停" width: 90px height: 36px @click: "audio_pause" }
     }
-    Label { text: {{audio_status}} font-size: 13px color: #909399 width: match_parent height: 24px }
-    Label { text: "Video 视频（画面渲染区域，无控制条）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: {{audio_status}} font-size: 13px color: "var(--text-muted)" width: match_parent height: 24px }
+    Label { text: "Video 视频（画面渲染区域，无控制条）" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "选择视频文件" width: 130px height: 36px background-color: #409eff color: #ffffff @click: "video_pick_play" }
+        Button { text: "选择视频文件" width: 130px height: 36px background-color: "var(--primary)" color: "var(--surface)" @click: "video_pick_play" }
         Button { text: "暂停" width: 90px height: 36px @click: "video_pause" }
         Button { text: "继续" width: 90px height: 36px @click: "video_resume" }
     }
-    Label { text: {{video_status}} font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: {{video_status}} font-size: 13px color: "var(--text-muted)" width: match_parent height: 24px }
     Video {
         width: 480px
         height: 270px
@@ -31,5 +31,5 @@ VLayout {
         fit: contain
         background-color: #000000
     }
-    Label { text: "提示：点「选择视频文件」播本地 MP4/FLV/H.264；远程流仅 Web 端可播（.m3u8/.flv 自动分派播放器库），原生端只读本地文件；无文件时黑底" font-size: 13px color: #909399 width: match_parent height: 24px }
+    Label { text: "提示：点「选择视频文件」播本地 MP4/FLV/H.264；远程流仅 Web 端可播（.m3u8/.flv 自动分派播放器库），原生端只读本地文件；无文件时黑底" font-size: 13px color: "var(--text-muted)" width: match_parent height: 24px }
 }

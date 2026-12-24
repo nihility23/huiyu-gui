@@ -6,19 +6,19 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "PathAnimation 路径动画" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "沿 S 形贝塞尔路径运动（弧长参数化，缓动推进）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "PathAnimation 路径动画" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "沿 S 形贝塞尔路径运动（弧长参数化，缓动推进）" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
 
     BoxLayout {
         id: "track_area"
         width: match_parent
         height: 320px
-        background-color: #f5f7fa
+        background-color: "var(--surface-alt)"
         border: 1px solid #e4e7ed
         border-radius: 10px
 
-        Button { id: "ball" text: "●" width: 28px height: 28px font-size: 18px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 14px }
-        Button { id: "ball2" text: "◆" width: 28px height: 28px font-size: 16px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px }
+        Button { id: "ball" text: "●" width: 28px height: 28px font-size: 18px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 14px }
+        Button { id: "ball2" text: "◆" width: 28px height: 28px font-size: 16px color: "var(--surface)" background-color: "var(--danger)" border-width: 0 border-radius: 6px }
 
         # S 形路径：青蓝小球沿贝塞尔曲线往复
         PathAnimation {

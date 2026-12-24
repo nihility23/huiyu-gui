@@ -4,7 +4,7 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "Table 表格" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Table 表格" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     // 高度用 wrap_content：表高 = 表头 + 行数 × 行高，数据不够一页就收缩到末行下缘，
     // 既不出现纵向滚动条、也不在底部留白（行数由数据回填后自动写回，无需手工声明）。
     // 需要固定视口（如分页 / 巨量数据）时照旧写具体像素即可。
@@ -14,7 +14,7 @@ VLayout {
         data: {{table_data}}
         border-width: 1
         editable: true
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         selectable: true
         span-method: "arraySpanMethod"
         Column { field: "name" title: "姓名" width: 150 }
@@ -29,7 +29,7 @@ VLayout {
     # **同一条渲染分支**，所以首屏选中的行天然有底色，业务不必再自己在行上铺一张选中条。
     # 也可写 `selected-row: {{current_row}}` 让当前行跟随模型（运行期经 `Widget::set_attr` 回填）。
     # 越界下标（如数据还没推下来的构建期）不画任何底色、也不丢意图：行集到位后自动亮起。
-    Label { text: "首屏选中行 + 程序化选中（selected-row / set_selected_row，与点击同一条渲染分支）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "首屏选中行 + 程序化选中（selected-row / set_selected_row，与点击同一条渲染分支）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         id: "ac_selected_table"
         width: match_parent
@@ -37,9 +37,9 @@ VLayout {
         data: {{table_data}}
         selected-row: 1
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
-        :clicked { background-color: #ecf5ff; }
+        :clicked { background-color: "var(--primary-light)"; }
         Column { field: "name" title: "姓名（首屏即选中第 2 行）" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }
         Column { field: "city" title: "城市" width: 120 }
@@ -50,9 +50,9 @@ VLayout {
         Button { text: "选中末行" width: 100px height: 34px font-size: 13px @click: "on_tbl_select_last" }
         Button { text: "清除选中" width: 100px height: 34px font-size: 13px @click: "on_tbl_select_clear" }
     }
-    Label { text: {{table_select_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
+    Label { text: {{table_select_status}} font-size: 14px color: "var(--primary)" width: match_parent height: 26px }
 
-    Label { text: "分隔线样式（竖向列分隔线 + 自定义横线颜色）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "分隔线样式（竖向列分隔线 + 自定义横线颜色）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     // 默认仅有横向行分隔线（row-line 默认 true，column-line 默认 false）。
     // column-line: true 开启竖向列分隔线；两者的颜色与宽度均可各自配置（row-line-color / row-line-width / column-line-color / column-line-width）。
     Table {
@@ -60,7 +60,7 @@ VLayout {
         height: 220px
         data: {{table_data}}
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         column-line-color: #dcdfe6
         column-line-width: 1
@@ -73,7 +73,7 @@ VLayout {
         Column { field: "status" title: "状态" width: 120 }
     }
 
-    Label { text: "线族分列配置（外框 / 表体行列线 / 表头行列线各自开关）+ 单行颜色" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "线族分列配置（外框 / 表体行列线 / 表头行列线各自开关）+ 单行颜色" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     // 线一共五族，各有自己的开关 / 颜色 / 宽度：外框（border / border-color / border-width）、
     // 表体行线（row-line*）、表体列线（column-line*）、表头行线（header-row-line*）、表头列线（header-column-line*）。
     // 显式写过某族的开关（或配过它的色/宽）就只画那一族，不必再配 border-color；表头两族完全不写时
@@ -105,7 +105,7 @@ VLayout {
         Column { field: "status" title: "状态（离职/休假行走回调色，高于直写）" width: 200 }
     }
 
-    Label { text: "横向滚动 + 锁定列（列总宽超出表格宽度时，底部出现横向滚动条）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "横向滚动 + 锁定列（列总宽超出表格宽度时，底部出现横向滚动条）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     // 可滚列总宽 1510px + 锁定列 220px = 1730px：宽度用 match_parent 后表格实际宽由视口给定，
     // 拉到 1730px 可保证常规 1920 宽屏下中部视口仍然不够宽→ 横条恒定可见（窗口够宽时不溢出则不出条，属正常行为）。
     // 条带底缘自动出现横向滚动条（滚轮/触控板横向亦可推动，表头同步平移）。
@@ -118,7 +118,7 @@ VLayout {
         height: 240px
         data: {{wide_data}}
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         Column { field: "name" title: "姓名" width: 120 fixed: "left" }
         Column { field: "age" title: "年龄" width: 120 }
@@ -132,7 +132,7 @@ VLayout {
         Column { field: "status" title: "状态" width: 100 fixed: "right" }
     }
 
-    Label { text: "自定义列样式（图标+文本 / 标签 / 操作按钮）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "自定义列样式（图标+文本 / 标签 / 操作按钮）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     // 列内自定义单元格：Column 子节点即该列每格的渲染模板（Image 图标 / Label 标签 / Button 按钮）。
     // 子件 text/src 支持 "{{字段}}" 插值读取行数据；Button 的 @click 直接路由到视图同名回调（携行索引与行数据）。
     Table {
@@ -141,20 +141,20 @@ VLayout {
         data: {{styled_data}}
         row-height: 48px
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         Column { field: "date" title: "日期" width: 200
             Image { src: "{{icon}}" width: 20px height: 20px }
-            Label { text: "{{date}}" width: match_parent font-size: 14px color: #303133 v-align: center }
+            Label { text: "{{date}}" width: match_parent font-size: 14px color: "var(--text)" v-align: center }
         }
         Column { field: "name" title: "姓名" width: 160
-            Label { text: "{{name}}" width: 120 font-size: 14px color: #409eff background-color: #ecf5ff border-radius: 4px padding: 10px }
+            Label { text: "{{name}}" width: 120 font-size: 14px color: "var(--primary)" background-color: "var(--primary-light)" border-radius: 4px padding: 10px }
         }
         Column { field: "status" title: "状态" width: 140
-            Label { text: "{{status}}" width: 90 font-size: 14px color: #67c23a background-color: #f0f9eb border-radius: 4px padding: 10px }
+            Label { text: "{{status}}" width: 90 font-size: 14px color: "var(--success)" background-color: "var(--success-light)" border-radius: 4px padding: 10px }
         }
         Column { field: "op" title: "操作" width: 200
-            Button { text: "编辑" width: 68px height: 28px font-size: 13px color: #409eff background-color: #ffffff border-color: #409eff border-width: 1 radius: 4px @click: "on_edit_row" }
-            Button { text: "删除" width: 68px height: 28px font-size: 13px color: #ffffff background-color: #f56c6c radius: 4px @click: "on_delete_row" }
+            Button { text: "编辑" width: 68px height: 28px font-size: 13px color: "var(--primary)" background-color: "var(--surface)" border-color: "var(--primary)" border-width: 1 radius: 4px @click: "on_edit_row" }
+            Button { text: "删除" width: 68px height: 28px font-size: 13px color: "var(--surface)" background-color: "var(--danger)" radius: 4px @click: "on_delete_row" }
         }
     }
 
@@ -162,7 +162,7 @@ VLayout {
     # 只写 `draggable: true`：拾起任意行拖动即出现插入线，松手后行序就地生效并回写 {{dnd_table_data}} 模型。
     # 按下标存储的状态（选中行/悬停行/已勾选行集/编辑覆盖）随被拖行一同位移；
     # 点表头进入排序态后不再接管（行序由排序列决定），拖拽仍派发 @drop 交应用侧自行处理。
-    Label { text: "行拖拽重排（draggable: true：插入线跟随光标，勾选/选中/编辑态跟行走；排序激活时不接管）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "行拖拽重排（draggable: true：插入线跟随光标，勾选/选中/编辑态跟行走；排序激活时不接管）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         id: "ac_dnd_table"
         width: match_parent
@@ -170,7 +170,7 @@ VLayout {
         draggable: true
         data: {{dnd_table_data}}
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         selectable: true
         Column { field: "name" title: "姓名" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }
@@ -185,7 +185,7 @@ VLayout {
     # 表头列右缘 ±3.5px 拖拽即可调宽（光标变左右双向箭头），表级 column-resizable: false 可关；
     # min-width / max-width 约束拖拽范围，单列 resizable: false 禁止调宽；
     # 单元格文本超宽会截断为「…」，鼠标悬停该格时在表内浮层显示全文（最长不超过表宽）。
-    Label { text: "斑马线 + 单行自定义样式 + 列宽拖拽（min/max 约束）+ 超长文本省略与悬浮全显" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "斑马线 + 单行自定义样式 + 列宽拖拽（min/max 约束）+ 超长文本省略与悬浮全显" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         width: match_parent
         height: 260px
@@ -198,7 +198,7 @@ VLayout {
         // 「离职 / 休假着色行（浅红 / 浅橙）」的底纹下方能看到一条 6px 的表色窄带。
         row-gap: 6px
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         Column { field: "name" title: "姓名（可拖 100~220）" width: 150 min-width: 100 max-width: 220 }
         Column { field: "age" title: "年龄（不可拖）" width: 110 min-width: 80 resizable: false }
@@ -212,7 +212,7 @@ VLayout {
     # header-height 视作**单层**高度，表头总高 = 单层高 × 层数（此处三层 → 102px）；
     # 相邻同前缀的列横向合并，链长不足层数时缺的层由叶子格纵向补齐（部门 / 电话 / 邮箱跨下两层），
     # 只有一层的「状态」整格贯通；合并格四边按实际边界绘线，不会因合并而少边框。仅叶子格可点击排序。
-    Label { text: "多级表头（Column 嵌套分组：基本信息 / 联系方式）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "多级表头（Column 嵌套分组：基本信息 / 联系方式）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         width: match_parent
         height: 260px
@@ -220,7 +220,7 @@ VLayout {
         header-height: 34px
         row-height: 34px
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         Column { title: "基本信息"
             Column { title: "身份"
@@ -241,7 +241,7 @@ VLayout {
     # expand-all: true 默认展开全部节点；点首列节点前的 ▾/▸ 箭头切换展开/折叠（折叠父节点会收起整棵子树）。
     # 子行在首列自动缩进，层级深度由数据决定（可任意多级）。
     # 行类型只需普通派生结构体 + `children: Vec<Self>` 字段，TableItemData 由 blanket impl 兜底。
-    Label { text: "多级树形数据（tree / expand-all：首列箭头展开折叠，子行逐级缩进）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "多级树形数据（tree / expand-all：首列箭头展开折叠，子行逐级缩进）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         width: match_parent
         height: 300px
@@ -250,7 +250,7 @@ VLayout {
         expand-all: true
         row-height: 34px
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         stripe: true
         Column { field: "name" title: "部门 / 小组" width: 320 min-width: 200 }
@@ -265,7 +265,7 @@ VLayout {
     # scroll_to_offset / scroll_column_into_view / scroll_to_offset_x。
     # 纵向：8 行 × 44px = 352px 超出 220px 表高；横向：可滚列总宽超出中部视口 → 两个方向都出现滚动条。
     # 锁定列（姓名/状态）恒可见，不参与也不应参与横向定位（`scroll_column_into_view` 对它们返回 false）。
-    Label { text: "程序化滚动定位（scroll_to_row / scroll_row_into_view / scroll_to_bottom / scroll_column_into_view …）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "程序化滚动定位（scroll_to_row / scroll_row_into_view / scroll_to_bottom / scroll_column_into_view …）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Table {
         id: "ac_scroll_table"
         width: match_parent
@@ -273,7 +273,7 @@ VLayout {
         row-height: 44px
         data: {{wide_data}}
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         column-line: true
         Column { field: "name" title: "姓名" width: 120 fixed: "left" }
         Column { field: "age" title: "年龄" width: 120 }
@@ -298,5 +298,5 @@ VLayout {
         Button { text: "横向偏移 600px" width: 140px height: 34px font-size: 13px @click: "on_tbl_scroll_offset_x" }
         Button { text: "横向回到首列" width: 130px height: 34px font-size: 13px @click: "on_tbl_scroll_x_reset" }
     }
-    Label { text: {{table_scroll_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
+    Label { text: {{table_scroll_status}} font-size: 14px color: "var(--primary)" width: match_parent height: 26px }
 }

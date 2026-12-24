@@ -4,9 +4,9 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "DatePicker 日期选择 / Calendar 日历" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "DatePicker 日期选择 / Calendar 日历" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 29 }
-    Label { text: "范围选择（range: true，弹出左右两个日历，分别选开始/结束）：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    Label { text: "范围选择（range: true，弹出左右两个日历，分别选开始/结束）：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px }
     DatePicker { width: 260px height: 36px range: true placeholder: "选择日期范围" }
     Calendar { width: 320px height: 300px year: 2026 month: 9 selected-day: 29 }
 
@@ -14,10 +14,10 @@ VLayout {
     # DatePicker：鼠标移到输入框上时，右侧 📅 变成 ×，点一下清空选中值并派发 @change（value 为空串）；
     # 未开启时（上面那几个）该位置仍是普通「展开面板」点击，老项目行为不变。
     # 范围模式一并清空起止两段；只选了开始日期也能清。
-    Label { text: "可清除（clearable: true）· 悬停时 📅 变 ×，点击清空并派发空值 @change：" font-size: 14px color: #909399 width: match_parent height: 26px multiline: true }
+    Label { text: "可清除（clearable: true）· 悬停时 📅 变 ×，点击清空并派发空值 @change：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px multiline: true }
     DatePicker { width: 200px height: 36px year: 2026 month: 9 day: 29 clearable: true @change: "on_date_clear" }
     DatePicker { width: 260px height: 36px range: true clearable: true placeholder: "选择日期范围（可清除）" @change: "on_date_clear" }
     # Calendar：大面板没有悬停态可言，开启后头部右侧直接多一个 ×（仅在有选中日期时出现），点它清空高亮并派发空值。
-    Label { text: "可清除的日历（Calendar clearable: true）· 头部 × 只清选中、不翻月：" font-size: 14px color: #909399 width: match_parent height: 26px multiline: true }
+    Label { text: "可清除的日历（Calendar clearable: true）· 头部 × 只清选中、不翻月：" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px multiline: true }
     Calendar { width: 320px height: 300px year: 2026 month: 9 selected-day: 29 clearable: true @change: "on_date_clear" }
 }

@@ -4,14 +4,14 @@ VLayout {
     height: wrap_content
     space: 18px
     padding: 28px
-    Label { text: "GridLayout 网格布局（3 列）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "GridLayout 网格布局（3 列）" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     GridLayout {
         width: match_parent
         height: 220px
         columns: 3
         space: 8px
         padding: 8px
-        background-color: #f5f7fa
+        background-color: "var(--surface-alt)"
         Button { text: "Cell 1" width: match_parent height: match_parent @click: "on_button_click" }
         Button { text: "Cell 2" width: match_parent height: match_parent @click: "on_button_click" }
         Button { text: "Cell 3" width: match_parent height: match_parent @click: "on_button_click" }
@@ -19,7 +19,7 @@ VLayout {
         Button { text: "Cell 5" width: match_parent height: match_parent @click: "on_button_click" }
         Button { text: "Cell 6" width: match_parent height: match_parent @click: "on_button_click" }
     }
-    Label { text: "四列网格（标签内容）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "四列网格（标签内容）" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: match_parent
         height: 160px
@@ -36,14 +36,14 @@ VLayout {
         Label { text: "G" width: match_parent height: match_parent font-size: 20px }
         Label { text: "H" width: match_parent height: match_parent font-size: 20px }
     }
-    Label { text: "两列混合内容网格" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "两列混合内容网格" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: match_parent
         height: 200px
         columns: 2
         space: 10px
         padding: 10px
-        background-color: #fafbfc
+        background-color: "var(--surface-alt)"
         Button { text: "确定" width: match_parent height: match_parent @click: "on_button_click" }
         Button { text: "取消" width: match_parent height: match_parent @click: "on_button_click" }
         Input { placeholder: "用户名" width: match_parent height: match_parent }
@@ -55,13 +55,13 @@ VLayout {
     # ===== 跨格 / 流向 / 响应式列数 / 单元格内对齐 =====
     # 上方三个网格是**改造前的既有用法**（只写 columns + space + match_parent 子件），
     # 刻意一字不改地留在页面上：它们与下面四个新网格同屏，改版前后对照即零回归的现场证据。
-    Label { text: "跨格合并（col-span / row-span）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "跨格合并（col-span / row-span）" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: 420px
         height: 200px
         columns: 4
         space: 10px
-        background-color: #f0f9eb
+        background-color: "var(--success-light)"
         Label { text: "横跨两列" col-span: 2 width: match_parent height: match_parent font-size: 16px }
         Label { text: "B" width: match_parent height: match_parent font-size: 16px }
         Label { text: "C" width: match_parent height: match_parent font-size: 16px }
@@ -69,14 +69,14 @@ VLayout {
         Label { text: "E" width: match_parent height: match_parent font-size: 16px }
         Label { text: "F" width: match_parent height: match_parent font-size: 16px }
     }
-    Label { text: "列优先填充（flow: column，与首个网格同为 3 列 6 件）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "列优先填充（flow: column，与首个网格同为 3 列 6 件）" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: 420px
         height: 150px
         columns: 3
         space: 10px
         flow: column
-        background-color: #ecf5ff
+        background-color: "var(--primary-light)"
         Label { text: "1" width: match_parent height: match_parent font-size: 16px }
         Label { text: "2" width: match_parent height: match_parent font-size: 16px }
         Label { text: "3" width: match_parent height: match_parent font-size: 16px }
@@ -84,14 +84,14 @@ VLayout {
         Label { text: "5" width: match_parent height: match_parent font-size: 16px }
         Label { text: "6" width: match_parent height: match_parent font-size: 16px }
     }
-    Label { text: "响应式列数（auto-fit + min-cell-width，拖动窗口宽度看列数变化）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "响应式列数（auto-fit + min-cell-width，拖动窗口宽度看列数变化）" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: match_parent
         height: 160px
         auto-fit: true
         min-cell-width: 120px
         space: 10px
-        background-color: #fdf6ec
+        background-color: "var(--warning-light)"
         Label { text: "A" width: match_parent height: match_parent font-size: 16px }
         Label { text: "B" width: match_parent height: match_parent font-size: 16px }
         Label { text: "C" width: match_parent height: match_parent font-size: 16px }
@@ -101,7 +101,7 @@ VLayout {
         Label { text: "G" width: match_parent height: match_parent font-size: 16px }
         Label { text: "H" width: match_parent height: match_parent font-size: 16px }
     }
-    Label { text: "单元格内对齐（容器 h-align/v-align 作整格缺省，子件可覆盖）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    Label { text: "单元格内对齐（容器 h-align/v-align 作整格缺省，子件可覆盖）" font-size: 18px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     GridLayout {
         width: 420px
         height: 180px
@@ -110,9 +110,9 @@ VLayout {
         padding: 10px
         h-align: center
         v-align: center
-        background-color: #fafbfc
+        background-color: "var(--surface-alt)"
         Label { text: "跟随容器居中" width: 100px height: 28px font-size: 14px background-color: #e1f3d8 }
-        Label { text: "本格覆盖左上" width: 100px height: 28px font-size: 14px h-align: left v-align: top background-color: #fde2e2 }
+        Label { text: "本格覆盖左上" width: 100px height: 28px font-size: 14px h-align: left v-align: top background-color: "var(--danger-light)" }
         Label { text: "填满整格" width: match_parent height: match_parent font-size: 14px }
     }
 }

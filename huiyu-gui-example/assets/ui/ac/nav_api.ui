@@ -4,17 +4,17 @@ VLayout {
     height: wrap_content
     space: 16px
     padding: 28px
-    Label { text: "Breadcrumb 面包屑 / Steps 步骤条" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "以下组件已实现 Widget trait 并注册到 create_widget，可在 .ui 文件中声明式使用。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+    Label { text: "Breadcrumb 面包屑 / Steps 步骤条" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "以下组件已实现 Widget trait 并注册到 create_widget，可在 .ui 文件中声明式使用。" font-size: 14px color: "var(--success)" width: match_parent height: 26px }
 
-    Label { text: "【Breadcrumb 面包屑】 separator 属性 + BreadcrumbItem 子节点" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【Breadcrumb 面包屑】 separator 属性 + BreadcrumbItem 子节点" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     Breadcrumb { separator: "/" width: match_parent height: 30px
         BreadcrumbItem { label: "首页" href: "/" }
         BreadcrumbItem { label: "用户管理" href: "/users" }
         BreadcrumbItem { label: "详情" }
     }
 
-    Label { text: "【Steps 步骤条】 current 属性 + Step 子节点（当前第 2 步）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【Steps 步骤条】 current 属性 + Step 子节点（当前第 2 步）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     Steps { current: 1 width: match_parent height: 90px
         Step { label: "填写信息" }
         Step { label: "确认订单" }

@@ -9,18 +9,13 @@
 //! `#[wasm_bindgen(start)]` 入口、Android 导出 `android_main`。
 
 pub mod view;
+/// 换肤色板与主题/Style token 装配（仿 ecg-mis 架构，示例三套皮肤（默认蓝/护眼绿/典雅紫））。
+pub mod skin_store;
 // Word 预览后端（docboss），仅桌面 + preview feature 参与编译（见文件内 cfg）。
 mod preview_word;
 
 use huiyu_gui::core::app::app::Application;
 use huiyu_gui::core::common::global_api;
-use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Color, Theme, ThemeType};
-
-/// 配置浅色主题、注册示例 "rose" 主题（三端共用；启动页已上提为 `app_main!` 参数）。
-///
-/// 示例界面均为浅色设计，切到浅色主题避免 Input/Select/TextArea/滚动条沿用默认深灰
-/// 而呈现近黑。"rose" 演示【Rust 侧扩展自定义主题】：以浅色为基准改几处关键色后按名注册，
-/// 运行时可用 `set_theme_by_name("rose")` 切换（见 launcher 视图的主题按钮）。
 fn configure(_app: &mut Application) {
     // `cb-hang` 验证 feature：把看门狗判死阈值压到 1500ms，使 `cb_burn` 的 3s 忙等能被真实检出。
     // 必须早于泵线程首轮（看门狗首次读阈值 Lazy），configure 正是这个时机。
@@ -49,11 +44,10 @@ fn configure(_app: &mut Application) {
     // 这里把示例的三份片段按 DSL 里逐字相同的路径键烘进动态资源表，四端取到同一份字节。
     view::loader::register_fragments();
 
-    set_theme_by_type(ThemeType::Light);
-
-    // rose：以 light（已对齐 Element Plus）为基准，按 Element 取色法把所有色相相关字段
-    // 统一改写为玫红色系（见 [`build_rose_theme`]）。此处仅登记，切换由 launcher 主题按钮触发。
-    register_theme("rose", build_rose_theme());
+    // 换肤装配：注册三套由 SkinPalette 派生的命名 Theme 与运行期 Style token，
+    // 并恢复上次选择的皮肤（桌面 data/skin.txt，其它端内存默认浅色）。
+    // launcher 主题按钮经 skin_store::apply 同时切换 Theme + set_style_tokens，不重建 widget。
+    skin_store::init();
 
     // 实机对照：登记一条常驻导航层 rail（48px 左侧条带，框架独占、跨导航不销毁），
     // 但用 retain_persistent_on 把它**门控**到 rail+overlay 演示页——只有进入 `ui/ac/rail_overlay_demo`
@@ -68,59 +62,6 @@ fn configure(_app: &mut Application) {
     // Word 预览后端：把基于 docboss 的渲染器注入 core（仅桌面 + preview feature）。
     #[cfg(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux")))]
     preview_word::register();
-}
-
-/// 构建示例 "rose" 自定义主题（Rust 侧扩展通道）。
-///
-/// 以 [`light_theme`]（已对齐 Element Plus）为基准，按 Element 取色法把**所有色相相关字段**
-/// 统一改写为玫红色系（Material pink：500 `#E91E63` / 300 `#F06292` / 100 `#F8BBD0` / 50 `#FCE4EC`），
-/// 使主色、强调态、选中态、焦点环、悬浮底色全链路一致。抽出为独立函数供 [`configure`] 注册与单测复用。
-pub fn build_rose_theme() -> Theme {
-    let mut rose = light_theme();
-    // 基础色
-    rose.primary_color = Color::rgb(233, 30, 99);
-    rose.surface_color = Color::rgb(255, 245, 248);
-    rose.background_color = Color::rgb(252, 228, 236);
-    rose.on_surface_color = Color::rgb(60, 20, 35);
-    rose.on_background_color = Color::rgb(60, 20, 35);
-    rose.label_text_color = Color::rgb(60, 20, 35);
-    rose.border_color = Color::rgb(248, 187, 208);
-    rose.border_focused_color = Color::rgb(233, 30, 99);
-    rose.focus_ring_color = Color::rgb(233, 30, 99);
-    // Button
-    rose.button_bg_hover = Color::rgb(252, 228, 236);
-    rose.button_bg_pressed = Color::rgb(248, 187, 208);
-    rose.button_border_hover = Color::rgb(244, 143, 177);
-    rose.button_border_pressed = Color::rgb(233, 30, 99);
-    rose.button_text_color = Color::rgb(106, 51, 70);
-    // Input
-    rose.input_fg_color = Color::rgb(106, 51, 70);
-    rose.input_cursor_color = Color::rgb(233, 30, 99);
-    rose.input_selection_color = Color::rgba(233, 30, 99, 80);
-    rose.input_border_hover = Color::rgb(240, 98, 146);
-    rose.input_border_focused = Color::rgb(233, 30, 99);
-    // Select
-    rose.select_option_bg_hover = Color::rgb(252, 228, 236);
-    rose.select_option_text_color = Color::rgb(106, 51, 70);
-    // List
-    rose.list_item_bg_hover = Color::rgb(252, 228, 236);
-    rose.list_item_bg_selected = Color::rgba(233, 30, 99, 40);
-    rose.list_button_bg_hover = Color::rgb(252, 228, 236);
-    rose.list_button_text_hover = Color::rgb(233, 30, 99);
-    rose.list_item_text_color = Color::rgb(106, 51, 70);
-    // CheckBox
-    rose.checkbox_checked_bg = Color::rgb(233, 30, 99);
-    rose.checkbox_hover_bg = Color::rgb(252, 228, 236);
-    rose.checkbox_border_hover = Color::rgb(233, 30, 99);
-    rose.checkbox_text_color = Color::rgb(106, 51, 70);
-    // Radio
-    rose.radio_selected_dot = Color::rgb(233, 30, 99);
-    rose.radio_border_focused = Color::rgb(233, 30, 99);
-    rose.radio_text_color = Color::rgb(106, 51, 70);
-    // Dialog
-    rose.dialog_title_bg_color = Color::rgb(248, 187, 208);
-    rose.dialog_mask_color = Color::rgba(120, 20, 60, 110);
-    rose
 }
 
 /// 桌面日志初始化（仅桌面；宏参数 `desktop_setup` 引用，项目约定诊断需 DEBUG 级别）。
@@ -142,104 +83,39 @@ huiyu_gui::app_main! {
     desktop_setup = crate::init_logging,
 }
 
-/// 主题切换回归测试：钉住五套主题（light / gray / dark_gray / rose / ocean）在运行时
-/// 都能按名切换、并把新的颜色值应用到全局 [`get_theme`]。
+/// 换肤回归测试：钉住三套皮肤（默认蓝 / 护眼绿 / 典雅紫）在运行时
+/// 都能按名切换，且命名 Theme 与 Style token 表同步由同一份 SkinPalette 派生。
 ///
-/// - light/gray/dark_gray：core 启动即预注册；
-/// - rose：走 Rust 侧 [`register_theme`] 通道（[`build_rose_theme`] 复用真实取色）；
-/// - ocean：走 DSL 侧通道——把**真实的** launcher.ui 过一遍 `parse_layout` +
-///   `extract_dsl_themes`，验证 `Theme { ... }` 块（含 8 位 hex 半透明色）被正确提取注册。
-///
-/// 注：全局 `CURRENT_THEME` 是共享可变态，故本用例把五次切换收敛进单个 test 函数顺序执行，
-/// 避免与并行用例争写；每次 `set_theme_by_name` 后都立即 drop 读锁再切下一个，防 RwLock 自死锁。
+/// 全局 `CURRENT_THEME` / `STYLE_TOKENS` 是共享可变态，故三次切换收敛进单个 test 顺序执行，
+/// 避免与并行用例争写；用 `apply_without_persist` 避免单测写本地皮肤偏好文件。
 #[cfg(test)]
 mod theme_switch_tests {
     use super::*;
-    use huiyu_gui::core::theme::{current_theme_name, extract_dsl_themes, get_registered_theme, get_theme, set_theme_by_name};
-    use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+    use huiyu_gui::core::theme::{Color, current_theme_name, get_theme};
+    use huiyu_gui::core::ui::style_sheet;
+    use skin_store::{ALL, Skin};
 
-    fn rgb(t: Color, r: u8, g: u8, b: u8) -> bool {
-        t == Color::rgb(r, g, b)
+    fn hex_color(hex: &str) -> Color {
+        let h = hex.trim_start_matches('#');
+        let ch = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap();
+        Color::rgb(ch(0), ch(2), ch(4))
     }
 
     #[test]
-    fn five_themes_switch_and_apply_colors_at_runtime() {
-        // ---- light：Element Plus 浅色 ----
-        assert!(set_theme_by_name("light"), "light 应已预注册");
-        assert_eq!(current_theme_name(), "light");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 64, 158, 255), "light 主色应为 #409EFF");
-            assert!(rgb(t.background_color, 242, 243, 245), "light 背景应为 #f2f3f5");
-            assert!(rgb(t.on_surface_color, 48, 49, 51), "light 表面文字应为 #303133");
+    fn three_skins_switch_theme_and_style_tokens_together() {
+        skin_store::register_themes();
+        for skin in ALL {
+            skin_store::apply_without_persist(skin);
+            assert_eq!(current_theme_name(), skin.name());
+            assert_eq!(skin_store::current(), skin);
+            let p = skin.palette();
+            assert_eq!(get_theme().primary_color, hex_color(p.primary), "{} 主色", skin.label());
+            assert_eq!(get_theme().surface_color, hex_color(p.surface), "{} 表面色", skin.label());
+            assert_eq!(style_sheet::style_tokens(), p.tokens(), "{} token 表", skin.label());
         }
-
-        // ---- gray：Element 中性浅灰 ----
-        assert!(set_theme_by_name("gray"), "gray 应已预注册");
-        assert_eq!(current_theme_name(), "gray");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 64, 158, 255), "gray 主色应为 #409EFF");
-            assert!(rgb(t.surface_color, 240, 242, 245), "gray 表面应为 #f0f2f5");
-            assert!(rgb(t.background_color, 235, 237, 240), "gray 背景应为 #ebedf0");
-        }
-
-        // ---- dark_gray：Element Plus 暗色 ----
-        assert!(set_theme_by_name("dark_gray"), "dark_gray 应已预注册");
-        assert_eq!(current_theme_name(), "dark_gray");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 64, 158, 255), "dark_gray 主色应为 #409EFF");
-            assert!(rgb(t.background_color, 20, 20, 20), "dark_gray 背景应为 #141414");
-            assert!(rgb(t.on_surface_color, 229, 234, 243), "dark_gray 表面文字应为 #e5eaf3");
-        }
-
-        // ---- rose：Rust 侧 register_theme 通道 ----
-        register_theme("rose", build_rose_theme());
-        assert!(set_theme_by_name("rose"), "rose 注册后应可切换");
-        assert_eq!(current_theme_name(), "rose");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 233, 30, 99), "rose 主色应为 #E91E63");
-            assert!(rgb(t.background_color, 252, 228, 236), "rose 背景应为 #fce4ec");
-            // 未覆写的字段应沿用 light 基准（验证继承链未被破坏）。
-            assert!(rgb(t.select_dropdown_bg, 255, 255, 255), "rose 下拉底应沿用 light 白");
-        }
-
-        // ---- ocean：DSL 侧 Theme 块通道（解析真实 launcher.ui）----
-        let src = include_str!("../assets/ui/ac/launcher.ui");
-        let mut comps = parse_layout(src);
-        extract_dsl_themes(&mut comps);
-        assert!(
-            get_registered_theme("ocean").is_some(),
-            "ocean 应由 DSL Theme 块解析并注册"
-        );
-        assert!(set_theme_by_name("ocean"), "ocean 注册后应可切换");
-        assert_eq!(current_theme_name(), "ocean");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 79, 195, 247), "ocean 主色应为 #4fc3f7");
-            assert!(rgb(t.background_color, 8, 32, 46), "ocean 背景应为 #08202e");
-            // 8 位 hex 半透明字段：#4fc3f750 → alpha 0x50=80。
-            assert_eq!(
-                t.input_selection_color,
-                Color::rgba(79, 195, 247, 80),
-                "ocean 选区色应为 #4fc3f750（8 位 hex alpha）"
-            );
-            // #000000aa → alpha 0xaa=170。
-            assert_eq!(
-                t.dialog_mask_color,
-                Color::rgba(0, 0, 0, 170),
-                "ocean 遮罩色应为 #000000aa（8 位 hex alpha）"
-            );
-        }
-
-        // ---- 切回 light：证明运行时可反复重应用（非一次性）----
-        assert!(set_theme_by_name("light"), "应能切回 light");
-        {
-            let t = get_theme();
-            assert!(rgb(t.primary_color, 64, 158, 255), "切回 light 主色应恢复 #409EFF");
-            assert!(rgb(t.background_color, 242, 243, 245), "切回 light 背景应恢复 #f2f3f5");
-        }
+        // 切回默认蓝：证明运行时可反复重应用（非一次性）
+        skin_store::apply_without_persist(Skin::Blue);
+        assert_eq!(current_theme_name(), "blue");
+        assert_eq!(skin_store::current(), Skin::Blue);
     }
 }

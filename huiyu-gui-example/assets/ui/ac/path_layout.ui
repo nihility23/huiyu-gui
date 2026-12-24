@@ -5,8 +5,8 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "PathLayout 路径布局" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "5 个按钮沿弧形路径均匀分布（rotate-along 跟随切线）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "PathLayout 路径布局" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "5 个按钮沿弧形路径均匀分布（rotate-along 跟随切线）" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
 
     PathLayout {
         id: "arc_menu"
@@ -17,14 +17,14 @@ VLayout {
         offset: 0.0
         rotate-along: true
 
-        Button { text: "首页" width: 60px height: 34px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px }
-        Button { text: "发现" width: 60px height: 34px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px }
-        Button { text: "消息" width: 60px height: 34px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px }
-        Button { text: "购物车" width: 60px height: 34px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px }
-        Button { text: "我的" width: 60px height: 34px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px }
+        Button { text: "首页" width: 60px height: 34px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px }
+        Button { text: "发现" width: 60px height: 34px color: "var(--surface)" background-color: "var(--success)" border-width: 0 border-radius: 6px }
+        Button { text: "消息" width: 60px height: 34px color: "var(--surface)" background-color: "var(--warning)" border-width: 0 border-radius: 6px }
+        Button { text: "购物车" width: 60px height: 34px color: "var(--surface)" background-color: "var(--danger)" border-width: 0 border-radius: 6px }
+        Button { text: "我的" width: 60px height: 34px color: "var(--surface)" background-color: "var(--text-muted)" border-width: 0 border-radius: 6px }
     }
 
-    Label { text: "间距分布模式（distribute=spacing，每 90px 放一个）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "间距分布模式（distribute=spacing，每 90px 放一个）" font-size: 15px color: "var(--text)" width: match_parent height: 26px }
     PathLayout {
         id: "spacing_line"
         width: match_parent
@@ -34,11 +34,11 @@ VLayout {
         spacing: 90
         rotate-along: false
 
-        Label { text: "A" font-size: 18px color: #1f2329 width: 24px height: 24px }
-        Label { text: "B" font-size: 18px color: #1f2329 width: 24px height: 24px }
-        Label { text: "C" font-size: 18px color: #1f2329 width: 24px height: 24px }
-        Label { text: "D" font-size: 18px color: #1f2329 width: 24px height: 24px }
-        Label { text: "E" font-size: 18px color: #1f2329 width: 24px height: 24px }
-        Label { text: "F" font-size: 18px color: #1f2329 width: 24px height: 24px }
+        Label { text: "A" font-size: 18px color: "var(--text)" width: 24px height: 24px }
+        Label { text: "B" font-size: 18px color: "var(--text)" width: 24px height: 24px }
+        Label { text: "C" font-size: 18px color: "var(--text)" width: 24px height: 24px }
+        Label { text: "D" font-size: 18px color: "var(--text)" width: 24px height: 24px }
+        Label { text: "E" font-size: 18px color: "var(--text)" width: 24px height: 24px }
+        Label { text: "F" font-size: 18px color: "var(--text)" width: 24px height: 24px }
     }
 }

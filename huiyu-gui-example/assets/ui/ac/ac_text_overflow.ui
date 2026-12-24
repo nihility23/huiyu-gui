@@ -8,34 +8,34 @@ VLayout {
     padding: 24px
 
     # ① elide 三档（单行 · 固定宽 300px · 同一段中英混排长文）
-    Label { text: "文本溢出与测量 · elide / max-lines / measure_text" font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
-    Label { text: "① elide 三档（单行 · 固定宽 300px · 同一段中英混排长文）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+    Label { text: "文本溢出与测量 · elide / max-lines / measure_text" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
+    Label { text: "① elide 三档（单行 · 固定宽 300px · 同一段中英混排长文）" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: 20px }
     HLayout { width: match_parent height: wrap_content space: 12px v-align: center
-        Label { text: "end →" font-size: 12px color: #606266 width: 60px height: wrap_content }
-        Label { text: "这是一段会被末尾省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: end width: 300px height: 20px font-size: 12px color: #1f2329 background-color: #ffffff }
+        Label { text: "end →" font-size: 12px color: "var(--text)" width: 60px height: wrap_content }
+        Label { text: "这是一段会被末尾省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: end width: 300px height: 20px font-size: 12px color: "var(--text)" background-color: "var(--surface)" }
     }
     HLayout { width: match_parent height: wrap_content space: 12px v-align: center
-        Label { text: "start →" font-size: 12px color: #606266 width: 60px height: wrap_content }
-        Label { text: "这是一段会被头部省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: start width: 300px height: 20px font-size: 12px color: #1f2329 background-color: #ffffff }
+        Label { text: "start →" font-size: 12px color: "var(--text)" width: 60px height: wrap_content }
+        Label { text: "这是一段会被头部省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: start width: 300px height: 20px font-size: 12px color: "var(--text)" background-color: "var(--surface)" }
     }
     HLayout { width: match_parent height: wrap_content space: 12px v-align: center
-        Label { text: "middle →" font-size: 12px color: #606266 width: 60px height: wrap_content }
-        Label { text: "这是一段会被中间省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: middle width: 300px height: 20px font-size: 12px color: #1f2329 background-color: #ffffff }
+        Label { text: "middle →" font-size: 12px color: "var(--text)" width: 60px height: wrap_content }
+        Label { text: "这是一段会被中间省略号截断的很长的中英文混排 Label 文本 sample content tail" elide: middle width: 300px height: 20px font-size: 12px color: "var(--text)" background-color: "var(--surface)" }
     }
 
     # ② max-lines 行数上限（多行 · 限 2 行 · 末行补 …）
-    Label { text: "② max-lines 行数上限（多行折行后限 2 行 · 末行按 elide 补 …）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
-    Label { text: "这是一段较长的说明文字，用来演示 max-lines 限制最多两行显示；超出部分会在第二行末尾按 elide 的方向补省略号，而不再继续往下折行显示后面的内容文字 sample remaining text。" multiline: true elide: end max-lines: 2 width: 380px height: wrap_content font-size: 12px color: #1f2329 background-color: #ffffff }
+    Label { text: "② max-lines 行数上限（多行折行后限 2 行 · 末行按 elide 补 …）" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: 20px }
+    Label { text: "这是一段较长的说明文字，用来演示 max-lines 限制最多两行显示；超出部分会在第二行末尾按 elide 的方向补省略号，而不再继续往下折行显示后面的内容文字 sample remaining text。" multiline: true elide: end max-lines: 2 width: 380px height: wrap_content font-size: 12px color: "var(--text)" background-color: "var(--surface)" }
 
     # ③ 六件接线代表：Button（同一套 wrap_and_elide）
-    Label { text: "③ 六件通用（Label / Button / Tab 页签 / Table 单元格 / List 行）——此处示范 Button" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+    Label { text: "③ 六件通用（Label / Button / Tab 页签 / Table 单元格 / List 行）——此处示范 Button" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: 20px }
     Button { text: "这是一段会按按钮宽度末尾省略的很长按钮标题文字 sample tail" elide: end width: 240px height: 30px font-size: 12px }
 
     # ④ emoji / 图标 run 切段（依赖系统字体的逐 codepoint 回退，缺字体不 panic）
-    Label { text: "④ emoji / 图标按 run 切段（中英 + emoji 混排，缺字体不 panic）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
-    Label { text: "文本 😀 emoji ⚙ 齿轮图标 与 中文 CJK 混排，靠 cosmic-text 逐 codepoint 字体回退跨 face 切段渲染。" font-size: 13px color: #1f2329 width: match_parent height: wrap_content multiline: true background-color: #ffffff }
+    Label { text: "④ emoji / 图标按 run 切段（中英 + emoji 混排，缺字体不 panic）" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: 20px }
+    Label { text: "文本 😀 emoji ⚙ 齿轮图标 与 中文 CJK 混排，靠 cosmic-text 逐 codepoint 字体回退跨 face 切段渲染。" font-size: 13px color: "var(--text)" width: match_parent height: wrap_content multiline: true background-color: "var(--surface)" }
 
     # ⑤ measure_text 读数 vs wrap_content 盒高（复用同一估算出口）
-    Label { text: "⑤ measure_text 读数 vs wrap_content 盒高（复用同一估算出口）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
-    Label { text: {{to_measure_reading}} font-size: 12px color: #409EFF width: match_parent height: wrap_content multiline: true }
+    Label { text: "⑤ measure_text 读数 vs wrap_content 盒高（复用同一估算出口）" font-size: 13px font-weight: bold color: "var(--text)" width: match_parent height: 20px }
+    Label { text: {{to_measure_reading}} font-size: 12px color: "var(--primary)" width: match_parent height: wrap_content multiline: true }
 }

@@ -4,10 +4,10 @@ VLayout {
     height: wrap_content
     space: 16px
     padding: 28px
-    Label { text: "Badge 徽标" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "type 主题：primary / success / warning / error / info（error 为默认红，danger 是同义旧名）。" font-size: 14px color: #67c23a width: match_parent height: 24px }
+    Label { text: "Badge 徽标" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "type 主题：primary / success / warning / error / info（error 为默认红，danger 是同义旧名）。" font-size: 14px color: "var(--success)" width: match_parent height: 24px }
 
-    Label { text: "【主题类型】" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【主题类型】" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 52px height: 32px value: "1" type: primary  Label { text: "Primary" width: match_parent height: match_parent h-align: center v-align: center } }
         Badge { width: 52px height: 32px value: "2" type: success  Label { text: "Success" width: match_parent height: match_parent h-align: center v-align: center } }
@@ -16,7 +16,7 @@ VLayout {
         Badge { width: 52px height: 32px value: "5" type: info     Label { text: "Info"    width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【自定义内容】value 任意文本 + prefix/suffix 前后缀（如「共 8 条」）+ max 溢出" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【自定义内容】value 任意文本 + prefix/suffix 前后缀（如「共 8 条」）+ max 溢出" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 60px height: 32px value: "New" type: warning Label { text: "Feature" width: match_parent height: match_parent h-align: center v-align: center } }
         Badge { width: 60px height: 32px value: "8" prefix: "共 " suffix: " 条" type: primary Label { text: "Records" width: match_parent height: match_parent h-align: center v-align: center } }
@@ -25,14 +25,14 @@ VLayout {
         Badge { width: 52px height: 32px is-dot: true type: error Label { text: "Todo" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【定位角 + 配色自定义】corner 四角定位 + text-color 文字色 + border-color 描边" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【定位角 + 配色自定义】corner 四角定位 + text-color 文字色 + border-color 描边" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 48px space: 40px v-align: center
-        Badge { width: 64px height: 40px value: "TL" corner: top-left background-color: #1e1e23 Label { text: "左上" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 64px height: 40px value: "BR" corner: bottom-right background-color: #1e1e23 Label { text: "右下" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 64px height: 40px value: "99" corner: top-right text-color: #303133 border-color: #f56c6c border-width: 2px color: #fde2e2 background-color: #1e1e23 Label { text: "描边" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 64px height: 40px value: "TL" corner: top-left background-color: "var(--text)" Label { text: "左上" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 64px height: 40px value: "BR" corner: bottom-right background-color: "var(--text)" Label { text: "右下" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 64px height: 40px value: "99" corner: top-right text-color: #303133 border-color: "var(--danger)" border-width: 2px color: "var(--danger-light)" background-color: "var(--text)" Label { text: "描边" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【偏移与字号】offset-x / offset-y 在定位角基础上叠加像素偏移（可负值内收）；font-size 调整标记字号" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【偏移与字号】offset-x / offset-y 在定位角基础上叠加像素偏移（可负值内收）；font-size 调整标记字号" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 56px space: 40px v-align: center
         Badge { width: 68px height: 36px value: "6" type: primary offset-x: 8px offset-y: 8px Label { text: "右下移" width: match_parent height: match_parent h-align: center v-align: center } }
         Badge { width: 68px height: 36px value: "6" type: success offset-x: -8px offset-y: -8px Label { text: "向内收" width: match_parent height: match_parent h-align: center v-align: center } }
@@ -40,7 +40,7 @@ VLayout {
         Badge { width: 72px height: 36px value: "18" font-size: 18px color: #7c3aed Label { text: "大字号" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【隐藏与零值】hidden 隐藏标记但内容照常显示；show-zero: true 时计数为 0 隐藏标记（默认 false 则显示 0）" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【隐藏与零值】hidden 隐藏标记但内容照常显示；show-zero: true 时计数为 0 隐藏标记（默认 false 则显示 0）" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 72px height: 32px value: "99" hidden: true Label { text: "已隐藏" width: match_parent height: match_parent h-align: center v-align: center } }
         Badge { width: 72px height: 32px value: "0" show-zero: false type: success Label { text: "显示 0" width: match_parent height: match_parent h-align: center v-align: center } }
@@ -48,7 +48,7 @@ VLayout {
         Badge { width: 72px height: 32px is-dot: true hidden: true Label { text: "隐藏圆点" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【包裹图标】内容可为 Image 等任意组件，标记锚定内容右上角并溢出绘制" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【包裹图标】内容可为 Image 等任意组件，标记锚定内容右上角并溢出绘制" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 60px space: 48px v-align: center
         Badge { width: 44px height: 40px is-dot: true type: error Image { src: "assets/image/bubble.png" width: match_parent height: match_parent fit: contain } }
         Badge { width: 44px height: 40px value: "6" type: primary Image { src: "assets/image/bubble.png" width: match_parent height: match_parent fit: contain } }
@@ -56,7 +56,7 @@ VLayout {
         Badge { width: 44px height: 40px value: "1" corner: bottom-right type: info Image { src: "assets/image/bubble.png" width: match_parent height: match_parent fit: contain } }
     }
 
-    Label { text: "【动态计数】绑定模型字段 badge_count，点击「+1」由属性绑定自动刷新" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【动态计数】绑定模型字段 badge_count，点击「+1」由属性绑定自动刷新" font-size: 15px font-weight: bold color: "var(--text)" width: match_parent height: 24px }
     HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 96px height: 36px value: {{badge_count}} type: primary Button { text: "点击 +1" width: match_parent height: match_parent @click: "on_badge_click" } }
     }

@@ -4,10 +4,10 @@ VLayout {
     height: wrap_content
     space: 16px
     padding: 28px
-    Label { text: "MenuBar 菜单栏 / ToolBar 工具栏" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "窗口结构组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+    Label { text: "MenuBar 菜单栏 / ToolBar 工具栏" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "窗口结构组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: "var(--success)" width: match_parent height: 26px }
 
-    Label { text: "【MenuBar 菜单栏】 MenuSeparator 分割线 + enabled 禁用 + id（供 on_create 动态编辑子菜单，点「新建」追加子项）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【MenuBar 菜单栏】 MenuSeparator 分割线 + enabled 禁用 + id（供 on_create 动态编辑子菜单，点「新建」追加子项）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     MenuBar { id: "main_menu" width: match_parent height: 30px
         Menu { label: "文件"
             MenuItem { label: "新建" shortcut: "Ctrl+N" @click: "on_menu_new" }
@@ -24,13 +24,13 @@ VLayout {
         Menu { label: "视图" }
     }
 
-    Label { text: "【ToolBar 工具栏】 ToolButton 子节点（label + 可选 icon + @click）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【ToolBar 工具栏】 ToolButton 子节点（label + 可选 icon + @click）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     ToolBar { width: match_parent height: 40px
         ToolButton { label: "保存" icon: "S" @click: "on_tool_save" }
         ToolButton { label: "撤销" icon: "U" @click: "on_tool_undo" }
         ToolButton { label: "重做" icon: "R" @click: "on_tool_redo" }
     }
 
-    Label { text: "最近触发:" font-size: 14px color: #409eff width: match_parent height: 24px }
-    Label { text: {{menu_toolbar_status}} font-size: 14px color: #409eff width: match_parent height: 24px }
+    Label { text: "最近触发:" font-size: 14px color: "var(--primary)" width: match_parent height: 24px }
+    Label { text: {{menu_toolbar_status}} font-size: 14px color: "var(--primary)" width: match_parent height: 24px }
 }

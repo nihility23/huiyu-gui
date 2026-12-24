@@ -1,0 +1,6 @@
+# 换肤选择器内容（三套强调主色预览，仿 ecg-mis/common/skin_dialog.ui）。
+# 由 launcher.ui 主题条 HLayout 内联；点击经 skin_store::apply 同时切换命名 Theme 与 Style token。
+Label { text: "主题：" font-size: 14px class: "skin-text" width: wrap_content height: wrap_content }
+Button { text: "默认蓝" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "skin_blue" }
+Button { text: "护眼绿" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #18A058 border-width: 0 border-radius: 6px @click: "skin_green" }
+Button { text: "典雅紫" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #7C5CE0 border-width: 0 border-radius: 6px @click: "skin_purple" }

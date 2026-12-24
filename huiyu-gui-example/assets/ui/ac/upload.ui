@@ -4,9 +4,9 @@ VLayout {
     height: wrap_content
     space: 16px
     padding: 28px
-    Label { text: "Upload 上传" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "数据类组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+    Label { text: "Upload 上传" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "数据类组件，已实现 Widget trait 并注册到 create_widget，可在 .ui 中声明式使用。" font-size: 14px color: "var(--success)" width: match_parent height: 26px }
 
-    Label { text: "【Upload 上传组件】点击 + 图标选择图片（原生面板，四端统一），选中后变为缩略图；max-files>1 可多选，accept 过滤生效，选完派发 @change 携路径" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【Upload 上传组件】点击 + 图标选择图片（原生面板，四端统一），选中后变为缩略图；max-files>1 可多选，accept 过滤生效，选完派发 @change 携路径" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     Upload { width: 220px height: 150px max-files: 3 accept: ".png,.jpg,.jpeg,.gif,.bmp,.webp" @change: "on_upload_change" }
 }

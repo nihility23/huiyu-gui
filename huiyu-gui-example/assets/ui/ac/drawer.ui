@@ -9,15 +9,15 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "Drawer 侧滑抽屉" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "点「打开抽屉」：面板从窗口右缘滑出（placement: right），占全高、宽 30%，自带全窗半透明遮罩。" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Label { text: "面板内表单可直接交互：Input 打字 / CheckBox 勾选，值经双向绑定实时回写模型。" font-size: 13px color: #909399 width: match_parent height: 22px }
-    Label { text: "关闭：标题栏 ✕ / 点击遮罩 / Esc，均派发 @close；点「面板内提交」读取回写值验证闭环。" font-size: 13px color: #909399 width: match_parent height: 22px }
+    Label { text: "Drawer 侧滑抽屉" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "点「打开抽屉」：面板从窗口右缘滑出（placement: right），占全高、宽 30%，自带全窗半透明遮罩。" font-size: 14px color: "var(--text-muted)" width: match_parent height: 24px }
+    Label { text: "面板内表单可直接交互：Input 打字 / CheckBox 勾选，值经双向绑定实时回写模型。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 22px }
+    Label { text: "关闭：标题栏 ✕ / 点击遮罩 / Esc，均派发 @close；点「面板内提交」读取回写值验证闭环。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 22px }
 
     HLayout { width: match_parent height: wrap_content space: 12px
-        Button { text: "打开抽屉" width: 120px height: 38px font-size: 14px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "open_drawer" }
-        Button { text: "编程关闭" width: 120px height: 38px font-size: 14px color: #1f2329 background-color: #ffffff border: 1px solid #c8ccd4 border-radius: 6px :hover { background-color: #f0f2f5 } @click: "close_drawer" }
+        Button { text: "打开抽屉" width: 120px height: 38px font-size: 14px color: "var(--surface)" background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9573ff } @click: "open_drawer" }
+        Button { text: "编程关闭" width: 120px height: 38px font-size: 14px color: "var(--text)" background-color: "var(--surface)" border: 1px solid #c8ccd4 border-radius: 6px :hover { background-color: "var(--surface-alt)" } @click: "close_drawer" }
     }
-    Label { text: {{drawer_status}} font-size: 14px color: #606266 width: match_parent height: 26px }
-    Label { text: "抽屉本体（Drawer）声明在 shell 根部（浮层组件须脱离 content_slot ScrollView，方能被按名命中），本按钮经 API 切换其显隐。" font-size: 13px color: #909399 width: match_parent height: 40px }
+    Label { text: {{drawer_status}} font-size: 14px color: "var(--text)" width: match_parent height: 26px }
+    Label { text: "抽屉本体（Drawer）声明在 shell 根部（浮层组件须脱离 content_slot ScrollView，方能被按名命中），本按钮经 API 切换其显隐。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 40px }
 }

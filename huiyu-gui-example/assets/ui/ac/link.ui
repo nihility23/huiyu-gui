@@ -4,7 +4,7 @@ VLayout {
     height: wrap_content
     space: 10px
     padding: 28px
-    Label { text: "Link 文字链接" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "Link 文字链接" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     HLayout { width: match_parent height: wrap_content space: 20px v-align: center
         Link { text: "默认" type: "default" width: 80px height: 28px @click: "on_link_click" }
         Link { text: "主要" type: "primary" width: 80px height: 28px @click: "on_link_click" }

@@ -6,9 +6,9 @@ VLayout {
     height: wrap_content
     space: 12px
     padding: 28px
-    Label { text: "分页表格 Pagination + Table" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "共 30 条、每页 10 条（整三页）。表体固定视口 280px（表头 30px + 可视约 8.3 行）：满页 10 条溢出 → 有纵向滚动条。" font-size: 14px color: #67c23a width: match_parent height: 26px }
-    Label { text: "点「切到 25 条」后翻到末页（仅 5 条、不满一屏）→ 滚动条消失且自动从首条渲染；可先点「本页滚到底」制造残留偏移再翻页，验证残留被换绑自动钳回顶部。" font-size: 14px color: #67c23a width: match_parent height: 40px }
+    Label { text: "分页表格 Pagination + Table" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "共 30 条、每页 10 条（整三页）。表体固定视口 280px（表头 30px + 可视约 8.3 行）：满页 10 条溢出 → 有纵向滚动条。" font-size: 14px color: "var(--success)" width: match_parent height: 26px }
+    Label { text: "点「切到 25 条」后翻到末页（仅 5 条、不满一屏）→ 滚动条消失且自动从首条渲染；可先点「本页滚到底」制造残留偏移再翻页，验证残留被换绑自动钳回顶部。" font-size: 14px color: "var(--success)" width: match_parent height: 40px }
 
     HLayout { width: match_parent height: wrap_content space: 10px
         Button { text: {{paged_toggle_text}} width: 230px height: 34px font-size: 13px @click: "on_paged_toggle_total" }
@@ -24,7 +24,7 @@ VLayout {
         stripe: true
         data: {{paged_data}}
         border-width: 1
-        border-color: #e4e7ed
+        border-color: "var(--border)"
         selectable: true
         Column { field: "name" title: "姓名" width: 150 }
         Column { field: "age" title: "年龄" width: 90 }
@@ -47,5 +47,5 @@ VLayout {
         @sizechange: "on_paged_size_change"
     }
 
-    Label { text: {{paged_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
+    Label { text: {{paged_status}} font-size: 14px color: "var(--primary)" width: match_parent height: 26px }
 }

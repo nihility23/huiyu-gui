@@ -4,22 +4,22 @@ VLayout {
     height: wrap_content
     space: 14px
     padding: 28px
-    Label { text: "ContextMenu 右键菜单" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "任意组件可挂 @contextmenu 回调（与 @click 同语法），事件 value 携带右键坐标 x,y。下面演示两种用法。" font-size: 14px color: #606266 width: match_parent height: 26px }
+    Label { text: "ContextMenu 右键菜单" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
+    Label { text: "任意组件可挂 @contextmenu 回调（与 @click 同语法），事件 value 携带右键坐标 x,y。下面演示两种用法。" font-size: 14px color: "var(--text)" width: match_parent height: 26px }
 
-    Label { text: "【一】光标处弹出真实菜单" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
-    Label { text: "在下方蓝色区域右键 → 在光标位置弹出一个含「复制/粘贴/剪切/删除」的可点击菜单；点菜单项派发 @select 并关闭，点外部自动关闭。" font-size: 13px color: #909399 width: match_parent height: 40px }
-    Label { text: "在此区域右键试试 →" font-size: 15px color: #ffffff background-color: #409EFF h-align: center v-align: center width: match_parent height: 72px @contextmenu: "on_ctx_show_menu" }
+    Label { text: "【一】光标处弹出真实菜单" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
+    Label { text: "在下方蓝色区域右键 → 在光标位置弹出一个含「复制/粘贴/剪切/删除」的可点击菜单；点菜单项派发 @select 并关闭，点外部自动关闭。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 40px }
+    Label { text: "在此区域右键试试 →" font-size: 15px color: "var(--surface)" background-color: "var(--primary)" h-align: center v-align: center width: match_parent height: 72px @contextmenu: "on_ctx_show_menu" }
 
-    Label { text: "【二】多组件右键回调（仅回显坐标）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "【二】多组件右键回调（仅回显坐标）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {
         space: 12px
-        Label { text: "右键我(标签)" font-size: 14px color: #606266 background-color: #f4f4f5 h-align: center v-align: center width: 120px height: 40px @contextmenu: "on_ctx_simple" }
+        Label { text: "右键我(标签)" font-size: 14px color: "var(--text)" background-color: "var(--surface-alt)" h-align: center v-align: center width: 120px height: 40px @contextmenu: "on_ctx_simple" }
         Button { text: "右键我(按钮)" width: 120px height: 40px @contextmenu: "on_ctx_simple" }
         Image { src: "assets/image/yingwu.png" width: 60px height: 40px @contextmenu: "on_ctx_simple" }
     }
 
-    Label { text: {{ctx_menu_status}} font-size: 14px color: #409EFF width: match_parent height: 26px }
+    Label { text: {{ctx_menu_status}} font-size: 14px color: "var(--primary)" width: match_parent height: 26px }
 
-    Label { text: "说明：真实菜单由框架 Overlay 层渲染（独立 ContextMenu 组件 + ContextMenuItem 子节点，支持图标/快捷键/禁用/级联），@contextmenu 回调解析坐标后经 WidgetFactory::show_context_menu 在光标处弹出。" font-size: 13px color: #909399 width: match_parent height: 40px }
+    Label { text: "说明：真实菜单由框架 Overlay 层渲染（独立 ContextMenu 组件 + ContextMenuItem 子节点，支持图标/快捷键/禁用/级联），@contextmenu 回调解析坐标后经 WidgetFactory::show_context_menu 在光标处弹出。" font-size: 13px color: "var(--text-muted)" width: match_parent height: 40px }
 }
