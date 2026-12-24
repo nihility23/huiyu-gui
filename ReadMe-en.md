@@ -1,9 +1,9 @@
 # Huiyu GUI Component Manual (English, condensed)
 
-> Languages: [中文（完整版）](ReadMe.md) · **English (this file)**
+> Languages: [中文（简介）](ReadMe.md) · [中文（完整手册）](huiyu-gui/documents/zh/handbook.md) · **English (this file)**
 >
 > This is the **condensed English edition**. The full reference — every attribute, default value and
-> event, verified against the source — lives in [`ReadMe.md`](ReadMe.md) (Chinese) and in the
+> event, verified against the source — lives in [`handbook.md`](huiyu-gui/documents/zh/handbook.md) (Chinese) and in the
 > per-component docs under [`huiyu-gui/documents/zh/`](huiyu-gui/documents/zh) (Chinese) and
 > [`huiyu-gui/documents/en/`](huiyu-gui/documents/en) (English). This file covers
 > the framework overview, component index, quick start, `.ui` syntax, data binding, events, layout,
@@ -1314,7 +1314,7 @@ and rebuild on the spot, so source changes take effect immediately; a `cargo ins
 
 ## 10. Docs and resources
 
-- Full manual (all attributes, defaults, events, every chapter): [ReadMe.md](ReadMe.md) (Chinese)
+- Full manual (all attributes, defaults, events, every chapter): [handbook.md](huiyu-gui/documents/zh/handbook.md) (Chinese)
 - Runtime switches / environment variables: [environment_variables.md](huiyu-gui/documents/zh/environment_variables.md) (Chinese; every `HYGUI_*` knob with value rules, defaults, read timing and diagrams) — the authoritative detail behind the `HYGUI_*` names mentioned in this guide
 - Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
   overview / demo / Attributes / Events / related components, available in both Chinese

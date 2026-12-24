@@ -208,7 +208,7 @@ Switches and boundaries:
   `HYGUI_CB_WATCHDOG_ABORT` (on death verdict, first emits `Stalled{kind=Aborted}` and runs the pre-abort hook, then `process::abort()`)
   or an external supervisor restarting the process; using `Task::cancel` / `cancel_view_callbacks` to "rescue a synchronous infinite loop" always fails.
   The three boundaries (cancellation only at yield points / the sole escape for sync loops / Web's structural undetectability) are three phrasings of one paragraph in
-  [ReadMe §6.12.11](../../../ReadMe.md#61211-本批次的能力边界与主线程归因m83m86).
+  [手册 §6.12.11](../zh/handbook.md#61211-本批次的能力边界与主线程归因m83m86).
 - Cancellation drops that round's half-finished writes ⇒ callback bodies should be idempotent (never assume they'll always run to completion); the framework does no retries and no cross-view cascades.
 - Web has no OS-thread watchdog; this capability is **structurally unavailable** there (not a configuration issue).
 

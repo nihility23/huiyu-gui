@@ -29,7 +29,7 @@ Huiyu GUI 的 `Surface` **只仿了 Android `SurfaceView` 的 API 语义**（三
 
 ### 三条易踩点
 
-1. **「双缓冲」名字撞车**：Android 是**像素双缓冲**（生产者/消费者线程交替访问 framebuffer），这里是**命令双缓冲**（`Vec<Shape>` 前后景互换）。两者都能避免半帧撕裂，但只有前者能做到「UI 一动不牵连视频帧」——本框架该能力落在 `PresentSurface::stream_hub`（[ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)），**不在** `Surface` 组件的缓冲模型里 —— 但 `Surface` 可以用 `stream: "true"` 把这条通道挂到自己身上，详见 [GPU 流层通道](#gpu-流层通道高频帧旁路)。
+1. **「双缓冲」名字撞车**：Android 是**像素双缓冲**（生产者/消费者线程交替访问 framebuffer），这里是**命令双缓冲**（`Vec<Shape>` 前后景互换）。两者都能避免半帧撕裂，但只有前者能做到「UI 一动不牵连视频帧」——本框架该能力落在 `PresentSurface::stream_hub`（[手册 §3.5](handbook.md#35-分端渲染路径总览光栅--呈现层)），**不在** `Surface` 组件的缓冲模型里 —— 但 `Surface` 可以用 `stream: "true"` 把这条通道挂到自己身上，详见 [GPU 流层通道](#gpu-流层通道高频帧旁路)。
 2. **`z-order-on-top` 当前不生效**：它是为将来接入独立合成层保留的字段。目前让某块内容「盖在其他组件之上」的唯一做法，是把该组件在 `.ui` 里**声明在末尾**（单渲染通道下 z 序 = 声明序）。
 3. **`notify_changed()` 不清空 `front_buffer`**：Android 尺寸变会重建 buffer、旧帧自然丢弃；本框架只标脏，`render` 仍会把旧一帧按新尺寸画出来（可能溢出或留白）。resize 后**必须应用自己 `lock → draw → post` 一帧**，参见 [Canvas · 重绘与刷新范式](canvas.md#重绘与刷新范式)。
 
@@ -39,7 +39,7 @@ Huiyu GUI 的 `Surface` **只仿了 Android `SurfaceView` 的 API 语义**（三
 |------|---------|
 | 中低频自绘 + 需要子区脏矩形 / 事件节流 / 静态层+叠加层 | `Canvas`（`damage_rects` / `event-throttle` / `truncate_shapes`） |
 | 高频帧（30~60fps 视频 / 摄像头）与 UI 同层可接受 | `Surface` 组件（当前 Camera 预览即用此路） |
-| 高频帧需要**绕过 UI 光栅通道**、UI 一动视频不牵连 | `PresentSurface::stream_hub`（M105 流层，**仅 `GpuPresent` 实装**；见 [ReadMe §3.5](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)） |
+| 高频帧需要**绕过 UI 光栅通道**、UI 一动视频不牵连 | `PresentSurface::stream_hub`（M105 流层，**仅 `GpuPresent` 实装**；见 [手册 §3.5](handbook.md#35-分端渲染路径总览光栅--呈现层)） |
 | 一次性静态位图（报告出图、缩略图，不进组件树） | 离屏 API `huiyu_gui::render_offscreen`（见门面 crate） |
 
 ## 应用场景与选型边界
@@ -213,7 +213,7 @@ Surface 与 [Canvas 画布](canvas.md) 是**同一套自绘组件重绘契约**�
 
 ### 通用属性（所有组件适用） / Universal attributes (all components)
 
-> 速查表：中文说明 + English。完整口径见 [通用属性权威清单](universal_attributes.md) / [English reference](../en/universal_attributes.md)。组件专有属性同名时以组件口径为准；事件见 `Events` 章节与 [ReadMe §6.1](../../../ReadMe.md) / [ReadMe-en §6.1](../../../ReadMe-en.md)。
+> 速查表：中文说明 + English。完整口径见 [通用属性权威清单](universal_attributes.md) / [English reference](../en/universal_attributes.md)。组件专有属性同名时以组件口径为准；事件见 `Events` 章节与 [手册 §6.1](../../../ReadMe.md) / [ReadMe-en §6.1](../../../ReadMe-en.md)。
 > Quick reference (Chinese + English). Full semantics: Chinese / English authoritative pages linked above. Component-specific attributes win on name collisions; events: see the `Events` section and ReadMe links above.
 
 | 属性 / Attribute | 说明 | English | 类型 / Type | 默认值 / Default |

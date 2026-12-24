@@ -2,7 +2,7 @@
 
 > 本文集中说明框架内所有**弹框 / 浮层类组件**的模态性、触发方式、内容承载形态与定位口径，供 [ReadMe](../../../ReadMe.md) §4.1 / §4.5 引用。每个组件的完整属性与事件清单见文末「组件文档索引」，本文不重复。
 >
-> 权威定义：`huiyu-gui-ui/src/tree/locate.rs` 的 `is_floating_component`。本文列出的 10 个浮层组件**不参与父容器排布**，经 Overlay 层两段合成绘制在内容之上（合成机制见 [ReadMe §3.6](../../../ReadMe.md#36-2d-图层模型与渲染管线)），均须声明在 `Window` 根部方能被按名 API 命中（放进 `update_region` 插槽的 ScrollView 片段内将无法命中）。
+> 权威定义：`huiyu-gui-ui/src/tree/locate.rs` 的 `is_floating_component`。本文列出的 10 个浮层组件**不参与父容器排布**，经 Overlay 层两段合成绘制在内容之上（合成机制见 [手册 §3.6](handbook.md#36-2d-图层模型与渲染管线)），均须声明在 `Window` 根部方能被按名 API 命中（放进 `update_region` 插槽的 ScrollView 片段内将无法命中）。
 
 ## 1. 组件对比表
 

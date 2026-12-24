@@ -1,7 +1,7 @@
 # 运行期开关（环境变量）参考手册
 
 > 本文是 `HYGUI_*` 环境变量的**权威详解**：每个变量的用途、取值、缺省、读取时机、相互作用与配套读数。
-> [ReadMe 附录 A](../../../ReadMe.md#附录-a--运行期开关环境变量速查) 是**速查表**，本文是**说明书**；两者口径一致，细节以源码为准。
+> [手册附录 A](handbook.md#附录-a--运行期开关环境变量速查) 是**速查表**，本文是**说明书**；两者口径一致，细节以源码为准。
 >
 > 解析入口：[`huiyu-gui-common/src/knob.rs`](../../../huiyu-gui-common/src/knob.rs) —— 全框架共用一套取值口径（例外逐条注明）。
 > 单测占位名、宏生成符号、已固化删除的旋钮不算对外开关，见文末 [已固化 / 删除清单](#10-已固化--删除清单迁移对照)。
@@ -28,7 +28,7 @@
 
 | 层 | 手段 | 生效时机 | 本文是否覆盖 |
 |---|---|---|---|
-| 编译期 | `Cargo.toml` 的 `profile` / `features` | 构建时，写进二进制 | 否（见 [ReadMe §编译与特性](../../../ReadMe.md)） |
+| 编译期 | `Cargo.toml` 的 `profile` / `features` | 构建时，写进二进制 | 否（见 [手册 §编译与特性](../../../ReadMe.md)） |
 | 运行期 | `HYGUI_*` 环境变量 + 非前缀变量 | 进程启动时读一次为主 | **是** |
 | 构建工具 | `cargo hygui` 动作参数 + A.7 变量 | 打包/运行时由工具读取 | 是（A.7） |
 
@@ -353,4 +353,4 @@ HYGUI_SURFACE=softbuffer     # mac 强制软渲回退
 
 ---
 
-> 维护口径：新增 / 删除开关时，同步更新 [`knob.rs`](../../../huiyu-gui-common/src/knob.rs)、本文与 [ReadMe 附录 A](../../../ReadMe.md#附录-a--运行期开关环境变量速查)；不以漂移的固定总数代替源码核对。相关：[Surface](surface.md)、[widget_factory](widget_factory.md)、[ReadMe §3.5 渲染路径](../../../ReadMe.md#35-分端渲染路径总览光栅--呈现层)。
+> 维护口径：新增 / 删除开关时，同步更新 [`knob.rs`](../../../huiyu-gui-common/src/knob.rs)、本文与 [手册附录 A](handbook.md#附录-a--运行期开关环境变量速查)；不以漂移的固定总数代替源码核对。相关：[Surface](surface.md)、[widget_factory](widget_factory.md)、[手册 §3.5 渲染路径](handbook.md#35-分端渲染路径总览光栅--呈现层)。
