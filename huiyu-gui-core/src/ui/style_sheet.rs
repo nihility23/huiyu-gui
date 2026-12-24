@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 use huiyu_gui_ui::tree::style::{
-    apply_styles, capture_inline_styles, extract_style_blocks, InlineStyleSnapshot, StyleRule,
+    apply_styles_with_tokens, capture_inline_styles, extract_style_blocks, InlineStyleSnapshot,
+    StyleRule, StyleTokens,
 };
 use huiyu_gui_ui::tree::tokenizer::Component;
 
@@ -26,6 +27,9 @@ static INLINE_STYLES: Lazy<RwLock<InlineStyleSnapshot>> = Lazy::new(|| RwLock::n
 
 /// 当前启用的皮肤分组（`None` = 仅无 group 的默认规则）。
 static ACTIVE_GROUP: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(None));
+
+/// 运行期样式 token 表（`var(--name)` 的实际取值），由宿主皮肤色板注册。
+static STYLE_TOKENS: Lazy<RwLock<StyleTokens>> = Lazy::new(|| RwLock::new(StyleTokens::new()));
 
 /// 摘除组件树中的 `Style` 块并登记规则（去重、保持文档顺序）。
 pub fn extract_dsl_styles(components: &mut Vec<Component>) {
@@ -52,7 +56,8 @@ pub fn apply_to_tree(components: &mut [Component]) {
     }
     let active = ACTIVE_GROUP.read().unwrap().clone();
     let snap = INLINE_STYLES.read().unwrap().clone();
-    apply_styles(components, &rules, active.as_deref(), &snap);
+    let tokens = STYLE_TOKENS.read().unwrap().clone();
+    apply_styles_with_tokens(components, &rules, active.as_deref(), &snap, &tokens);
 }
 
 /// 抓拍组件的 inline 样式属性（仅首次；解析缓存未命中时由 `parse_layout_cached` 调用）。
@@ -80,6 +85,27 @@ pub fn set_active_group(group: Option<&str>) -> bool {
     true
 }
 
+/// 当前样式 token 表快照。
+pub fn style_tokens() -> StyleTokens {
+    STYLE_TOKENS.read().unwrap().clone()
+}
+
+/// 替换样式 token 表并对所有已建视图重放样式（不重建 widget）。返回 token 表是否发生变化。
+pub fn set_style_tokens(tokens: StyleTokens) -> bool {
+    {
+        let mut current = STYLE_TOKENS.write().unwrap();
+        if *current == tokens {
+            return false;
+        }
+        *current = tokens;
+    }
+    crate::ui::widget_factory::WidgetFactory::reapply_styles_to_live_views();
+    // 分页 / 表格图标等自绘组件不走 DSL Style 规则重放，但会在 render() 里读 token；
+    // 即使本轮没有任何声明式属性变化，也要请一次全量重绘，否则切肤后它们停在旧像素。
+    crate::ui::widget_factory::WidgetFactory::request_full_render_for_all_views();
+    true
+}
+
 /// 当前登记的规则数（诊断 / 单测用）。
 pub fn rule_count() -> usize {
     STYLE_RULES.read().unwrap().len()
@@ -92,6 +118,7 @@ pub fn clear_all() {
     RULE_KEYS.write().unwrap().clear();
     INLINE_STYLES.write().unwrap().clear();
     *ACTIVE_GROUP.write().unwrap() = None;
+    STYLE_TOKENS.write().unwrap().clear();
 }
 
 #[cfg(test)]

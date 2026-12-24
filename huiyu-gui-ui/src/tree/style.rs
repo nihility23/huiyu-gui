@@ -21,6 +21,7 @@ use super::tokenizer::{AttrValue, Component};
 pub const STYLE_PROPS: &[&str] = &[
     "background-color", "color", "font-size", "font-family", "font-weight",
     "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
+    "colors", "tint",
 ];
 
 /// 伪类**属性**（不是伪类选择器；选择器仍只做 tag / .class / #id / 后代四类）。
@@ -45,6 +46,7 @@ pub const PSEUDO_STYLE_PROPS: &[(&str, &str, &str, &str)] = &[
 pub const ALL_STYLE_PROPS: &[&str] = &[
     "background-color", "color", "font-size", "font-family", "font-weight",
     "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
+    "colors", "tint",
     "hover-background-color", "hover-color", "hover-border-color",
     "pressed-background-color", "pressed-color", "pressed-border-color",
     "clicked-background-color", "clicked-color", "clicked-border-color",
@@ -58,6 +60,85 @@ pub fn widget_attr_for_style_prop(prop: &str) -> &str {
         .find(|(style_key, _, _, _)| *style_key == prop)
         .map(|(_, _, _, widget_key)| *widget_key)
         .unwrap_or(prop)
+}
+
+/// 运行期样式 token 表：`var(--name)` 的取值来源，由宿主（皮肤色板）注册。
+pub type StyleTokens = HashMap<String, String>;
+
+/// 解析 `var(--token)` 引用，返回 token 名（不含 `--`）。
+pub fn parse_token_ref(s: &str) -> Option<&str> {
+    let inner = s.trim().strip_prefix("var(")?.strip_suffix(')')?.trim();
+    let name = inner.strip_prefix("--")?;
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// 把 `AttrValue` 中的 `var(--token)` 展开为 token 表里的实际值；未命中时原样保留。
+pub fn resolve_style_value(v: &AttrValue, tokens: &StyleTokens) -> AttrValue {
+    let replace = |s: &str| -> Option<AttrValue> {
+        let name = parse_token_ref(s)?;
+        let resolved = tokens.get(name)?;
+        Some(if resolved.starts_with('#') {
+            AttrValue::Color(resolved.clone())
+        } else {
+            AttrValue::String(resolved.clone())
+        })
+    };
+    match v {
+        AttrValue::String(s) => {
+            if let Some(resolved) = replace(s) {
+                return resolved;
+            }
+            if s.contains(',') && s.contains("var(--") {
+                // Chart 的 colors 逗号色表：逐项展开 token，其余系列色保持原样。
+                let parts: Vec<String> = s
+                    .split(',')
+                    .map(|p| replace(p.trim()).map(|v| attr_value_repr(&v)).unwrap_or_else(|| p.trim().to_string()))
+                    .collect();
+                return AttrValue::String(parts.join(","));
+            }
+        }
+        AttrValue::Border(w, style, color) => {
+            if let Some(resolved) = replace(&attr_value_repr(color)) {
+                return AttrValue::Border(w.clone(), style.clone(), Box::new(resolved));
+            }
+        }
+        _ => {}
+    }
+    v.clone()
+}
+
+/// 把已按新皮肤烘好的组件模板属性同步到活模板（保留 `text` / `id` / `@click` 等非样式字段）。
+/// 持有自绘模板的 widget（Table 列/行模板、Popup 内容模板等）共用此函数，避免逐组件重放特例。
+pub fn sync_baked_styles(live: &mut [Component], styled: &[Component]) {
+    for (l, s) in live.iter_mut().zip(styled.iter()) {
+        for key in STYLE_PROPS {
+            if let Some(v) = s.attributes.get(*key) {
+                l.attributes.insert((*key).to_string(), v.clone());
+            } else {
+                l.attributes.remove(*key);
+            }
+        }
+        for (_, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+            let (src, dst) = match *bucket {
+                "hover" => (&s.hover_attributes, &mut l.hover_attributes),
+                "clicked" => (&s.clicked_attributes, &mut l.clicked_attributes),
+                "pressed" => (&s.pressed_attributes, &mut l.pressed_attributes),
+                "active" => (&s.active_attributes, &mut l.active_attributes),
+                _ => continue,
+            };
+            if let Some(v) = src.get(*inner) {
+                dst.insert((*inner).to_string(), v.clone());
+            } else {
+                dst.remove(*inner);
+            }
+        }
+        sync_baked_styles(&mut l.children, &s.children);
+    }
 }
 
 /// 快照键：常规属性原名；伪类属性编码为 `"桶:键"` 以与常规属性区分。
@@ -395,7 +476,10 @@ pub fn current_style_values(comp: &Component) -> HashMap<String, String> {
     }
     for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
         if let Some(v) = pseudo_map(comp, bucket).get(*inner) {
-            out.insert(snap_key(style_key), attr_value_repr(v));
+            // 用规范样式键（`active-background-color`），不是快照键（`active:background-color`）：
+            // 重放 diff 会把它交给 `widget_attr_for_style_prop` 映射到运行期属性
+            //（`active-bg-color` / `hover-text-color` …），带冒号的快照键会全部落空。
+            out.insert((*style_key).to_string(), attr_value_repr(v));
         }
     }
     out
@@ -406,13 +490,24 @@ pub fn current_style_values(comp: &Component) -> HashMap<String, String> {
 /// `snap` 非空时先按快照还原 inline 样式属性（含删掉此前 Style 注入的键），使重复应用幂等；
 /// `snap` 为空时直接以当前树上的属性为 inline（适用于独立单测）。
 pub fn apply_styles(components: &mut [Component], rules: &[StyleRule], active_group: Option<&str>, snap: &InlineStyleSnapshot) {
+    apply_styles_with_tokens(components, rules, active_group, snap, &StyleTokens::new());
+}
+
+/// 带运行期 token 表的样式应用；`Style` 规则里的 `var(--name)` 按 `tokens` 展开。
+pub fn apply_styles_with_tokens(
+    components: &mut [Component],
+    rules: &[StyleRule],
+    active_group: Option<&str>,
+    snap: &InlineStyleSnapshot,
+    tokens: &StyleTokens,
+) {
     if snap.is_empty() {
         // 单测 / 未建快照的调用：把当前树上的属性视作 inline 基线。
         let mut owned = InlineStyleSnapshot::new();
         capture_inline_styles(components, &mut owned);
-        apply_styles_rec(components, rules, active_group, &owned, &[]);
+        apply_styles_rec(components, rules, active_group, &owned, &[], tokens);
     } else {
-        apply_styles_rec(components, rules, active_group, snap, &[]);
+        apply_styles_rec(components, rules, active_group, snap, &[], tokens);
     }
 }
 
@@ -422,6 +517,7 @@ fn apply_styles_rec(
     active_group: Option<&str>,
     snap: &InlineStyleSnapshot,
     ancestors: &[Ancestor],
+    tokens: &StyleTokens,
 ) {
     // 收集本层所有启用规则，按 (specificity, order) 稳定排序 —— 同层后者胜。
     let mut enabled: Vec<&StyleRule> = rules.iter().filter(|r| r.enabled_for(active_group)).collect();
@@ -434,10 +530,11 @@ fn apply_styles_rec(
                 continue;
             }
             for (k, v) in &rule.props {
+                let resolved = resolve_style_value(v, tokens);
                 if let Some(slot) = winners.iter_mut().find(|(wk, _)| wk == k) {
-                    slot.1 = v.clone();
+                    slot.1 = resolved;
                 } else {
-                    winners.push((k.clone(), v.clone()));
+                    winners.push((k.clone(), resolved));
                 }
             }
         }
@@ -456,7 +553,10 @@ fn apply_styles_rec(
                 .unwrap_or(("", key.as_str()));
             if let Some(inline_map) = inline {
                 if let Some(v) = inline_map.get(&key) {
-                    pseudo_map_mut(comp, bucket).insert(inner.to_string(), v.clone());
+                    // inline 恒胜，但其值允许是 var(--token)：按当前 token 表展开，
+                    // 使不依赖 class 的组件（如 :clicked 浅底、危险星号）也能随皮肤重放。
+                    let resolved = resolve_style_value(v, tokens);
+                    pseudo_map_mut(comp, bucket).insert(inner.to_string(), resolved);
                     continue;
                 }
                 pseudo_map_mut(comp, bucket).remove(inner);
@@ -468,7 +568,7 @@ fn apply_styles_rec(
         let mut next_ancestors = Vec::with_capacity(ancestors.len() + 1);
         next_ancestors.push(Ancestor::of(comp));
         next_ancestors.extend(ancestors.iter().cloned());
-        apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors);
+        apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors, tokens);
     }
 }
 
@@ -683,5 +783,105 @@ mod tests {
         assert!(rule_from_component(&comp, 0).is_none(), "非样式属性不得构成规则");
         let comp = parse_layout(r##"Style { selector: "Button" color: "#ff0000" }"##).remove(0);
         assert_eq!(rule_from_component(&comp, 7).unwrap().specificity, (0, 0, 1));
+    }
+
+    #[test]
+    fn token_refs_resolve_on_apply_and_switch_without_rebuilding() {
+        assert_eq!(parse_token_ref("var(--primary)"), Some("primary"));
+        assert_eq!(parse_token_ref("var(--bar-bg)"), Some("bar-bg"));
+        assert!(parse_token_ref("var(--bad token)").is_none());
+        assert!(parse_token_ref("#409EFF").is_none());
+
+        let mut t = parse_layout(r##"
+            Style { selector: ".btn" background-color: "var(--primary)" hover-color: "var(--on-primary)" }
+            Button { class: "btn" text: "查询" }
+        "##);
+        let rules = extract_style_blocks(&mut t, 0);
+        assert_eq!(rules.len(), 1, "带 token 的规则应被登记");
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+
+        let mut blue = StyleTokens::new();
+        blue.insert("primary".into(), "#409EFF".into());
+        blue.insert("on-primary".into(), "#ffffff".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &blue);
+        assert_eq!(get(&t[0], "background-color"), Some("#409EFF"));
+        assert_eq!(t[0].hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#ffffff"));
+
+        let mut green = StyleTokens::new();
+        green.insert("primary".into(), "#18A058".into());
+        green.insert("on-primary".into(), "#f0fff5".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &green);
+        assert_eq!(get(&t[0], "background-color"), Some("#18A058"), "token 切换应重放");
+        assert_eq!(t[0].hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#f0fff5"));
+        assert!(!current_style_values(&t[0]).contains_key("text"), "text 不得出现在样式值里");
+        assert_eq!(t[0].attributes.get("text").map(attr_value_repr).as_deref(), Some("查询"));
+        assert_eq!(
+            current_style_values(&t[0]).get("hover-color").map(String::as_str),
+            Some("#f0fff5"),
+            "重放 diff 必须产出规范样式键，才能被 widget_attr_for_style_prop 映射到 hover-text-color"
+        );
+        assert_eq!(widget_attr_for_style_prop("hover-color"), "hover-text-color");
+        assert_eq!(widget_attr_for_style_prop("active-background-color"), "active-bg-color");
+    }
+
+    #[test]
+    fn inline_token_refs_expand_and_replay() {
+        let mut t = parse_layout(r##"
+            Style { selector: ".btn" background-color: "var(--primary)" }
+            Button { class: "btn" color: "var(--danger)" :clicked { background-color: "var(--primary-light)" } }
+        "##);
+        let rules = extract_style_blocks(&mut t, 0);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+
+        let mut blue = StyleTokens::new();
+        blue.insert("primary".into(), "#409EFF".into());
+        blue.insert("primary-light".into(), "#d9ecff".into());
+        blue.insert("danger".into(), "#F56C6C".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &blue);
+        assert_eq!(get(&t[0], "background-color"), Some("#409EFF"));
+        assert_eq!(get(&t[0], "color"), Some("#F56C6C"), "inline token 应展开");
+        assert_eq!(t[0].clicked_attributes.get("background-color").map(attr_value_repr).as_deref(), Some("#d9ecff"));
+
+        let mut green = StyleTokens::new();
+        green.insert("primary".into(), "#18A058".into());
+        green.insert("primary-light".into(), "#d3efdf".into());
+        green.insert("danger".into(), "#D9534F".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &green);
+        assert_eq!(get(&t[0], "background-color"), Some("#18A058"));
+        assert_eq!(get(&t[0], "color"), Some("#D9534F"), "inline token 应随皮肤重放");
+        assert_eq!(t[0].clicked_attributes.get("background-color").map(attr_value_repr).as_deref(), Some("#d3efdf"));
+    }
+
+    #[test]
+    fn tint_is_a_style_prop_and_follows_tokens() {
+        let (mut t, rules) = parse_rules(r##"
+            Style { selector: ".skin-accent-icon" tint: "var(--primary)" }
+            Image { class: "skin-accent-icon" src: "assets/image/info_blue.png" }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        let mut blue = StyleTokens::new();
+        blue.insert("primary".into(), "#409EFF".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &blue);
+        assert_eq!(get(&t[0], "tint"), Some("#409EFF"));
+        assert_eq!(get(&t[0], "src"), Some("assets/image/info_blue.png"));
+        let mut purple = StyleTokens::new();
+        purple.insert("primary".into(), "#7C5CE0".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &purple);
+        assert_eq!(get(&t[0], "tint"), Some("#7C5CE0"));
+    }
+
+    #[test]
+    fn sync_baked_styles_copies_only_style_attrs() {
+        let mut live = parse_layout(r##"Button { text: "删除" class: "skin-danger" color: "#F56C6C" }"##);
+        let mut styled = parse_layout(r##"Button { text: "删除" class: "skin-danger" color: "#D9534F" }"##);
+        styled[0].hover_attributes.insert("color".into(), AttrValue::Color("#e5736f".into()));
+        sync_baked_styles(&mut live, &styled);
+        assert_eq!(get(&live[0], "color"), Some("#D9534F"));
+        assert_eq!(live[0].hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#e5736f"));
+        assert_eq!(live[0].attributes.get("text").map(attr_value_repr).as_deref(), Some("删除"));
+        assert_eq!(get(&live[0], "class"), Some("skin-danger"));
     }
 }

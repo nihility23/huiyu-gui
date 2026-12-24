@@ -1106,6 +1106,7 @@ impl Widget for Dropdown {
             // 坐标只供重建诊断日志阅读；本件是布局驱动宿主，不回注它们。
             x: self.x,
             y: self.y,
+            dragged: false,
         })
     }
 

@@ -445,6 +445,10 @@ pub trait Widget: Send {
     /// 遗留的 hover 脏区把整树绘制裁成一行。嵌套容器子件未经脏入口直渲，默认 false，
     /// 因而天然回退整控件重绘，不改变宿主坐标空间。
     fn set_render_incremental(&mut self, _incremental: bool) {}
+    /// 换肤样式重放：把主组件树中已烘好的样式同步到 widget 内部持有的组件模板
+    /// （如 Table 列/行模板）。默认无模板；持有自绘模板的 widget 覆盖本方法即可，
+    /// 无需在 WidgetRegistry 中新增按类型的特例分发。
+    fn sync_template_styles(&mut self, _styled: &Component) {}
     /// **C3 通用钩子**：脏渲染路径渲染本控件前，控件自述「本帧只重画这些行区间」
     /// （**绝对逻辑坐标**矩形列表）。注册表据此把整帧渲染夹进区间并集并登记局部脏区
     /// （见 [`WidgetRegistry::render_dirty_widget_one`]）；返回 `None` = 整控件重画（默认）。
@@ -1019,6 +1023,10 @@ pub struct OverlayHostState {
     /// 布局驱动宿主（Select/Dropdown）只把它当诊断日志读，**不得**写回实例坐标。
     pub x: f32,
     pub y: f32,
+    /// 坐标是否为**用户拖拽**所得（仅 Dialog 有意义）：
+    /// `true` ⇒ 重建回注旧坐标保住拖拽结果；`false` ⇒ 坐标归布局管，
+    /// 回注时保留新布局算出的坐标，避免首次定位/窗口尺寸变化后旧坐标把弹框钉死在偏心处。
+    pub dragged: bool,
 }
 
 pub struct WidgetRegistry {
@@ -14829,6 +14837,24 @@ impl WidgetRegistry {
         None
     }
 
+    /// 换肤样式重放：把烘好的组件树里的样式同步到各 widget 内部持有的组件模板。
+    ///
+    /// 自绘模板子件不在主 widget 表内，单靠 `set_widget_attr` 触不到；
+    /// 这里统一走 [`Widget::sync_template_styles`] 钩子，不重建 widget、不按类型特例分发。
+    pub fn reapply_template_styles(&mut self, components: &[Component]) {
+        fn walk(comps: &[Component], reg: &mut WidgetRegistry) {
+            for c in comps {
+                if let Some(ptr) = reg.widgets.get(&c.id) {
+                    if let Ok(mut w) = ptr.lock() {
+                        w.sync_template_styles(c);
+                    }
+                }
+                walk(&c.children, reg);
+            }
+        }
+        walk(components, self);
+    }
+
     /// 按 name 查找 Popup 的 widget id（上下文菜单需定位到指定命名的 Popup）
     pub fn find_popup_id_by_name(&self, name: &str) -> Option<u64> {
         for (id, widget) in &self.widgets {
@@ -21279,6 +21305,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 Some(AttrValue::String(s)) => dialog.show_buttons = s != "false" && s != "0",
                 _ => {}
             }
+            // 内置「取消」按钮缺省隐藏；需要双按钮时声明 `show-cancel: true`
+            match component.attributes.get("show-cancel") {
+                Some(AttrValue::Bool(b)) => dialog.show_cancel = *b,
+                Some(AttrValue::String(s)) => dialog.show_cancel = s != "false" && s != "0",
+                _ => {}
+            }
             // 右上角 × 开关（`closable: false` 隐藏并禁用；遮罩/内置按钮关闭不受影响）
             match component.attributes.get("closable") {
                 Some(AttrValue::Bool(b)) => dialog.closable = *b,
@@ -23178,6 +23210,67 @@ pub(crate) fn apply_inherited_bg(
     }
 }
 
+/// 样式 token 重放后刷新已建控件的「继承底色」。
+///
+/// 建件时 [`compute_inherited_bg_map`] 把祖先纯色烘成 `BgSource::Explicit`；
+/// 换肤会改写 `var(--token)` 解析出的祖先底色（如 `.skin-bar` 的 `--bar-bg`），
+/// 透明 Button/Label/CheckBox/Loading 在 render 时拿这份烘焙色铺底/擦除，
+/// 不刷新就会在顶栏等位置留下旧皮肤色的条纹块（真机换肤「换不干净」的根因）。
+pub(crate) fn refresh_inherited_bg(registry: &WidgetRegistry, components: &[Component]) {
+    let mut bg_map = HashMap::new();
+    compute_inherited_bg_map(components, None, &mut bg_map);
+    fn visit(
+        components: &[Component],
+        registry: &WidgetRegistry,
+        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+    ) {
+        for c in components {
+            if let Some(widget) = registry.get(c.id) {
+                if bg_map.contains_key(&c.id) {
+                    apply_inherited_bg(&widget, c, bg_map);
+                } else {
+                    clear_inherited_bg(&widget, c);
+                }
+            }
+            visit(&c.children, registry, bg_map);
+        }
+    }
+    visit(components, registry, &bg_map);
+}
+
+/// 祖先不再有可继承纯色时清掉构建期烘焙的旧底色，避免换肤后残留色块。
+fn clear_inherited_bg(widget: &WidgetPtr, component: &Component) {
+    if component.tag == "Badge" {
+        if let Ok(mut w) = widget.lock() {
+            if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                badge.clear_inherited_bg();
+            }
+        }
+        return;
+    }
+    if let Ok(mut w) = widget.lock() {
+        if component.tag == "Button" {
+            if let Some(b) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                b.set_inherited_bg(None);
+            }
+        } else if component.tag == "CheckBox" {
+            if let Some(b) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                b.set_inherited_bg(None);
+            }
+        } else if component.tag == "Loading" {
+            if let Some(l) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                l.inherited_bg = None;
+            }
+        } else if component.tag == "Label" || component.tag == "Text" {
+            if let Some(l) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
+                if l.background_color.is_none() {
+                    l.set_inherited_bg(None);
+                }
+            }
+        }
+    }
+}
+
 /// 浮层宿主（`Dialog` / `Drawer` / `FloatLayout`）内容子树的继承底色映射。
 ///
 /// 这三类组件的子件不走主递归（子件不参与主布局引擎、不进 registry），而在宿主自己的
@@ -24291,6 +24384,7 @@ mod with_widget_by_id_tests {
             let mut w = before.widgets.get(&1).unwrap().lock().unwrap();
             if let Some(d) = w.as_any_mut().downcast_mut::<Dialog>() {
                 d.x = 512.0; // 标题栏拖拽后的运行期位置
+                d.user_dragged = true;
             }
         }
         before.hide_dialog(2);
@@ -24333,6 +24427,45 @@ mod with_widget_by_id_tests {
         assert_eq!(count, 3, "回注后再抓取条数不变");
         assert_eq!(vis_of(&after, 1), (true, 512.0), "重复回注须幂等");
         assert!(has_overlay(&after, 1), "幂等回注不应把 Overlay 弄丢");
+    }
+
+    /// 弹框缺省居中：未拖拽的旧坐标不得经整树重建回注覆盖新布局算出的居中坐标；
+    /// 用户真拖过的才回注旧坐标（保住拖拽结果）。
+    #[test]
+    fn dialog_restore_position_only_when_user_dragged() {
+        use crate::component::widget::dialog::Dialog;
+        use crate::component::widget::widget_trait::OverlayHostState;
+
+        let mut before = WidgetRegistry::new();
+        let mut d = Dialog::new(760.0, 400.0, 400.0, 280.0, "center_dialog");
+        d.is_visible = true;
+        before.insert(1, Arc::new(Mutex::new(Box::new(d) as Box<dyn Widget>)));
+        let captured = before.collect_runtime_states(&HashMap::new());
+
+        // 重建后的新实例按正确窗口尺寸居中到 (568, 308.5)，但没有用户拖拽标记
+        let mut after = WidgetRegistry::new();
+        let mut fresh = Dialog::new(568.0, 308.5, 400.0, 280.0, "center_dialog");
+        fresh.is_visible = false;
+        after.insert(1, Arc::new(Mutex::new(Box::new(fresh) as Box<dyn Widget>)));
+        after.apply_runtime_states(captured);
+        {
+            let w = after.widgets.get(&1).unwrap().lock().unwrap();
+            let d = w.as_any().downcast_ref::<Dialog>().unwrap();
+            assert_eq!((d.x, d.y), (568.0, 308.5), "未拖拽的弹框须保留新布局居中坐标");
+            assert!(d.is_visible, "显隐仍须回注");
+        }
+
+        // 显式带 dragged=true 的旧坐标仍应还原（保住用户拖拽）
+        let mut after2 = WidgetRegistry::new();
+        let mut fresh2 = Dialog::new(568.0, 308.5, 400.0, 280.0, "center_dialog");
+        fresh2.is_visible = false;
+        after2.insert(1, Arc::new(Mutex::new(Box::new(fresh2) as Box<dyn Widget>)));
+        after2.apply_runtime_states(vec![(1, Box::new(OverlayHostState {
+            kind: "Dialog", is_visible: true, x: 512.0, y: 222.0, dragged: true,
+        }) as RuntimeState)]);
+        let w = after2.widgets.get(&1).unwrap().lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dialog>().unwrap();
+        assert_eq!((d.x, d.y), (512.0, 222.0), "用户拖过的弹框须保住拖拽位");
     }
 
     /// `{{visible}}` 绑定已声明（bound_attrs 含 `visible`）时，

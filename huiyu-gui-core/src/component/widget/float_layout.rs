@@ -1212,6 +1212,7 @@ impl Widget for FloatLayout {
             is_visible: self.is_visible,
             x: self.x,
             y: self.y,
+            dragged: false,
         })
     }
 

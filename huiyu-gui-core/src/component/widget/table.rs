@@ -23,6 +23,7 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
+use huiyu_gui_ui::tree::style::sync_baked_styles;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::layout_util;
@@ -940,9 +941,9 @@ pub struct Table {
 
     /// 列模板内 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA，避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
-    /// 单元格图标的**预缩放**位图缓存：`(src, 物理宽, 物理高)` → 预乘 RGBA。
-    /// 与 [`icon_cache` 的原图] 分开存，同一张 256px 源图可按不同 DPI 尺寸各留一份。
-    icon_scaled_cache: RefCell<HashMap<(String, u32, u32), Arc<Vec<u8>>>>,
+    /// 单元格图标的**预缩放 + tint** 位图缓存：`(src, 物理宽, 物理高, tint RGBA)` → 预乘 RGBA。
+    /// 与 [`icon_cache` 的原图] 分开存，同一张 256px 源图可按不同 DPI 尺寸 / 皮肤色各留一份。
+    icon_scaled_cache: RefCell<HashMap<(String, u32, u32, u32), Arc<Vec<u8>>>>,
 
     ///  表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
     /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
@@ -1465,6 +1466,43 @@ impl Table {
     /// 获取列定义
     pub fn get_columns(&self) -> &[TableColumn] {
         &self.columns
+    }
+
+    /// 换肤样式重放：把已按新分组烘好的组件树中的列模板样式属性同步到活表。
+    ///
+    /// 表格列模板在建表时由组件树克隆进 `TableColumn.cell_template`，单元格子件由表自绘、
+    /// 不在主 widget 表内，故 `set_widget_attr` 触不到它们；这里按叶列/模板子件顺序同步
+    /// 样式属性（含伪类），不重建 Table、不丢列宽拖拽 / 排序 / 滚动状态。
+    pub fn reapply_template_styles(&mut self, styled: &Component) {
+        fn collect_leaf_columns<'a>(comps: &'a [Component], out: &mut Vec<&'a Component>) {
+            for c in comps {
+                if c.tag != "Column" {
+                    continue;
+                }
+                if c.children.iter().any(|x| x.tag == "Column") {
+                    collect_leaf_columns(&c.children, out);
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        let mut leaf_cols = Vec::new();
+        collect_leaf_columns(&styled.children, &mut leaf_cols);
+        for (col, styled_col) in self.columns.iter_mut().zip(leaf_cols) {
+            sync_baked_styles(&mut col.cell_template, &styled_col.children);
+        }
+        if let Some(row_tpl) = styled
+            .children
+            .iter()
+            .find(|c| c.tag == "TableRowLayout")
+            .and_then(|c| c.children.first())
+        {
+            if let Some(live) = self.row_layout_template.as_mut() {
+                let mut one = vec![live.clone()];
+                sync_baked_styles(&mut one, std::slice::from_ref(row_tpl));
+                *live = one.remove(0);
+            }
+        }
     }
 
     // ========== 列管理 ==========
@@ -2484,6 +2522,18 @@ impl Table {
         result
     }
 
+    /// 行数据替换后展开 `var(--token)`：让单元格图标 tint / 文字色随换肤 token 表即时联动，
+    /// 不必重拉列表或重建行模型。无 `var(` 时零开销直通。
+    fn resolve_cell_color_tokens(&self, raw: &str) -> String {
+        if !raw.contains("var(") {
+            return raw.to_string();
+        }
+        let tokens = crate::ui::style_sheet::style_tokens();
+        huiyu_gui_ui::tree::style::attr_value_repr(
+            &huiyu_gui_ui::tree::style::resolve_style_value(&AttrValue::String(raw.to_string()), &tokens),
+        )
+    }
+
     /// 把 `字段`-token（`$ident` / 等价的 `$row.ident`）逐字节扫描替换为行数据字段值；
     /// 非字段字面文本（如 `$100`、未命中的 `$price`）原样保留，扫描器本体与 List 共用
     /// [`super::list::resolve_dollar_fields_with`]。
@@ -2687,7 +2737,9 @@ impl Table {
                 _ => None,
             });
         raw.and_then(|c| crate::component::widget::widget_trait::parse_color(
-            &self.resolve_template_with_data(&c, index, key, display_value, row_data),
+            &self.resolve_cell_color_tokens(
+                &self.resolve_template_with_data(&c, index, key, display_value, row_data),
+            ),
         ))
         .unwrap_or(fallback)
     }
@@ -3038,15 +3090,46 @@ impl Table {
         let sf = render.get_scale_factor().max(1.0);
         let tw = (dw * sf).round().max(1.0) as u32;
         let th = (dh * sf).round().max(1.0) as u32;
-        let key = (path, tw, th);
+        // 单元格 Image 的 tint（与 `Image` 控件同语义：保留 alpha、替换 RGB），
+        // 支持静态色、`var(--token)` 与行字段 `{{row_tint}}`（换肤时行数据下发 token 名即可联动）。
+        let raw_tint = component.attributes.get("tint")
+            .and_then(|v| match v {
+                AttrValue::String(s) | AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let tint_str = self.resolve_cell_color_tokens(
+            &self.resolve_template_with_data(&raw_tint, index, key, display_value, row_data),
+        );
+        let tint = {
+            let t = tint_str.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                crate::ui::builder::parse_color(t)
+            }
+        };
+        let tint_bits = tint.map_or(0, |t| {
+            ((t.red as u32) << 24) | ((t.green as u32) << 16) | ((t.blue as u32) << 8) | (t.alpha as u32)
+        });
+        let cache_key = (path.clone(), tw, th, tint_bits);
         let scaled = {
             let mut cache = self.icon_scaled_cache.borrow_mut();
-            if let Some(d) = cache.get(&key) {
+            if let Some(d) = cache.get(&cache_key) {
                 Arc::clone(d)
             } else {
                 let (sw, sh) = (decoded.width as usize, decoded.height as usize);
-                let data = Arc::new(super::image::prefilter_icon(decoded.data.as_ref(), sw, sh, tw, th));
-                cache.insert(key, Arc::clone(&data));
+                let mut data = super::image::prefilter_icon(decoded.data.as_ref(), sw, sh, tw, th);
+                if let Some(t) = tint {
+                    for px in data.chunks_exact_mut(4) {
+                        let a = px[3];
+                        px[0] = ((t.red as u32 * a as u32 + 127) / 255) as u8;
+                        px[1] = ((t.green as u32 * a as u32 + 127) / 255) as u8;
+                        px[2] = ((t.blue as u32 * a as u32 + 127) / 255) as u8;
+                    }
+                }
+                let data = Arc::new(data);
+                cache.insert(cache_key, Arc::clone(&data));
                 data
             }
         };
@@ -5730,6 +5813,10 @@ impl Table {
 }
 
 impl Widget for Table {
+    fn sync_template_styles(&mut self, styled: &Component) {
+        self.reapply_template_styles(styled);
+    }
+
     // =====  C3 通用钩子 =====
 
     /// 返回 hover 行区间（与 `render()` 将消费的 `hover_damage` 同源），三条件缺一即回退
@@ -6354,6 +6441,31 @@ mod tests {
 
     fn col_fields(t: &Table) -> Vec<String> {
         t.get_columns().iter().map(|c| c.field.clone()).collect()
+    }
+
+    #[test]
+    fn reapply_template_styles_updates_cell_links_without_touching_text() {
+        use huiyu_gui_ui::tree::style::attr_value_repr;
+        let mut t = Table::new(0.0, 0.0, 300.0, 100.0);
+        let mut link = Component::new("Label".into());
+        link.attributes.insert("text".into(), AttrValue::String("{{op_delete}}".into()));
+        link.attributes.insert("color".into(), AttrValue::String("#F56C6C".into()));
+        t.add_column_with_template("op", "操作", 100.0, false, vec![link]);
+
+        let styled = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r##"Table {
+                Column { field: "op" title: "操作"
+                    Label { text: "{{op_delete}}" color: "#D9534F" :hover { color: "#e5736f" } }
+                }
+            }"##,
+        )
+        .remove(0);
+        t.reapply_template_styles(&styled);
+
+        let cell = &t.get_columns()[0].cell_template[0];
+        assert_eq!(cell.attributes.get("color").map(attr_value_repr).as_deref(), Some("#D9534F"));
+        assert_eq!(cell.attributes.get("text").map(attr_value_repr).as_deref(), Some("{{op_delete}}"));
+        assert_eq!(cell.hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#e5736f"));
     }
 
     // ===== 行模板（TableRowLayout/HLayout）布局口径 =====
@@ -9061,6 +9173,13 @@ mod text_select_tests {
         let mut comp = Component::new("Label".into());
         comp.attributes.insert("color".into(), AttrValue::Interpolation("nope".into()));
         assert_eq!(t.cell_label_color(&comp, 0, "k", "D", &row, fallback), fallback);
+    }
+
+    #[test]
+    fn cell_color_tokens_pass_through_when_unset() {
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(t.resolve_cell_color_tokens("none"), "none");
+        assert_eq!(t.resolve_cell_color_tokens("#c0c4cc"), "#c0c4cc");
     }
 
     /// 判据：`is_bare_dollar_token` 只对「整串恰为一个 `$ident`」为真，混合文本/数字开头为假。

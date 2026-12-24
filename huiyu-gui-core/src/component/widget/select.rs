@@ -926,6 +926,7 @@ impl Widget for Select {
             // `apply_overlay_host_state`），否则弹层会锚到上一帧的窗外位置。
             x: self.x,
             y: self.y,
+            dragged: false,
         })
     }
 

@@ -1061,6 +1061,7 @@ impl Widget for Drawer {
             is_visible: self.is_visible,
             x: 0.0,
             y: 0.0,
+            dragged: false,
         })
     }
 

@@ -174,6 +174,20 @@ impl Badge {
         }
     }
 
+    /// 清掉内容子 Label 的继承底色（祖先不再有可继承纯色时调用，避免换肤后残留旧色块）。
+    pub fn clear_inherited_bg(&mut self) {
+        use crate::component::widget::label::Label;
+        for (_, widget) in self.content_widgets.borrow().iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(label) = w.as_any_mut().downcast_mut::<Label>() {
+                    if label.background_color.is_none() {
+                        label.set_inherited_bg(None);
+                    }
+                }
+            }
+        }
+    }
+
     /// 按 component.id 查找内部子组件并设置属性（供 {{}} 绑定推送），命中返回 true
     pub fn set_child_attr(&mut self, child_id: u64, attr_name: &str, value: &str) -> bool {
         for (id, widget) in self.content_widgets.borrow().iter() {

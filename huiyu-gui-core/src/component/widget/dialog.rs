@@ -12,8 +12,11 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 
 /// 对话框结果枚举
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,6 +89,20 @@ const DIALOG_BUTTON_BOTTOM_MARGIN: f32 = 15.0;
 /// 量宽不可用时回落的左内边距（改造前写死的 `+10`，见 [`Dialog::centered_text_x`]）
 const DIALOG_BUTTON_LEGACY_PAD: f32 = 10.0;
 
+/// 美化档常量：缺省隐藏「取消」，只保留一颗更舒展的圆角「确定」。
+/// 需要双按钮时仍可声明 `show-cancel: true`，走上面的 `[DIALOG_BUTTON_*]` 兼容槽位。
+/// 单按钮宽（隐藏取消时）
+const DIALOG_SOLO_CONFIRM_WIDTH: f32 = 88.0;
+/// 单按钮高（与底栏分隔线搭配）
+const DIALOG_SOLO_BUTTON_HEIGHT: f32 = 34.0;
+/// 单按钮右/下留白
+const DIALOG_SOLO_RIGHT_MARGIN: f32 = 20.0;
+const DIALOG_SOLO_BOTTOM_MARGIN: f32 = 16.0;
+/// 按钮圆角
+const DIALOG_BUTTON_RADIUS: f32 = 6.0;
+/// 标题栏/底栏 1px 分隔线
+const DIALOG_DIVIDER: f32 = 1.0;
+
 /// 通用对话框结构体
 pub struct Dialog {
     /// 组件名称标识（供 [`find_dialog_id_by_name`](crate::component::widget::widget_trait::WidgetRegistry::find_dialog_id_by_name)
@@ -109,6 +126,9 @@ pub struct Dialog {
     pub is_hovered: bool,
 
     pub is_dragging: bool,
+    /// 是否由用户通过标题栏拖拽过：仅 `true` 时整树重建才回注旧坐标，
+    /// 否则一律保留本次布局算出的居中坐标（修复首次定位/窗口尺寸变化后弹框偏心）。
+    pub user_dragged: bool,
     pub drag_start_x: f32,
     pub drag_start_y: f32,
     pub drag_start_dialog_x: f32,
@@ -126,6 +146,10 @@ pub struct Dialog {
 
     /// 是否显示内置「确定/取消」按钮（`show-buttons: false` 时内容区铺满，做成全自定义）
     pub show_buttons: bool,
+    /// 是否显示内置「取消」按钮（缺省 `false`：只留一颗「确定」；需要双按钮时声明
+    /// `show-cancel: true`，命中与绘制两侧同源）。关闭仍可走 × / 遮罩 / Esc，
+    /// 且只声明 `@cancel` 的弹框会自动收到 `@close` 回落。
+    pub show_cancel: bool,
     /// 是否显示并启用右上角 × 关闭按钮（`closable: false` 隐藏并禁用；遮罩/内置按钮关闭不受影响）
     pub closable: bool,
     /// 点击遮罩（对话框外部）是否关闭（`mask-closable: false` 时只能走 × / 内置按钮关闭）
@@ -189,17 +213,19 @@ impl Dialog {
             is_pressed: false,
             is_hovered: false,
             is_dragging: false,
+            user_dragged: false,
             drag_start_x: 0.0,
             drag_start_y: 0.0,
             drag_start_dialog_x: 0.0,
             drag_start_dialog_y: 0.0,
-            title_bar_height: 36.0,
+            title_bar_height: 44.0,
             button_area_height: 50.0,
             background_color: None,
             border_color: None,
             border_width: None,
-            border_radius: 4.0,
+            border_radius: 10.0,
             show_buttons: true,
+            show_cancel: false,
             closable: true,
             mask_closable: true,
             confirm_text: "确定".to_string(),
@@ -279,6 +305,23 @@ impl Dialog {
         (confirm_x, by, cancel_x, by, bw)
     }
 
+    /// 缺省单按钮（隐藏「取消」时）的槽位——命中侧与绘制侧唯一几何出口。
+    /// 返回 `(x, y, w, h)`；右对齐、比双按钮档更舒展，且不依赖 `button_width`（未声明时才取 88）。
+    fn confirm_only_slot(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> (f32, f32, f32, f32) {
+        let want = self.button_width.unwrap_or(DIALOG_SOLO_CONFIRM_WIDTH);
+        let max_w = (width - 2.0 * DIALOG_SOLO_RIGHT_MARGIN).max(DIALOG_BUTTON_MIN_WIDTH);
+        let bw = want.max(DIALOG_BUTTON_MIN_WIDTH).min(max_w);
+        let bx = x + width - bw - DIALOG_SOLO_RIGHT_MARGIN;
+        let by = y + height - DIALOG_SOLO_BUTTON_HEIGHT - DIALOG_SOLO_BOTTOM_MARGIN;
+        (bx, by, bw, DIALOG_SOLO_BUTTON_HEIGHT)
+    }
+
     /// 按钮文字在槽内的**水平居中起点**（ +）。
     ///
     /// 改造前写死 `box_x + 10`：70 宽槽里 14 号两个 CJK 字约 28，居中起点应是 `+21`，
@@ -300,7 +343,12 @@ impl Dialog {
     /// 文字在槽内的纵向起点（`Text` 的 y 是文字**顶部**，同 `button.rs` 的 `text_y` 口径）。
     /// 改造前写死 `+7`：14 号字在 30 槽里居中应为 `(30-14)/2 = 8`，那 1px 就是「字偏上」的本体。
     fn centered_text_y(box_y: f32, font_size: f32) -> f32 {
-        box_y + (DIALOG_BUTTON_HEIGHT - font_size) / 2.0
+        Self::centered_text_y_in(box_y, DIALOG_BUTTON_HEIGHT, font_size)
+    }
+
+    /// 任意槽高的纵向居中起点（单按钮档用 34px 高槽）。
+    fn centered_text_y_in(box_y: f32, box_h: f32, font_size: f32) -> f32 {
+        box_y + (box_h - font_size) / 2.0
     }
 
     /// 处理鼠标点击，返回点击结果（Some=对话框关闭，None=保持显示）
@@ -328,17 +376,27 @@ impl Dialog {
         // 槽位与 Overlay 绘制侧同取 [`Self::button_slots`]：改宽度 / 改居中都不会
         // 让命中区跟丢画面——改造前这里与绘制侧各写一份常量，是同一处「两处同步」隐患的现场。
         if self.show_buttons {
-            let (confirm_x, confirm_y, cancel_x, cancel_y, bw) =
-                Self::button_slots(self.x, self.y, self.width, self.height, self.button_width_px());
-            if mx >= confirm_x && mx <= confirm_x + bw && my >= confirm_y && my <= confirm_y + DIALOG_BUTTON_HEIGHT {
-                self.result = DialogResult::Confirm;
-                self.hide();
-                return Some(DialogResult::Confirm);
-            }
-            if mx >= cancel_x && mx <= cancel_x + bw && my >= cancel_y && my <= cancel_y + DIALOG_BUTTON_HEIGHT {
-                self.result = DialogResult::Cancel;
-                self.hide();
-                return Some(DialogResult::Cancel);
+            if self.show_cancel {
+                let (confirm_x, confirm_y, cancel_x, cancel_y, bw) =
+                    Self::button_slots(self.x, self.y, self.width, self.height, self.button_width_px());
+                if mx >= confirm_x && mx <= confirm_x + bw && my >= confirm_y && my <= confirm_y + DIALOG_BUTTON_HEIGHT {
+                    self.result = DialogResult::Confirm;
+                    self.hide();
+                    return Some(DialogResult::Confirm);
+                }
+                if mx >= cancel_x && mx <= cancel_x + bw && my >= cancel_y && my <= cancel_y + DIALOG_BUTTON_HEIGHT {
+                    self.result = DialogResult::Cancel;
+                    self.hide();
+                    return Some(DialogResult::Cancel);
+                }
+            } else {
+                let (bx, by, bw, bh) =
+                    self.confirm_only_slot(self.x, self.y, self.width, self.height);
+                if mx >= bx && mx <= bx + bw && my >= by && my <= by + bh {
+                    self.result = DialogResult::Confirm;
+                    self.hide();
+                    return Some(DialogResult::Confirm);
+                }
             }
         }
 
@@ -577,6 +635,9 @@ impl Dialog {
             let nx = self.drag_start_dialog_x + dx;
             let ny = self.drag_start_dialog_y + dy;
             let moved = (nx - self.x).abs() > 0.5 || (ny - self.y).abs() > 0.5;
+            if moved {
+                self.user_dragged = true;
+            }
             self.x = nx;
             self.y = ny;
             // 面板移动后内容子组件绝对坐标随之重排
@@ -607,16 +668,18 @@ impl Dialog {
         let content = self.content.clone();
         let is_modal = self.is_modal;
         let title_bar_height = self.title_bar_height;
-        let _button_area_height = self.button_area_height;
+        let button_area_height = self.button_area_height;
         let _is_hovered = self.is_hovered;
         let _is_dragging = self.is_dragging;
-        let _border_radius = self.border_radius;
+        let border_radius = self.border_radius.max(0.0);
         // 面板背景/边框：支持纯色与渐变（渐变时边框改走一次描边）。
         let bg_opt = self.background_color.clone();
         let border_opt = self.border_color.clone();
         let bw_opt = self.border_width;
         // 是否绘制内置确定/取消按钮
         let show_buttons = self.show_buttons;
+        let show_cancel = self.show_cancel;
+        let solo_confirm_slot = self.confirm_only_slot(x, y, width, height);
         // 内置按钮的可配面按**建帧快照**捕获——Overlay 的绘制闭包
         // 拿不到宿主自身，故文案/宽度/字号/底色都在这里定稿。运行期 `set_attr` 改这些字段
         // 要等下一次重录（重新 show 或整树重建）才见得到像素，边界写在 documents/zh/dialog.md。
@@ -648,43 +711,82 @@ impl Dialog {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, draw_attr)));
             }
 
-            // 对话框主体
-            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.dialog_bg_color));
-            let dialog_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(bg_style));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
+            let radius = Radius::new_with_same(Unit::Px(border_radius as i32));
 
-            // 标题栏背景（必须先于边框铺：满宽标题栏若后画会盖掉顶/侧边框的上段，使标题栏比被边框内缩的正文每边宽 bw、两角露 1px 台阶）
-            let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.dialog_title_bg_color))))));
-
-            // 边框（纯色走 4 矩形；渐变走一次描边，端点由后端按包围盒计算）
-            let border_style = border_opt.as_ref()
-                .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
-                .unwrap_or(ColorStyle::Color(theme.border_color));
-            let bw = bw_opt.unwrap_or(1.0);
-            match border_style {
-                ColorStyle::Color(bc) => {
-                    let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-                    let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-                    let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-                    let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+            // 柔和投影（两层半透明圆角，把面板从遮罩里托起来）
+            if border_radius > 0.0 {
+                for (off, alpha) in [(6.0_f32, 18_u8), (3.0_f32, 26_u8)] {
+                    let shadow_rect = Rectangle::new_with_radius(
+                        (x + off) as i32, (y + off) as i32, width as i32, height as i32,
+                        radius.clone(),
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(shadow_rect, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, alpha)))))));
                 }
-                ColorStyle::Gradient(g) => {
-                    let stroke_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect, DrawAttr::new().stroke_attr(StrokeAttr::new().line_width((bw.max(1.0)) as u32).color_style(ColorStyle::Gradient(g))))));
-                }
-                ColorStyle::None => {}
             }
 
-            // 标题文本
-            let title_text = Text::new((x + 12.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())
-                .with_font(Font::new(theme.font_family.clone(), 14.0));
+            // 对话框主体（圆角）
+            let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.dialog_bg_color));
+            let dialog_rect = if border_radius > 0.0 {
+                Rectangle::new_with_radius(x as i32, y as i32, width as i32, height as i32, radius.clone())
+            } else {
+                Rectangle::new(x as i32, y as i32, width as i32, height as i32)
+            };
+            render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(bg_style)))));
+
+            // 标题栏：浅灰底 + 上缘圆角 + 1px 分隔线
+            let title_rect = if border_radius > 0.0 {
+                Rectangle::new_with_radius(x as i32, y as i32, width as i32, title_bar_height as i32, radius.clone())
+            } else {
+                Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32)
+            };
+            let title_bg = DrawAttr::new().fill_attr(FillAttr::new()
+                .color_style(ColorStyle::Color(theme.dialog_title_bg_color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, title_bg.clone())));
+            if border_radius > 0.0 {
+                // 抹平标题栏下缘圆角，仅保留上缘圆角
+                let square = Rectangle::new(
+                    x as i32, (y + title_bar_height - border_radius).max(y) as i32,
+                    width as i32, border_radius as i32,
+                );
+                render.draw_shape(Shape::Rectangle(ShapeAttr(square, title_bg)));
+            }
+            let header_divider = Rectangle::new(
+                x as i32, (y + title_bar_height - DIALOG_DIVIDER) as i32,
+                width as i32, DIALOG_DIVIDER as i32,
+            );
+            render.draw_shape(Shape::Rectangle(ShapeAttr(header_divider, DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+
+            // 边框：默认圆角档靠投影 + 分隔线立层次；显式声明 border-color / border-width 时照旧绘制
+            if border_opt.is_some() || bw_opt.is_some() {
+                let border_style = border_opt.as_ref()
+                    .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
+                    .unwrap_or(ColorStyle::Color(theme.border_color));
+                let bw = bw_opt.unwrap_or(1.0);
+                match border_style {
+                    ColorStyle::Color(bc) => {
+                        let top = Rectangle::new(x as i32, y as i32, width as i32, bw as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(top, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                        let bottom = Rectangle::new(x as i32, (y + height - bw) as i32, width as i32, bw as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                        let left = Rectangle::new(x as i32, y as i32, bw as i32, height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(left, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                        let right = Rectangle::new((x + width - bw) as i32, y as i32, bw as i32, height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(right, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+                    }
+                    ColorStyle::Gradient(g) => {
+                        let stroke_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(stroke_rect, DrawAttr::new().stroke_attr(StrokeAttr::new().line_width((bw.max(1.0)) as u32).color_style(ColorStyle::Gradient(g))))));
+                    }
+                    ColorStyle::None => {}
+                }
+            }
+
+            // 标题文本（20px 左内边距，15px 字号，与内容区对齐）
+            let title_text = Text::new((x + 20.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())
+                .with_font(Font::new(theme.font_family.clone(), 15.0));
             render.draw_shape(Shape::Text(ShapeAttr(title_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
 
             // 关闭按钮 (X)（`closable: false` 时整块不绘）
@@ -694,19 +796,20 @@ impl Dialog {
                 let close_size = 5.0_f32;
                 let close_cx = close_x + 12.0;
                 let close_cy = close_y + 8.0;
+                let close_color = theme.input_placeholder_color;
                 let line_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(theme.on_surface_color)));
+                    .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(close_color)));
                 let line1 = Line {
                     p1: Point::new((close_cx - close_size) as i32, (close_cy - close_size) as i32),
                     p2: Point::new((close_cx + close_size) as i32, (close_cy + close_size) as i32),
                     width: 2.0,
-                    color: theme.on_surface_color,
+                    color: close_color,
                 };
                 let line2 = Line {
                     p1: Point::new((close_cx + close_size) as i32, (close_cy - close_size) as i32),
                     p2: Point::new((close_cx - close_size) as i32, (close_cy + close_size) as i32),
                     width: 2.0,
-                    color: theme.on_surface_color,
+                    color: close_color,
                 };
                 render.draw_shape(Shape::Line(ShapeAttr(line1, line_draw_attr.clone())));
                 render.draw_shape(Shape::Line(ShapeAttr(line2, line_draw_attr)));
@@ -717,39 +820,68 @@ impl Dialog {
                 .with_font(Font::new(theme.font_family.clone(), 14.0));
             render.draw_shape(Shape::Text(ShapeAttr(content_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
 
-            // 确认按钮（仅 show_buttons）
+            // 底栏分隔线（仅 show_buttons）
             if show_buttons {
-                // 槽位与命中侧同源（[`Dialog::button_slots`]）：缺省档逐位等于改造前的
-                // `-160 / -80 / -45`，只有文字摆法从写死的 `+10 / +7` 换成量宽居中。
-                let (confirm_x, confirm_y, cancel_x, cancel_y, btn_w) =
-                    Dialog::button_slots(x, y, width, height, btn_width);
-                // 底色：未声明走主题（`primary_color` / `button_bg_normal`）；声明后与
-                // `border-color` 同写法（纯色或 `linear-gradient(...)`）——破坏性操作要红「确定」、
-                // 要「关闭」代替「取消」，不再需要整块自绘底栏。
+                let foot_divider = Rectangle::new(
+                    x as i32, (y + height - button_area_height) as i32,
+                    width as i32, DIALOG_DIVIDER as i32,
+                );
+                render.draw_shape(Shape::Rectangle(ShapeAttr(foot_divider, DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+
                 let confirm_paint = confirm_color.as_ref()
                     .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.primary_color))
                     .unwrap_or(ColorStyle::Color(theme.primary_color));
-                let confirm_rect = Rectangle::new(confirm_x as i32, confirm_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(confirm_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(confirm_paint)))));
-                let confirm_text = Text::new(
-                    Dialog::centered_text_x(&*render, &confirm_label, confirm_x, btn_w, btn_font) as i32,
-                    Dialog::centered_text_y(confirm_y, btn_font) as i32,
-                    confirm_label.clone(),
-                ).with_font(Font::new(theme.font_family.clone(), btn_font));
-                render.draw_shape(Shape::Text(ShapeAttr(confirm_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_primary_color))))));
+                let btn_radius = Radius::new_with_same(Unit::Px(DIALOG_BUTTON_RADIUS as i32));
 
-                // 取消按钮
-                let cancel_paint = cancel_color.as_ref()
-                    .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.button_bg_normal))
-                    .unwrap_or(ColorStyle::Color(theme.button_bg_normal));
-                let cancel_rect = Rectangle::new(cancel_x as i32, cancel_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(cancel_paint)))));
-                let cancel_text = Text::new(
-                    Dialog::centered_text_x(&*render, &cancel_label, cancel_x, btn_w, btn_font) as i32,
-                    Dialog::centered_text_y(cancel_y, btn_font) as i32,
-                    cancel_label.clone(),
-                ).with_font(Font::new(theme.font_family.clone(), btn_font));
-                render.draw_shape(Shape::Text(ShapeAttr(cancel_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_text_color))))));
+                let draw_confirm = |render: &mut dyn Render, bx: f32, by: f32, bw: f32, bh: f32| {
+                    let rect = Rectangle::new_with_radius(
+                        bx as i32, by as i32, bw as i32, bh as i32, btn_radius.clone(),
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(confirm_paint.clone())))));
+                    let text = Text::new(
+                        Dialog::centered_text_x(&*render, &confirm_label, bx, bw, btn_font) as i32,
+                        Dialog::centered_text_y_in(by, bh, btn_font) as i32,
+                        confirm_label.clone(),
+                    ).with_font(Font::new(theme.font_family.clone(), btn_font));
+                    render.draw_shape(Shape::Text(ShapeAttr(text, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_primary_color))))));
+                };
+
+                if show_cancel {
+                    let (confirm_x, confirm_y, cancel_x, cancel_y, btn_w) =
+                        Dialog::button_slots(x, y, width, height, btn_width);
+                    draw_confirm(render, confirm_x, confirm_y, btn_w, DIALOG_BUTTON_HEIGHT);
+
+                    // 兼容档的「取消」：圆角描边按钮（不再是白底无框的裸文字）
+                    let cancel_paint = cancel_color.as_ref()
+                        .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.button_bg_normal))
+                        .unwrap_or(ColorStyle::Color(theme.button_bg_normal));
+                    let cancel_border = Rectangle::new_with_radius(
+                        cancel_x as i32, cancel_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32,
+                        btn_radius.clone(),
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_border, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_border_normal))))));
+                    let cancel_rect = Rectangle::new_with_radius(
+                        (cancel_x + 1.0) as i32, (cancel_y + 1.0) as i32,
+                        (btn_w - 2.0) as i32, (DIALOG_BUTTON_HEIGHT - 2.0) as i32,
+                        Radius::new_with_same(Unit::Px((DIALOG_BUTTON_RADIUS - 1.0).max(0.0) as i32)),
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(cancel_paint)))));
+                    let cancel_text = Text::new(
+                        Dialog::centered_text_x(&*render, &cancel_label, cancel_x, btn_w, btn_font) as i32,
+                        Dialog::centered_text_y(cancel_y, btn_font) as i32,
+                        cancel_label.clone(),
+                    ).with_font(Font::new(theme.font_family.clone(), btn_font));
+                    render.draw_shape(Shape::Text(ShapeAttr(cancel_text, DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_text_color))))));
+                } else {
+                    let (bx, by, bw, bh) = solo_confirm_slot;
+                    draw_confirm(render, bx, by, bw, bh);
+                }
             }
 
             // 自定义内容子组件：按绝对坐标在 Overlay 内自绘（子件已含自身 x/y，无需再偏移）。
@@ -1423,6 +1555,8 @@ impl Widget for Dialog {
         let moved = (self.x - x).abs() > f32::EPSILON || (self.y - y).abs() > f32::EPSILON;
         self.x = x;
         self.y = y;
+        // 程序化/布局驱动的位置更新：坐标重新归布局管，重建回注不得再拿旧拖拽位覆盖
+        self.user_dragged = false;
         // 宿主移动后内容子件绝对坐标随之重排（拖拽链在 handle_mouse_move 里
         // 已自带 position_children；这里是 `set_position` 这条程序化路径的同步口）。
         if moved {
@@ -1457,6 +1591,7 @@ impl Widget for Dialog {
         match attr_name {
             "confirm-text" => self.confirm_text = value.to_string(),
             "cancel-text" => self.cancel_text = value.to_string(),
+            "show-cancel" => self.show_cancel = value != "false" && value != "0",
             "button-width" => {
                 if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
                     self.button_width = Some(v);
@@ -1502,12 +1637,18 @@ impl Widget for Dialog {
             is_visible: self.is_visible,
             x: self.x,
             y: self.y,
+            dragged: self.user_dragged,
         })
     }
 
     fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
-        self.x = state.x;
-        self.y = state.y;
+        // 只有用户拖过的弹框才回注旧坐标；否则保留本次布局算出的居中坐标。
+        // 否则首次定位（窗口尺寸未知）产生的旧坐标会经整树重建回注，把弹框永久钉在偏心处。
+        if state.dragged {
+            self.x = state.x;
+            self.y = state.y;
+            self.user_dragged = true;
+        }
         self.is_visible = state.is_visible;
     }
 
@@ -1851,6 +1992,7 @@ mod tests {
         let mut r = NoopRender;
 
         let mut d = visible_dialog();
+        d.show_cancel = true;
         d.button_width = Some(100.0);
         assert_eq!(
             d.handle_mouse_click(200.0, 270.0, &mut r),
@@ -1859,6 +2001,7 @@ mod tests {
         );
 
         let mut d = visible_dialog();
+        d.show_cancel = true;
         d.button_width = Some(100.0);
         assert_eq!(
             d.handle_mouse_click(300.0, 270.0, &mut r),
@@ -1866,11 +2009,30 @@ mod tests {
             "两颗一起外扩，改造前属于确定的那列现在属于取消"
         );
 
-        // 零回归：缺省宽度下改造前的三个命中点一个都没挪
+        // 零回归：显式开启 show-cancel 后，改造前的三个命中点一个都没挪
         let mut d = visible_dialog();
+        d.show_cancel = true;
         assert_eq!(d.handle_mouse_click(245.0, 270.0, &mut r), Some(DialogResult::Confirm));
         let mut d = visible_dialog();
+        d.show_cancel = true;
         assert_eq!(d.handle_mouse_click(325.0, 270.0, &mut r), Some(DialogResult::Cancel));
+    }
+
+    /// 美化档缺省只留「确定」：原取消槽位不再关闭弹框，单按钮槽位命中确定。
+    #[test]
+    fn default_dialog_hides_cancel_button() {
+        let mut r = NoopRender;
+        let mut d = visible_dialog();
+        assert!(!d.show_cancel, "缺省不画取消按钮");
+        assert_eq!(d.button_width_px(), DIALOG_BUTTON_WIDTH, "单按钮档不改 button_width_px 口径");
+        let (bx, by, bw, bh) = d.confirm_only_slot(0.0, 0.0, 400.0, 300.0);
+        assert_eq!((bx, by, bw, bh), (292.0, 250.0, 88.0, 34.0));
+        assert_eq!(d.handle_mouse_click(325.0, 270.0, &mut r), Some(DialogResult::Confirm));
+        // 原双按钮的「取消」左缘不再单独触发 Cancel
+        let mut d = visible_dialog();
+        assert_eq!(d.handle_mouse_click(245.0, 270.0, &mut r), None);
+        let mut d = visible_dialog();
+        assert_eq!(d.handle_mouse_click(330.0, 270.0, &mut r), Some(DialogResult::Confirm));
     }
 
     /// 文字水平居中走量宽：`NoopRender` 量到 `chars*8`，

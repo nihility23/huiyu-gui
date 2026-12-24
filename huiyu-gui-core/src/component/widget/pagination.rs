@@ -67,6 +67,48 @@ const CARD_H: f32 = 28.0;
 const GAP: f32 = 6.0;
 const FONT: f32 = 12.0;
 
+/// 分页控件的运行期配色（皮肤 token 优先，未注册 token 时回落到主题 / Element UI 默认色）。
+///
+/// 分页是框架自绘组件，不参与 DSL `Style` 规则重放；直接从
+/// [`crate::ui::style_sheet::style_tokens`] 取 token，换来换肤时不重拉行数据、
+/// 不重建 widget 也能随皮肤即时变色。边框 / 常规文字 / 禁用文字属中性色，
+/// 三套皮肤一致，保持原值避免整页边框被染成主色。
+struct PgColors {
+    primary: Color,
+    primary_border: Color,
+    primary_light: Color,
+    on_primary: Color,
+    surface: Color,
+    border: Color,
+    text: Color,
+    disabled: Color,
+}
+
+fn token_color(name: &str, fallback: Color) -> Color {
+    crate::ui::style_sheet::style_tokens()
+        .get(name)
+        .and_then(|v| Color::parse(v.trim()).ok())
+        .unwrap_or(fallback)
+}
+
+impl PgColors {
+    fn resolve() -> Self {
+        let theme = crate::theme::get_theme();
+        let primary = token_color("primary", theme.primary_color);
+        let surface = token_color("surface", Color::rgb(255, 255, 255));
+        Self {
+            primary_border: token_color("primary-border", primary),
+            primary_light: token_color("primary-light", surface),
+            primary,
+            on_primary: token_color("on-primary", theme.on_primary_color),
+            surface,
+            border: Color::rgb(220, 221, 230),
+            text: Color::rgb(96, 98, 102),
+            disabled: Color::rgb(192, 196, 204),
+        }
+    }
+}
+
 /// 每页条数下拉浮层的行高与内边距（面板几何/渲染/命中三处共用）
 const SIZE_ITEM_H: f32 = 28.0;
 const SIZE_PAD: f32 = 4.0;
@@ -811,23 +853,20 @@ impl Pagination {
         current: usize,
     ) {
         let theme = crate::theme::get_theme();
-        let primary = Color::rgb(64, 159, 255);
-        let border_c = Color::rgb(220, 221, 230);
-        let text_c = Color::rgb(96, 98, 102);
-        let panel_bg = Color::rgb(255, 255, 255);
+        let pc = PgColors::resolve();
 
         // 面板底板 + 边框（取整对齐像素，边框恒占 1 个整像素，与触发按钮同一种画法）
         let (bx, by, bw, bh) = pixel_rect(px, py, pw, ph);
-        draw_outlined_rect(render, bx, by, bw, bh, 4.0, panel_bg, border_c);
+        draw_outlined_rect(render, bx, by, bw, bh, 4.0, pc.surface, pc.border);
 
         // 逐行选项
         let mut ry = by as f32 + pad;
         for &s in options {
             let active = s == current;
             let (bg, fg) = if active {
-                (primary, Color::rgb(255, 255, 255))
+                (pc.primary, pc.on_primary)
             } else {
-                (panel_bg, text_c)
+                (pc.surface, pc.text)
             };
             if active {
                 let (rx, ry0, rw, rh) = pixel_rect(bx as f32 + 2.0, ry, (bw as f32 - 4.0).max(1.0), ih);
@@ -877,13 +916,7 @@ impl Hoverable for Pagination {
 impl Pagination {
     pub fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
-
-        // Element UI 风格配色
-        let primary = Color::rgb(64, 159, 255); // #409EFF 选中态
-        let border_c = Color::rgb(220, 221, 230); // #dcdfe6 常规边框
-        let text_c = Color::rgb(96, 98, 102); // #606266 常规文字
-        let disabled_c = Color::rgb(192, 196, 204); // #c0c4cc 禁用
-        let card_bg = Color::rgb(255, 255, 255);
+        let pc = PgColors::resolve();
 
         // 先用不透明背景填充自身区域，清除旧内容（避免增量渲染残影）
         // 矩形取整对齐像素：宽度/坐标可能是小数，直接截断会在右/下缘留下 1px 未清除的旧像素
@@ -903,7 +936,7 @@ impl Pagination {
             if e.plain {
                 let text = Text::new(e.x.round() as i32, (e.y + (e.h - FONT) / 2.0).round() as i32, e.text.clone())
                     .with_font(Font::new(theme.font_family.clone(), FONT));
-                let draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_c)));
+                let draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pc.text)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw)));
                 continue;
             }
@@ -921,15 +954,16 @@ impl Pagination {
                 }
             }
 
-            // 状态色：禁用 > 选中 > 悬停/聚焦 > 常规（悬停/选中用主色描边+文字，Element UI 翻页风格）
+            // 状态色：禁用 > 选中 > 悬停/聚焦 > 常规；强调色全部来自皮肤 token，
+            // 换肤后无需重建分页 widget 即随皮肤变色。
             let (border_color, tcolor, fill) = if e.disabled {
-                (border_c, disabled_c, card_bg)
+                (pc.border, pc.disabled, pc.surface)
             } else if e.active {
-                (primary, Color::rgb(255, 255, 255), primary)
+                (pc.primary, pc.on_primary, pc.primary)
             } else if hovered || jumper_active {
-                (primary, primary, card_bg)
+                (pc.primary_border, pc.primary, pc.primary_light)
             } else {
-                (border_c, text_c, card_bg)
+                (pc.border, pc.text, pc.surface)
             };
 
             let (x, y, w, h) = pixel_rect(e.x, e.y, e.w, e.h);
@@ -958,7 +992,7 @@ impl Pagination {
                 if jumper_active {
                     let cx = (e.x + ((e.w + tw) / 2.0).round() + 1.0).round() as i32;
                     let cursor = Rectangle::new(cx, (e.y + 6.0).round() as i32, 1, (e.h - 12.0).round() as i32);
-                    let cdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(primary)));
+                    let cdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pc.primary)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(cursor, cdraw)));
                 }
             }
@@ -1738,5 +1772,29 @@ mod tests {
         assert_eq!(fresh.page_count(), 1, "空数据也得有一页");
         assert_eq!(fresh.current, 1, "越界页码按搬来的总数夹回 1，而不是停在第 7 页");
         assert!(fresh.snapshot_diff().is_none());
+    }
+
+    /// 分页强调色从运行期 token 表读取，换肤后立即生效；未注册 token 时回落到默认蓝。
+    #[test]
+    fn pagination_colors_follow_skin_tokens() {
+        let saved = crate::ui::style_sheet::style_tokens();
+        let base = PgColors::resolve();
+        assert_eq!(base.primary, crate::theme::get_theme().primary_color, "无 token 时回落主题主色");
+
+        let mut tokens = std::collections::HashMap::new();
+        tokens.insert("primary".into(), "#18A058".into());
+        tokens.insert("primary-border".into(), "#73cba0".into());
+        tokens.insert("primary-light".into(), "#e8f7ef".into());
+        tokens.insert("on-primary".into(), "#ffffff".into());
+        tokens.insert("surface".into(), "#ffffff".into());
+        crate::ui::style_sheet::set_style_tokens(tokens);
+        let green = PgColors::resolve();
+        assert_eq!(green.primary, Color::rgb(24, 160, 88));
+        assert_eq!(green.primary_border, Color::rgb(115, 203, 160));
+        assert_eq!(green.primary_light, Color::rgb(232, 247, 239));
+        assert_eq!(green.border, base.border, "中性边框不随主色漂移");
+        assert_eq!(green.text, base.text, "中性文字不随主色漂移");
+
+        crate::ui::style_sheet::set_style_tokens(saved);
     }
 }

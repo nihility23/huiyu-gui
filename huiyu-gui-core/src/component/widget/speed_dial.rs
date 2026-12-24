@@ -795,6 +795,7 @@ impl Widget for SpeedDial {
             is_visible: self.is_visible,
             x: self.x,
             y: self.y,
+            dragged: false,
         })
     }
 

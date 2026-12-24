@@ -1328,8 +1328,18 @@ impl WidgetFactory {
         let view_info = registry.get(view_id)?;
         // ① 行模板子件 handler（Tree/Table 子件事件专有，压过路由表）；
         // ② 优先通过 (widget_id, event_type) 查找注册的回调（行级 @click 走这一档）。
+        //    Dialog 缺省去掉内置「取消」按钮后，×/遮罩/Esc 派发 EventType::Close；
+        //    只声明 `@cancel` 而未声明 `@close` 的弹框自动回落到 `@cancel`，
+        //    保证关闭路径仍能清理输入态（`@close` 优先，二者兼有时不重复触发）。
         let routed = view_info
             .get_callback_handler(event.widget_id, event.event_type)
+            .or_else(|| {
+                if event.event_type == EventType::Close {
+                    view_info.get_callback_handler(event.widget_id, EventType::Cancel)
+                } else {
+                    None
+                }
+            })
             .map(|s| s.clone());
         // ③ 兜底：仅 Click 的 value 才算 handler 名（List 子件点击 / Dialog 子件路由等）。
         //    键盘 / 输入 / 变化等事件的 value 是按键名或数据，不得当 handler——逐键打
@@ -2791,16 +2801,31 @@ impl WidgetFactory {
                 }
             }
             collect(&view.components, &styled, &mut changes);
-            view.components = styled;
+            let mut reg = view.widget_registry.lock().unwrap();
+            // 自绘组件模板子件不在主 widget 表内，统一经 Widget::sync_template_styles 同步。
+            reg.reapply_template_styles(&styled);
+            // 祖先纯色（如 .skin-bar 的 var(--bar-bg)）变了，透明子件渲染时用来铺底/擦除的
+            // 构建期烘焙色也必须同步刷新，否则顶栏会出现旧皮肤色的条纹块。
+            crate::component::widget::widget_trait::refresh_inherited_bg(&reg, &styled);
             if changes.is_empty() {
                 continue;
             }
-            let mut reg = view.widget_registry.lock().unwrap();
+            view.components = styled;
             for (id, key, val) in changes {
                 let widget_key = huiyu_gui_ui::tree::style::widget_attr_for_style_prop(&key);
                 reg.set_widget_attr(id, widget_key, &val);
             }
             reg.request_full_render();
+        }
+    }
+
+    /// 请求所有已建视图全量重绘：供运行期 token 表变化时使用，
+    /// 确保 Pagination / Table 图标等自绘组件（直接读 token，不参与 DSL Style 重放）同步换色。
+    pub(crate) fn request_full_render_for_all_views() {
+        for reg in Self::snapshot_widget_registries() {
+            if let Ok(mut reg) = reg.lock() {
+                reg.request_full_render();
+            }
         }
     }
 
@@ -6950,7 +6975,50 @@ impl WidgetFactory {
             crate::ui::persistent_layer::content_area(anchors, win_w as f32, win_h as f32);
         let mut layouts = locate(aw.max(1.0) as u32, ah.max(1.0) as u32);
         crate::ui::persistent_layer::inset_layouts_multi(&mut layouts, (dx, dy));
+        // 常驻顶栏让位后，按「内容区」居中的浮层会整体下移 dy/2，视觉上偏离窗口中心。
+        // 对纵向居中的浮层补偿 -dy/2，使其按**整窗**居中；贴边 / custom / 显式 x/y 不动。
+        if dy > 0.0 {
+            Self::center_floating_in_full_window(components, &mut layouts, dy);
+        }
         (layouts, Some((dx, dy, aw, ah)))
+    }
+
+    /// 把纵向居中的浮层从「内容区居中」校正为「整窗居中」（补偿常驻顶栏让位 dy/2）。
+    ///
+    /// 内容区顶端为 `dy`、高 `H - dy`，故 `position: center` 落在
+    /// `dy + (H - dy - h)/2 = (H - h)/2 + dy/2`；减去 `dy/2` 即整窗居中。
+    /// 面板过高时钳到 `dy`，保证不盖住常驻顶栏。默认无 `position` 的
+    /// `Dialog`/`Popup`/`FileDialog`/`MessageBox`/`ProgressDialog`/`AnimalDialog`
+    /// 与 `locate.rs` 的缺省居中名单保持一致。
+    fn center_floating_in_full_window(
+        components: &[Component],
+        layouts: &mut [LayoutResult],
+        top_inset: f32,
+    ) {
+        for (c, l) in components.iter().zip(layouts.iter_mut()) {
+            if huiyu_gui_ui::tree::locate::is_floating_component(&c.tag) {
+                let pos = match c.attributes.get("position") {
+                    Some(AttrValue::String(s)) => Some(s.to_lowercase().replace('_', "-")),
+                    _ => None,
+                };
+                let y_centered = match pos.as_deref() {
+                    Some("custom") | Some("manual") => false,
+                    Some(p) => matches!(
+                        p,
+                        "center" | "left" | "center-left" | "right" | "center-right"
+                    ),
+                    None => {
+                        let has_xy = c.attributes.contains_key("x")
+                            || c.attributes.contains_key("y");
+                        !has_xy && c.tag.as_str() != "SpeedDial"
+                    }
+                };
+                if y_centered {
+                    l.y = (l.y - top_inset / 2.0).max(top_inset);
+                }
+            }
+            Self::center_floating_in_full_window(&c.children, &mut l.children, top_inset);
+        }
     }
 
     /// 运行期写布局属性并**立即重排**（advice §67 建议 1 的运行期闭环）。
@@ -18709,6 +18777,9 @@ mod button_inherited_bg_tests {
     use crate::component::widget::button::Button;
     use crate::component::widget::label::BgSource;
 
+    /// 这些用例改写全局 token 表，串行化以免与同 crate 其他换肤用例互相踩踏。
+    static SKIN_REPLAY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn lay(id: u64, name: &str, children: Vec<LayoutResult>) -> LayoutResult {
         LayoutResult { id, name: name.to_string(), x: 0.0, y: 0.0, width: 400.0, height: 120.0, children }
     }
@@ -18838,6 +18909,127 @@ mod button_inherited_bg_tests {
         let reg = build_with_bg(bar, lay(31, "HLayout", vec![lay(32, "Button", vec![])]));
         assert_eq!(button_bg(&reg, 32), (1, 0, 0, 0, 0), "渐变祖先应断链为 ThemeSurface（kind 1）");
     }
+
+    /// 换肤改写祖先 `var(--bar-bg)` 后，透明子件构建期烘焙的继承底色必须刷新：
+    /// 否则顶栏导航按钮仍用旧皮肤色铺底/擦除，真机表现为「紫底顶栏夹蓝条」。
+    #[test]
+    fn style_token_replay_refreshes_inherited_button_bg() {
+        let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
+        let saved = crate::ui::style_sheet::style_tokens();
+        let mut blue = std::collections::HashMap::new();
+        blue.insert("bar-bg".into(), "#1e5eb8".into());
+        crate::ui::style_sheet::set_style_tokens(blue.clone());
+
+        let mut btn = Component::new("Button".to_string());
+        btn.id = 42;
+        btn.attributes.insert("background-color".to_string(), AttrValue::String("transparent".to_string()));
+        let mut bar = Component::new("HLayout".to_string());
+        bar.id = 41;
+        bar.attributes.insert("background-color".to_string(), AttrValue::String("var(--bar-bg)".to_string()));
+        bar.children.push(btn);
+
+        let mut styled = vec![bar.clone()];
+        let mut snap = huiyu_gui_ui::tree::style::InlineStyleSnapshot::new();
+        huiyu_gui_ui::tree::style::capture_inline_styles(&styled, &mut snap);
+        huiyu_gui_ui::tree::style::apply_styles_with_tokens(&mut styled, &[], None, &snap, &blue);
+        assert_eq!(
+            styled[0].attributes.get("background-color"),
+            Some(&AttrValue::Color("#1e5eb8".to_string()))
+        );
+        let reg = build_with_bg(styled[0].clone(), lay(41, "HLayout", vec![lay(42, "Button", vec![])]));
+        assert_eq!(button_bg(&reg, 42), (0, 0x1e, 0x5e, 0xb8, 255));
+
+        let mut purple = std::collections::HashMap::new();
+        purple.insert("bar-bg".into(), "#5b42aa".into());
+        crate::ui::style_sheet::set_style_tokens(purple.clone());
+        let mut styled2 = vec![bar];
+        huiyu_gui_ui::tree::style::apply_styles_with_tokens(&mut styled2, &[], None, &snap, &purple);
+        crate::component::widget::widget_trait::refresh_inherited_bg(&reg, &styled2);
+        assert_eq!(
+            button_bg(&reg, 42),
+            (0, 0x5b, 0x42, 0xaa, 255),
+            "换肤后透明按钮应继承新的 bar-bg，而不是残留构建期的旧色"
+        );
+
+        crate::ui::style_sheet::set_style_tokens(saved);
+    }
+
+    /// 端到端复现「换肤换不干净」两条链路：
+    /// ① 顶栏 `var(--bar-bg)` 改写后，透明按钮/标题烘焙的继承底色必须刷新；
+    /// ② `:active` 等伪类样式经 `current_style_values` → `widget_attr_for_style_prop`
+    ///    下发到 Button 的 `active-bg-color` / `active-text-color`，不能停在旧皮肤色。
+    /// 真机表现为「蓝底顶栏夹紫块 + 选中页签残留绿底」。
+    #[test]
+    fn skin_token_replay_updates_baked_bar_and_active_pseudo_colors() {
+        let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        let mut green = std::collections::HashMap::new();
+        green.insert("bar-bg".into(), "#1b7a4b".into());
+        green.insert("primary".into(), "#18A058".into());
+        green.insert("primary-light".into(), "#e8f7ef".into());
+
+        let mut blue = std::collections::HashMap::new();
+        blue.insert("bar-bg".into(), "#1e5eb8".into());
+        blue.insert("primary".into(), "#409EFF".into());
+        blue.insert("primary-light".into(), "#ecf5ff".into());
+
+        crate::ui::style_sheet::set_style_tokens(green.clone());
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".skin-bar" background-color: "var(--bar-bg)" }
+            Style { selector: ".skin-accent-toggle" active-background-color: "var(--primary-light)" active-color: "var(--primary)" }
+            HLayout { class: "skin-bar" Button { class: "skin-accent-toggle" } }
+        "##);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        comps[0].id = 41;
+        comps[0].children[0].id = 42;
+        assert_eq!(
+            comps[0].attributes.get("background-color"),
+            Some(&AttrValue::Color("#1b7a4b".to_string()))
+        );
+        assert_eq!(
+            comps[0].children[0].active_attributes.get("background-color"),
+            Some(&AttrValue::Color("#e8f7ef".to_string()))
+        );
+
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let reg = build_with_bg(comps[0].clone(), layouts[0].clone());
+        assert_eq!(button_bg(&reg, 42), (0, 0x1b, 0x7a, 0x4b, 255), "预置：绿底顶栏");
+        {
+            let ptr = reg.get(42).unwrap();
+            let g = ptr.lock().unwrap();
+            let b = g.as_any().downcast_ref::<Button>().unwrap();
+            assert_eq!(b.active_bg_color.as_deref(), Some("#e8f7ef"), "预置：绿色选中底");
+            assert_eq!(b.active_text_color.as_deref(), Some("#18A058"), "预置：绿色选中字");
+        }
+
+        let view_id = next_test_view_id();
+        let info = ViewInfo::new(
+            view_id,
+            "SkinReplayView".to_string(),
+            "ui/__test_skin_replay".to_string(),
+            comps,
+            layouts,
+            Arc::new(std::sync::Mutex::new(reg)),
+        );
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        crate::ui::style_sheet::set_style_tokens(blue);
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        let reg = reg.lock().unwrap();
+        assert_eq!(button_bg(&reg, 42), (0, 0x1e, 0x5e, 0xb8, 255), "换蓝后透明按钮须继承蓝底");
+        {
+            let ptr = reg.get(42).unwrap();
+            let g = ptr.lock().unwrap();
+            let b = g.as_any().downcast_ref::<Button>().unwrap();
+            assert_eq!(b.active_bg_color.as_deref(), Some("#ecf5ff"), "换蓝后 :active 底色须刷新");
+            assert_eq!(b.active_text_color.as_deref(), Some("#409EFF"), "换蓝后 :active 字色须刷新");
+        }
+        drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+    }
 }
 
 /// **容器内层布局类绑定登记 + 页内件回灌可达性**常驻门禁。
@@ -18879,6 +19071,39 @@ mod persistent_inset_tests {
         let root = &layouts[0];
         assert_eq!(root.y, 50.0, "内容根顶边应让出常驻层（热重载态不得为 0）");
         assert_eq!(root.height, 847.0, "内容根高度应扣除常驻层厚度");
+    }
+
+    /// 弹框默认居中：常驻顶栏让位后，显式 `position: center` 与缺省（不写 position）的
+    /// Dialog 都按**整窗**居中（y = (H - h)/2），不再因内容区下移 dy/2 而视觉偏下；
+    /// 贴边 / 显式 x/y 的浮层保持内容区口径不变。
+    #[test]
+    fn dialog_centers_in_full_window_with_top_dock() {
+        let mut comps = tree();
+        let mut explicit = Component::new("Dialog".to_string());
+        explicit.attributes.insert("width".to_string(), AttrValue::Number(400.0, Some("px".into())));
+        explicit.attributes.insert("height".to_string(), AttrValue::Number(280.0, Some("px".into())));
+        explicit.attributes.insert("position".to_string(), AttrValue::String("center".into()));
+        let mut implicit = Component::new("Dialog".to_string());
+        implicit.attributes.insert("width".to_string(), AttrValue::Number(400.0, Some("px".into())));
+        implicit.attributes.insert("height".to_string(), AttrValue::Number(280.0, Some("px".into())));
+        let mut custom = Component::new("Dialog".to_string());
+        custom.attributes.insert("width".to_string(), AttrValue::Number(400.0, Some("px".into())));
+        custom.attributes.insert("height".to_string(), AttrValue::Number(280.0, Some("px".into())));
+        custom.attributes.insert("x".to_string(), AttrValue::Number(12.0, Some("px".into())));
+        custom.attributes.insert("y".to_string(), AttrValue::Number(34.0, Some("px".into())));
+        comps[0].children.push(explicit);
+        comps[0].children.push(implicit);
+        comps[0].children.push(custom);
+
+        let anchors = vec![LayerAnchor::edge(Dock::Top(50.0))];
+        let (layouts, _) =
+            WidgetFactory::locate_content_with_anchors(&anchors, &comps, 1536, 897, None);
+        // tree() 根下本来就有一个 Label，后追加的三颗 Dialog 依次排在 1/2/3
+        let kids = &layouts[0].children;
+        let expected_y = (897.0 - 280.0) / 2.0;
+        assert_eq!(kids[1].y, expected_y, "显式 position: center 应按整窗居中");
+        assert_eq!(kids[2].y, expected_y, "缺省（不写 position）Dialog 应按整窗居中");
+        assert_eq!((kids[3].x, kids[3].y), (12.0, 50.0 + 34.0), "显式 x/y 仍相对内容区");
     }
 
     /// 门禁③（advice §65）：无常驻层时逐位等价 `locate_with_size`（钉零回归）。
