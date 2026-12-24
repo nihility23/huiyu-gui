@@ -546,6 +546,11 @@ pub fn install() {
     huiyu_gui_core::platform::set_camera_ops(Arc::new(super::web_camera::WebCamera));
     huiyu_gui_core::platform::set_microphone_ops(Arc::new(super::web_microphone::WebMicrophone));
     huiyu_gui_core::platform::set_network_ops(Arc::new(super::web_network::WebNetwork));
+    // M36：四端统一的纯 Rust 降级托盘 / 通知（内存态 + 应用内浮层，不弹 OS 通知中心）。
+    huiyu_gui_core::platform::set_tray_ops(Arc::new(huiyu_gui_core::platform::DegradedTray::new()));
+    huiyu_gui_core::platform::set_notification_ops(Arc::new(
+        huiyu_gui_core::platform::DegradedNotification,
+    ));
 }
 
 // ---------------------------------------------------------------------------

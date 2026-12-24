@@ -362,4 +362,9 @@ pub fn install() {
     huiyu_gui_core::platform::set_file_picker_ops(Arc::new(IosPicker));
     // 摄像头采集：open 是异步受理语义（起线程即返回，终态由采集线程回报），故无需在此前备授权。
     huiyu_gui_core::platform::set_camera_ops(Arc::new(super::ios_camera::IosCamera));
+    // M36：四端统一的纯 Rust 降级托盘 / 通知（内存态 + 应用内浮层，不弹 OS 通知中心）。
+    huiyu_gui_core::platform::set_tray_ops(Arc::new(huiyu_gui_core::platform::DegradedTray::new()));
+    huiyu_gui_core::platform::set_notification_ops(Arc::new(
+        huiyu_gui_core::platform::DegradedNotification,
+    ));
 }

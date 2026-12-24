@@ -445,9 +445,9 @@ pub trait TaskOps: Send + Sync {
 pub enum CapabilityTier {
     /// 原生 OS 实现（真托盘图标 / OS Toast）。当前四端均未达到，留作后续接入点。
     Native,
-    /// 应用内降级：语义成立但不落 OS 外壳（桌面：内存态托盘 + 应用内通知浮层）。
+    /// 应用内降级：语义成立但不落 OS 外壳（四端统一：内存态托盘 + 应用内通知浮层）。
     Degraded,
-    /// 待实现：门面 no-op + 一次性 `warn!`（Web / Android / iOS）。
+    /// 未注入：门面 no-op + 一次性 `warn!`（core 单测 / headless 保底态）。
     Unavailable,
 }
 
@@ -474,9 +474,9 @@ impl TrayMenu {
 /// 系统托盘能力抽象（M36）。
 ///
 /// 与剪贴板/WebView 同款：core 只定义 trait 与调用入口，真实实现由各平台 backend 注入。
-/// - **桌面**：注入纯 Rust 降级实现（内存态图标/tooltip/菜单 + 点击回调；不引 OS 外壳/FFI），
-///   [`CapabilityTier::Degraded`]；
-/// - **Web / Android / iOS**：不注入，门面 no-op + 一次性 `warn!`，[`CapabilityTier::Unavailable`]。
+/// - **四端统一**：注入 [`DegradedTray`] / [`DegradedNotification`] 纯 Rust 降级实现
+///   （内存态图标/tooltip/菜单 + 点击回调；不引 OS 外壳/FFI），[`CapabilityTier::Degraded`]；
+/// - 未注入（core 单测 / headless）：门面 no-op + 一次性 `warn!`，[`CapabilityTier::Unavailable`]。
 ///
 /// 点击回调是 `Fn(&str) + Send + Sync`：抽屉式菜单在 UI 线程以外也可能被触发，故不要求主线程。
 pub trait TrayOps: Send + Sync {
@@ -502,9 +502,9 @@ pub trait TrayOps: Send + Sync {
 
 /// OS 通知能力抽象（M36）。
 ///
-/// - **桌面**：降级实现转发到已有应用内 `Notification` 浮层（`global_api::notification`），
+/// - **四端统一**：降级实现转发到已有应用内 `Notification` 浮层（`global_api::notification`），
 ///   不弹 OS Toast，[`CapabilityTier::Degraded`]；
-/// - **其余三端**：不注入，门面 no-op + 一次性 `warn!`。
+/// - 未注入（core 单测 / headless）：门面 no-op + 一次性 `warn!`。
 pub trait NotificationOps: Send + Sync {
     /// 本后端能力档位。
     fn tier(&self) -> CapabilityTier {
@@ -512,6 +512,148 @@ pub trait NotificationOps: Send + Sync {
     }
     /// 显示一条通知；返回是否已被后端接受（降级实现恒 true —— 已投递到应用内浮层）。
     fn show(&self, title: &str, message: &str, message_type: MessageType, duration_ms: u64) -> bool;
+}
+
+/// 纯 Rust 降级托盘后端（四端通用，不引 FFI、不接 OS 外壳）。
+///
+/// 内存态记账图标路径 / tooltip / 菜单 / 点击回调；语义完整、可测、可被上层驱动。
+/// 真 OS 托盘图标日后接入 = 换注入另一个 `TrayOps`，core 与业务零改动。
+#[derive(Default)]
+struct TrayState {
+    icon: String,
+    tooltip: String,
+    menu: Vec<TrayMenu>,
+    handler: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+}
+
+pub struct DegradedTray {
+    state: Mutex<TrayState>,
+}
+
+impl DegradedTray {
+    pub fn new() -> Self {
+        Self { state: Mutex::new(TrayState::default()) }
+    }
+}
+
+impl TrayOps for DegradedTray {
+    fn tier(&self) -> CapabilityTier {
+        CapabilityTier::Degraded
+    }
+
+    fn set_icon(&self, icon_path: &str, tooltip: &str) {
+        let mut state = self.state.lock().expect("degraded tray lock poisoned");
+        state.icon = icon_path.to_string();
+        state.tooltip = tooltip.to_string();
+    }
+
+    fn set_menu(&self, items: Vec<TrayMenu>) {
+        self.state.lock().expect("degraded tray lock poisoned").menu = items;
+    }
+
+    fn menu(&self) -> Vec<TrayMenu> {
+        self.state.lock().expect("degraded tray lock poisoned").menu.clone()
+    }
+
+    fn tooltip(&self) -> String {
+        self.state.lock().expect("degraded tray lock poisoned").tooltip.clone()
+    }
+
+    fn icon(&self) -> String {
+        self.state.lock().expect("degraded tray lock poisoned").icon.clone()
+    }
+
+    fn set_click_handler(&self, handler: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+        self.state.lock().expect("degraded tray lock poisoned").handler = handler;
+    }
+
+    fn click(&self, action: &str) -> bool {
+        // 先取出勾选的 handler 与命中判定，再**释放锁**后回调：
+        // 回调里若再次 set_menu/tray_click，不会因持锁重入而死锁。
+        let (handler, hit) = {
+            let state = self.state.lock().expect("degraded tray lock poisoned");
+            let hit = state.menu.iter().any(|item| item.action == action && item.enabled);
+            (state.handler.clone(), hit)
+        };
+        if hit {
+            if let Some(handler) = handler {
+                handler(action);
+            }
+        }
+        hit
+    }
+}
+
+/// 纯 Rust 降级通知后端（四端通用）：转发到已有应用内 `Notification` 浮层，不弹 OS Toast。
+pub struct DegradedNotification;
+
+impl NotificationOps for DegradedNotification {
+    fn tier(&self) -> CapabilityTier {
+        CapabilityTier::Degraded
+    }
+
+    fn show(&self, title: &str, message: &str, message_type: MessageType, duration_ms: u64) -> bool {
+        // 转发既有应用内浮层通路；UiMessage::ShowNotification 已被 app 主循环消费，
+        // 这里只是把「OS 通知」语义接到应用内实现，零新增 FFI/依赖。
+        crate::common::global_api::notification(title, message, message_type, duration_ms);
+        true
+    }
+}
+
+#[cfg(test)]
+mod degraded_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn tray_reports_degraded_tier() {
+        assert_eq!(DegradedTray::new().tier(), CapabilityTier::Degraded);
+        assert_eq!(DegradedNotification.tier(), CapabilityTier::Degraded);
+    }
+
+    #[test]
+    fn tray_stores_icon_tooltip_and_menu() {
+        let tray = DegradedTray::new();
+        tray.set_icon("tray.png", "健康助手");
+        tray.set_menu(vec![TrayMenu::new("open", "打开"), TrayMenu::new("quit", "退出")]);
+        assert_eq!(tray.icon(), "tray.png");
+        assert_eq!(tray.tooltip(), "健康助手");
+        let menu = tray.menu();
+        assert_eq!(menu.len(), 2);
+        assert_eq!(menu[0].action, "open");
+        assert_eq!(menu[1].label, "退出");
+    }
+
+    #[test]
+    fn tray_click_dispatches_only_enabled_actions() {
+        let tray = DegradedTray::new();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hits_c = hits.clone();
+        let seen_c = seen.clone();
+        tray.set_click_handler(Some(Arc::new(move |action: &str| {
+            hits_c.fetch_add(1, Ordering::SeqCst);
+            seen_c.lock().unwrap().push(action.to_string());
+        })));
+        let mut disabled = TrayMenu::new("off", "禁用项");
+        disabled.enabled = false;
+        tray.set_menu(vec![TrayMenu::new("on", "启用项"), disabled]);
+
+        assert!(tray.click("on"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!tray.click("off"), "禁用项不得派发");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!tray.click("missing"), "未知 action 不得派发");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), &["on".to_string()]);
+    }
+
+    #[test]
+    fn tray_click_without_handler_still_reports_hit() {
+        let tray = DegradedTray::new();
+        tray.set_menu(vec![TrayMenu::new("open", "打开")]);
+        assert!(tray.click("open"), "命中即 true，与是否注册回调无关");
+    }
 }
 
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
@@ -593,7 +735,7 @@ fn warn_unimplemented(op: &'static str) {
         .expect("platform slots lock poisoned");
     if set.insert(op) {
         tracing::warn!(
-            "[M36] 平台尚未实现 {op}（托盘/通知能力当前仅桌面降级实现；其余平台待接入）"
+            "[M36] 平台尚未注入 {op}（托盘/通知能力当前四端均以纯 Rust 降级实现；未注入仅见于 core 单测/headless）"
         );
     }
 }
@@ -606,12 +748,12 @@ pub(crate) fn reset_m36_warns() {
     }
 }
 
-/// 注入托盘实现（桌面 backend 启动时调用；重复调用以最后一次为准）。
+/// 注入托盘实现（四端 backend 启动时调用；重复调用以最后一次为准）。
 pub fn set_tray_ops(ops: Arc<dyn TrayOps>) {
     slots().lock().expect("platform slots lock poisoned").tray = Some(ops);
 }
 
-/// 注入通知实现（桌面 backend 启动时调用；重复调用以最后一次为准）。
+/// 注入通知实现（四端 backend 启动时调用；重复调用以最后一次为准）。
 pub fn set_notification_ops(ops: Arc<dyn NotificationOps>) {
     slots().lock().expect("platform slots lock poisoned").notification = Some(ops);
 }

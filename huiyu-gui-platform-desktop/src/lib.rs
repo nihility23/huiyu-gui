@@ -102,8 +102,8 @@ pub fn run() {
     // 必须是同一条 Runtime——任务只有被泵的 `block_on` 轮询才推进。
     huiyu_gui_core::platform::set_task_ops(Arc::new(executor::UiTaskOps::new(rt.clone())));
 
-    // M36：注入桌面**降级**托盘 / 通知后端（纯 Rust，不引 FFI）。二者都如实上报
-    // `CapabilityTier::Degraded`；真 OS 托盘图标 / Toast 未接，门面据档位向页面暴露降级态。
+    // M36：注入**降级**托盘 / 通知后端（与 Web / Android / iOS 同款，纯 Rust，不引 FFI）。
+    // 二者都如实上报 `CapabilityTier::Degraded`；真 OS 托盘图标 / Toast 未接，门面据档位向页面暴露降级态。
     // 放在 UI 循环线程拉起前注入，与其余能力槽同款时序（槽位先于第一条业务消息就绪）。
     huiyu_gui_core::platform::set_tray_ops(Arc::new(tray::DegradedTray::new()));
     huiyu_gui_core::platform::set_notification_ops(Arc::new(tray::DegradedNotification));

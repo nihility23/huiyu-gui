@@ -567,6 +567,11 @@ pub fn install() {
     }
     #[cfg(not(feature = "sys-webview"))]
     huiyu_gui_core::platform::set_webview_ops(Arc::new(AndroidWebview));
+    // M36：四端统一的纯 Rust 降级托盘 / 通知（内存态 + 应用内浮层，不弹 OS Toast）。
+    huiyu_gui_core::platform::set_tray_ops(Arc::new(huiyu_gui_core::platform::DegradedTray::new()));
+    huiyu_gui_core::platform::set_notification_ops(Arc::new(
+        huiyu_gui_core::platform::DegradedNotification,
+    ));
 }
 
 /// Android WebView no-op 桩（见 [`install`]）：各方法空实现，使 `webview_available()` 为真但

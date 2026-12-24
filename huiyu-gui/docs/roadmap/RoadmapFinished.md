@@ -204,6 +204,31 @@ LongPress、两指→一指降级 Pan、Pinch 抬起 scale 复位不残留、Swi
 
 交付 K1–K4 焦点链、模态焦点域、Action/Shortcut 与最小无障碍语义。UIA/AX/ATK 平台桥和 test_driver 明确不做；全示例脚本化键盘判据未完整执行，不能由无头测试代报通过。
 
+<a id="m34"></a>
+## M34 · 样式与视觉能力补齐（已交付部分）
+
+> 2026-12-24 归档：T1、T2 及对应五处同步与验收判据 1/2 随 `0.1.6` 交付；同日评估 T3/T4/T5 无实施必要，
+> 判据 3/4/5 与 T5 新 tag 五处同步一并去除，M34 整章从 [Roadmap](Roadmap.md) 在册移除。
+
+**T1 · `Style` 样式块与选择器**：`huiyu-gui-ui/src/tree/style.rs` 新增纯树变换层，仅支持 **tag / `.class` / `#id` / 后代链** 四类选择器（不支持 `>` 子选择器、CSS 伪类选择器、媒体查询与动画时间轴）；组件侧新增通用属性 `class`（空格分隔多类名）进入 `UNIVERSAL_ATTRS`，`Style` 进 `RESERVED_TAGS` 并登记属性表，`UNIVERSAL_ATTR_EXCEPTIONS` 登记 `class` 的真实消费点 `style.rs::comp_class_list`。`STYLE_PROPS` 11 项常规视觉属性 + `PSEUDO_STYLE_PROPS` 12 项伪类样式属性（`hover` / `pressed` / `clicked` / `active` × `background-color` / `color` / `border-color`）；布局/数据/事件属性不得写入。
+
+**T2 · 层叠与优先级**：`inline > #id > .class > tag > theme`，按 `(#id 数, .class 数, tag 数)` 三元组比较、同层后者胜、按属性逐项层叠。金标基线先落 `documents/zh/style.md`（金标 20 例逐条对应 `style.rs::golden_cases`），再实现 `extract_style_blocks` / `capture_inline_styles` / `apply_styles`。运行期 `huiyu-gui-core/src/ui/style_sheet.rs` 提供规则去重登记、皮肤分组 `group` 切换、`var(--name)` 样式 token 表与活视图重放（`WidgetFactory::reapply_styles_to_live_views` + `Widget::sync_template_styles` 钩子、`Table::reapply_template_styles`），**不重建 widget**；`Button` 主色随主题 `primary_color` 联动。
+
+**验收判据 1/2 通过**：`golden_cases` 20 例断言最终属性值（tag / class / id / 后代 × inline 覆盖 × 主题回退）；层叠表无歧义由金标与伪类/token/模板同步专项钉住。`Style` 块内 `{{field}}` 运行期绑定不展开（静态规则，动态配色用 `Theme` / `set_active_group` / `set_style_tokens`）。
+
+**明确不做（2026-12-24 去除，均未实现）**：
+
+- **T3 跟随系统深浅色**（`system_color_scheme()` 与 Win/mac/web/Android/iOS 四端实现）+ 判据 3：系统主题查询与
+  变更推送需平台原生绑定，与已拍板的「纯 Rust、不引 FFI」硬约束冲突；核心诉求「主题切换后已建视图重放、
+  不重建 widget」已由 T2 的 `set_active_group` / `set_style_tokens` 活视图重放覆盖。
+- **T4 效果层**（`backdrop-blur` / `glow` / `alpha-mask` 及三后端成本闸门）+ 判据 4：桌面恒 tiny-skia 软路径、
+  wgpu opt-in（M19 口径），条目本身即禁止「为凑特性齐全在软渲染路径上硬做全帧模糊」，成本闸门无数字不勾，
+  属装饰性效果而非框架基础能力。
+- **T5 粒子**（`Particle` 与离屏一次性纹理路径）+ 判据 5 + T5 新 tag 五处同步：需改动离屏 key / 单 swapchain
+  pass / 收集器时序等渲染管线不变量，场景窄、收益面小。
+
+另：自定义 shader 登记（`ShaderEffect`）、CSS 伪类选择器 / 媒体查询 / 动画时间轴同样明确不做；文本 RTL 归 M35（已归档）。
+
 <a id="m35"></a>
 ## M35 · 文本与 RTL/bidi
 
@@ -244,9 +269,23 @@ CJK 字体兜底（避免空字库 shaping panic）；统一省略号截断 `tex
 完整连字/复杂文本整形（如阿拉伯语词形连接）未做——连字随 cosmic-text 既有能力，不扩富文本功能或重构字形缓存。
 
 <a id="m36"></a>
-## M36 · 应用级已交付部分
+## M36 · 系统托盘与通知（四端降级已结清）
 
-交付 i18n、Settings 和单实例，语言切换重放既有视图。系统托盘与 OS 通知仍在 Roadmap，不扩数据库、插件热加载或工作区持久化。
+> 来源：应用级能力盘点。i18n / Settings / 单实例属既有应用级交付（语言切换重放既有视图）；
+> 本章记录系统托盘与 OS 通知能力槽的结清记录。2026-12-24 整章归档，Roadmap 在册已无未完成项。
+
+**已交付**：core `platform.rs` 定义 `TrayOps` / `NotificationOps` 两槽 + `CapabilityTier{Native,Degraded,Unavailable}`
+三态门面（`tray_tier()` / `notification_tier()`），未注入时 no-op + 按操作名去重的一次性 `warn!`；
+现有应用内 `MessageBox` / `Notification` 未动。纯 Rust 降级实现 `DegradedTray`（内存态图标 / tooltip /
+菜单 / 点击回调，锁外回调防重入）与 `DegradedNotification`（转发应用内 `Notification` 浮层）上提至 core，
+桌面 / Web / Android / iOS 四端 `install()` / `run()` 统一注入，均如实上报 `CapabilityTier::Degraded`，
+不接 OS 外壳、不弹 OS Toast。`huiyu-gui-platform-desktop::tray` 保留兼容重导出，既有引用零改动。
+门面单测（7 种操作各 1 条一次性 warn）与降级实现 4 例常驻单测均钉住三态与转发语义。
+
+**明确不做（2026-12-24 去除，未实现）**：真 OS 托盘 / OS 通知（N3-a Windows 托盘、N3-b Windows Toast、
+N3-c macOS 托盘/通知、N3-d Android 通知渠道及权限、N3-e Web 授权通知）需平台原生绑定 / FFI，
+与 2026-12-20 拍板的「不引入 FFI、保持纯 Rust」硬约束冲突；真 OS 呈现与跨端真机证据均未采，
+如实标注。若日后放开 FFI 须重新拍板立项，不在本条擅自引入。另不做数据库、插件热加载、多窗工作区持久化。
 
 <a id="m37"></a>
 ## M37 · 网络与生态：明确不做
