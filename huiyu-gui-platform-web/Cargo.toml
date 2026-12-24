@@ -99,6 +99,8 @@ web-sys = { version = "0.3", features = [
     "AudioProcessingEvent",
     # 录音下载：Blob → objectURL → 隐藏 <a download> 触发保存。
     "HtmlAnchorElement",
+    # WebKv（web_kv.rs）：window.localStorage / sessionStorage 读写 KV。
+    "Storage",
 ] }
 
 [features]

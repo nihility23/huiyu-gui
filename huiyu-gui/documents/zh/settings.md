@@ -80,6 +80,7 @@ Settings 是进程级键值存储，用于把少量应用偏好（计数、开�
 
 ## 相关
 
+- [Web 端 KV 存储（localStorage / sessionStorage）](web_storage.md)（仅 Web 端直连浏览器原生 Storage）
 - [国际化 i18n](i18n.md)（共用极简 flat-TOML 读写原语）
 - [应用入口 application](application.md)
 - 示例：`huiyu-gui-example` 的 `ac/settings`（计数 + 文本写入，重启读回；非桌面如实显示不持久）

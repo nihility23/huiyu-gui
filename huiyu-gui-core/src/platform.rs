@@ -672,12 +672,13 @@ struct Slots {
     task: Option<Arc<dyn TaskOps>>,
     tray: Option<Arc<dyn TrayOps>>,
     notification: Option<Arc<dyn NotificationOps>>,
+    web_kv: Option<Arc<dyn WebKvOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None, task: None, tray: None, notification: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None, task: None, tray: None, notification: None, web_kv: None }))
 }
 
 /// 注入 UI 任务执行实现（平台 backend 在启动、UI 消息循环线程拉起**之前**调用）。
@@ -872,6 +873,187 @@ pub fn notification_show(
             false
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Web 专属 KV 存储门面（localStorage / sessionStorage）
+// ---------------------------------------------------------------------------
+
+/// 浏览器端 KV 存储域：对应 `window.localStorage` 与 `window.sessionStorage`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WebKvScope {
+    /// 持久域（`localStorage`）：同源跨会话保留，直到显式清除或浏览器清理站点数据。
+    LocalStorage,
+    /// 会话域（`sessionStorage`）：仅当前标签页会话有效，关闭标签页即失效。
+    SessionStore,
+}
+
+/// Web 端 KV 存储能力抽象。
+///
+/// **只有 Web(WASM) 后端注入本槽**：`huiyu-gui-platform-web` 在 `install()` 中绑定
+/// `web_sys::Storage` 实现；桌面 / Android / iOS 不注入，门面一律 no-op + 一次性 `warn!`，
+/// 并用 [`web_kv_tier()`] / [`web_kv_available()`] 如实上报不可用态。
+///
+/// 业务跨平台写法：`#[cfg(target_arch = "wasm32")]` 分支内调用，或先用 `web_kv_available()`
+/// 判定再读写（桌面端可继续沿用各自的配置文件持久化）。
+pub trait WebKvOps: Send + Sync {
+    /// 本后端能力档位（浏览器原生 Storage 为 [`CapabilityTier::Native`]）。
+    fn tier(&self) -> CapabilityTier {
+        CapabilityTier::Native
+    }
+    /// 读取 key；不存在或存储不可用时返回 `None`。
+    fn get(&self, scope: WebKvScope, key: &str) -> Option<String>;
+    /// 写入 key；失败（配额超限 / 隐私模式禁用 / 无 `window`）时返回错误原因。
+    fn set(&self, scope: WebKvScope, key: &str, value: &str) -> Result<(), String>;
+    /// 删除 key。
+    fn remove(&self, scope: WebKvScope, key: &str);
+    /// 清空该域全部 key。
+    fn clear(&self, scope: WebKvScope);
+    /// 枚举该域全部 key（按浏览器返回顺序）。
+    fn keys(&self, scope: WebKvScope) -> Vec<String>;
+}
+
+/// 按「操作名」去重的一次性告警：非 Web 平台调用 KV API 时仅 warn 一次，不刷屏。
+static WEB_KV_WARNED: OnceLock<Mutex<std::collections::HashSet<&'static str>>> = OnceLock::new();
+
+fn warn_web_kv_unavailable(op: &'static str) {
+    let mut set = WEB_KV_WARNED
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .expect("platform slots lock poisoned");
+    if set.insert(op) {
+        tracing::warn!("[web-kv] {op} 仅在 Web(WASM) 端可用；当前平台未注入 WebKvOps，操作已跳过");
+    }
+}
+
+/// 注入 Web KV 实现（仅 `huiyu-gui-platform-web::install()` 调用；重复注入以最后一次为准）。
+pub fn set_web_kv_ops(ops: Arc<dyn WebKvOps>) {
+    slots().lock().expect("platform slots lock poisoned").web_kv = Some(ops);
+}
+
+/// 仅供单测清空 Web KV 槽与告警登记，避免并行测试间互相污染。
+#[cfg(test)]
+pub(crate) fn clear_web_kv_ops() {
+    slots().lock().expect("platform slots lock poisoned").web_kv = None;
+    if let Some(set) = WEB_KV_WARNED.get() {
+        set.lock().expect("platform slots lock poisoned").clear();
+    }
+}
+
+fn web_kv_ops() -> Option<Arc<dyn WebKvOps>> {
+    slots().lock().expect("platform slots lock poisoned").web_kv.clone()
+}
+
+/// 本平台 Web KV 能力档位：未注入（非 Web 端）= [`CapabilityTier::Unavailable`]。
+pub fn web_kv_tier() -> CapabilityTier {
+    match web_kv_ops() {
+        Some(ops) => ops.tier(),
+        None => CapabilityTier::Unavailable,
+    }
+}
+
+/// 本平台是否可读写浏览器 `localStorage` / `sessionStorage`（仅 Web 端为 true）。
+pub fn web_kv_available() -> bool {
+    web_kv_ops().is_some()
+}
+
+/// 按存储域读取 KV。未注入时返回 `None` + 一次性 warn。
+pub fn web_kv_get(scope: WebKvScope, key: &str) -> Option<String> {
+    match web_kv_ops() {
+        Some(ops) => ops.get(scope, key),
+        None => {
+            warn_web_kv_unavailable("web_kv.get");
+            None
+        }
+    }
+}
+
+/// 按存储域写入 KV。未注入时返回 `Err` + 一次性 warn。
+pub fn web_kv_set(scope: WebKvScope, key: &str, value: &str) -> Result<(), String> {
+    match web_kv_ops() {
+        Some(ops) => ops.set(scope, key, value),
+        None => {
+            warn_web_kv_unavailable("web_kv.set");
+            Err("Web KV 仅在 Web(WASM) 端可用：当前平台未注入 WebKvOps".to_string())
+        }
+    }
+}
+
+/// 按存储域删除 KV。未注入时 no-op + 一次性 warn。
+pub fn web_kv_remove(scope: WebKvScope, key: &str) {
+    match web_kv_ops() {
+        Some(ops) => ops.remove(scope, key),
+        None => warn_web_kv_unavailable("web_kv.remove"),
+    }
+}
+
+/// 按存储域清空 KV。未注入时 no-op + 一次性 warn。
+pub fn web_kv_clear(scope: WebKvScope) {
+    match web_kv_ops() {
+        Some(ops) => ops.clear(scope),
+        None => warn_web_kv_unavailable("web_kv.clear"),
+    }
+}
+
+/// 按存储域枚举 key。未注入时返回空表 + 一次性 warn。
+pub fn web_kv_keys(scope: WebKvScope) -> Vec<String> {
+    match web_kv_ops() {
+        Some(ops) => ops.keys(scope),
+        None => {
+            warn_web_kv_unavailable("web_kv.keys");
+            Vec::new()
+        }
+    }
+}
+
+/// 读 `localStorage[key]`（仅 Web 端有效）。
+pub fn local_storage_get(key: &str) -> Option<String> {
+    web_kv_get(WebKvScope::LocalStorage, key)
+}
+
+/// 写 `localStorage[key]`（仅 Web 端有效）。
+pub fn local_storage_set(key: &str, value: &str) -> Result<(), String> {
+    web_kv_set(WebKvScope::LocalStorage, key, value)
+}
+
+/// 删 `localStorage[key]`（仅 Web 端有效）。
+pub fn local_storage_remove(key: &str) {
+    web_kv_remove(WebKvScope::LocalStorage, key)
+}
+
+/// 清空 `localStorage`（仅 Web 端有效）。
+pub fn local_storage_clear() {
+    web_kv_clear(WebKvScope::LocalStorage)
+}
+
+/// 枚举 `localStorage` 全部 key（仅 Web 端有效）。
+pub fn local_storage_keys() -> Vec<String> {
+    web_kv_keys(WebKvScope::LocalStorage)
+}
+
+/// 读 `sessionStorage[key]`（仅 Web 端有效）。
+pub fn session_store_get(key: &str) -> Option<String> {
+    web_kv_get(WebKvScope::SessionStore, key)
+}
+
+/// 写 `sessionStorage[key]`（仅 Web 端有效）。
+pub fn session_store_set(key: &str, value: &str) -> Result<(), String> {
+    web_kv_set(WebKvScope::SessionStore, key, value)
+}
+
+/// 删 `sessionStorage[key]`（仅 Web 端有效）。
+pub fn session_store_remove(key: &str) {
+    web_kv_remove(WebKvScope::SessionStore, key)
+}
+
+/// 清空 `sessionStorage`（仅 Web 端有效）。
+pub fn session_store_clear() {
+    web_kv_clear(WebKvScope::SessionStore)
+}
+
+/// 枚举 `sessionStorage` 全部 key（仅 Web 端有效）。
+pub fn session_store_keys() -> Vec<String> {
+    web_kv_keys(WebKvScope::SessionStore)
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -2019,5 +2201,101 @@ mod m36_tests {
         assert_eq!(notif.calls.load(Ordering::SeqCst), 1);
 
         clear_m36_ops();
+    }
+}
+
+#[cfg(test)]
+mod web_kv_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct MockWebKv {
+        local: Mutex<HashMap<String, String>>,
+        session: Mutex<HashMap<String, String>>,
+    }
+
+    impl MockWebKv {
+        fn new() -> Self {
+            Self { local: Mutex::new(HashMap::new()), session: Mutex::new(HashMap::new()) }
+        }
+        fn map(&self, scope: WebKvScope) -> &Mutex<HashMap<String, String>> {
+            match scope {
+                WebKvScope::LocalStorage => &self.local,
+                WebKvScope::SessionStore => &self.session,
+            }
+        }
+    }
+
+    impl WebKvOps for MockWebKv {
+        fn get(&self, scope: WebKvScope, key: &str) -> Option<String> {
+            self.map(scope).lock().unwrap().get(key).cloned()
+        }
+        fn set(&self, scope: WebKvScope, key: &str, value: &str) -> Result<(), String> {
+            self.map(scope).lock().unwrap().insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn remove(&self, scope: WebKvScope, key: &str) {
+            self.map(scope).lock().unwrap().remove(key);
+        }
+        fn clear(&self, scope: WebKvScope) {
+            self.map(scope).lock().unwrap().clear();
+        }
+        fn keys(&self, scope: WebKvScope) -> Vec<String> {
+            let mut keys: Vec<String> = self.map(scope).lock().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        }
+    }
+
+    /// 全局槽共享，故意合为**一个**测试串行执行，避免并行互相污染。
+    #[test]
+    fn web_kv_facade_only_web_slot() {
+        // —— 第一程：未注入（桌面/移动端）→ Unavailable + no-op + Err ——
+        clear_web_kv_ops();
+        assert_eq!(web_kv_tier(), CapabilityTier::Unavailable);
+        assert!(!web_kv_available());
+        assert_eq!(local_storage_get("skin"), None);
+        assert!(local_storage_set("skin", "blue").is_err());
+        assert_eq!(session_store_get("skin"), None);
+        assert!(session_store_set("skin", "blue").is_err());
+        local_storage_remove("skin");
+        local_storage_clear();
+        session_store_remove("skin");
+        session_store_clear();
+        assert!(local_storage_keys().is_empty());
+        assert!(session_store_keys().is_empty());
+
+        let warned = WEB_KV_WARNED.get().map(|s| s.lock().unwrap().len()).unwrap_or(0);
+        assert_eq!(warned, 5, "5 种未实现操作应各登记一次，实得 {warned}");
+        local_storage_get("skin");
+        assert_eq!(
+            WEB_KV_WARNED.get().map(|s| s.lock().unwrap().len()).unwrap_or(0),
+            warned,
+            "重复调用不得新增告警登记"
+        );
+
+        // —— 第二程：注入 Web 实现 → 两域隔离且 CRUD 正确 ——
+        let mock = Arc::new(MockWebKv::new());
+        set_web_kv_ops(mock);
+        assert_eq!(web_kv_tier(), CapabilityTier::Native);
+        assert!(web_kv_available());
+
+        local_storage_set("skin", "green").unwrap();
+        session_store_set("skin", "purple").unwrap();
+        assert_eq!(local_storage_get("skin").as_deref(), Some("green"));
+        assert_eq!(session_store_get("skin").as_deref(), Some("purple"));
+        assert_eq!(local_storage_keys(), vec!["skin".to_string()]);
+        assert_eq!(session_store_keys(), vec!["skin".to_string()]);
+
+        local_storage_remove("skin");
+        assert_eq!(local_storage_get("skin"), None);
+        assert_eq!(session_store_get("skin").as_deref(), Some("purple"));
+
+        session_store_clear();
+        assert!(session_store_keys().is_empty());
+        assert_eq!(web_kv_get(WebKvScope::LocalStorage, "skin"), None);
+
+        clear_web_kv_ops();
+        assert_eq!(web_kv_tier(), CapabilityTier::Unavailable);
     }
 }

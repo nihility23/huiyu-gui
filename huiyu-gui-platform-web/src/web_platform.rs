@@ -551,6 +551,8 @@ pub fn install() {
     huiyu_gui_core::platform::set_notification_ops(Arc::new(
         huiyu_gui_core::platform::DegradedNotification,
     ));
+    // Web 专属 KV 存储：localStorage / sessionStorage（仅本端注入，其它端保持 Unavailable）。
+    huiyu_gui_core::platform::set_web_kv_ops(Arc::new(super::web_kv::WebKv));
 }
 
 // ---------------------------------------------------------------------------

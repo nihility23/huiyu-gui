@@ -34,6 +34,8 @@ mod web_camera;
 // tracing -> 浏览器 console 的桥：core 的 callback.slow / callback.stall_scale 走
 // tracing，而 wasm 入口原本没有 subscriber，那些 error! 在 Web 上是空操作。
 #[cfg(target_arch = "wasm32")]
+mod web_kv;
+#[cfg(target_arch = "wasm32")]
 mod web_log;
 #[cfg(target_arch = "wasm32")]
 mod web_microphone;
