@@ -3373,6 +3373,12 @@ impl WidgetRegistry {
         self.needs_full_render = true;
     }
 
+    /// 测试专用：读取当前是否挂着全量重绘请求（用于钉住 `set_style_tokens` 换肤契约第 ③ 环）。
+    #[cfg(test)]
+    pub(crate) fn pending_full_render(&self) -> bool {
+        self.needs_full_render
+    }
+
     // ========== Form 表单校验编排 ==========
 
     /// 注册一个 FormItem 与其字段控件的关联，并快照字段初始值（供 resetFields 还原）。

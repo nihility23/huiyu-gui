@@ -2775,6 +2775,8 @@ impl WidgetFactory {
     ///
     /// 组件树缓存的是「已烘样式」的版本，故这里先克隆、由 `style_sheet::apply_to_tree`
     /// 按 inline 快照 + 新分组重算，再逐属性 diff 下发到活 widget 并请求全量重绘。
+    /// 换肤契约第 ①② 环：对已建视图重放声明式样式并刷新继承底色（见 `style_sheet::set_style_tokens`）。
+    /// 单独调用不足以完成换肤——直读 token 的自绘组件还需第 ③ 环 `request_full_render_for_all_views`。
     pub(crate) fn reapply_styles_to_live_views() {
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         for view in view_registry.views.values_mut() {
@@ -2819,8 +2821,9 @@ impl WidgetFactory {
         }
     }
 
-    /// 请求所有已建视图全量重绘：供运行期 token 表变化时使用，
-    /// 确保 Pagination / Table 图标等自绘组件（直接读 token，不参与 DSL Style 重放）同步换色。
+    /// 换肤契约第 ③ 环：请求所有已建视图全量重绘（见 `style_sheet::set_style_tokens`）。
+    /// 确保 Pagination / Table 图标等直读 token 的自绘组件同步换色；
+    /// 即使本轮没有任何声明式属性变化也必须触发。
     pub(crate) fn request_full_render_for_all_views() {
         for reg in Self::snapshot_widget_registries() {
             if let Ok(mut reg) = reg.lock() {
@@ -19026,6 +19029,42 @@ mod button_inherited_bg_tests {
             assert_eq!(b.active_bg_color.as_deref(), Some("#ecf5ff"), "换蓝后 :active 底色须刷新");
             assert_eq!(b.active_text_color.as_deref(), Some("#409EFF"), "换蓝后 :active 字色须刷新");
         }
+        drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+    }
+
+    /// 换肤契约第 ③ 环：token 变化即使不命中任何声明式样式，也必须让全部活视图请求全量重绘，
+    /// 否则 Pagination / Table 图标等直读 token 的自绘组件会停在旧像素。
+    #[test]
+    fn style_tokens_contract_requests_full_render_without_declarative_changes() {
+        let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        let mut tokens = std::collections::HashMap::new();
+        tokens.insert("only-self-drawn-token".into(), "#123456".into());
+
+        let comps = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r##"VLayout { Button { text: "ok" } }"##,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let reg = build_with_bg(comps[0].clone(), layouts[0].clone());
+        let view_id = next_test_view_id();
+        let info = ViewInfo::new(
+            view_id,
+            "SelfDrawnSkinView".to_string(),
+            "ui/__test_self_drawn_skin".to_string(),
+            comps,
+            layouts,
+            Arc::new(std::sync::Mutex::new(reg)),
+        );
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        crate::ui::style_sheet::set_style_tokens(tokens);
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        assert!(
+            reg.lock().unwrap().pending_full_render(),
+            "无声明式属性变化也须请求全量重绘"
+        );
         drop(reg);
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
         crate::ui::style_sheet::set_style_tokens(saved_tokens);
