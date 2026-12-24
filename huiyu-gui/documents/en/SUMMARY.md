@@ -4,6 +4,7 @@
 > `documents/zh/`; the English site uses `site-en/book.toml` and this directory.
 > When adding a document, add one link to the matching group below.
 
+- [Component Manual (English, condensed)](handbook.md)
 - [Application entry](application.md)
 
 # Overview and common

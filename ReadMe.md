@@ -1,3 +1,5 @@
+**简体中文** | [English](ReadMe-en.md)
+
 <div align="center">
 
 ![Huiyu GUI — 跨平台原生自绘 GUI 框架](docs/assets/cover.png)
@@ -160,7 +162,7 @@ cargo run -p huiyu-gui-example
 - [文档首页 / 总览](huiyu-gui/documents/zh/index.md) · [组件分文档索引](huiyu-gui/documents/zh/SUMMARY.md)
 - [运行期开关（环境变量）参考手册](huiyu-gui/documents/zh/environment_variables.md) · [样式与主题](huiyu-gui/documents/zh/style.md)
 - [Surface / Camera / GPU 使用说明](huiyu-gui/documents/zh/surface.md)
-- [English overview](ReadMe-en.md)
+- [English README](ReadMe-en.md) · [English handbook](huiyu-gui/documents/en/handbook.md)
 - [内置示例源码](huiyu-gui-example/src/view/) · [示例 `.ui` 资源](huiyu-gui-example/assets/)
 
 ## 许可
