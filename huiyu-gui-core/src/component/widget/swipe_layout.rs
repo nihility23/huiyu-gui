@@ -186,12 +186,11 @@ impl SwipeLayout {
             self.item_offsets[item_index] = *current_offset;
 
             // 收起其他已展开行
-            if let Some(ri) = self.revealed_index {
-                if ri != item_index {
+            if let Some(ri) = self.revealed_index
+                && ri != item_index {
                     self.item_offsets[ri] = 0.0;
                     self.revealed_index = None;
                 }
-            }
             return true;
         }
         // Snapping/Revealed 状态下忽略拖拽

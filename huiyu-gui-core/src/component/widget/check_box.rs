@@ -38,8 +38,10 @@ fn parse_border_color(color: &str) -> huiyu_gui_ui::style::color::Color {
 /// 复选框尺寸枚举
 /// 定义复选框支持的三种预设尺寸
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub enum CheckBoxSize {
     /// 中等尺寸（默认）
+    #[default]
     Medium,
     /// 小尺寸
     Small,
@@ -47,11 +49,6 @@ pub enum CheckBoxSize {
     Mini,
 }
 
-impl Default for CheckBoxSize {
-    fn default() -> Self {
-        Self::Medium
-    }
-}
 
 impl CheckBoxSize {
     pub fn box_size(&self) -> f32 {
@@ -70,7 +67,7 @@ impl CheckBoxSize {
         }
     }
     
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "small" => Self::Small,
             "mini" => Self::Mini,

@@ -287,8 +287,8 @@ impl FloatLayout {
         }
         if let Ok(mut w) = wp.lock() {
             // Input：聚焦并按点击位置定位光标
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if !input.is_disabled {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && !input.is_disabled {
                     if let Some(dir) = input.step_button_dir(mx, my) {
                         let before = input.text.clone();
                         input.apply_step(dir);
@@ -310,16 +310,14 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            }
             // TextArea：聚焦并开始拖拽选区
-            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if !textarea.is_readonly {
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && !textarea.is_readonly {
                     textarea.set_focused(true);
                     textarea.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());
                     return true;
                 }
-            }
             // Button：置按下态并以 @click handler 名冒泡（value=handler，走事件 value 兜底路由）
             if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                 btn.is_pressed = true;
@@ -357,14 +355,13 @@ impl FloatLayout {
                 return true;
             }
             // Slider：按下定位并冒泡 @change
-            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                if slider.handle_mouse_click(mx, my) {
+            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                && slider.handle_mouse_click(mx, my) {
                     self.pending_events.push(
                         Event::new(EventType::Change, cid).with_value(slider.event_value()),
                     );
                     return true;
                 }
-            }
             // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误拖拽）
             return true;
         }
@@ -419,21 +416,19 @@ impl FloatLayout {
         self.is_dragging = false;
         self.is_resizing = false;
         self.snap_to_edge(win_w, win_h);
-        for fc in self.children.iter() {
+        for fc in &self.children {
             if let Ok(mut w) = fc.widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     btn.is_pressed = false;
                 }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_dragging {
                         input.end_drag_selection();
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_dragging {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_dragging {
                         textarea.end_drag_selection();
                     }
-                }
             }
         }
     }
@@ -586,7 +581,7 @@ impl FloatLayout {
                     render.draw_shape(Shape::Circle(ShapeAttr(btn,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 40)))))));
                     crate::common::icon_draw::draw_chevron(
-                        render, ccx, ccy, 4.0, 2.5, 1.6, theme.on_surface_color.clone(), b'd',
+                        render, ccx, ccy, 4.0, 2.5, 1.6, theme.on_surface_color, b'd',
                     );
                 }
         });
@@ -634,7 +629,7 @@ impl FloatLayout {
         let s = huiyu_gui_ui::tree::locate::component_scale(host);
         if (s - 1.0).abs() > 1e-4 {
             let (ox, oy) = (cx, cy);
-            for fc in self.children.iter_mut() {
+            for fc in &mut self.children {
                 let abs_x = self.x + fc.base_x;
                 let abs_y = self.y + fc.base_y;
                 let nx = ox + (abs_x - ox) * s;
@@ -836,7 +831,7 @@ impl FloatLayout {
     pub fn position_children(&mut self) {
         let ox = self.x;
         let oy = self.y;
-        for fc in self.children.iter_mut() {
+        for fc in &mut self.children {
             let ax = ox + fc.base_x;
             let ay = oy + fc.base_y;
             if let Ok(mut w) = fc.widget.lock() {
@@ -876,12 +871,11 @@ impl FloatLayout {
     }
 
     fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) {
-        for fc in self.children.iter() {
-            if let Some(k) = keep {
-                if std::sync::Arc::ptr_eq(&k, &fc.widget) {
+        for fc in &self.children {
+            if let Some(k) = keep
+                && std::sync::Arc::ptr_eq(k, &fc.widget) {
                     continue;
                 }
-            }
             if let Ok(mut w) = fc.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && input.is_number {
@@ -922,8 +916,8 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     if c == '\n' || c == '\r' {
                         ta.insert_newline();
                     } else {
@@ -936,7 +930,6 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -970,11 +963,10 @@ impl FloatLayout {
                         return true;
                     }
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     return ta.handle_key(key, mods);
                 }
-            }
         }
         false
     }
@@ -991,12 +983,11 @@ impl FloatLayout {
                     input.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     ta.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            }
         }
         false
     }
@@ -1019,8 +1010,8 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     ta.commit_ime_text(text);
                     if cid != 0 {
                         self.pending_events.push(
@@ -1029,7 +1020,6 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -1053,11 +1043,10 @@ impl FloatLayout {
         if !self.is_visible {
             return 0;
         }
-        if let Some(wp) = self.focused_child.as_ref() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child.as_ref()
+            && let Ok(w) = wp.lock() {
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
-        }
         0
     }
 
@@ -1068,12 +1057,10 @@ impl FloatLayout {
             None => return false,
         };
         if let Ok(mut w) = wp.lock() {
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if input.is_focused { return input.tick_cursor(); }
-            }
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused { return ta.tick_cursor(); }
-            }
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && input.is_focused { return input.tick_cursor(); }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused { return ta.tick_cursor(); }
         }
         false
     }
@@ -1138,7 +1125,7 @@ impl Widget for FloatLayout {
     /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
-        for fc in self.children.iter() {
+        for fc in &self.children {
             if crate::component::widget::focus_util::is_focusable_tag(&fc.tag) {
                 ids.push(fc.id);
             }
@@ -1174,12 +1161,11 @@ impl Widget for FloatLayout {
         if let Some(fc) = self.children.iter().find(|fc| fc.id == id) {
             return Some((fc.widget.clone(), (0.0, 0.0)));
         }
-        for fc in self.children.iter() {
-            if let Ok(cw) = fc.widget.lock() {
-                if let Some(found) = cw.dnd_inner_find(id) {
+        for fc in &self.children {
+            if let Ok(cw) = fc.widget.lock()
+                && let Some(found) = cw.dnd_inner_find(id) {
                     return Some(found);
                 }
-            }
         }
         None
     }

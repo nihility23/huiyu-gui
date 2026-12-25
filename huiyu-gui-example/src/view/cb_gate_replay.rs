@@ -224,11 +224,10 @@ fn plan_from_args() -> Option<ReplayPlan> {
                     "cb-gate-replay: unknown mode '{other}'（只认 await / burn），本次不回放"
                 ),
             }
-        } else if let Some(ms) = arg.strip_prefix("--cb-gate-timeout-ms=") {
-            if let Ok(ms) = ms.trim().parse::<u64>() {
+        } else if let Some(ms) = arg.strip_prefix("--cb-gate-timeout-ms=")
+            && let Ok(ms) = ms.trim().parse::<u64>() {
                 timeout_ms = ms.max(1_000);
             }
-        }
     }
     inject_burn.map(|inject_burn| ReplayPlan {
         inject_burn,

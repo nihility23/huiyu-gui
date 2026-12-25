@@ -76,8 +76,8 @@ fn live_window_frame(window_id: u64) -> Option<((f32, f32), f32, Option<(u8, u8,
 fn resolve_frame_params(view_id: ViewId) -> Option<FrameParams> {
     let theme_bg = theme_clear_color();
     let window_id = crate::app::app::Application::try_window_id_of_view(view_id);
-    if let Some(wid) = window_id {
-        if let Some((logical, scale, clear)) = live_window_frame(wid) {
+    if let Some(wid) = window_id
+        && let Some((logical, scale, clear)) = live_window_frame(wid) {
             return Some(FrameParams {
                 window_id: Some(wid),
                 logical,
@@ -85,7 +85,6 @@ fn resolve_frame_params(view_id: ViewId) -> Option<FrameParams> {
                 clear_color: clear.unwrap_or(theme_bg),
             });
         }
-    }
     let (w, h) = WidgetFactory::view_window_size(view_id)?;
     Some(FrameParams {
         window_id,
@@ -186,12 +185,11 @@ pub fn render_view_frame_rgba(view_id: ViewId, scale_override: Option<f32>) -> O
     // 取整幅像素：正常路径两后端都覆写 `render_to_rgba`（输出预乘 RGBA8 整幅）。
     let want = pw as usize * ph as usize * 4;
     let mut rgba = Vec::new();
-    if let Some((rw, rh)) = render.render_to_rgba(&mut rgba) {
-        if rw == pw && rh == ph && rgba.len() == want {
+    if let Some((rw, rh)) = render.render_to_rgba(&mut rgba)
+        && rw == pw && rh == ph && rgba.len() == want {
             unpremultiply_rgba(&mut rgba);
             return Some((pw, ph, rgba));
         }
-    }
     // 兜底：`render_to_rgba` 未覆写（默认 None）或本帧被脏区记账跳过时，强制整幅走 u32 缓冲。
     render.force_full_damage();
     let mut buf = vec![0u8; want];

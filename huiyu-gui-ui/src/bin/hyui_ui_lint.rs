@@ -27,11 +27,10 @@ fn collect_ui_files(root: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             // 跳过构建产物目录
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if matches!(name, "target" | "node_modules" | ".git") {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && matches!(name, "target" | "node_modules" | ".git") {
                     continue;
                 }
-            }
             collect_ui_files(&path, out);
         } else if path.extension().and_then(|e| e.to_str()) == Some("ui") {
             out.push(path);

@@ -137,10 +137,7 @@ impl M91FlowProbe {
             let hit = global_api::with_widget_by_id::<Button, _>(id, |b| {
                 got = Some((b.x, b.y, b.width, b.height));
             });
-            match (hit, got) {
-                (true, Some((x, y, w, h))) => debug!("[M91Probe] btn id={id} x={x} y={y} w={w} h={h}"),
-                _ => debug!("[M91Probe] btn id={id} MISS"),
-            }
+            if let (true, Some((x, y, w, h))) = (hit, got) { debug!("[M91Probe] btn id={id} x={x} y={y} w={w} h={h}") } else { debug!("[M91Probe] btn id={id} MISS") }
         }
     }
 }

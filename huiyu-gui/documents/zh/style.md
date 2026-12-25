@@ -23,6 +23,33 @@ VLayout {
 
 组件侧新增通用属性 `class`（空格分隔多个类名，如 `class: "primary large"`），已进入 `UNIVERSAL_ATTRS`。
 
+### 私有 `Style`（作用域）
+
+`Style` 块写在某个布局/容器内部时**默认私有**：规则只作用于该容器及其子树，不进入全局表、不泄漏到兄弟容器或其他视图。顶层 `Style` 保持历史全局语义。
+
+```qml
+VLayout {
+    id: "panel"
+    Style {                                  # 等价于 private: true
+        selector: "Button.primary"
+        background-color: "#409EFF"
+    }
+    Button { class: "primary" text: "只在该 VLayout 内生效" }
+}
+HLayout { Button { class: "primary" text: "不受影响" } }
+```
+
+显式开关：
+
+| 写法 | 作用域 |
+|---|---|
+| 容器内 `Style { ... }` | 私有，限声明它的容器及子树 |
+| 容器内 `Style { private: false ... }` | 全局，与顶层 `Style` 一致 |
+| 顶层 `Style { private: true ... }` | 文件私有，只作用于本次 `.ui` 的根树 |
+| 顶层 `Style { ... }` | 全局，进程级生效 |
+
+私有规则与全局规则共用同一套选择器优先级与层叠顺序（inline > `#id` > `.class` > tag > theme，同层后者胜），只在命中作用域内叠加；`var(--token)` 与 `set_style_tokens` 换肤重放同样生效。作用域锚点为「根组件 + 子树路径」，自定义组件展开与解析缓存命中后仍稳定。
+
 ### 选择器（只做这四类，不扩展）
 
 | 形态 | 示例 | 含义 |

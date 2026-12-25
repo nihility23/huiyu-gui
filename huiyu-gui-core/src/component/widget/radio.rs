@@ -280,7 +280,7 @@ impl Widget for RadioGroup {
                 let total_w = if self.width > 0.0 {
                     self.width
                 } else if let Some(&last_offset) = offsets.last() {
-                    let last_text_w = self.estimate_text_width(&self.options.last().map(|o| o.label.as_str()).unwrap_or(""));
+                    let last_text_w = self.estimate_text_width(self.options.last().map(|o| o.label.as_str()).unwrap_or(""));
                     last_offset + self.radio_size * 2.0 + 8.0 + last_text_w
                 } else {
                     100.0

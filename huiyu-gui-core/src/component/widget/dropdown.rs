@@ -31,22 +31,19 @@ use crate::operation::hoverable::Hoverable;
 
 /// 触发方式
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Default)]
 pub enum DropdownTrigger {
     /// 点击触发（默认）
+    #[default]
     Click,
     /// 悬停触发
     Hover,
 }
 
-impl Default for DropdownTrigger {
-    fn default() -> Self {
-        Self::Click
-    }
-}
 
 impl DropdownTrigger {
     /// 从 DSL 字符串解析触发方式
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "hover" => Self::Hover,
             _ => Self::Click,
@@ -56,7 +53,9 @@ impl DropdownTrigger {
 
 /// 弹出方位
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Default)]
 pub enum DropdownPlacement {
+    #[default]
     Bottom,
     BottomStart,
     BottomEnd,
@@ -65,15 +64,10 @@ pub enum DropdownPlacement {
     TopEnd,
 }
 
-impl Default for DropdownPlacement {
-    fn default() -> Self {
-        Self::Bottom
-    }
-}
 
 impl DropdownPlacement {
     /// 从 DSL 字符串解析弹出方位
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_lowercase().replace('_', "-").as_str() {
             "bottom-start" => Self::BottomStart,
             "bottom-end" => Self::BottomEnd,
@@ -87,21 +81,18 @@ impl DropdownPlacement {
 
 /// 尺寸预设
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Default)]
 pub enum DropdownSize {
     Large,
+    #[default]
     Default,
     Small,
 }
 
-impl Default for DropdownSize {
-    fn default() -> Self {
-        Self::Default
-    }
-}
 
 impl DropdownSize {
     /// 从 DSL 字符串解析尺寸
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "large" => Self::Large,
             "small" => Self::Small,
@@ -268,17 +259,17 @@ impl Dropdown {
 
     /// 解析后的触发方式
     pub fn trigger(&self) -> DropdownTrigger {
-        DropdownTrigger::from_str(&self.trigger_mode)
+        DropdownTrigger::from_dsl(&self.trigger_mode)
     }
 
     /// 解析后的弹出方位
     pub fn placement_enum(&self) -> DropdownPlacement {
-        DropdownPlacement::from_str(&self.placement)
+        DropdownPlacement::from_dsl(&self.placement)
     }
 
     /// 解析后的尺寸预设
     pub fn size_enum(&self) -> DropdownSize {
-        DropdownSize::from_str(&self.size)
+        DropdownSize::from_dsl(&self.size)
     }
 
     // ===== 子项管理 =====
@@ -999,41 +990,33 @@ impl Dropdown {
 
         if in_trigger && !self.is_expanded {
             // 鼠标在触发器上且未展开：需要展开
-            match self.hover_pending_action {
-                Some(true) => {
-                    // 已有展开防抖，检查是否到期
-                    if let Some(start) = self.hover_debounce_start {
-                        if now.duration_since(start).as_millis() >= HOVER_DEBOUNCE_MS {
-                            self.show();
-                            self.hover_debounce_start = None;
-                            self.hover_pending_action = None;
-                        }
+            if let Some(true) = self.hover_pending_action {
+                // 已有展开防抖，检查是否到期
+                if let Some(start) = self.hover_debounce_start
+                    && now.duration_since(start).as_millis() >= HOVER_DEBOUNCE_MS {
+                        self.show();
+                        self.hover_debounce_start = None;
+                        self.hover_pending_action = None;
                     }
-                }
-                _ => {
-                    // 新进入触发器：启动展开防抖
-                    self.hover_debounce_start = Some(now);
-                    self.hover_pending_action = Some(true);
-                }
+            } else {
+                // 新进入触发器：启动展开防抖
+                self.hover_debounce_start = Some(now);
+                self.hover_pending_action = Some(true);
             }
         } else if !in_trigger && !in_panel && self.is_expanded {
             // 鼠标离开触发器且离开面板且已展开：需要收起
-            match self.hover_pending_action {
-                Some(false) => {
-                    // 已有收起防抖，检查是否到期
-                    if let Some(start) = self.hover_debounce_start {
-                        if now.duration_since(start).as_millis() >= HOVER_DEBOUNCE_MS {
-                            self.hide();
-                            self.hover_debounce_start = None;
-                            self.hover_pending_action = None;
-                        }
+            if let Some(false) = self.hover_pending_action {
+                // 已有收起防抖，检查是否到期
+                if let Some(start) = self.hover_debounce_start
+                    && now.duration_since(start).as_millis() >= HOVER_DEBOUNCE_MS {
+                        self.hide();
+                        self.hover_debounce_start = None;
+                        self.hover_pending_action = None;
                     }
-                }
-                _ => {
-                    // 新离开：启动收起防抖
-                    self.hover_debounce_start = Some(now);
-                    self.hover_pending_action = Some(false);
-                }
+            } else {
+                // 新离开：启动收起防抖
+                self.hover_debounce_start = Some(now);
+                self.hover_pending_action = Some(false);
             }
         } else if (in_trigger || in_panel) && self.is_expanded {
             // 鼠标返回触发器或面板内：取消收起防抖
@@ -1452,7 +1435,7 @@ mod tests {
     fn dropdown_with_items(n: usize) -> Dropdown {
         let mut d = Dropdown::new(20.0, 40.0, 120.0, 32.0);
         d.set_items((0..n).map(|i| {
-            let mut it = ContextMenuItem::leaf(&format!("item{}", i));
+            let mut it = ContextMenuItem::leaf(format!("item{}", i));
             it.command = Some(format!("cmd{}", i));
             it
         }).collect());
@@ -1529,7 +1512,7 @@ mod tests {
         // 可见 8 行 + 第 9 行露出的 4px 余量（与 Select 同口径的边界宽容，超出部分被裁剪窗口切掉）；
         // 关键是**不再按 12 行全量绘制**——旧实现在这里画 12 行、命中矩形只有 8 行。
         assert!(
-            probe.texts <= Dropdown::MAX_DROPDOWN_ROWS + 1 && probe.texts < 12,
+            probe.texts <= Dropdown::MAX_DROPDOWN_ROWS + 1,
             "只该画可见窗口内的行，实得 {} 行",
             probe.texts
         );

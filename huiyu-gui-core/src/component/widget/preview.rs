@@ -221,11 +221,10 @@ impl Preview {
         let Some(path) = self.src.as_ref() else { return };
         let key: PageKey = (path.clone(), kind_code(self.kind), self.page, tw, th);
         // 已持有当前键对应的页 → 无需任何动作（逐帧重绘走这条快路径）。
-        if let Some(hk) = self.held_key.borrow().as_ref() {
-            if *hk == key {
+        if let Some(hk) = self.held_key.borrow().as_ref()
+            && *hk == key {
                 return;
             }
-        }
         // 缓存命中：回填并回报总页数；首次取到页面置 pending_load（待交互冲刷 @load）。
         if let Some(page) = PAGE_CACHE.lock().unwrap().get(&key) {
             self.total_pages.set(page.total_pages.max(1));
@@ -279,11 +278,10 @@ impl Preview {
             }
             INFLIGHT.lock().unwrap().remove(&key);
             // 唤醒 UI：投递一次重绘，令 render 经 ensure_page_ready 拾取渲染结果。
-            if let Some(sender) = crate::app::app::Application::get_ui_sender() {
-                if let Some(window_id) = crate::app::app::Application::get_current_window_id() {
+            if let Some(sender) = crate::app::app::Application::get_ui_sender()
+                && let Some(window_id) = crate::app::app::Application::get_current_window_id() {
                     let _ = sender.send(crate::event::UiMessage::RenderRequest(window_id));
                 }
-            }
         });
     }
 

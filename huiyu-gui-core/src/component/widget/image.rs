@@ -326,11 +326,10 @@ impl Image {
             ((t.red as u32) << 24) | ((t.green as u32) << 16) | ((t.blue as u32) << 8) | t.alpha as u32,
             premultiplied,
         );
-        if let Some(c) = self.tint_cache.borrow().as_ref() {
-            if c.0 == key.0 && c.1 == key.1 && c.2 == key.2 && c.3 == key.3 {
+        if let Some(c) = self.tint_cache.borrow().as_ref()
+            && c.0 == key.0 && c.1 == key.1 && c.2 == key.2 && c.3 == key.3 {
                 return Arc::clone(&c.4);
             }
-        }
         let mut out = vec![0u8; src.len()];
         for (i, px) in src.chunks_exact(4).enumerate() {
             let a = (px[3] as u32 * t.alpha as u32 + 127) / 255;
@@ -472,12 +471,11 @@ impl Image {
         if self.decoded.borrow().is_some() {
             return;
         }
-        if let Some(path) = self.src.as_ref() {
-            if let Some(d) = crate::common::asset_image::peek_rgba(path) {
+        if let Some(path) = self.src.as_ref()
+            && let Some(d) = crate::common::asset_image::peek_rgba(path) {
                 *self.decoded.borrow_mut() =
                     Some(DecodedImage { data: d.data, width: d.width, height: d.height });
             }
-        }
     }
 
     /// 起后台线程解码指定路径（同一进程内同一路径只起一个线程）。
@@ -507,11 +505,10 @@ impl Image {
             }
             DECODE_INFLIGHT.lock().unwrap().remove(&path);
             // 唤醒 UI：投递一次重绘，令 Image::render 经 ensure_decoded_loaded 拾取解码结果。
-            if let Some(sender) = crate::app::app::Application::get_ui_sender() {
-                if let Some(window_id) = crate::app::app::Application::get_current_window_id() {
+            if let Some(sender) = crate::app::app::Application::get_ui_sender()
+                && let Some(window_id) = crate::app::app::Application::get_current_window_id() {
                     let _ = sender.send(crate::event::UiMessage::RenderRequest(window_id));
                 }
-            }
         });
     }
 
@@ -596,11 +593,10 @@ impl Image {
         tw: u32,
         th: u32,
     ) -> Option<Arc<Vec<u8>>> {
-        if let Some(cached) = self.scaled_cache.borrow().as_ref() {
-            if cached.dst_w == tw && cached.dst_h == th {
+        if let Some(cached) = self.scaled_cache.borrow().as_ref()
+            && cached.dst_w == tw && cached.dst_h == th {
                 return Some(Arc::clone(&cached.data));
             }
-        }
 
         // 全局缓存命中：跨整树重建复用同一 (源路径, 目标尺寸) 的预乘位图，
         // 回填 per-widget 缓存后直接返回，避免每次进入页面重复重采样（仿 Qt QPixmapCache）。

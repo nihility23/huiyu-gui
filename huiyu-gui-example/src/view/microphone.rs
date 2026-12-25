@@ -464,13 +464,12 @@ impl MicrophoneView {
         if !open {
             // 采集线程的终态失败只会弹一条 3 秒通知；这里落到页面状态条上，
             // 避免「点了打开没反应/打不开」却看不到原因（仅在错误变化时刷新）
-            if let Some(err) = global_api::microphone_error(MIC_ID) {
-                if self.shown_error.as_deref() != Some(err.as_str()) {
+            if let Some(err) = global_api::microphone_error(MIC_ID)
+                && self.shown_error.as_deref() != Some(err.as_str()) {
                     self.shown_error = Some(err.clone());
                     self.status_label = format!("打开麦克风失败：{err}");
                     self.reload_capture();
                 }
-            }
             self.level_percent = 0.0;
             self.peak_percent = 0.0;
             self.out_percent = 0.0;

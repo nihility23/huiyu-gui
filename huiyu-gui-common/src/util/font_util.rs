@@ -506,16 +506,14 @@ fn decode_font_bytes(path: &str, data: Vec<u8>) -> Result<Vec<u8>, String> {
 /// - `Err(..)`：候选存在但解压失败（含路径与原因，便于定位坏字体包）。
 fn read_stored_font_candidate(path: &str) -> Result<Option<Vec<u8>>, String> {
     let provider = crate::asset::global_provider();
-    if let Ok(data) = provider.load(path) {
-        if !data.is_empty() {
+    if let Ok(data) = provider.load(path)
+        && !data.is_empty() {
             return decode_font_bytes(path, data).map(Some);
         }
-    }
-    if let Ok(data) = std::fs::read(path) {
-        if !data.is_empty() {
+    if let Ok(data) = std::fs::read(path)
+        && !data.is_empty() {
             return decode_font_bytes(path, data).map(Some);
         }
-    }
     Ok(None)
 }
 
@@ -659,7 +657,7 @@ pub fn family_chain(requested: &str) -> Vec<&str> {
 ///   若命中的压缩字体损坏则附带解压失败原因）
 pub fn load_msyh_font() -> Result<Vec<u8>, String> {
     let mut decode_error: Option<String> = None;
-    for path in FONT_CANDIDATE_PATHS.iter() {
+    for path in &FONT_CANDIDATE_PATHS {
         for candidate in font_storage_variants(path) {
             match read_stored_font_candidate(&candidate) {
                 Ok(Some(data)) => return Ok(data),

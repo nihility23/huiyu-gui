@@ -906,7 +906,7 @@ impl AllComponents {
 
         // 画布：片段就绪 或 窗口尺寸变化（resize 重建清空）→ 重绘
         let canvas_resize = win
-            .map_or(false, |(w, h)| (w - self.canvas_win_w).abs() > 0.5 || (h - self.canvas_win_h).abs() > 0.5);
+            .is_some_and(|(w, h)| (w - self.canvas_win_w).abs() > 0.5 || (h - self.canvas_win_h).abs() > 0.5);
         if (self.canvas_dirty || canvas_resize) && AcCanvas::paint_all() {
             self.canvas_dirty = false;
             if let Some((w, h)) = win {
@@ -921,7 +921,7 @@ impl AllComponents {
         // 渲染提前消耗（置 false），使后续重建的空白曲面因脏标记已清、窗口尺寸又未变（surface_resize=false）
         // 而不再补绘（表现为波形空白、只有点按钮才重画）。只看实际缓冲状态即可无论消息多少都自愈。
         let surface_resize = win
-            .map_or(false, |(w, h)| (w - self.surface_win_w).abs() > 0.5 || (h - self.surface_win_h).abs() > 0.5);
+            .is_some_and(|(w, h)| (w - self.surface_win_w).abs() > 0.5 || (h - self.surface_win_h).abs() > 0.5);
         if (self.surface_dirty || surface_resize || global_api::any_surface_blank()) && AcSurface::paint_all() {
             self.surface_dirty = false;
             if let Some((w, h)) = win {
@@ -1703,7 +1703,7 @@ impl AllComponents {
     fn repage(&mut self) {
         let size = self.paged_page_size.max(1);
         let total = self.paged_total.min(self.paged_all_data.len());
-        let pages = ((total + size - 1) / size).max(1);
+        let pages = total.div_ceil(size).max(1);
         self.paged_current = self.paged_current.clamp(1, pages);
         let start = (self.paged_current - 1) * size;
         let end = (start + size).min(total);
@@ -2903,7 +2903,7 @@ mod tests {
             let view = global_api::create_view(name)
                 .unwrap_or_else(|| panic!("view '{name}' 在工厂表里却建不出实例"));
             let ui = view.get_ui_content();
-            UiBuilder::parse(&ui).unwrap_or_else(|e| panic!("{name} DSL 解析失败：{e}"));
+            UiBuilder::parse(ui).unwrap_or_else(|e| panic!("{name} DSL 解析失败：{e}"));
         }
     }
 
@@ -2916,7 +2916,7 @@ mod tests {
             let view = global_api::create_view(name)
                 .unwrap_or_else(|| panic!("view '{name}' 未注册"));
             let ui = view.get_ui_content();
-            huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+            huiyu_gui::core::ui::builder::UiBuilder::parse(ui)
                 .unwrap_or_else(|e| panic!("{name} 片段解析失败：{e}"));
         }
     }
@@ -2928,7 +2928,7 @@ mod tests {
     fn choice_snippet_parses() {
         let view = global_api::create_view("ui/ac/choice").unwrap();
         let ui = view.get_ui_content();
-        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+        huiyu_gui::core::ui::builder::UiBuilder::parse(ui)
             .unwrap_or_else(|e| panic!("ui/ac/choice 片段解析失败：{e}"));
     }
 
@@ -2960,10 +2960,10 @@ mod tests {
 
         let view = global_api::create_view("ui/ac/slider").unwrap();
         let ui = view.get_ui_content();
-        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+        huiyu_gui::core::ui::builder::UiBuilder::parse(ui)
             .unwrap_or_else(|e| panic!("ui/ac/slider 片段解析失败：{e}"));
         assert_eq!(
-            count_vertical_sliders(&parse_layout(&ui)),
+            count_vertical_sliders(&parse_layout(ui)),
             4,
             "片段应保留 4 个垂直方向示例"
         );
@@ -3013,9 +3013,9 @@ mod tests {
 
         let view = global_api::create_view("ui/ac/badge").unwrap();
         let ui = view.get_ui_content();
-        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+        huiyu_gui::core::ui::builder::UiBuilder::parse(ui)
             .unwrap_or_else(|e| panic!("ui/ac/badge 片段解析失败：{e}"));
-        let comps = parse_layout(&ui);
+        let comps = parse_layout(ui);
         assert!(
             count_badges(&comps, &|n| has_attr(n, "offset-x")) >= 3,
             "片段应保留偏移示例（正/负偏移 + 图标偏移）"

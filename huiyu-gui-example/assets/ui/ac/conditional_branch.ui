@@ -1,10 +1,12 @@
-# 条件分支指令演示页（if / else-if / else —— 连续兄弟互斥显隐的语法糖）
-# 框架在建窗注册时把一条条件链折叠成各分支的 `hidden: {{表达式}}`（transform_conditional_branches），
-# 命中语义交给运行期既有 hidden 通道（布局绑定 → eval_binding_expr → 重排 → is_hidden_component 级联截断）：
-# 求值为真的第一个分支照常构建，其余分支整棵子树不建件、不占位、不渲染、不响应事件。不新写第二个求值器。
-# 规则：链首必须 if；else 后至多一条且居链尾；命中即锁定其后分支；全不命中且有 else 走 else；
-# 孤立 else-if/else（无前导 if）⇒ 告警并当普通件正常渲染（不静默隐藏）。
-# 已知边界：Badge 根上的 v-if 不生效；List/Tree/Table 虚拟化行作用域属 Phase 2（本页只覆盖 Repeater）。
+# 条件分支组件演示页（Case / When / Else —— 以组件形式提供条件）
+# 框架在 parse_layout 解析期把 Case 结构节点脱糖：按 When 声明顺序合成各分支的
+# `hidden: {{表达式}}` 并平铺回原位，命中语义交给运行期既有 hidden 通道
+# （布局绑定 → eval_binding_expr → 重排 → is_hidden_component 级联截断）：
+# 求值为真的第一个 When 分支照常构建，其余分支整棵子树不建件、不占位、不渲染、不响应事件。
+# 不新写第二个求值器，也不改变布局树结构（Case/When/Else 不占布局位）。
+# 规则：Case 内按顺序写 When { condition: {{...}} ... }，Else 至多一条且居链尾；
+# 命中即锁定其后分支；全不命中且有 Else 走 Else；Else 之后不得再有 When。
+# 已知边界：Badge 根上的 hidden 有自有语义；List/Tree/Table 虚拟化行作用域属 Phase 2（本页只覆盖 Repeater）。
 # 根为 VLayout（非 Window），原地进入/返回。模型见 view/conditional_branch.rs。
 VLayout {
     width: match_parent
@@ -33,7 +35,7 @@ VLayout {
             :hover { color: #409EFF background-color: #ecf5ff }
             @click: "goto_examples_home"
         }
-        Label { text: "条件分支指令 · if / else-if / else（互斥显隐，复用 hidden 通道）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        Label { text: "条件分支组件 · Case / When / Else（互斥显隐，复用 hidden 通道）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
@@ -87,19 +89,33 @@ VLayout {
             VLayout {
                 width: match_parent height: wrap_content space: 6px padding: 12px
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-                Label { text: "① 三分支互斥 · if / else-if / else（随 mode 切换，恰一支可见）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
-                Label { if: {{mode == 0}} text: "模式 A（mode == 0）" font-size: 15px font-weight: bold color: #ffffff background-color: #409EFF h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
-                Label { else-if: {{mode == 1}} text: "模式 B（mode == 1）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
-                Label { else: true text: "其它模式（else 兜底）" font-size: 15px font-weight: bold color: #ffffff background-color: #E6A23C h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                Label { text: "① 三分支互斥 · Case / When / Else（随 mode 切换，恰一支可见）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Case {
+                    When { condition: {{mode == 0}}
+                        Label { text: "模式 A（mode == 0）" font-size: 15px font-weight: bold color: #ffffff background-color: #409EFF h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                    }
+                    When { condition: {{mode == 1}}
+                        Label { text: "模式 B（mode == 1）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                    }
+                    Else {
+                        Label { text: "其它模式（Else 兜底）" font-size: 15px font-weight: bold color: #ffffff background-color: #E6A23C h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                    }
+                }
             }
 
             # —— ② 无 else · 全不命中即全隐 ——
             VLayout {
                 width: match_parent height: wrap_content space: 6px padding: 12px
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-                Label { text: "② 无 else · 全不命中即全隐（score ≤ 60 时两块都消失）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
-                Label { if: {{score > 90}} text: `优秀（score = {{score}} > 90）` font-size: 15px color: #67C23A v-align: center width: match_parent height: 32px }
-                Label { else-if: {{score > 60}} text: `及格（60 < score = {{score}} ≤ 90）` font-size: 15px color: #E6A23C v-align: center width: match_parent height: 32px }
+                Label { text: "② 无 Else · 全不命中即全隐（score ≤ 60 时两块都消失）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Case {
+                    When { condition: {{score > 90}}
+                        Label { text: `优秀（score = {{score}} > 90）` font-size: 15px color: #67C23A v-align: center width: match_parent height: 32px }
+                    }
+                    When { condition: {{score > 60}}
+                        Label { text: `及格（60 < score = {{score}} ≤ 90）` font-size: 15px color: #E6A23C v-align: center width: match_parent height: 32px }
+                    }
+                }
             }
 
             # —— ③ Repeater 行作用域 ——
@@ -114,8 +130,14 @@ VLayout {
                         width: match_parent height: 38px space: 8px padding-left: 10px padding-right: 10px v-align: center
                         background-color: #f5f7fa border-radius: 6px
                         Label { text: {{name}} width: 120px font-size: 14px color: #303133 v-align: center }
-                        Label { if: {{done}} text: "✓ 已完成" width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #67C23A }
-                        Label { else: true text: "○ 未完成" width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #909399 }
+                        Case {
+                            When { condition: {{done}}
+                                Label { text: "✓ 已完成" width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #67C23A }
+                            }
+                            Else {
+                                Label { text: "○ 未完成" width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #909399 }
+                            }
+                        }
                     }
                 }
             }
@@ -124,17 +146,22 @@ VLayout {
             VLayout {
                 width: match_parent height: wrap_content space: 6px padding: 12px
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-                Label { text: "④ 嵌套容器内 if/else（展开分支是一整棵子树，随 nested 切换）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Label { text: "④ 嵌套容器内 Case/When/Else（展开分支是一整棵子树，随 nested 切换）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
                 HLayout {
                     width: match_parent height: wrap_content
-                    VLayout {
-                        if: {{nested}}
-                        width: 0 weight: 1 height: wrap_content space: 4px padding: 10px
-                        background-color: #f0f9eb border: 1px solid #e1f3d8 border-radius: 8px
-                        Label { text: "展开子树 · 详情块 1" font-size: 13px color: #529b2e width: match_parent height: wrap_content }
-                        Label { text: "展开子树 · 详情块 2" font-size: 13px color: #529b2e width: match_parent height: wrap_content }
+                    Case {
+                        When { condition: {{nested}}
+                            VLayout {
+                                width: 0 weight: 1 height: wrap_content space: 4px padding: 10px
+                                background-color: #f0f9eb border: 1px solid #e1f3d8 border-radius: 8px
+                                Label { text: "展开子树 · 详情块 1" font-size: 13px color: #529b2e width: match_parent height: wrap_content }
+                                Label { text: "展开子树 · 详情块 2" font-size: 13px color: #529b2e width: match_parent height: wrap_content }
+                            }
+                        }
+                        Else {
+                            Label { text: "收起状态（点上方「切换 nested」展开整棵子树）" width: 0 weight: 1 height: 44px v-align: center font-size: 13px color: #909399 }
+                        }
                     }
-                    Label { else: true text: "收起状态（点上方「切换 nested」展开整棵子树）" width: 0 weight: 1 height: 44px v-align: center font-size: 13px color: #909399 }
                 }
             }
 
@@ -144,8 +171,14 @@ VLayout {
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
                 Label { text: "⑤ 短路 & 失败容错（show=false 短路不炸；denom=0 时除法失败⇒该件 hidden 保持原值不翻面，页面不消失）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
                 Label { text: `当前 show = {{show}} · denom = {{denom}}` font-size: 13px color: #606266 width: match_parent height: wrap_content }
-                Label { if: {{show && (100 / denom >= 0)}} text: "命中（show=true 且除法有效）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
-                Label { else: true text: "未命中（短路为假；除法失败时两支都停在上一次的显隐值）" font-size: 15px font-weight: bold color: #ffffff background-color: #909399 h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                Case {
+                    When { condition: {{show && (100 / denom >= 0)}}
+                        Label { text: "命中（show=true 且除法有效）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                    }
+                    Else {
+                        Label { text: "未命中（短路为假；除法失败时两支都停在上一次的显隐值）" font-size: 15px font-weight: bold color: #ffffff background-color: #909399 h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                    }
+                }
             }
         }
     }

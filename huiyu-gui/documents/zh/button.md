@@ -372,7 +372,7 @@ Button {
 | `hidden` | 不渲染/不占位/不交互，级联整棵子树 | No render / no layout space / no interaction; cascades to subtree | boolean | false |
 | `enabled / disabled` | 启用/禁用交互（互为反向） | Enable / disable interaction (opposites) | boolean | true / false |
 | `opacity` | 渲染层透明度，级联子树；0 仍占位仍可点 | Render opacity, cascades; 0 still occupies space and stays clickable | number / string | 1 |
-| `if / else-if / else` | 连续兄弟互斥显隐，构建期折叠为 hidden | Mutually exclusive sibling visibility, folded into hidden at build time | expression | — |
+| `Case / When / Else` | 组件式条件分支，解析期折叠为 hidden | Component-form conditional branches, desugared into hidden at parse time | expression | — |
 | `background / background-color` | 背景色 / 渐变（渐变须加引号） | Background colour / gradient (quote gradient values) | string | theme |
 | `color` | 前景 / 文字颜色 | Foreground / text colour | string | theme |
 | `font-size` | 字号 | Font size | number (px) | theme |

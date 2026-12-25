@@ -186,16 +186,16 @@ mod tests {
         let v = global_api::create_view("ui/ac/focus_accessibility")
             .expect("view 'ac/focus_accessibility' not registered");
         let ui = v.get_ui_content();
-        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+        huiyu_gui::core::ui::builder::UiBuilder::parse(ui)
             .unwrap_or_else(|e| panic!("focus_accessibility DSL 解析失败：{e}"));
-        huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&ui)
+        huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(ui)
     }
 
     /// 按 widget id 在源树里前序查组件。
-    fn find<'a>(
-        nodes: &'a [huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component],
+    fn find(
+        nodes: &[huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component],
         id: u64,
-    ) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
+    ) -> Option<&huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
         for n in nodes {
             if n.id == id {
                 return Some(n);

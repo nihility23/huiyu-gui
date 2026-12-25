@@ -169,11 +169,10 @@ pub fn try_any_to_tree_items(any: Box<dyn std::any::Any + Send + Sync>) -> Optio
     let registry = TREE_ITEM_CONVERTERS.read().unwrap();
 
     // 尝试直接转换（单个值）
-    if let Some(converter) = registry.get(&type_id) {
-        if let Some(item) = converter(any) {
+    if let Some(converter) = registry.get(&type_id)
+        && let Some(item) = converter(any) {
             return Some(vec![item]);
         }
-    }
 
     None
 }
@@ -338,7 +337,7 @@ impl AnyTreeItemData {
     pub fn new(inner: Box<dyn std::any::Any + Send + Sync>) -> Self {
         // 使用全局注册表尝试将 Box<dyn Any> 转为 Box<dyn TreeItemData>
         // 如果成功，可以正确提取 children，然后重新创建 inner
-        let type_id = (&*inner).type_id();
+        let type_id = (*inner).type_id();
         let has_converter = {
             let registry = TREE_ITEM_CONVERTERS.read().unwrap();
             registry.contains_key(&type_id)
@@ -926,7 +925,7 @@ impl Tree {
         let old_expanded = self.collect_expanded_states();
         self.row_proxy_cache.replace(None);
         self.roots = items.into_iter()
-            .map(|item| InternalTreeNode::from_data(item))
+            .map(InternalTreeNode::from_data)
             .collect();
         // 恢复展开状态
         self.restore_expanded_states(&old_expanded);
@@ -960,11 +959,10 @@ impl Tree {
 
     fn restore_expanded_states_to_nodes(nodes: &mut [InternalTreeNode], old_states: &HashMap<String, bool>) {
         for node in nodes.iter_mut() {
-            if node.data.has_children() {
-                if let Some(&expanded) = old_states.get(&node.data.key()) {
+            if node.data.has_children()
+                && let Some(&expanded) = old_states.get(&node.data.key()) {
                     node.expanded = expanded;
                 }
-            }
             Self::restore_expanded_states_to_nodes(&mut node.children, old_states);
         }
     }
@@ -1104,7 +1102,7 @@ impl Tree {
                 self_match |= search_fields.iter().any(|f| {
                     node.data
                         .get_value(f)
-                        .map_or(false, |v| v.to_lowercase().contains(needle))
+                        .is_some_and(|v| v.to_lowercase().contains(needle))
                 });
             }
             let mut descendant_match = false;
@@ -1350,11 +1348,10 @@ impl Tree {
         self.row_proxy_cache.replace(None);
         let node = self.roots.remove(from);
         self.roots.insert(to, node);
-        if let Some(path) = self.selected_path.as_mut() {
-            if let Some(root_idx) = path.first_mut() {
+        if let Some(path) = self.selected_path.as_mut()
+            && let Some(root_idx) = path.first_mut() {
                 *root_idx = dnd_mapped_index(*root_idx, from, to);
             }
-        }
         self.hovered_row_index = None;
         Some(to)
     }
@@ -1505,11 +1502,10 @@ impl Tree {
         if ok {
             // 搬运后行序整体变化，悬停行索引不再对应原行；选中若落在被搬子树内则清空。
             self.hovered_row_index = None;
-            if let Some(sel) = self.selected_path.clone() {
-                if Self::is_within_subtree(&sel, src) {
+            if let Some(sel) = self.selected_path.clone()
+                && Self::is_within_subtree(&sel, src) {
                     self.selected_path = None;
                 }
-            }
         }
         ok
     }
@@ -1603,11 +1599,10 @@ impl Tree {
 
     /// 恢复选中路径（数据重建后调用）：仅当路径在当前树中确实存在时才设置，避免残留越界路径。
     pub fn restore_selected_path(&mut self, path: &Option<Vec<usize>>) {
-        if let Some(p) = path {
-            if self.find_node_by_path(p).is_some() {
+        if let Some(p) = path
+            && self.find_node_by_path(p).is_some() {
                 self.selected_path = Some(p.clone());
             }
-        }
     }
 
     // ========== 默认展开 / 默认选中 / 默认勾选 ==========
@@ -1628,7 +1623,7 @@ impl Tree {
 
     /// 解析路径列表（`default-expanded`）：`"0,1/0"` → `[[0], [1, 0]]`，非法片段单独丢弃。
     pub fn parse_path_list(spec: &str) -> Vec<Vec<usize>> {
-        spec.split(',').filter_map(|s| Self::parse_path(s)).collect()
+        spec.split(',').filter_map(Self::parse_path).collect()
     }
 
     /// 解析 key 列表（`default-checked`）：`"k1, k2"` → `["k1", "k2"]`。
@@ -2799,11 +2794,9 @@ impl Tree {
 
             if mx >= child_x && mx <= child_x + child_width
                 && my >= child_y && my <= child_y + child_height
-            {
-                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                && let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                     return Some(handler.clone());
                 }
-            }
         }
         None
     }
@@ -3077,7 +3070,7 @@ impl Tree {
     /// 判断给定路径是否匹配目标节点
     fn path_matches_current(&self, path: &[usize], target: &InternalTreeNode) -> bool {
         self.find_node_by_path(path)
-            .map_or(false, |n| n.data.key() == target.data.key())
+            .is_some_and(|n| n.data.key() == target.data.key())
     }
 }
 
@@ -3239,15 +3232,13 @@ impl Widget for Tree {
             // DSL `drop-into: true` 时，根层源落在某行中间三分之一 = 就地放入该节点内部（改父子）。
             // 只此一档改走搬运；Before/After 仍走根重排，保住绑定行模型的 `Reordered` 回写通道。
             // 这正是「子节点拖出成根后再拖不回父节点」的缺口：根层源此前一律只做同级换序。
-            if self.drop_into {
-                if let Some((target_path, TreeDropMode::Into)) = self.resolve_drop_target(x, y) {
-                    if self.drag_move_valid(&src_path, &target_path, TreeDropMode::Into)
+            if self.drop_into
+                && let Some((target_path, TreeDropMode::Into)) = self.resolve_drop_target(x, y)
+                    && self.drag_move_valid(&src_path, &target_path, TreeDropMode::Into)
                         && self.move_node(&src_path, &target_path, TreeDropMode::Into)
                     {
                         return DndAuto::Restructured;
                     }
-                }
-            }
             let Some(insert_row) = self.drop_index_at(x, y) else {
                 return DndAuto::Ignored;
             };
@@ -3261,11 +3252,10 @@ impl Widget for Tree {
         }
         // 嵌套源（跨父级/放入他节点）：按光标命中的目标路径 + 三分区模式就地搬运子树。
         // 子树不是绑定行模型，故返回 Restructured（仅触发重绘、不入模型回写队）；成环或非法 → 不介入（交应用侧 @drop）。
-        if let Some((target_path, mode)) = self.resolve_drop_target(x, y) {
-            if self.drag_move_valid(&src_path, &target_path, mode) && self.move_node(&src_path, &target_path, mode) {
+        if let Some((target_path, mode)) = self.resolve_drop_target(x, y)
+            && self.drag_move_valid(&src_path, &target_path, mode) && self.move_node(&src_path, &target_path, mode) {
                 return DndAuto::Restructured;
             }
-        }
         DndAuto::Ignored
     }
     fn render(&self, render: &mut dyn Render) {
@@ -3473,7 +3463,7 @@ impl Tree {
 
             let is_hovered = self.hovered_row_index == Some(*row_counter);
             let is_selected = self.selected_path.as_ref()
-                .map_or(false, |p| self.path_matches_current(p, node));
+                .is_some_and(|p| self.path_matches_current(p, node));
 
             let key = node.data.key();
             let display = node.data.display_value();
@@ -3553,7 +3543,7 @@ impl Tree {
 
             let is_hovered = self.hovered_row_index == Some(*row_counter);
             let is_selected = self.selected_path.as_ref()
-                .map_or(false, |p| self.path_matches_current(p, node));
+                .is_some_and(|p| self.path_matches_current(p, node));
 
             let icon_path = Tree::node_icon_path(&*node.data);
             self.render_item_default(

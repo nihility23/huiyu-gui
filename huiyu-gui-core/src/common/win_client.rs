@@ -98,11 +98,10 @@ pub fn client_size(hwnd: isize) -> Option<(u32, u32)> {
     let ok = unsafe { GetClientRect(hwnd, &mut r) };
 
     // 还原调用方原有上下文（prev 为 NULL 时表示切换失败/不可用，无需还原）。
-    if let (Some(set), Some(p)) = (set_ctx, prev) {
-        if !p.is_null() {
+    if let (Some(set), Some(p)) = (set_ctx, prev)
+        && !p.is_null() {
             unsafe { set(p) };
         }
-    }
 
     if ok == 0 {
         return None;
@@ -268,11 +267,10 @@ pub fn hwnd_of<W: raw_window_handle::HasWindowHandle>(window: &W) -> isize {
     #[cfg(target_os = "windows")]
     {
         use raw_window_handle::RawWindowHandle;
-        if let Ok(handle) = window.window_handle() {
-            if let RawWindowHandle::Win32(w32) = handle.as_raw() {
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(w32) = handle.as_raw() {
                 return w32.hwnd.get() as isize;
             }
-        }
     }
     let _ = window;
     0

@@ -100,8 +100,8 @@ pub fn select_option(item: TokenStream) -> TokenStream {
     let mut key_field: Option<Ident> = None;
     let mut disabled_field: Option<(Ident, syn::Type)> = None;
     
-    if let Data::Struct(data_struct) = &input.data {
-        if let Fields::Named(fields_named) = &data_struct.fields {
+    if let Data::Struct(data_struct) = &input.data
+        && let Fields::Named(fields_named) = &data_struct.fields {
             for field in &fields_named.named {
                 for attr in &field.attrs {
                     if attr.path().is_ident("label") {
@@ -112,48 +112,37 @@ pub fn select_option(item: TokenStream) -> TokenStream {
                         if let Some(ident) = &field.ident {
                             key_field = Some(ident.clone());
                         }
-                    } else if attr.path().is_ident("disabled") {
-                        if let Some(ident) = &field.ident {
+                    } else if attr.path().is_ident("disabled")
+                        && let Some(ident) = &field.ident {
                             disabled_field = Some((ident.clone(), field.ty.clone()));
                         }
-                    }
                 }
             }
         }
-    }
     
-    let label_field = match label_field {
-        Some(f) => f,
-        None => {
-            let expanded = quote! {
-                compile_error!("SelectOption requires a field marked with #[label]");
-            };
-            return expanded.into();
-        }
+    let label_field = if let Some(f) = label_field { f } else {
+        let expanded = quote! {
+            compile_error!("SelectOption requires a field marked with #[label]");
+        };
+        return expanded.into();
     };
     
-    let key_field = match key_field {
-        Some(f) => f,
-        None => {
-            let expanded = quote! {
-                compile_error!("SelectOption requires a field marked with #[value]");
-            };
-            return expanded.into();
-        }
+    let key_field = if let Some(f) = key_field { f } else {
+        let expanded = quote! {
+            compile_error!("SelectOption requires a field marked with #[value]");
+        };
+        return expanded.into();
     };
     
     // 可选的可用性字段：`bool` 直取，`Option<bool>` 缺省视为可用
-    let disabled_expr = match &disabled_field {
-        Some((ident, ty)) => {
-            let ty_str = quote!(#ty).to_string().replace(' ', "");
-            if ty_str == "Option<bool>" {
-                quote! { self.#ident.unwrap_or(false) }
-            } else {
-                quote! { self.#ident }
-            }
+    let disabled_expr = if let Some((ident, ty)) = &disabled_field {
+        let ty_str = quote!(#ty).to_string().replace(' ', "");
+        if ty_str == "Option<bool>" {
+            quote! { self.#ident.unwrap_or(false) }
+        } else {
+            quote! { self.#ident }
         }
-        None => quote! { false },
-    };
+    } else { quote! { false } };
     
     let expanded = quote! {
         impl #struct_name {
@@ -227,30 +216,24 @@ fn has_widget_core_field(data: &Data) -> bool {
 /// 为具有命名字段的结构体自动生成字段访问器方法：
 /// - set_field(): 按名称设置字段值
 /// - get_field(): 按名称获取字段值
-/// 支持 bool、数值类型、String 等基本类型的自动转换。
+///   支持 bool、数值类型、String 等基本类型的自动转换。
 #[proc_macro_derive(FieldAccessor, attributes(key))]
 pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let struct_name = &input.ident;
 
-    let fields = match &input.data {
-        Data::Struct(data_struct) => {
-            match &data_struct.fields {
-                Fields::Named(fields_named) => &fields_named.named,
-                _ => {
-                    let expanded = quote! {
-                        compile_error!("FieldAccessor can only be used on structs with named fields");
-                    };
-                    return expanded.into();
-                }
-            }
-        }
-        _ => {
+    let fields = if let Data::Struct(data_struct) = &input.data {
+        if let Fields::Named(fields_named) = &data_struct.fields { &fields_named.named } else {
             let expanded = quote! {
-                compile_error!("FieldAccessor can only be used on structs");
+                compile_error!("FieldAccessor can only be used on structs with named fields");
             };
             return expanded.into();
         }
+    } else {
+        let expanded = quote! {
+            compile_error!("FieldAccessor can only be used on structs");
+        };
+        return expanded.into();
     };
 
     let mut set_arms = Vec::new();
@@ -262,7 +245,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let mut key_field_ident: Option<Ident> = None;
     let mut key_field_type_str: Option<String> = None;
 
-    for field in fields.iter() {
+    for field in fields {
         let field_ident = match &field.ident {
             Some(ident) => ident,
             None => continue,
@@ -453,24 +436,18 @@ pub fn widget(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     let struct_name = &input.ident;
 
-    let fields = match &input.data {
-        Data::Struct(data_struct) => {
-            match &data_struct.fields {
-                Fields::Named(fields_named) => &fields_named.named,
-                _ => {
-                    let expanded = quote! {
-                        compile_error!("Widget attribute can only be used on structs with named fields");
-                    };
-                    return expanded.into();
-                }
-            }
-        }
-        _ => {
+    let fields = if let Data::Struct(data_struct) = &input.data {
+        if let Fields::Named(fields_named) = &data_struct.fields { &fields_named.named } else {
             let expanded = quote! {
-                compile_error!("Widget attribute can only be used on structs");
+                compile_error!("Widget attribute can only be used on structs with named fields");
             };
             return expanded.into();
         }
+    } else {
+        let expanded = quote! {
+            compile_error!("Widget attribute can only be used on structs");
+        };
+        return expanded.into();
     };
 
     let field_names: Vec<&Ident> = fields.iter()
@@ -540,7 +517,7 @@ fn find_view_attr_in_dir(dir: &Path, target_struct: &str) -> Option<String> {
             if let Some(found) = find_view_attr_in_dir(&path, target_struct) {
                 return Some(found);
             }
-        } else if path.extension().map_or(false, |ext| ext == "rs") {
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
             let content = fs::read_to_string(&path).ok()?;
             if let Some(found) = parse_view_attr_from_source(&content, target_struct) {
                 return Some(found);
@@ -567,11 +544,10 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
                 continue;
             }
             for attr in &item_struct.attrs {
-                if attr.path().is_ident("view") {
-                    if let Ok(lit) = attr.parse_args::<LitStr>() {
+                if attr.path().is_ident("view")
+                    && let Ok(lit) = attr.parse_args::<LitStr>() {
                         return Some(lit.value());
                     }
-                }
             }
         }
     }
@@ -604,13 +580,11 @@ fn field_default_lit(attrs: &[syn::Attribute]) -> Option<String> {
             continue;
         }
         // 语法：`#[default = "字面量"]`——`MetaNameValue` 匹配 `path = expr`。
-        if let syn::Meta::NameValue(nv) = &attr.meta {
-            if let syn::Expr::Lit(expr_lit) = &nv.value {
-                if let syn::Lit::Str(s) = &expr_lit.lit {
+        if let syn::Meta::NameValue(nv) = &attr.meta
+            && let syn::Expr::Lit(expr_lit) = &nv.value
+                && let syn::Lit::Str(s) = &expr_lit.lit {
                     return Some(s.value());
                 }
-            }
-        }
     }
     None
 }
@@ -624,7 +598,7 @@ fn strip_state_attrs(
     fields: &syn::punctuated::Punctuated<syn::Field, syn::Token![,]>,
 ) -> syn::punctuated::Punctuated<syn::Field, syn::Token![,]> {
     let mut emitted = fields.clone();
-    for field in emitted.iter_mut() {
+    for field in &mut emitted {
         field.attrs.retain(|attr| !attr.path().is_ident("state") && !attr.path().is_ident("default"));
     }
     emitted
@@ -660,14 +634,13 @@ fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Typ
             if !result.is_empty() {
                 return result;
             }
-        } else if path.extension().map_or(false, |ext| ext == "rs") {
-            if let Ok(content) = fs::read_to_string(&path) {
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            && let Ok(content) = fs::read_to_string(&path) {
                 let result = parse_struct_fields_from_source(&content, target_struct);
                 if !result.is_empty() {
                     return result;
                 }
             }
-        }
     }
     Vec::new()
 }
@@ -728,13 +701,11 @@ fn find_on_init_in_dir(dir: &Path, target_struct: &str) -> bool {
             if find_on_init_in_dir(&path, target_struct) {
                 return true;
             }
-        } else if path.extension().map_or(false, |ext| ext == "rs") {
-            if let Ok(content) = fs::read_to_string(&path) {
-                if parse_file_has_on_init(&content, target_struct) {
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            && let Ok(content) = fs::read_to_string(&path)
+                && parse_file_has_on_init(&content, target_struct) {
                     return true;
                 }
-            }
-        }
     }
     false
 }
@@ -878,20 +849,16 @@ fn analyze_callback_params(inputs: &syn::punctuated::Punctuated<syn::FnArg, syn:
     }
 
     // 检查是否是 (&Event) 模式
-    if args.len() == 1 {
-        if let syn::FnArg::Typed(pat_type) = &args[0] {
+    if args.len() == 1
+        && let syn::FnArg::Typed(pat_type) = &args[0] {
             let ty = &*pat_type.ty;
-            if let Type::Reference(type_ref) = ty {
-                if let Type::Path(type_path) = &*type_ref.elem {
-                    if let Some(seg) = type_path.path.segments.last() {
-                        if seg.ident == "Event" {
+            if let Type::Reference(type_ref) = ty
+                && let Type::Path(type_path) = &*type_ref.elem
+                    && let Some(seg) = type_path.path.segments.last()
+                        && seg.ident == "Event" {
                             return CallbackParamMode::Event;
                         }
-                    }
-                }
-            }
         }
-    }
 
     // 解析每个参数，生成从 Event 提取的表达式
     let mut extracted = Vec::new();
@@ -982,11 +949,11 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
     }
 
     // 检查 ItemValue<T> — 直接从 AST 提取泛型 T
-    if let Type::Path(p) = ty {
-        if let Some(seg) = p.path.segments.last() {
-            if seg.ident == "ItemValue" {
-                if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
-                    if let Some(syn::GenericArgument::Type(inner_ty)) = ab.args.first() {
+    if let Type::Path(p) = ty
+        && let Some(seg) = p.path.segments.last()
+            && seg.ident == "ItemValue"
+                && let syn::PathArguments::AngleBracketed(ab) = &seg.arguments
+                    && let Some(syn::GenericArgument::Type(inner_ty)) = ab.args.first() {
                         let inner_str = type_to_string(inner_ty);
                         let is_primitive = matches!(
                             inner_str.as_str(),
@@ -1021,10 +988,6 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
                             };
                         }
                     }
-                }
-            }
-        }
-    }
 
     // 其他类型（裸结构体）：优先从 item_data_any downcast；未携带时降级 Value 变体（同上，
     // 避免 Tree 等只给显示文本的事件源把声明了结构体参数的回调崩掉）。
@@ -1067,14 +1030,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     let ui_file_name = if attr.is_empty() {
         "index.ui".to_string()
     } else {
-        let lit: LitStr = match syn::parse2(attr.into()) {
-            Ok(lit) => lit,
-            Err(_) => {
-                let expanded = quote! {
-                    compile_error!("View attribute expects a string literal, e.g., #[view(\"login.ui\")]");
-                };
-                return expanded.into();
-            }
+        let lit: LitStr = if let Ok(lit) = syn::parse2(attr.into()) { lit } else {
+            let expanded = quote! {
+                compile_error!("View attribute expects a string literal, e.g., #[view(\"login.ui\")]");
+            };
+            return expanded.into();
         };
         lit.value()
     };
@@ -1118,25 +1078,22 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         &dep_list,
     );
 
-    let (original_fields, is_unit_struct) = match &input.data {
-        Data::Struct(data_struct) => {
-            match &data_struct.fields {
-                Fields::Named(fields_named) => (Some(&fields_named.named), false),
-                Fields::Unit => (None, true),
-                Fields::Unnamed(_) => {
-                    let expanded = quote! {
-                        compile_error!("View attribute can only be used on structs with named fields or unit structs");
-                    };
-                    return expanded.into();
-                }
+    let (original_fields, is_unit_struct) = if let Data::Struct(data_struct) = &input.data {
+        match &data_struct.fields {
+            Fields::Named(fields_named) => (Some(&fields_named.named), false),
+            Fields::Unit => (None, true),
+            Fields::Unnamed(_) => {
+                let expanded = quote! {
+                    compile_error!("View attribute can only be used on structs with named fields or unit structs");
+                };
+                return expanded.into();
             }
         }
-        _ => {
-            let expanded = quote! {
-                compile_error!("View attribute can only be used on structs");
-            };
-            return expanded.into();
-        }
+    } else {
+        let expanded = quote! {
+            compile_error!("View attribute can only be used on structs");
+        };
+        return expanded.into();
     };
 
     let ui_name_value = ui_file_name.strip_suffix(".ui").unwrap_or(&ui_file_name);
@@ -1248,7 +1205,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     // 若同 impl 块命中 `fn on_init(&mut self)`，`new()` 内 `Self::default()` 之后立即调一次。
     // 这是**同步 inherent method**——不参与 View trait 的 async 生命周期（`on_create` 等），
     // 供业务在字段构造完、尚未挂窗之前完成初值覆盖 / 常量拼接 / 一次性副作用。
-    let has_on_init = impl_has_on_init(&struct_name);
+    let has_on_init = impl_has_on_init(struct_name);
     let new_body = if has_on_init {
         // 用 `Self::default()` 而非 `::core::default::Default::default()`：后者要求
         // 变量类型能被反推，但 `.on_init()` 是 inherent method、`__hyui_v` 的类型只能靠
@@ -1549,14 +1506,11 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         _ => None
     };
 
-    let struct_name = match struct_name {
-        Some(name) => name,
-        None => {
-            let expanded = quote! {
-                compile_error!("view_impl can only be used on impl blocks with a named type");
-            };
-            return expanded.into();
-        }
+    let struct_name = if let Some(name) = struct_name { name } else {
+        let expanded = quote! {
+            compile_error!("view_impl can only be used on impl blocks with a named type");
+        };
+        return expanded.into();
     };
 
     // Resolve UI file path from the #[view("...")] attribute on the struct in the same source file
@@ -2387,7 +2341,7 @@ pub fn bindable_widget_derive(input: TokenStream) -> TokenStream {
     let mut arms: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for field in fields.iter() {
+    for field in fields {
         let field_ident = match &field.ident {
             Some(id) => id,
             None => continue,
@@ -2508,11 +2462,10 @@ mod view_default_and_init_tests {
     fn named_fields(src: &str) -> syn::punctuated::Punctuated<syn::Field, syn::Token![,]> {
         let file = syn::parse_file(src).expect("syn 应能解析测试源码");
         for item in file.items {
-            if let syn::Item::Struct(s) = item {
-                if let syn::Fields::Named(n) = s.fields {
+            if let syn::Item::Struct(s) = item
+                && let syn::Fields::Named(n) = s.fields {
                     return n.named;
                 }
-            }
         }
         panic!("测试源码里未找到命名结构体");
     }

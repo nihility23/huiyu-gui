@@ -303,11 +303,10 @@ fn encode_value(v: &Value) -> String {
 
 /// 把右值字面量解码为 typed `Value`：引号串 ⇒ String、`true`/`false` ⇒ Bool、整数 ⇒ I64、小数 ⇒ F64、其余 ⇒ 容错 String。
 fn decode_value(rhs: &str) -> Value {
-    if rhs.starts_with('"') {
-        if let Some((s, _)) = scan_quoted(rhs, 0) {
+    if rhs.starts_with('"')
+        && let Some((s, _)) = scan_quoted(rhs, 0) {
             return Value::String(s);
         }
-    }
     match rhs {
         "true" => return Value::Bool(true),
         "false" => return Value::Bool(false),
@@ -368,7 +367,7 @@ mod tests {
         let path = reset_and_temp();
         set("count", Value::I64(7));
         set("name", Value::String("hui yu".into()));
-        set("pi", Value::F64(3.14));
+        set("pi", Value::F64(std::f64::consts::PI));
         set("flag", Value::Bool(true));
         assert!(flush(), "桌面应落盘成功");
         // 会话内 get 保真
@@ -379,7 +378,7 @@ mod tests {
         assert!(load(), "既有文件应可载入");
         assert_eq!(get("count"), Some(Value::I64(7)));
         assert_eq!(get("name"), Some(Value::String("hui yu".into())));
-        assert_eq!(get("pi"), Some(Value::F64(3.14)));
+        assert_eq!(get("pi"), Some(Value::F64(std::f64::consts::PI)));
         assert_eq!(get("flag"), Some(Value::Bool(true)));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

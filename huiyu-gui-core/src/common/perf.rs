@@ -1593,9 +1593,9 @@ mod tests {
         for us in 1..=100u128 { buf.push(us); } // P50≈50、P95≈95、P99≈99、max=100
         let (n, p50, p95, p99, max) = buf.summary();
         assert_eq!(n, 100);
-        assert!(p50 >= 49 && p50 <= 51, "P50 应≈50，实得 {p50}");
-        assert!(p95 >= 94 && p95 <= 96, "P95 应≈95，实得 {p95}");
-        assert!(p99 >= 98 && p99 <= 100, "P99 应≈99，实得 {p99}");
+        assert!((49..=51).contains(&p50), "P50 应≈50，实得 {p50}");
+        assert!((94..=96).contains(&p95), "P95 应≈95，实得 {p95}");
+        assert!((98..=100).contains(&p99), "P99 应≈99，实得 {p99}");
         assert_eq!(max, 100);
         // 环形缓冲写满（LATENCY_SAMPLES）后覆盖最旧：样本数恒定、最新值进得来。
         for us in 101..=(LATENCY_SAMPLES as u128 + 20) { buf.push(us); }

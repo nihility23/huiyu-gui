@@ -215,12 +215,11 @@ fn build_prop_rows(
     let mut is_param = false;
     if let Some(attrs) = catalog::find_attrs(main) {
         own_names = attrs.iter().map(|a| a.to_string()).collect();
-    } else if let Some(e) = catalog::entry(tag) {
-        if e.source != catalog::CatalogSource::Builtin {
+    } else if let Some(e) = catalog::entry(tag)
+        && e.source != catalog::CatalogSource::Builtin {
             own_names = e.attrs.clone();
             is_param = true;
         }
-    }
     // 通用集去重（自定义形参常撞 `color`/`text` 这类通用名，同名只保留专有那一条）。
     let uni_names: Vec<String> = catalog::UNIVERSAL_ATTRS
         .iter()
@@ -580,23 +579,21 @@ fn code_members(text: &str) -> Vec<String> {
         let line = raw.trim_start();
         // 去可见性/修饰前缀，取首个关键字后的标识符。
         let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
-        if let Some(pos) = words.iter().position(|w| KW.contains(w)) {
-            if let Some(name) = words.get(pos + 1) {
+        if let Some(pos) = words.iter().position(|w| KW.contains(w))
+            && let Some(name) = words.get(pos + 1) {
                 if name.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) && !out.iter().any(|s| s.as_str() == *name) {
                     out.push(name.to_string());
                 }
                 continue;
             }
-        }
         // `.ui` DSL：形如 `Button {` 的顶层标签。
         if let Some(idx) = line.find('{') {
             let head = line[..idx].trim_end();
             let mut it = head.split_whitespace();
-            if let (Some(w), None) = (it.next(), it.next()) {
-                if w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) && !out.iter().any(|s| s.as_str() == w) {
+            if let (Some(w), None) = (it.next(), it.next())
+                && w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) && !out.iter().any(|s| s.as_str() == w) {
                     out.push(w.to_string());
                 }
-            }
         }
     }
     out
@@ -1829,19 +1826,16 @@ impl WorkbenchView {
         };
         let found = find_next_from(&self.current_code_text, &self.find_text, from)
             .or_else(|| find_next_from(&self.current_code_text, &self.find_text, 0));
-        match found {
-            Some(s) => {
-                self.find_pos = s;
-                let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
-                self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
-                self.reveal_current_match();
-                true
-            }
-            None => {
-                self.find_pos = usize::MAX;
-                self.find_hit_text = "0 处匹配".to_string();
-                false
-            }
+        if let Some(s) = found {
+            self.find_pos = s;
+            let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
+            self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
+            self.reveal_current_match();
+            true
+        } else {
+            self.find_pos = usize::MAX;
+            self.find_hit_text = "0 处匹配".to_string();
+            false
         }
     }
 
@@ -1856,19 +1850,16 @@ impl WorkbenchView {
         if found.is_none() {
             found = find_last_before(&self.current_code_text, &self.find_text, usize::MAX);
         }
-        match found {
-            Some(s) => {
-                self.find_pos = s;
-                let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
-                self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
-                self.reveal_current_match();
-                true
-            }
-            None => {
-                self.find_pos = usize::MAX;
-                self.find_hit_text = "0 处匹配".to_string();
-                false
-            }
+        if let Some(s) = found {
+            self.find_pos = s;
+            let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
+            self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
+            self.reveal_current_match();
+            true
+        } else {
+            self.find_pos = usize::MAX;
+            self.find_hit_text = "0 处匹配".to_string();
+            false
         }
     }
 
@@ -3158,12 +3149,9 @@ impl WorkbenchView {
     /// 回车执行「当前过滤结果首项」（无匹配则不动作），与点行等价。
     #[callback]
     async fn run_first_command(&mut self) {
-        let id = match self.commands.first() {
-            Some(c) => c.id.clone(),
-            None => {
-                self.status_label = "无匹配命令".to_string();
-                return;
-            }
+        let id = if let Some(c) = self.commands.first() { c.id.clone() } else {
+            self.status_label = "无匹配命令".to_string();
+            return;
         };
         self.dispatch_command(&id).await;
     }

@@ -197,14 +197,16 @@ mod tests {
         assert_eq!(ui.matches("Loader {").count(), 8, "页面应声明八条 Loader（六档 + 两枚对照 + 同源两处）");
     }
 
-    /// 入口是 launcher **卡片网格**里的一张卡；且不得改动品牌栏那几个写死坐标的入口按钮。
+    /// 入口是 launcher **GridLayout + Repeater 卡片网格**数据源中的一张卡（统一 @click: "goto_card"）。
     #[test]
     fn loader_entry_is_a_card_in_the_launcher_grid() {
         let v = global_api::create_view("ui/ac/launcher").expect("view 'ac/launcher' not registered");
         let ui = v.get_ui_content();
-        assert_eq!(ui.matches("@click: \"goto_loader\"").count(), 1, "Loader 页需要网格卡片入口一处");
-        for pinned in ["goto_layout_parity", "goto_rail_overlay"] {
-            assert!(ui.contains(&format!("@click: \"{pinned}\"")), "品牌栏入口丢失: {pinned}");
-        }
+        assert!(ui.contains("GridLayout {") && ui.contains("model: {{cards}}"), "启动中心应为 GridLayout + Repeater 网格");
+        assert!(ui.contains("@click: \"goto_card\""), "卡片应走统一导航回调");
+        assert!(
+            crate::view::launcher::CARD_SEEDS.iter().any(|c| c.4 == "ui/ac/loader"),
+            "Loader 页需要网格卡片入口一项"
+        );
     }
 }

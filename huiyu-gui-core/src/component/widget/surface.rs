@@ -257,11 +257,10 @@ impl Surface {
         self.back_buffer.clear();
         self.front_buffer.clear();
         if self.stream_layer.is_some() {
-            if let Some(hub) = crate::app::app::Application::peek_stream_surface() {
-                if !self.id.is_empty() {
+            if let Some(hub) = crate::app::app::Application::peek_stream_surface()
+                && !self.id.is_empty() {
                     hub.drop_layer(&self.id);
                 }
-            }
             self.stream_layer = None;
         }
         self.destroyed_count += 1;
@@ -474,8 +473,8 @@ impl Surface {
     fn set_frame_inner(&mut self, rgba: Arc<Vec<u8>>, fw: u32, fh: u32, premul: bool) {
         // 首选通路：已挂流层 + 已预乘 → GPU 直传，跳过 CPU 双缓冲。
         let mut used_stream = false;
-        if premul {
-            if let Some(layer) = self.stream_layer.as_ref() {
+        if premul
+            && let Some(layer) = self.stream_layer.as_ref() {
                 // 每次交帧前把当前 fit 登记过去：fit 只能经 DSL / set_attr 修改，
                 // CPU 与 GPU 两条通路都只读这一份属性，避免「两处各算一遍、各自出错」。
                 // 同值时后端内部比对后直接 no-op，不制造额外提交（`advice §6.3`）。
@@ -486,7 +485,6 @@ impl Surface {
                 }
                 // 层被拒（后端异常/尺寸非法）：静默回落到 CPU 双缓冲，行为等同未挂接。
             }
-        }
         if !used_stream {
             if !self.lock_canvas() {
                 return;
@@ -586,11 +584,10 @@ impl Surface {
             // （历史/异常态）再回落 `peek_stream_surface`，行为不劣于改动前。
             let hub = self.stream_hub.clone()
                 .or_else(crate::app::app::Application::peek_stream_surface);
-            if let Some(hub) = hub {
-                if !self.id.is_empty() {
+            if let Some(hub) = hub
+                && !self.id.is_empty() {
                     hub.drop_layer(&self.id);
                 }
-            }
             self.stream_layer = None;
             self.stream_hub = None;
             self.dirty = true;
@@ -805,7 +802,7 @@ impl Widget for Surface {
             && self.stream_hub.is_none()
             && !self.stream_wanted
             && below_ui != Some(true)
-            && fit.map_or(true, |f| f == SurfaceFit::Contain)
+            && fit.is_none_or(|f| f == SurfaceFit::Contain)
             && self.state == SurfaceState::Created
             && !self.locked
             && self.front_buffer.is_empty()

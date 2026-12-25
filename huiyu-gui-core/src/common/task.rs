@@ -437,11 +437,10 @@ mod tests {
     fn wait_for(expect: impl Fn(&str) -> bool) -> Option<String> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(2) {
-            if let Some(r) = take_result() {
-                if expect(&r) {
+            if let Some(r) = take_result()
+                && expect(&r) {
                     return Some(r);
                 }
-            }
             std::thread::sleep(Duration::from_millis(5));
         }
         None
@@ -505,11 +504,10 @@ mod tests {
     fn wait_for_payload(pred: impl Fn(&Payload) -> bool) -> Option<Payload> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(2) {
-            if let Some(p) = take_result_any() {
-                if pred(&p) {
+            if let Some(p) = take_result_any()
+                && pred(&p) {
                     return Some(p);
                 }
-            }
             std::thread::sleep(Duration::from_millis(5));
         }
         None

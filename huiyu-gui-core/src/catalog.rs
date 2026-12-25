@@ -181,10 +181,6 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     // 消费，按左上角基准等比缩放子树布局几何（消费点 `locate::component_scale`）。
     "scale",
     "max-width", "max-height", "visible", "hidden", "enabled", "disabled", "opacity",
-    // 条件分支指令（if / else-if / else）：连续兄弟互斥显隐的语法糖。值仅由**构建期**
-    // `WidgetFactory::transform_conditional_branches` 折叠进各分支的 `hidden` 表达式消费，
-    // 不建工厂臂、不下发给组件（与 `stop-propagation`/`layer-dock` 同族，满足门禁⑭消费点）。
-    "if", "else-if", "else",
     "margin", "padding", "background", "background-color", "color", "font-size",
     "font-family", "font-weight", "line-height", "letter-spacing", "border", "border-width", "border-color",
     // `align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
@@ -258,7 +254,7 @@ pub const DATA_BOUND: &[&str] = &["List", "GridView", "Tree", "Table", "Select",
 /// - 框架特殊节点：`Window`（根容器）、`Component`（A 通道定义块标签）
 /// -  声明式动作：`Action`（widget_factory `collect_action_definitions` 构建期从树摘除、折叠进进程级注册表，非可创建件）
 /// -  状态机与隐式动画：`VisualState`/`VisualStateTransition`/`ImplicitAnimation`（widget_factory
-/// `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
+///    `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
 pub const RESERVED_TAGS: &[&str] = &[
     "Menu", "MenuItem", "MenuSeparator",
     "ToolButton", "SpeedDialItem", "DropdownItem",
@@ -279,17 +275,24 @@ pub const RESERVED_TAGS: &[&str] = &[
     // 全局样式规则表，非可创建件、无工厂臂；`class` 是其类选择器的数据来源（消费点
     // `huiyu-gui-ui/src/tree/style.rs`）。
     "Style",
+    // 条件分支组件：`Case` / `When` / `Else` 在 `huiyu-gui-ui/src/tree/case_when.rs`
+    // 解析期脱糖为普通组件树上的 `hidden` 表达式，非可创建件、无工厂臂；
+    // `When` 的 `condition` 是唯一条件属性（消费点 `case_when::expand_case`）。
+    "Case", "When", "Else",
 ];
 
 /// 按 tag 查属性登记项。
 pub fn find_attrs(tag: &str) -> Option<&'static &'static [&'static str]> {
     // 结构子节点不直接建 widget，但设计器仍需展示其属性。
     const STRUCTURAL_ATTRS: &[(&str, &[&str])] = &[
+        ("Case", &[]),
+        ("When", &["condition"]),
+        ("Else", &[]),
         ("DropdownItem", &["command", "disabled", "divided", "icon", "label", "separator", "text"]),
         ("MenuItem", &["checked", "enabled", "label", "separator", "shortcut"]),
         ("ContextMenuItem", &["disabled", "enabled", "icon", "label", "separator", "shortcut"]),
         ("Style", &[
-            "selector", "group", "background-color", "color", "font-size", "font-family",
+            "selector", "group", "private", "background-color", "color", "font-size", "font-family",
             "font-weight", "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
             "hover-background-color", "hover-color", "hover-border-color",
             "pressed-background-color", "pressed-color", "pressed-border-color",
@@ -415,7 +418,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "hide-on-click" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "below-ui" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden" | "split" | "reapply-defaults") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "hide-on-click" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "below-ui" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden" | "split" | "reapply-defaults") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language" | "trigger" | "size"
@@ -1215,16 +1218,14 @@ mod tests {
             if !in_fn {
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("        ") {
-                if let Some(after_q) = rest.strip_prefix('"') {
-                    if let Some(end) = after_q.find('"') {
+            if let Some(rest) = line.strip_prefix("        ")
+                && let Some(after_q) = rest.strip_prefix('"')
+                    && let Some(end) = after_q.find('"') {
                         let name = &after_q[..end];
                         if name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
                             tags.push(name.to_string());
                         }
                     }
-                }
-            }
             if line.starts_with('}') {
                 break; // create_widget_inner 结束
             }
@@ -1296,11 +1297,10 @@ mod tests {
                 self.literals.insert(lit.value());
             }
             fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-                if let syn::Expr::Path(path) = &*call.func {
-                    if path.path.segments.len() == 1 {
+                if let syn::Expr::Path(path) = &*call.func
+                    && path.path.segments.len() == 1 {
                         self.calls.insert(path.path.segments[0].ident.to_string());
                     }
-                }
                 syn::visit::visit_expr_call(self, call);
             }
         }
@@ -1465,7 +1465,7 @@ mod tests {
         let mut bad = Vec::new();
         for (tag, _) in ATTRS {
             for e in events(tag) {
-                if EventType::from_str(e).is_none() {
+                if EventType::from_dsl(e).is_none() {
                     bad.push(format!("{}.@{}", tag, e));
                 }
             }
@@ -1723,12 +1723,9 @@ mod tests {
                 rest = &rest[at + ATTR.len()..];
                 continue;
             }
-            let body = match head.find('{') {
-                Some(i) => &head[i..],
-                None => {
-                    rest = &rest[at + ATTR.len()..];
-                    continue;
-                }
+            let body = if let Some(i) = head.find('{') { &head[i..] } else {
+                rest = &rest[at + ATTR.len()..];
+                continue;
             };
             let mut depth = 0i32;
             let mut cut = body.len();

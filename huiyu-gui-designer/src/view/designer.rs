@@ -1061,30 +1061,27 @@ impl DesignerView {
         let mut scroll_y = 0.0f32;
         global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
         let band = (local.0, local.1 + scroll_y, local.2, local.3);
-        match marquee_select(&self.sibling_groups(), band) {
-            Some((parent, hits)) => {
-                let paths = marquee_paths(&parent, &hits);
-                self.selected_path = paths[0].clone();
-                self.selected_extra = paths[1..].to_vec();
-                self.rebuild_design();
-                if paths.len() > 1 {
-                    let parent_tag = self.canvas.tag_at(&parent);
-                    self.status = format!(
-                        "已框选 {} 件（同父：{}）· 属性面板填一次即一步批量写回这 {} 件（整批一步撤销）",
-                        paths.len(),
-                        if parent_tag.is_empty() { "画布根" } else { &parent_tag },
-                        paths.len()
-                    );
-                } else {
-                    self.status = format!("框选命中 1 件：{}（路径 {}）", self.canvas.tag_at(&self.selected_path), self.selected_path);
-                }
+        if let Some((parent, hits)) = marquee_select(&self.sibling_groups(), band) {
+            let paths = marquee_paths(&parent, &hits);
+            self.selected_path = paths[0].clone();
+            self.selected_extra = paths[1..].to_vec();
+            self.rebuild_design();
+            if paths.len() > 1 {
+                let parent_tag = self.canvas.tag_at(&parent);
+                self.status = format!(
+                    "已框选 {} 件（同父：{}）· 属性面板填一次即一步批量写回这 {} 件（整批一步撤销）",
+                    paths.len(),
+                    if parent_tag.is_empty() { "画布根" } else { &parent_tag },
+                    paths.len()
+                );
+            } else {
+                self.status = format!("框选命中 1 件：{}（路径 {}）", self.canvas.tag_at(&self.selected_path), self.selected_path);
             }
-            None => {
-                self.selected_path = String::new();
-                self.selected_extra.clear();
-                self.rebuild_design();
-                self.status = "框选未命中任何组件（橡皮筋要与组件有面积重叠，擦边不算）。".to_string();
-            }
+        } else {
+            self.selected_path = String::new();
+            self.selected_extra.clear();
+            self.rebuild_design();
+            self.status = "框选未命中任何组件（橡皮筋要与组件有面积重叠，擦边不算）。".to_string();
         }
     }
 
@@ -1431,7 +1428,7 @@ impl DesignerView {
     /// 在回调里取 registry 是安全的：框架触发回调前已释放 widget_registry 锁，不存在反序加锁。
     fn text_input_focused(&self) -> bool {
         global_api::get_current_view_id()
-            .and_then(|vid| global_api::get_widget_registry_sync(vid))
+            .and_then(global_api::get_widget_registry_sync)
             .and_then(|r| r.lock().ok().map(|g| g.has_focused_input()))
             .unwrap_or(false)
     }

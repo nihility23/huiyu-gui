@@ -110,17 +110,15 @@ pub fn translate(src: &str) -> String {
         return t.clone();
     }
     // 2. 去区域主语言（如当前是 zh-Hans，再查 zh）
-    if let Some(base) = base_lang(&g.current) {
-        if let Some(t) = g.catalogs.get(&base).and_then(|m| m.get(src)) {
+    if let Some(base) = base_lang(&g.current)
+        && let Some(t) = g.catalogs.get(&base).and_then(|m| m.get(src)) {
             return t.clone();
         }
-    }
     // 3. 显式回退语言（与当前不同才查，省去重复）
-    if !g.fallback.is_empty() && g.fallback != g.current {
-        if let Some(t) = g.catalogs.get(&g.fallback).and_then(|m| m.get(src)) {
+    if !g.fallback.is_empty() && g.fallback != g.current
+        && let Some(t) = g.catalogs.get(&g.fallback).and_then(|m| m.get(src)) {
             return t.clone();
         }
-    }
     // 4. 源串本身（Qt 口径：缺译不空、回退原文）
     src.to_string()
 }

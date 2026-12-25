@@ -649,12 +649,9 @@ impl Application {
                     return;
                 };
                 if let Some(window) = windows_read.get(&window_id) {
-                    let mut win = match window.try_lock() {
-                        Ok(win) => win,
-                        Err(_) => {
-                            Self::defer_window_render(window_id, true);
-                            return;
-                        }
+                    let mut win = if let Ok(win) = window.try_lock() { win } else {
+                        Self::defer_window_render(window_id, true);
+                        return;
                     };
                     win.resize_surface();
                     // 整帧 clear 重建，旧背景快照作废：先清除，避免后续 overlay 帧 restore 回陈旧画面。
@@ -728,11 +725,10 @@ impl Application {
                     // `dispatch_sync` 回主线程，而此处正持该窗口 Mutex——主线程在 window_event 里
                     // 等同一把锁即 ABBA 死锁（铁律）。非主线程直接跳过：紧随其后的 RenderRequest
                     // 会走完整重绘 + present，不依赖这次 OS 侧提示。
-                    if crate::window::window::is_main_thread() {
-                        if let Some(window) = windows.read().await.get(&target) {
+                    if crate::window::window::is_main_thread()
+                        && let Some(window) = windows.read().await.get(&target) {
                             window.lock().unwrap().winit_window.request_redraw();
                         }
-                    }
                     // 复用全量重绘路径；async fn 自递归必须装箱（否则 future 尺寸无穷）。
                     // 走 `_inner`：本就在 panic 边界内，绕外层再包一层只会把一次 panic 记成两次。
                     Box::pin(Self::handle_ui_message_inner(windows, UiMessage::RenderRequest(target))).await;
@@ -806,8 +802,8 @@ impl Application {
                         }
                     };
 
-                    if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                    if let Some(view_id) = view_id
+                        && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 光标闪烁独立于动画组件：只要存在聚焦的输入控件就驱动，
                             // 且其状态变化必须触发一次重绘，否则光标不会闪烁。
                             let (has_loading, anim_events, cursor_changed, tickable_changed) = {
@@ -853,7 +849,6 @@ impl Application {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                         }
-                    }
                 }
                 // 回写定时器保活标志：Web 侧据此在空闲时停发 LoadingTick（任何真实 UI
                 // 消息会重新置位）；原生侧不读该标志，行为不变。
@@ -951,8 +946,8 @@ impl Application {
                         let windows_read = windows.read().await;
                         windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
                     };
-                    if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                    if let Some(view_id) = view_id
+                        && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let applied = {
                                 let mut registry = widget_registry.lock().unwrap();
                                 registry.handle_paste_result(text.clone())
@@ -961,7 +956,6 @@ impl Application {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                         }
-                    }
                 }
             }
             UiMessage::FilePicked { token, paths } => {
@@ -978,8 +972,8 @@ impl Application {
                         let windows_read = windows.read().await;
                         windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
                     };
-                    if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                    if let Some(view_id) = view_id
+                        && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let (applied, picked_events) = {
                                 let mut registry = widget_registry.lock().unwrap();
                                 registry.handle_file_picked(token, paths.clone())
@@ -995,7 +989,6 @@ impl Application {
                                 }
                             }
                         }
-                    }
                 }
                 if !any_claimed {
                     tracing::warn!("FilePicked token={token} 无任何组件认领（在途标记未被清除，组件幂等守卫可能挡住后续点击）");
@@ -1026,12 +1019,9 @@ impl Application {
                     // `window_id == 0` 语义是「由发起回调的当前窗口承接原地替换」。多窗口并存
                     // （Window 根视图按规则各自开新窗）时，固定取 `keys().next()` 会把导航打到
                     // 首个窗口而非用户正在交互的窗口，故优先「当前活跃窗口」（焦点优先）。
-                    match Self::get_current_window_id() {
-                        Some(id) => Some(id),
-                        None => {
-                            let windows_read = windows.read().await;
-                            windows_read.keys().next().copied()
-                        }
+                    if let Some(id) = Self::get_current_window_id() { Some(id) } else {
+                        let windows_read = windows.read().await;
+                        windows_read.keys().next().copied()
                     }
                 } else {
                     Some(window_id)
@@ -1218,8 +1208,8 @@ impl Application {
                         windows_read.get(&actual_window_id).and_then(|w| w.lock().unwrap().view_id)
                     };
 
-                    if let Some(view_id) = view_id {
-                        if WidgetFactory::update_region(view_id, &slot, &content) {
+                    if let Some(view_id) = view_id
+                        && WidgetFactory::update_region(view_id, &slot, &content) {
                             // 片段子树重建后重新推送模型数据：数据绑定字段（Select options /
                             // List / Tree / Table）与 {{}} 属性绑定，否则新组件为空壳。
                             WidgetFactory::sync_view_data(view_id).await;
@@ -1231,7 +1221,6 @@ impl Application {
                             // 仅重绘被标脏的插槽区域，header/左侧等不参与重绘。
                             Self::render_dirty_window(windows, actual_window_id).await;
                         }
-                    }
                 }
             }
             UiMessage::SyncViewData { view_id } => {
@@ -1562,12 +1551,9 @@ impl Application {
             return;
         };
         if let Some(window) = windows_read.get(&window_id) {
-            let view_id = match window.try_lock() {
-                Ok(win) => win.view_id,
-                Err(_) => {
-                    Self::defer_window_render(window_id, false);
-                    return;
-                }
+            let view_id = if let Ok(win) = window.try_lock() { win.view_id } else {
+                Self::defer_window_render(window_id, false);
+                return;
             };
             
             if let Some(view_id) = view_id {
@@ -2008,7 +1994,7 @@ impl Application {
                     // 避免下次门控因 rail 旧脏位持续 open 而空转重绘。
                     // 多例：逐条清除全部已构建常驻层的脏位。
                     if rail_dirty {
-                        for rail_id in crate::ui::persistent_layer::built_for(Some(window_id)).into_iter().map(|l| l.view_id).collect::<Vec<_>>() {
+                        for rail_id in crate::ui::persistent_layer::built_for(Some(window_id)).into_iter().map(|l| l.view_id) {
                             if let Some(reg) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut r = reg.lock().unwrap();
                                 r.clear_dirty();
@@ -2391,21 +2377,19 @@ impl Application {
     /// 挂载的窗口投递 `RenderRequest`。多窗口 / 原地导航后残留视图并存时，用它替代无上下文的
     /// [`Application::request_redraw`]，根治「重绘打到别的窗口、目标窗口没刷新」的错位。
     pub(crate) fn request_redraw_for_view(view_id: ViewId) {
-        if let Some(sender) = Self::get_ui_sender() {
-            if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
+        if let Some(sender) = Self::get_ui_sender()
+            && let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderRequest(window_id));
             }
-        }
     }
 
     /// 精确请求**指定视图所属窗口**执行一次增量（脏区）重绘（[`Application::request_redraw_for_view`]
     /// 的增量版，投递 `RenderDirtyRequest`）。
     pub(crate) fn request_redraw_dirty_for_view(view_id: ViewId) {
-        if let Some(sender) = Self::get_ui_sender() {
-            if let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
+        if let Some(sender) = Self::get_ui_sender()
+            && let Some(window_id) = Self::get_window_id_by_view_id(view_id) {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
             }
-        }
     }
 
     /// 请求一次**增量（脏区）**重绘：不清空 pixmap，仅重绘脏组件并按脏区局部提交。
@@ -2417,16 +2401,16 @@ impl Application {
     ///
     /// 语义澄清——“脏”分两级，互不等同：
     /// 1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。未标脏的 widget 直接沿用
-    /// 上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
+    ///    上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
     /// 2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，
-    /// 脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
+    ///    脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
     ///
     /// 使用契约：
     /// - 增量路径**不会**先 `clear` 整帧，故被重画的 widget 必须自行覆盖其脏区像素——
-    /// **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
+    ///   **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
     /// - 若本次改动使画布需**整体**复原（如尺寸变化、清除选区），应在画布上
-    /// [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
-    /// 复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
+    ///   [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    ///   复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             // 同 request_redraw：投递到当前活跃窗口；已知 view_id 请改用
@@ -2462,11 +2446,10 @@ impl Application {
     /// 应用未起时静默不发。同 [`Application::peek_stream_surface`]，供组件路径在无 `&self`
     /// 上下文里唤醒一次脏渲染（视频帧提交后的标准唤醒步骤）。
     pub fn request_redraw_dirty_static() {
-        if let Some(sender) = Self::get_ui_sender() {
-            if let Some(window_id) = Self::get_current_window_id() {
+        if let Some(sender) = Self::get_ui_sender()
+            && let Some(window_id) = Self::get_current_window_id() {
                 let _ = sender.send(UiMessage::RenderDirtyRequest(window_id));
             }
-        }
     }
 
     /// 取**指定窗口**呈现面的流层注册表，语义同 [`Application::stream_surface`]（多窗按 id 精确取）。
@@ -2614,11 +2597,10 @@ impl Application {
             windows.iter().map(|(id, w)| (*id, w.clone())).collect()
         };
         for (window_id, window) in handles {
-            if let Ok(win) = window.lock() {
-                if win.view_id == Some(view_id) {
+            if let Ok(win) = window.lock()
+                && win.view_id == Some(view_id) {
                     return Some(window_id);
                 }
-            }
         }
         None
     }
@@ -2651,11 +2633,10 @@ impl Application {
             windows.iter().map(|(id, w)| (*id, w.clone())).collect()
         };
         for (window_id, window) in handles {
-            if let Ok(win) = window.try_lock() {
-                if win.view_id == Some(view_id) {
+            if let Ok(win) = window.try_lock()
+                && win.view_id == Some(view_id) {
                     return Some(window_id);
                 }
-            }
         }
         None
     }
@@ -3060,9 +3041,9 @@ impl Application {
                             // F3 拦截副作用补齐：双发模式下内容层也收到按下、会顺带失焦；独占通道
                             // 不经过内容按下链，故此处仍清除内容聚焦输入/展开态（右键不 blur，与既有语义一致）。
                             // 锁序参照本文件 MouseClickEvent 分支：仅锁 registry、不反向拿 window。
-                            if mouse != Mouse::Right {
-                                if let Some(view_id) = view_id {
-                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            if mouse != Mouse::Right
+                                && let Some(view_id) = view_id
+                                    && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                         let mut registry = widget_registry.lock().unwrap();
                                         let mut blur_events = registry.blur_focus_for_overlay_press();
                                         if !blur_events.is_empty() {
@@ -3071,11 +3052,9 @@ impl Application {
                                         }
                                         widget_events = blur_events;
                                     }
-                                }
-                            }
                         } else {
-                        if let Some(view_id) = view_id {
-                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                        if let Some(view_id) = view_id
+                            && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 // 统一锁序为 window → widget_registry：与主线程 win.draw()/render_dirty_window
                                 // 及 RenderRequest 路径一致。若先锁 widget 再锁 window，会与「焦点恢复/任务栏
                                 // 还原/鼠标移入/resize 触发的全量 draw()（持 window 等 widget）」形成 ABBA 死锁，
@@ -3105,7 +3084,6 @@ impl Application {
                                 // （此处 window 与 registry 均已持锁，锁序 window→registry 天然满足）。
                                 registry.refresh_ime_cursor_area(win.render.as_ref(), &win);
                             }
-                        }
 
                         // 常驻层双发：与内容层用同一无符号坐标同时向 rail registry 派发。
                         // 两层 widget 矩形在停靠轴（x）严格不相交，只有真正命中的那层产事件、不会双触发。
@@ -3212,14 +3190,13 @@ impl Application {
                             let win = window.lock().unwrap();
                             win.view_id
                         };
-                        if let Some(view_id) = view_id {
-                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                        if let Some(view_id) = view_id
+                            && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 // 仅锁 registry（提交不需 render/window）；guard 在本块内释放，
                                 // 随后的 render_dirty_window 重新按 window→registry 锁序取锁，无 ABBA。
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.commit_pending_list_clicks();
                             }
-                        }
                         Self::render_dirty_window(windows, window_id).await;
                     }
                 }
@@ -3325,8 +3302,8 @@ impl Application {
                         // 把手拖放落地：先把请求写进停靠表（纯改全局 static 表，不涉锁序），
                         // 确实变了才重排——沿用 resize 那条同源通路（内容内缩 + 各 rail 落位 + 整树重建），
                         // 末尾的 render_dirty_window 因已被请过全量渲染而清掉搬家后的旧像素。
-                        if !rail_layer_requests.is_empty() {
-                            if let Some((win_w, win_h)) = WidgetFactory::view_window_size(view_id) {
+                        if !rail_layer_requests.is_empty()
+                            && let Some((win_w, win_h)) = WidgetFactory::view_window_size(view_id) {
                                 let mut dock_changed = false;
                                 for req in &rail_layer_requests {
                                     if crate::ui::persistent_layer::apply_layer_drag_for(Some(window_id), req, win_w, win_h) {
@@ -3339,7 +3316,6 @@ impl Application {
                                     WidgetFactory::relayout_persistent_layers(Some(window_id), view_id, win_w as u32, win_h as u32).await;
                                 }
                             }
-                        }
                         
                         WidgetFactory::sync_bindings_to_view(view_id).await;
                         
@@ -3478,12 +3454,11 @@ impl Application {
                                 // 常驻层同样汇总光标意图（rail 里的分隔条）；无论是否应用都要取出，
                                 // 以保持该注册表的去重快照与实际一致。内容层本轮有变化时内容优先。
                                 let rail_cursor = registry.take_cursor_change();
-                                if !cursor_applied {
-                                    if let Some(shape) = rail_cursor {
+                                if !cursor_applied
+                                    && let Some(shape) = rail_cursor {
                                         win.set_cursor_shape(shape);
                                         cursor_applied = true;
                                     }
-                                }
                             }
                         }
                         // 触屏门控：内容层或常驻层任一处于拖拽中都要放行后续 Moved（rail 内拖动/把手拖动）。
@@ -3499,13 +3474,12 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
 
                     // 派发拖拽/移动期间产生的事件（如 Slider 拖动实时 @input）
-                    if !drag_events.is_empty() {
-                        if let Some(view_id) = view_id {
+                    if !drag_events.is_empty()
+                        && let Some(view_id) = view_id {
                             for widget_event in drag_events {
                                 WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
-                    }
                     // 常驻层拖拽事件按其来源 rail_id 触发（回调在该 rail 的 ViewInfo.callback_handlers 内）。
                     if !rail_drag_events.is_empty() {
                         for (rail_id, widget_event) in rail_drag_events {
@@ -3532,12 +3506,11 @@ impl Application {
                         // 拦截型覆盖层命中时文件落点归上层区域，不穿透派发给被覆盖
                         // 内容的 drop-target（与按下同口径）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
-                        if blocking_hit.is_none() {
-                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                        if blocking_hit.is_none()
+                            && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.handle_file_drop(pos.x, pos.y, files);
                             }
-                        }
 
                         if !widget_events.is_empty() {
                             for widget_event in widget_events {
@@ -3631,13 +3604,12 @@ impl Application {
 
                         Self::render_dirty_window(windows, window_id).await;
 
-                        if !widget_events.is_empty() {
-                            if let Some(view_id) = view_id {
+                        if !widget_events.is_empty()
+                            && let Some(view_id) = view_id {
                                 for widget_event in widget_events {
                                     WidgetFactory::dispatch_event(view_id, widget_event).await;
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -3668,13 +3640,12 @@ impl Application {
                             WidgetFactory::sync_bindings_to_view(view_id).await;
                         }
 
-                        if !widget_events.is_empty() {
-                            if let Some(view_id) = view_id {
+                        if !widget_events.is_empty()
+                            && let Some(view_id) = view_id {
                                 for widget_event in widget_events {
                                     WidgetFactory::dispatch_event(view_id, widget_event).await;
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -3718,13 +3689,12 @@ impl Application {
                     Self::render_dirty_window(windows, window_id).await;
 
                     // 派发滚动等滚轮产生的语义事件（@scroll 等），与点击/双击同经回调分发
-                    if !widget_events.is_empty() {
-                        if let Some(view_id) = view_id {
+                    if !widget_events.is_empty()
+                        && let Some(view_id) = view_id {
                             for widget_event in widget_events {
                                 WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
-                    }
                 }
             }
             InnerEvent::MouseDbClickEvent(_, _mouse, pos) => {
@@ -3742,12 +3712,11 @@ impl Application {
                     if let Some(view_id) = view_id {
                         // 拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
-                        if blocking_hit.is_none() {
-                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                        if blocking_hit.is_none()
+                            && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
                                 widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
                             }
-                        }
                     }
 
                     Self::render_dirty_window(windows, window_id).await;

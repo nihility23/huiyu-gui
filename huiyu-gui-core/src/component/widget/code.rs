@@ -48,7 +48,7 @@ pub enum CodeLang {
 }
 
 impl CodeLang {
-    pub fn from_str(s: &str) -> CodeLang {
+    pub fn from_dsl(s: &str) -> CodeLang {
         match s.trim().to_ascii_lowercase().as_str() {
             "rust" | "rs" => CodeLang::Rust,
             "ui" | "huiyu" | "dsl" => CodeLang::Ui,
@@ -68,12 +68,12 @@ impl CodeLang {
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        CodeLang::from_str(ext)
+        CodeLang::from_dsl(ext)
     }
 
     /// 该文本是否是**已知**的语言键 / 别名（advice §85：`Code` 未知 `language` 静默退化 plain）。
     ///
-    /// 与 [`Self::from_str`] 用同一张别名表：未知值仍由 `from_str` 回退 `Plain`（语义不变），
+    /// 与 [`Self::from_dsl`] 用同一张别名表：未知值仍由 `from_dsl` 回退 `Plain`（语义不变），
     /// 但绑定层可据本方法在退化时发一条统一诊断，避免「写错语言名→整行不着色却毫无提示」。
     pub fn is_known_key(s: &str) -> bool {
         matches!(
@@ -224,14 +224,12 @@ pub fn bracket_pair(text: &str, cursor_line: usize, cursor_col: usize) -> Option
             }
             if is_open(c) {
                 stack.push((li, ci, c));
-            } else if is_close(c) {
-                if let Some((ol, oc, obc)) = stack.pop() {
-                    if closes(obc) == c {
+            } else if is_close(c)
+                && let Some((ol, oc, obc)) = stack.pop()
+                    && closes(obc) == c {
                         map.insert((ol, oc), (li, ci));
                         map.insert((li, ci), (ol, oc));
                     }
-                }
-            }
             ci += 1;
         }
     }
@@ -274,13 +272,11 @@ pub fn foldable_regions(lines: &[String]) -> Vec<(usize, usize)> {
             }
             if c == '{' {
                 stack.push(li);
-            } else if c == '}' {
-                if let Some(o) = stack.pop() {
-                    if o < li {
+            } else if c == '}'
+                && let Some(o) = stack.pop()
+                    && o < li {
                         regions.push((o, li));
                     }
-                }
-            }
             ci += 1;
         }
     }
@@ -317,7 +313,7 @@ pub fn wrap_row_count(char_count: usize, max_cols: usize) -> usize {
     if max_cols == 0 || char_count == 0 {
         return 1;
     }
-    (char_count + max_cols - 1) / max_cols
+    char_count.div_ceil(max_cols)
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -350,15 +346,14 @@ pub fn tokenize(line: &str, lang: CodeLang) -> Vec<(String, TokenKind)> {
         CodeLang::Ui | CodeLang::Toml => Some("#"),
         CodeLang::Json | CodeLang::Plain => None,
     };
-    if let Some(pfx) = line_comment_prefix {
-        if trimmed.starts_with(pfx) {
+    if let Some(pfx) = line_comment_prefix
+        && trimmed.starts_with(pfx) {
             if !indent.is_empty() {
                 out.push((indent.to_string(), TokenKind::Plain));
             }
             out.push((trimmed.to_string(), TokenKind::Comment));
             return out;
         }
-    }
 
     let b: Vec<char> = line.chars().collect();
     let n = b.len();
@@ -1687,8 +1682,8 @@ impl Widget for Code {
             }
 
             // 选区高亮：跨行选区在每个相交行各画一段矩形（首/尾行取列边界，中间行整行）。
-            if let Some((s, e)) = sel_range {
-                if idx >= s.0 && idx <= e.0 {
+            if let Some((s, e)) = sel_range
+                && idx >= s.0 && idx <= e.0 {
                     let col_from = if idx == s.0 { s.1 } else { 0 };
                     let line_chars = line.chars().count();
                     let col_to = if idx == e.0 { e.1 } else { line_chars };
@@ -1703,7 +1698,6 @@ impl Widget for Code {
                         Self::draw_rect(render, content_x + 4.0, top, char_w, lh, self.selection_color);
                     }
                 }
-            }
 
             // 逐 token 着色绘制（优先命中按行缓存，避免滚动/重绘每帧重复分词）。
             let mut run_x = content_x + 4.0;
@@ -1731,8 +1725,8 @@ impl Widget for Code {
 
         // 括号匹配高亮：聚焦编辑态下，把光标处括号与其配对括号各画一块底色。
         // 纯附加绘制，不改任何行几何 / dnd_geom / 光标反算口径；每帧扫描一次全文（仅聚焦时）。
-        if self.is_focused && !self.readonly {
-            if let Some((a, b)) = bracket_pair(&self.text, self.cursor_line, self.cursor_col) {
+        if self.is_focused && !self.readonly
+            && let Some((a, b)) = bracket_pair(&self.text, self.cursor_line, self.cursor_col) {
                 for (bi, bc) in [a, b] {
                     if bi < first || bi >= last {
                         continue;
@@ -1747,7 +1741,6 @@ impl Widget for Code {
                     Self::draw_rect(render, bx, btop, char_w, lh, self.bracket_match_color);
                 }
             }
-        }
 
         // 编辑光标（聚焦且非只读时）：竖线绘制在光标列，随光标滚动。
         if self.is_focused && !self.readonly && self.cursor_line >= first && self.cursor_line < last {
@@ -1828,7 +1821,7 @@ impl Widget for Code {
                         "language 可用值：rust / ui / toml / json / cpp / plain",
                     );
                 }
-                self.set_language(CodeLang::from_str(value))
+                self.set_language(CodeLang::from_dsl(value))
             }
             // 直接交文件路径：由框架按扩展名定语言（应用侧无需自维护映射表）。
             "path" | "file" | "source-file" => self.set_language(CodeLang::from_path(value)),
@@ -2007,11 +2000,11 @@ mod tests {
 
     #[test]
     fn from_str_aliases_for_new_langs() {
-        assert_eq!(CodeLang::from_str("json"), CodeLang::Json);
-        assert_eq!(CodeLang::from_str("cpp"), CodeLang::CCpp);
-        assert_eq!(CodeLang::from_str("C++"), CodeLang::CCpp);
-        assert_eq!(CodeLang::from_str("hpp"), CodeLang::CCpp);
-        assert_eq!(CodeLang::from_str("unknown"), CodeLang::Plain);
+        assert_eq!(CodeLang::from_dsl("json"), CodeLang::Json);
+        assert_eq!(CodeLang::from_dsl("cpp"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_dsl("C++"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_dsl("hpp"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_dsl("unknown"), CodeLang::Plain);
     }
 
     /// advice §85：未知 language 退化 plain 必须可诊断——`is_known_key` 要与 `from_str`
@@ -2027,7 +2020,7 @@ mod tests {
         }
         for unknown in ["", "go", "python", "java", "unknown", "rustt", "jsoon"] {
             assert!(!CodeLang::is_known_key(unknown), "未知语言 {unknown:?} 必须被识别以发诊断");
-            assert_eq!(CodeLang::from_str(unknown), CodeLang::Plain, "未知值语义仍回退 plain（零回归）");
+            assert_eq!(CodeLang::from_dsl(unknown), CodeLang::Plain, "未知值语义仍回退 plain（零回归）");
         }
     }
 

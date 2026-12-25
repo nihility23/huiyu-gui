@@ -637,9 +637,7 @@ impl ColorPicker {
 
     /// 结束拖拽（鼠标释放时调用）。若有变化则提交并返回 Some(hex)（派发 @change）
     pub fn end_drag(&mut self) -> Option<String> {
-        if self.drag.take().is_none() {
-            return None;
-        }
+        self.drag.take()?;
         self.commit_close()
     }
 
@@ -828,7 +826,7 @@ impl ColorPicker {
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
         crate::common::icon_draw::draw_chevron(
             render, chip_cx + chip_tw / 2.0 + 5.0, box_y + Self::BOX_H / 2.0,
-            3.0, 2.0, 1.4, theme.on_surface_color.clone(), b'd',
+            3.0, 2.0, 1.4, theme.on_surface_color, b'd',
         );
 
         // 数值框：正在编辑的格子显示输入缓冲区（§84），否则显示当前颜色值。
@@ -847,11 +845,10 @@ impl ColorPicker {
             ],
         };
         let alpha_idx = if vis.format == CpFormat::Hex { 1 } else { 3 };
-        if let Some((f, buf)) = edit {
-            if *f < value_texts.len() {
+        if let Some((f, buf)) = edit
+            && *f < value_texts.len() {
                 value_texts[*f] = buf.clone();
             }
-        }
         let start_x = panel_x + 72.0;
         let (bw, gap) = if value_texts.len() == 1 { (118.0, 0.0) } else { (38.0, 4.0) };
         for (i, txt) in value_texts.iter().enumerate() {

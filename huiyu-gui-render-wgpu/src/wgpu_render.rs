@@ -725,23 +725,20 @@ impl WgpuRender {
                 .faces()
                 .find(|face| !before.contains(&face.id))
                 .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
-            match actual {
-                Some(actual) => {
-                    tracing::debug!(
-                        "wgpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
-                        alias,
-                        path,
-                        actual
-                    );
-                    registered_path_family.insert(path, actual.clone());
-                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
-                }
-                None => tracing::warn!(
-                    "wgpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+            if let Some(actual) = actual {
+                tracing::debug!(
+                    "wgpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
                     alias,
-                    path
-                ),
-            }
+                    path,
+                    actual
+                );
+                registered_path_family.insert(path, actual.clone());
+                font_aliases.insert(alias.to_ascii_lowercase(), actual);
+            } else { tracing::warn!(
+                "wgpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                alias,
+                path
+            ) }
         }
         let font_system = FontSystem::new_with_locale_and_db_and_fallback(
             "zh-CN".to_string(),
@@ -1276,7 +1273,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     /// - 有 `fill_attr` → lyon 填充细分（`even_odd` 选奇偶/环绕规则，缺省环绕对齐 tiny-skia）；
     /// - 有 `stroke_attr` → lyon 描边细分（butt 端点 / miter 连接，与 tiny-skia 默认一致；
     ///   lyon 1.0 无虚线 API，且 tiny-skia 亦忽略 `line_style` 虚线，故一律实线）。
-    /// `bbox` 为图元逻辑包围盒（渐变轴用）；`clip` 为裁剪交集（逻辑）。
+    ///   `bbox` 为图元逻辑包围盒（渐变轴用）；`clip` 为裁剪交集（逻辑）。
     fn paint_path(
         &mut self,
         path: &Path,
@@ -1286,20 +1283,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         clip: (f32, f32, f32, f32),
     ) {
         let tf = attr.transform.as_ref();
-        if let Some(fill) = &attr.fill_attr {
-            if let Some(paint) = Self::paint_kind(&fill.color_style, bbox) {
+        if let Some(fill) = &attr.fill_attr
+            && let Some(paint) = Self::paint_kind(&fill.color_style, bbox) {
                 let (v, i) = fill_tessellate(path, even_odd);
                 self.emit(&v, &i, tf, paint, clip);
             }
-        }
-        if let Some(stroke) = &attr.stroke_attr {
-            if stroke.line_width > 0 {
-                if let Some(paint) = Self::paint_kind(&stroke.color_style, bbox) {
+        if let Some(stroke) = &attr.stroke_attr
+            && stroke.line_width > 0
+                && let Some(paint) = Self::paint_kind(&stroke.color_style, bbox) {
                     let (v, i) = stroke_tessellate(path, stroke.line_width as f32);
                     self.emit(&v, &i, tf, paint, clip);
                 }
-            }
-        }
     }
 
     /// 矩形（含圆角）：构建闭合多边形路径，交 `paint_path` 做填充/描边。
@@ -1347,12 +1341,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 self.prune_dead_images();
             }
             // 放不下就只画不缓存（纹理随本帧命令流释放），避免无界占显存 / 挤掉在用纹理。
-            if let Some(s) = src {
-                if self.image_cache_bytes + bytes <= IMAGE_CACHE_BYTES_CAP {
+            if let Some(s) = src
+                && self.image_cache_bytes + bytes <= IMAGE_CACHE_BYTES_CAP {
                     self.image_cache.insert(k, CachedImage { entry: entry.clone(), src: Arc::downgrade(s), bytes });
                     self.image_cache_bytes += bytes;
                 }
-            }
         } else {
             self.transient_images.push(entry.clone());
         }
@@ -2065,7 +2058,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             let mut jobs = Vec::new();
             for run in buffer.layout_runs() {
                 let line_y = run.line_y as i32;
-                for glyph in run.glyphs.iter() {
+                for glyph in run.glyphs {
                     let pg = glyph.physical((0.0, 0.0), 1.0);
                     // bin 归零：字形光栅与亚像素位置解耦 → 滚动/重排命中同一 atlas 项、不重栅。
                     let mut key = pg.cache_key;
@@ -2114,30 +2107,24 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for &(key, dx, dy) in jobs.iter() {
             let (origin_x, origin_y) = (physical_x + dx, physical_y + dy);
             let cached = glyph_cache.get(&key).copied();
-            let info = match cached {
-                Some(i) => i,
-                None => {
-                    // 未命中即已付 CPU 光栅代价（`get_image_uncached` 先跑，空字形/atlas 溢出
-                    // 才回 None），故计数挂在分支入口而非成功路径——漏掉失败的那批会低估。
-                    new_glyphs += 1;
-                    let rasterized = {
-                        let mut fs = font_system.lock().unwrap();
-                        let mut swash = swash_cache.lock().unwrap();
-                        ensure_glyph(atlas, queue, &mut swash, &mut fs, key)
-                    };
-                    match rasterized {
-                        Some(info) => {
-                            // atlas 写入量 = 行按 256 对齐的 R8 缓冲（与 `ensure_glyph` 同式）。
-                            atlas_bytes += (info.w.next_multiple_of(256) * info.h) as u64;
-                            glyph_cache.insert(key, info);
-                            info
-                        }
-                        None => {
-                            // 空字形（空格等）或 atlas 溢出：缓存 w=0 占位，跳过绘制、不重栅。
-                            glyph_cache.insert(key, GlyphInfo { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 });
-                            continue;
-                        }
-                    }
+            let info = if let Some(i) = cached { i } else {
+                // 未命中即已付 CPU 光栅代价（`get_image_uncached` 先跑，空字形/atlas 溢出
+                // 才回 None），故计数挂在分支入口而非成功路径——漏掉失败的那批会低估。
+                new_glyphs += 1;
+                let rasterized = {
+                    let mut fs = font_system.lock().unwrap();
+                    let mut swash = swash_cache.lock().unwrap();
+                    ensure_glyph(atlas, queue, &mut swash, &mut fs, key)
+                };
+                if let Some(info) = rasterized {
+                    // atlas 写入量 = 行按 256 对齐的 R8 缓冲（与 `ensure_glyph` 同式）。
+                    atlas_bytes += (info.w.next_multiple_of(256) * info.h) as u64;
+                    glyph_cache.insert(key, info);
+                    info
+                } else {
+                    // 空字形（空格等）或 atlas 溢出：缓存 w=0 占位，跳过绘制、不重栅。
+                    glyph_cache.insert(key, GlyphInfo { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 });
+                    continue;
                 }
             };
             if info.w == 0 || info.h == 0 {
@@ -2283,7 +2270,7 @@ fn ensure_glyph(
 fn uniform_stride(device: &wgpu::Device) -> u32 {
     let sz = core::mem::size_of::<DrawUniform>() as u64;
     let align = device.limits().min_uniform_buffer_offset_alignment as u64;
-    ((sz + align - 1) / align * align) as u32
+    (sz.div_ceil(align) * align) as u32
 }
 
 /// 绘制刷别：纯色（预乘 RGBA）或渐变（色标 + 原始包围盒）。

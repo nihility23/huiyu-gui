@@ -189,7 +189,7 @@ mod force_opaque_tests {
         let mut b = a.clone();
         let damage = [DamageRect { x: 0, y: 2, width: 8, height: 2 }];
         force_opaque_in_damage(&mut a, 8, 8, &damage);
-        for px in b.iter_mut() {
+        for px in &mut b {
             *px |= 0xFF00_0000;
         }
         // damage 内的像素两种补法必须同值；damage 外整幅扫描多补的那些，在真实帧里上一帧已补过。

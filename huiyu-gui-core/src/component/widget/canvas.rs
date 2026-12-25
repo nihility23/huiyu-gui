@@ -740,22 +740,20 @@ impl Widget for Canvas {
                     render.draw_shape(Shape::Image(img));
                     for shape in &self.shapes[n..] {
                         let translated = shape.clone().translate(dx, dy);
-                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
-                            if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box()
+                            && (bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2) {
                                 continue;
                             }
-                        }
                         render.draw_shape(translated);
                     }
                 }
                 None => {
                     for shape in &self.shapes {
                         let translated = shape.clone().translate(dx, dy);
-                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
-                            if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                        if let Some([bx0, by0, bx1, by1]) = translated.bounding_box()
+                            && (bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2) {
                                 continue;
                             }
-                        }
                         render.draw_shape(translated);
                     }
                 }
@@ -763,11 +761,10 @@ impl Widget for Canvas {
         } else {
             for shape in &self.shapes {
                 let translated = shape.clone().translate(dx, dy);
-                if let Some([bx0, by0, bx1, by1]) = translated.bounding_box() {
-                    if bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2 {
+                if let Some([bx0, by0, bx1, by1]) = translated.bounding_box()
+                    && (bx1 < kx1 || bx0 > kx2 || by1 < ky1 || by0 > ky2) {
                         continue;
                     }
-                }
                 render.draw_shape(translated);
             }
         }

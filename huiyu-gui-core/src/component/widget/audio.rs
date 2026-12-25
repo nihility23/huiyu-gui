@@ -122,14 +122,11 @@ impl Audio {
     /// 加载源文件
     fn load_src(&mut self, path: &str) {
         self.src = Some(path.to_string());
-        let bytes = match read_audio_bytes(path) {
-            Some(b) => b,
-            None => {
-                tracing::warn!("Audio: 无法读取源文件 '{}'", path);
-                self.data = None;
-                self.duration_secs = 0.0;
-                return;
-            }
+        let bytes = if let Some(b) = read_audio_bytes(path) { b } else {
+            tracing::warn!("Audio: 无法读取源文件 '{}'", path);
+            self.data = None;
+            self.duration_secs = 0.0;
+            return;
         };
         self.ensure_player();
         self.duration_secs = Self::probe_duration(&bytes);
@@ -298,14 +295,11 @@ fn read_audio_bytes(path: &str) -> Option<Vec<u8>> {
         return Some(b);
     }
     let p = std::path::Path::new(path);
-    if !p.is_absolute() {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Ok(b) = std::fs::read(dir.join(path)) {
+    if !p.is_absolute()
+        && let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+                && let Ok(b) = std::fs::read(dir.join(path)) {
                     return Some(b);
                 }
-            }
-        }
-    }
     None
 }

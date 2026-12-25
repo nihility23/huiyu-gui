@@ -30,7 +30,7 @@ pub enum LinkType {
 
 impl LinkType {
     /// 从字符串解析类型，未知值回落到 Default
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "primary" => LinkType::Primary,
             "success" => LinkType::Success,
@@ -149,11 +149,10 @@ impl Link {
         // 命中且配置了 href：自动经平台能力槽跳转（桌面默认浏览器 / Web 按 target /
         // Android・iOS no-op）。放在命中判定位而非 Clickable::on_click：顶层 registry、
         // ScrollView/Tab 内冒泡等全部点击路径都汇聚到本方法，单一收口不重不漏。
-        if hit {
-            if let Some(href) = self.href.as_deref() {
+        if hit
+            && let Some(href) = self.href.as_deref() {
                 crate::platform::open_url(href, self.target.as_deref().unwrap_or(""));
             }
-        }
         hit
     }
 
@@ -169,14 +168,13 @@ impl Link {
         if self.is_disabled {
             return Color::rgb(192, 196, 204); // #c0c4cc
         }
-        if let Some(ref c) = self.text_color {
-            if let Some(parsed) = parse_color(c) {
+        if let Some(ref c) = self.text_color
+            && let Some(parsed) = parse_color(c) {
                 if self.is_hovered {
                     return lighten(&parsed, 0.3);
                 }
                 return parsed;
             }
-        }
         if self.is_hovered {
             self.link_type.hover_color()
         } else {
@@ -193,13 +191,12 @@ impl Link {
         // 图标（若为短字形则绘制在文本前，并预留间距）
         let mut content = String::new();
         let mut icon_width = 0.0f32;
-        if let Some(ref icon) = self.icon {
-            if !icon.is_empty() {
+        if let Some(ref icon) = self.icon
+            && !icon.is_empty() {
                 content.push_str(icon);
                 content.push(' ');
                 icon_width = render.get_text_width(icon, self.font_size) + 4.0;
             }
-        }
         content.push_str(&self.text);
 
         let full_w = render.get_text_width(&content, self.font_size);
@@ -271,7 +268,7 @@ impl Widget for Link {
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         // type 为枚举需字符串映射，不走字段宏。
         if attr_name == "type" {
-            self.link_type = LinkType::from_str(value);
+            self.link_type = LinkType::from_dsl(value);
             return;
         }
         // 其余可解析字段（text/color/font-size/underline/disabled 等）交由派生宏。

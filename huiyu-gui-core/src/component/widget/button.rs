@@ -90,7 +90,7 @@ pub enum ButtonSize {
 
 impl ButtonSize {
     /// 从 DSL 字符串解析尺寸：空串或未知取值一律回落 [`ButtonSize::None`]。
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "small" => ButtonSize::Small,
             "middle" | "medium" | "default" => ButtonSize::Middle,
@@ -117,7 +117,7 @@ impl ButtonSize {
 
 impl ButtonType {
     /// 从 DSL 字符串解析类型：空串或未知取值一律回落 [`ButtonType::None`]（保持历史外观）。
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "default" => ButtonType::Default,
             "primary" => ButtonType::Primary,
@@ -490,7 +490,7 @@ impl Button {
     /// 仅在 `btn_size` 非空时生效；[`ButtonSize::None`] 不做任何改动（零回归）。
     /// 调用方（工厂臂）在 apply_size 之后再用显式属性覆盖，保证显式值优先。
     pub fn apply_size(&mut self) {
-        let s = ButtonSize::from_str(&self.btn_size);
+        let s = ButtonSize::from_dsl(&self.btn_size);
         if s.is_none() {
             return;
         }
@@ -505,18 +505,15 @@ impl Button {
     /// 设置图标源路径并解码缓存到位图字段。加载失败时清空位图（不绘制图标）。
     pub fn set_icon(&mut self, path: &str) {
         self.icon = Some(path.to_string());
-        match crate::common::asset_image::load_rgba(path) {
-            Some(d) => {
-                self.icon_img_w = d.width;
-                self.icon_img_h = d.height;
-                self.icon_data = Some(d.data);
-            }
-            None => {
-                tracing::warn!("Button 图标加载失败: {}", path);
-                self.icon_data = None;
-                self.icon_img_w = 0;
-                self.icon_img_h = 0;
-            }
+        if let Some(d) = crate::common::asset_image::load_rgba(path) {
+            self.icon_img_w = d.width;
+            self.icon_img_h = d.height;
+            self.icon_data = Some(d.data);
+        } else {
+            tracing::warn!("Button 图标加载失败: {}", path);
+            self.icon_data = None;
+            self.icon_img_w = 0;
+            self.icon_img_h = 0;
         }
     }
 
@@ -618,7 +615,7 @@ impl Button {
 
         // ===== 语义类型（type / plain / round / circle）=====
         // 未指定 type 时 `btn_type` 为 None，下列推导全部失效，配色/圆角逐像素沿用历史逻辑。
-        let btn_type = ButtonType::from_str(&self.btn_type);
+        let btn_type = ButtonType::from_dsl(&self.btn_type);
         let with_type = !btn_type.is_none();
         let t_normal = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Normal, theme.primary_color);
         let t_hover = btn_type.colors_with_primary(self.is_plain, BtnTypeState::Hover, theme.primary_color);
@@ -726,16 +723,14 @@ impl Button {
         }
 
         // 选中左侧竖条指示器：active 且配置了宽度时，在按钮矩形左内缘画一条竖条（高=按钮高）。
-        if self.is_active && self.active_bar_width > 0.0 {
-            if let Some(ref color_str) = self.active_bar_color {
-                if let Some(c) = parse_color(color_str) {
+        if self.is_active && self.active_bar_width > 0.0
+            && let Some(ref color_str) = self.active_bar_color
+                && let Some(c) = parse_color(color_str) {
                     let bar_w = self.active_bar_width.min(self.width);
                     let bar_rect = Rectangle::new(self.x as i32, self.y as i32, bar_w as i32, self.height as i32);
                     let bar_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(bar_rect, bar_attr)));
                 }
-            }
-        }
 
         // 当前状态对应的 type 文字色（未指定 type 时为 None，整体回退历史取值）。
         let type_text = if self.is_disabled {
@@ -804,7 +799,7 @@ impl Button {
             if natural > text_avail {
                 // 声明了 elide（非 none）或 max-lines 时走与 Label 同源的统一省略；
                 // 否则保持既有「尾部 `...` 安全截断」（零回归，含 Switch 等共用该 helper 的件）。
-                let elide_mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
+                let elide_mode = crate::component::widget::text_overflow::Elide::from_dsl(&self.elide);
                 let truncated = if elide_mode.is_active() || self.max_lines > 0 {
                     crate::component::widget::text_overflow::wrap_and_elide(
                         render, &self.label, self.font_size, text_avail, Some(1), elide_mode,
@@ -1269,8 +1264,8 @@ mod tests {
         assert_eq!(rgb(plain_disabled.text), (159, 206, 255), "plain 禁用文字为主色淡化后颜色");
 
         // 未知取值 / 空串均按「未指定」处理，不影响历史外观。
-        assert!(ButtonType::from_str("").is_none());
-        assert!(ButtonType::from_str("whatever").is_none());
+        assert!(ButtonType::from_dsl("").is_none());
+        assert!(ButtonType::from_dsl("whatever").is_none());
         assert!(ButtonType::None.colors(false, BtnTypeState::Normal).is_none());
     }
 
@@ -1340,11 +1335,10 @@ mod tests {
                 if self.text_pos.is_none() {
                     self.text_pos = Some((text.x, text.y));
                 }
-                if self.text_fill.is_none() {
-                    if let Some(f) = attr.fill_attr {
+                if self.text_fill.is_none()
+                    && let Some(f) = attr.fill_attr {
                         self.text_fill = Some(f.color_style);
                     }
-                }
                 return;
             }
             // 按钮的背景恒为首个矩形，后续（左侧竖条/文字）无需记录。
@@ -1806,13 +1800,13 @@ mod tests {
     #[test]
     fn size_preset_drives_height_font_icon_radius() {
         // ButtonSize::from_str 解析
-        assert!(ButtonSize::from_str("").is_none());
-        assert!(ButtonSize::from_str("unknown").is_none());
-        assert_eq!(ButtonSize::from_str("small"), ButtonSize::Small);
-        assert_eq!(ButtonSize::from_str("middle"), ButtonSize::Middle);
-        assert_eq!(ButtonSize::from_str("medium"), ButtonSize::Middle);
-        assert_eq!(ButtonSize::from_str("default"), ButtonSize::Middle);
-        assert_eq!(ButtonSize::from_str("large"), ButtonSize::Large);
+        assert!(ButtonSize::from_dsl("").is_none());
+        assert!(ButtonSize::from_dsl("unknown").is_none());
+        assert_eq!(ButtonSize::from_dsl("small"), ButtonSize::Small);
+        assert_eq!(ButtonSize::from_dsl("middle"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_dsl("medium"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_dsl("default"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_dsl("large"), ButtonSize::Large);
 
         // apply_size: small
         let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "小按钮");

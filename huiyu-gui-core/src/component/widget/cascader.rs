@@ -194,7 +194,7 @@ impl Cascader {
         self.cur_columns = Vec::new();
         self.cur_selected = Vec::new();
         let mut list: &[CascaderNode] = &self.nodes;
-        for idx in path.iter() {
+        for idx in &path {
             if *idx >= list.len() {
                 break;
             }
@@ -403,12 +403,11 @@ impl Cascader {
             self.is_hovered = false;
             changed = true;
         }
-        if let Ok(mut vis) = self.visual.lock() {
-            if vis.hover.is_some() {
+        if let Ok(mut vis) = self.visual.lock()
+            && vis.hover.is_some() {
                 vis.hover = None;
                 changed = true;
             }
-        }
         changed
     }
 

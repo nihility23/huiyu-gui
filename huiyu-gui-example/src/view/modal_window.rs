@@ -204,15 +204,12 @@ impl ModalWindow {
             let hit = global_api::with_widget_by_id::<Button, _>(id, |b| {
                 got = Some((b.x, b.y, b.width, b.height));
             });
-            match (hit, got) {
-                (true, Some((x, y, w, h))) => {
-                    debug!("[ModalWindow] rect id={id} x={x} y={y} w={w} h={h}");
-                    lines.push(format!("{id}=({x},{y},{w},{h})"));
-                }
-                _ => {
-                    debug!("[ModalWindow] rect id={id} MISS");
-                    lines.push(format!("{id}=MISS"));
-                }
+            if let (true, Some((x, y, w, h))) = (hit, got) {
+                debug!("[ModalWindow] rect id={id} x={x} y={y} w={w} h={h}");
+                lines.push(format!("{id}=({x},{y},{w},{h})"));
+            } else {
+                debug!("[ModalWindow] rect id={id} MISS");
+                lines.push(format!("{id}=MISS"));
             }
         }
         self.rects_text = format!("按钮落位：{}", lines.join(" · "));

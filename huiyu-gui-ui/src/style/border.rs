@@ -31,8 +31,10 @@ pub struct Dash{
  */
 /// 线条样式枚举
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub enum LineStyle{
     /// 实线
+    #[default]
     Solid,
     /// 虚线
     Dashed(Dash),
@@ -72,11 +74,6 @@ impl Default for Dash{
     }
 }
 
-impl Default for LineStyle{
-    fn default()->Self{
-        LineStyle::Solid
-    }
-}
 impl Default for Border {
     fn default() -> Self {
         Self{

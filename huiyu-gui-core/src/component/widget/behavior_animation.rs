@@ -46,7 +46,7 @@ pub enum SourceProperty {
 }
 
 impl SourceProperty {
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_dsl(s: &str) -> Option<Self> {
         match s.trim().to_lowercase().as_str() {
             "scroll-y" | "scrolly" | "scroll_offset" | "scroll-offset" => Some(SourceProperty::ScrollY),
             "scroll-x" | "scrollx" => Some(SourceProperty::ScrollX),
@@ -78,7 +78,7 @@ pub enum TargetProperty {
 }
 
 impl TargetProperty {
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_dsl(s: &str) -> Option<Self> {
         let raw = s.trim();
         if raw.is_empty() {
             return None;
@@ -147,10 +147,9 @@ impl BehaviorAnimation {
     pub fn parse_range(s: &str) -> Option<(f32, f32)> {
         let (a, b) = if let Some(idx) = s.find("..") {
             (&s[..idx], &s[idx + 2..])
-        } else if let Some(idx) = s.find(',') {
-            (&s[..idx], &s[idx + 1..])
         } else {
-            return None;
+            let idx = s.find(',')?;
+            (&s[..idx], &s[idx + 1..])
         };
         let lo: f32 = a.trim().parse().ok()?;
         let hi: f32 = b.trim().parse().ok()?;
@@ -304,29 +303,29 @@ mod tests {
     #[test]
     fn source_property_parses_geometry_and_rotation() {
         // 源端扩充：几何与旋转采集量可被解析
-        assert_eq!(SourceProperty::from_str("width"), Some(SourceProperty::Width));
-        assert_eq!(SourceProperty::from_str("height"), Some(SourceProperty::Height));
-        assert_eq!(SourceProperty::from_str("rotation"), Some(SourceProperty::Rotation));
-        assert_eq!(SourceProperty::from_str("rotate"), Some(SourceProperty::Rotation));
+        assert_eq!(SourceProperty::from_dsl("width"), Some(SourceProperty::Width));
+        assert_eq!(SourceProperty::from_dsl("height"), Some(SourceProperty::Height));
+        assert_eq!(SourceProperty::from_dsl("rotation"), Some(SourceProperty::Rotation));
+        assert_eq!(SourceProperty::from_dsl("rotate"), Some(SourceProperty::Rotation));
         // 未知源采集量仍拒绝（无通用 getter，无法读取任意字段）
-        assert_eq!(SourceProperty::from_str("border-radius"), None);
+        assert_eq!(SourceProperty::from_dsl("border-radius"), None);
     }
 
     #[test]
     fn target_property_falls_back_to_custom_name() {
         // 目标端全泛化：内置几何/透明度精确命中，其余任意数值属性名归入 Custom
-        assert_eq!(TargetProperty::from_str("width"), Some(TargetProperty::Width));
-        assert_eq!(TargetProperty::from_str("opacity"), Some(TargetProperty::Opacity));
-        assert_eq!(TargetProperty::from_str("alpha"), Some(TargetProperty::Opacity));
+        assert_eq!(TargetProperty::from_dsl("width"), Some(TargetProperty::Width));
+        assert_eq!(TargetProperty::from_dsl("opacity"), Some(TargetProperty::Opacity));
+        assert_eq!(TargetProperty::from_dsl("alpha"), Some(TargetProperty::Opacity));
         assert_eq!(
-            TargetProperty::from_str("rotation"),
+            TargetProperty::from_dsl("rotation"),
             Some(TargetProperty::Custom("rotation".to_string()))
         );
         assert_eq!(
-            TargetProperty::from_str("font-size"),
+            TargetProperty::from_dsl("font-size"),
             Some(TargetProperty::Custom("font-size".to_string()))
         );
         // 空串不产生 Custom
-        assert_eq!(TargetProperty::from_str("  "), None);
+        assert_eq!(TargetProperty::from_dsl("  "), None);
     }
 }

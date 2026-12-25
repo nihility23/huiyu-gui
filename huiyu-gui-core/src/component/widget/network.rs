@@ -162,8 +162,8 @@ impl Network {
     /// 这是 UI 侧的首选入口：同一帧里多处读状态只发生一次系统枚举。
     pub fn snapshot() -> NetworkSnapshot {
         let now = Instant::now();
-        if let Ok(guard) = SNAPSHOT_CACHE.lock() {
-            if let Some((at, snap)) = guard.as_ref() {
+        if let Ok(guard) = SNAPSHOT_CACHE.lock()
+            && let Some((at, snap)) = guard.as_ref() {
                 let age = now.duration_since(*at);
                 if age < SNAPSHOT_TTL {
                     let mut out = snap.clone();
@@ -171,7 +171,6 @@ impl Network {
                     return out;
                 }
             }
-        }
         Self::refresh()
     }
 
@@ -580,13 +579,11 @@ Get-NetIPConfiguration | % {
         /// 详情按接口逐个查，一次枚举就是 N 次询问；没有这层缓存会起 N 个 PowerShell
         /// 子进程。失败也缓存空串，避免每个接口都重试一次启动失败。
         fn script_output() -> String {
-            if let Ok(guard) = OUTPUT.lock() {
-                if let Some((at, text)) = guard.as_ref() {
-                    if at.elapsed() < OUTPUT_TTL {
+            if let Ok(guard) = OUTPUT.lock()
+                && let Some((at, text)) = guard.as_ref()
+                    && at.elapsed() < OUTPUT_TTL {
                         return text.clone();
                     }
-                }
-            }
             let text = run_script().unwrap_or_default();
             if let Ok(mut guard) = OUTPUT.lock() {
                 *guard = Some((Instant::now(), text.clone()));
@@ -687,11 +684,10 @@ static WATCHER: Lazy<Mutex<Option<ChangeWatcher>>> = Lazy::new(|| Mutex::new(Non
 #[cfg(not(target_arch = "wasm32"))]
 fn set_change_listener_impl(listener: Option<NetworkChangeListener>) -> bool {
     // 先停掉旧监听（无论是否要起新的）
-    if let Ok(mut guard) = WATCHER.lock() {
-        if let Some(old) = guard.take() {
+    if let Ok(mut guard) = WATCHER.lock()
+        && let Some(old) = guard.take() {
             old.stop.store(true, Ordering::SeqCst);
         }
-    }
     let Some(listener) = listener else {
         return true;
     };

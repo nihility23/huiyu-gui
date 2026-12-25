@@ -242,11 +242,10 @@ mod tests {
     }
     impl Render for BgProbeRender {
         fn draw_shape(&mut self, shape: Shape) {
-            if let Shape::Rectangle(sa) = &shape {
-                if let Some(f) = sa.1.fill_attr.as_ref() {
+            if let Shape::Rectangle(sa) = &shape
+                && let Some(f) = sa.1.fill_attr.as_ref() {
                     self.fills.push(f.color_style.clone());
                 }
-            }
         }
         fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
         fn resize(&mut self, _width: u32, _height: u32) {}

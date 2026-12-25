@@ -187,7 +187,7 @@ mod tests {
         use huiyu_gui::huiyu_gui_ui::tree::tokenizer::{parse_layout, AttrValue};
 
         let v = global_api::create_view(PAGE).unwrap();
-        let tree = parse_layout(&v.get_ui_content());
+        let tree = parse_layout(v.get_ui_content());
         assert_eq!(tree.len(), 1, "页面应有唯一根节点");
         assert_eq!(tree[0].tag, "VLayout", "根应为 VLayout（原地导航，不开新窗）");
 
@@ -219,14 +219,16 @@ mod tests {
         );
     }
 
-    /// 入口是 launcher **卡片网格**里的一张卡；且不得改动品牌栏那几个写死坐标的入口按钮。
+    /// 入口是 launcher **GridLayout + Repeater 卡片网格**数据源中的一张卡（统一 @click: "goto_card"）。
     #[test]
     fn opacity_entry_is_a_card_in_the_launcher_grid() {
         let v = global_api::create_view("ui/ac/launcher").expect("view 'ac/launcher' not registered");
         let ui = v.get_ui_content();
-        assert_eq!(ui.matches("@click: \"goto_opacity\"").count(), 1, "opacity 页需要网格卡片入口一处");
-        for pinned in ["goto_layout_parity", "goto_rail_overlay"] {
-            assert!(ui.contains(&format!("@click: \"{pinned}\"")), "品牌栏入口丢失: {pinned}");
-        }
+        assert!(ui.contains("GridLayout {") && ui.contains("model: {{cards}}"), "启动中心应为 GridLayout + Repeater 网格");
+        assert!(ui.contains("@click: \"goto_card\""), "卡片应走统一导航回调");
+        assert!(
+            crate::view::launcher::CARD_SEEDS.iter().any(|c| c.4 == "ui/ac/opacity"),
+            "opacity 页需要网格卡片入口一项"
+        );
     }
 }

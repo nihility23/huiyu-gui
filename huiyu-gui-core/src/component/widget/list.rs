@@ -386,10 +386,10 @@ impl List {
             // 行数不变时不丢弃：同值数据重放期间抬起仍应照常提交本次点击。
             self.pending_press = None;
         } else {
-            if self.selected_index.map_or(false, |i| i >= new_len) {
+            if self.selected_index.is_some_and(|i| i >= new_len) {
                 self.selected_index = None;
             }
-            if self.hovered_index.map_or(false, |i| i >= new_len) {
+            if self.hovered_index.is_some_and(|i| i >= new_len) {
                 self.hovered_index = None;
             }
         }
@@ -488,10 +488,10 @@ impl List {
         self.rebuild_proxy();
         // 行数收缩后旧索引已越界：立即作废，否则行数再次增长时旧高亮会「复活」到新数据的同号行；
         // 行数变化同样令按下时记录的行索引不可信。
-        if self.selected_index.map_or(false, |i| i >= count) {
+        if self.selected_index.is_some_and(|i| i >= count) {
             self.selected_index = None;
         }
-        if self.hovered_index.map_or(false, |i| i >= count) {
+        if self.hovered_index.is_some_and(|i| i >= count) {
             self.hovered_index = None;
         }
         self.pending_press = None;
@@ -662,8 +662,8 @@ impl List {
         }
         // 显示值兜底：仅当数据项**确实没有** `name` 字段时才把 `$name` / `{{name}}` 换成
         // `display_value()`。有同名字段时逐字段解析已经接管，不再让保留 token 截胡（advice §64）。
-        if let Some(item) = self.data.get(source) {
-            if item.get_value("name").is_none() {
+        if let Some(item) = self.data.get(source)
+            && item.get_value("name").is_none() {
                 let display = item.display_value();
                 if display.is_empty() {
                     Self::warn_shadowed_name_token(&self.id, text);
@@ -671,7 +671,6 @@ impl List {
                 result = result.replace("$name", &display);
                 result = result.replace("{{name}}", &display);
             }
-        }
         result
     }
 
@@ -738,12 +737,11 @@ impl List {
                     field_name.push(c);
                 }
                 if found_end && !field_name.is_empty() {
-                    if let Some(item) = data.get(index) {
-                        if let Some(value) = item.get_value(&field_name) {
+                    if let Some(item) = data.get(index)
+                        && let Some(value) = item.get_value(&field_name) {
                             result.push_str(&value);
                             continue;
                         }
-                    }
                     // 未找到数据，保留原始文本
                     result.push_str("{{");
                     result.push_str(&field_name);
@@ -766,7 +764,7 @@ impl List {
     /// - `Label`/`Text`：字符数 × font-size × 0.6，再补 20px 左右内边距；
     /// - 嵌套 `HLayout`/`BoxLayout`：子件宽度之和 + 自身 padding + 间距 space；
     /// - 其余默认 80px。
-    /// 注意：带 weight / match_parent 的子件不走此估算（由剩余宽度分配）。
+    ///   注意：带 weight / match_parent 的子件不走此估算（由剩余宽度分配）。
     fn estimate_child_width(&self, child: &Component, index: usize) -> f32 {
         if let Some(w) = self.get_attr_px(child, "width") {
             return w;
@@ -1066,7 +1064,7 @@ impl List {
     /// 行标签为单行、走 `text_overflow::wrap_and_elide`（与 Label 同口径）。
     fn elide_row_text(&self, render: &dyn Render, text: &str, font_size: f32, avail_w: f32) -> String {
         use crate::component::widget::text_overflow::{self, Elide};
-        let mode = Elide::from_str(&self.elide);
+        let mode = Elide::from_dsl(&self.elide);
         if !mode.is_active() && self.max_lines == 0 {
             return text.to_string();
         }
@@ -1553,7 +1551,7 @@ impl List {
     /// - `count` 走 [`List::effective_row_count`]（含 `demo-when-empty` 兜底行），与命中/悬停/滚动同源；
     /// - `extent` 取组件自身高度：List 没有表头带，视口 = 自身矩形（Table 传的是扣头后的可用高）；
     /// - 缓冲 1 行：兜住 `row-gap = 0` 时「上一行底缘恰好压在视口顶」的那条行线（旧裁剪会画它），
-    /// 以及惯性滚动的过冲；多出来的行落在 `push_clip` 之外，不产生任何可见像素 ⇒ 观感逐位不变。
+    ///   以及惯性滚动的过冲；多出来的行落在 `push_clip` 之外，不产生任何可见像素 ⇒ 观感逐位不变。
     pub(crate) fn visible_row_range(&self) -> VisibleRange {
         visible_range(&RowWindow::new(self.effective_row_count(), self.row_pitch(), self.height, self.scroll_offset).with_overscan(1))
     }
@@ -1916,7 +1914,7 @@ impl Widget for List {
         if let Some(ref template) = self.item_layout_template {
             let template_height = self.row_height();
 
-            for i in rows.iter() {
+            for i in &rows {
                 let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
                 let is_hovered = self.hovered_index == Some(i);
@@ -1981,7 +1979,7 @@ impl Widget for List {
             }
         } else {
             // 无模板时的默认渲染（同样只遍历基座算出的区间）
-            for i in rows.iter() {
+            for i in &rows {
                 let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
                 let is_hovered = self.hovered_index == Some(i);
@@ -2119,13 +2117,12 @@ where
             } else {
                 (head, j)
             };
-            if !name.is_empty() {
-                if let Some(value) = lookup(name) {
+            if !name.is_empty()
+                && let Some(value) = lookup(name) {
                     result.push_str(&value);
                     i = end;
                     continue;
                 }
-            }
         }
         // 按字符推进，避免多字节 UTF-8 切分 panic
         let ch = text[i..].chars().next().unwrap();

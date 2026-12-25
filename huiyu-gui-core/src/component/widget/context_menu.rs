@@ -493,14 +493,13 @@ impl ContextMenu {
                             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover))))));
                     }
                     // 图标（本面板存在图标列时对齐绘制）
-                    if has_icon {
-                        if let Some(ic) = &item.icon {
+                    if has_icon
+                        && let Some(ic) = &item.icon {
                             let it = Text::new((pl.x + 12.0) as i32, ty as i32, ic.clone())
                                 .with_font(item_font.clone());
                             render.draw_shape(Shape::Text(ShapeAttr(it,
                                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
                         }
-                    }
                     // 标签
                     let t = Text::new(label_x as i32, ty as i32, item.label.clone())
                         .with_font(item_font.clone());

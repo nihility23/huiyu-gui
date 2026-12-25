@@ -30,7 +30,7 @@
 | `:hover { ... }` | pseudo-class, not an attribute | Input colour values **must be quoted**; Button accepts either form | [Hover pseudo-class](#hover-pseudo-class-colour-parsing-differs-by-component) |
 | `x` / `y` (in-flow) | layout | Offset from the computed slot; not the same as overlay absolute coordinates | [layout.md §5](layout.md#5-in-flow-xy-offset-from-the-computed-slot) |
 | `h-align` / `v-align` / `justify-content` | layout | The two axes read different attributes; vertical centring in `VLayout` requires `justify-content` | [layout.md §3](layout.md#3-the-two-axes-read-different-attributes) |
-| `if` / `else-if` / `else` | universal whitelist | Conditional rendering; folded into `hidden` on each branch at build time | [Visibility and state](#visibility-and-state) |
+| `Case` / `When` / `Else` | structural components | Conditional rendering; desugared into `hidden` on each branch at parse time | [conditional_branch.md](conditional_branch.md) |
 | `border-style` | **removed** | Dead registration with zero consumers; writing it has no effect — do not use it | See the note below |
 
 > `border-style` has been removed from `UNIVERSAL_ATTRS` and the attribute panel;
@@ -39,20 +39,22 @@
 
 ---
 
-## Identity and build-time directives
+## Identity and build-time attributes
 
 | Attribute | Description | Type | Consumer |
 |-----------|-------------|------|----------|
 | `id` | DSL string identifier for imperative lookup such as `global_api::with_widget_by_id` | string | registry |
 | `name` | Component name (hierarchy / automation lookup) | string | registry |
-| `if` / `else-if` / `else` | Syntax sugar for mutually exclusive visibility across consecutive siblings: the first match is built normally, the other subtrees are not built at all | expression | `transform_conditional_branches` folds into `hidden` |
 | `action` | Declarative action reference key (value is an action id) | string | `widget_factory::apply_actions_rec` |
 | `stop-propagation` | Bubble blocking: `true` / `all` or a list of event names | boolean / string | folded into the registry during build |
 | `layer-dock` / `layer-strip` | Persistent-layer handle / strip handle; value is the target layer `ui_name` | string | registry, not forwarded to the component |
 
 ```text
-Icon  { if: {{locked}} src: "assets/image/icons/lock.svg" tint: #9A9AA6 width: 16px height: 16px }
-Label { else-if: {{streak >= 7}} text: "7-day streak" width: wrap_content height: 20px color: #FF7A29 }
+Case {
+    When { condition: {{locked}} Icon { src: "assets/image/icons/lock.svg" tint: #9A9AA6 width: 16px height: 16px } }
+    When { condition: {{streak >= 7}} Label { text: "7-day streak" width: wrap_content height: 20px color: #FF7A29 } }
+    Else { Label { text: {{today_tip}} width: wrap_content height: 20px color: #9A9AA6 } }
+}
 Label { else: text: {{today_tip}} width: wrap_content height: 20px color: #9A9AA6 }
 ```
 

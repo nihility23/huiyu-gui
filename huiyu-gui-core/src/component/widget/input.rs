@@ -367,11 +367,10 @@ impl Input {
             self.delete_selection();
         }
 
-        if let Some(max) = self.maxlength {
-            if self.text.chars().count() >= max {
+        if let Some(max) = self.maxlength
+            && self.text.chars().count() >= max {
                 return;
             }
-        }
 
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
@@ -803,14 +802,13 @@ impl Input {
         self.is_dragging = false;
         let selected = self.get_selected_text();
         
-        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
-            if start == end {
+        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end)
+            && start == end {
                 self.selection_start = None;
                 self.selection_end = None;
                 tracing::debug!("end_drag_selection: no selection (start == end)");
                 return None;
             }
-        }
         
         tracing::debug!("end_drag_selection: selected text='{}'", selected.as_ref().unwrap_or(&String::new()));
         selected
@@ -1049,16 +1047,14 @@ impl Input {
         let hit = |r: &(f32, f32, f32, f32)| {
             click_x >= r.0 && click_x <= r.0 + r.2 && click_y >= r.1 && click_y <= r.1 + r.3
         };
-        if let Some(r) = inc {
-            if hit(&r) {
+        if let Some(r) = inc
+            && hit(&r) {
                 return Some(StepDir::Inc);
             }
-        }
-        if let Some(r) = dec {
-            if hit(&r) {
+        if let Some(r) = dec
+            && hit(&r) {
                 return Some(StepDir::Dec);
             }
-        }
         None
     }
 
@@ -1216,7 +1212,7 @@ impl Input {
                 ColorStyle::Color(theme.input_border_disabled)
             } else if self.border_color.is_some() {
                 crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), theme.input_border_normal)
-            } else if self.minlength.map_or(false, |min| self.text.chars().count() < min) {
+            } else if self.minlength.is_some_and(|min| self.text.chars().count() < min) {
                 ColorStyle::Color(theme.input_border_error)
             } else if self.is_focused {
                 ColorStyle::Color(theme.input_border_focused)
@@ -1329,7 +1325,7 @@ impl Input {
         // 合成串只在「有焦点」时才算可见（失焦已在 set_focused 里上屏/清空，
         // 此处再以 is_focused 兜底，杜绝「无焦点 + 有 preedit」的灰字幽灵）。
         let visible_preedit = self.is_focused
-            && self.ime_preedit.as_deref().map_or(false, |p| !p.is_empty());
+            && self.ime_preedit.as_deref().is_some_and(|p| !p.is_empty());
         if self.text.is_empty() && !visible_preedit {
             let placeholder_y = self.y + (self.height - self.placeholder_font_size) / 2.0;
             let font = Font::new(self.placeholder_font_family.clone(), self.placeholder_font_size);
@@ -1358,8 +1354,8 @@ impl Input {
                 .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
-            if visible_preedit {
-                if let Some(ref preedit) = self.ime_preedit {
+            if visible_preedit
+                && let Some(ref preedit) = self.ime_preedit {
                     let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
                     let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
                     let mut preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
@@ -1371,7 +1367,6 @@ impl Input {
                         .clip_mask(clip_rect);
                     render.draw_shape(Shape::Text(ShapeAttr(preedit_text, preedit_draw_attr)));
                 }
-            }
         }
 
         self.render_cursor(render);

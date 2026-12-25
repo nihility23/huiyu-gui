@@ -417,10 +417,10 @@ pub fn create_render(width: u32, height: u32) -> Box<dyn Render> {
 /// feature-gate 也能在两种后端间切换：
 /// - 默认（非 `render-wgpu`）：`create_render`（tiny-skia）+ `create_present_surface`（softbuffer）；
 /// - 开 `render-wgpu`：转发 render-wgpu 的
-/// [`create_gpu_window_parts`](huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts)
-/// （GPU 光栅 + GPU 直出，渲染器与呈现面共享 `GpuContext`）。建窗装配逻辑已随呈现层
-/// 外迁 render-wgpu；本函数是薄壳、不触 wgpu 类型（`Arc<WinitWindow>` 经 rwh blanket 满足
-/// 其泛型窗口句柄界）。
+///   [`create_gpu_window_parts`](huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts)
+///   （GPU 光栅 + GPU 直出，渲染器与呈现面共享 `GpuContext`）。建窗装配逻辑已随呈现层
+///   外迁 render-wgpu；本函数是薄壳、不触 wgpu 类型（`Arc<WinitWindow>` 经 rwh blanket 满足
+///   其泛型窗口句柄界）。
 ///
 /// 调用点拿到 render 后仍自行 `set_scale_factor` / `set_window_id`（dyn Trait 自带方法）。
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -782,7 +782,7 @@ impl Window {
         // 锁序 window→widget_registry：draw() 的调用方（主线程 RedrawRequested）已持本窗口锁。
         let widget_registry = self
             .view_id
-            .and_then(|view_id| WidgetFactory::get_widget_registry_sync(view_id));
+            .and_then(WidgetFactory::get_widget_registry_sync);
         let t1 = perf_on.then(Instant::now);
         if let Some(view_id) = self.view_id {
             if let Some(registry) = &widget_registry {
@@ -943,12 +943,9 @@ impl Window {
     /// 只能把底色改写在包裹整页的容器上。解析已在 [`WindowAttr::from_window_config`] 完成，
     /// 本函数每帧只做一次数值分支。
     pub fn sync_theme_clear_color(&mut self) {
-        let (r, g, b, a) = match self.window_attr.clear_color {
-            Some(c) => c,
-            None => {
-                let bg = crate::theme::get_theme().background_color;
-                (bg.red, bg.green, bg.blue, bg.alpha)
-            }
+        let (r, g, b, a) = if let Some(c) = self.window_attr.clear_color { c } else {
+            let bg = crate::theme::get_theme().background_color;
+            (bg.red, bg.green, bg.blue, bg.alpha)
         };
         self.render.set_clear_color(r, g, b, a);
     }

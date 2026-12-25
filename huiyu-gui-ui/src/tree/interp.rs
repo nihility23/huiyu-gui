@@ -888,7 +888,7 @@ fn eval_call(f: Function, vals: &[Value]) -> Result<Value, Diag> {
 ///
 /// 两条口径刻意与历史一致，以保证既有页面零行为变化：
 /// - **纯字段名**（`is_pure_field`）⇒ 直接取字段，缺字段 ⇒ 空串、**不出诊断**
-/// （旧 `AttrValue::Interpolation` 就是这个语义；诊断留复合表达式）；
+///   （旧 `AttrValue::Interpolation` 就是这个语义；诊断留复合表达式）；
 /// - 复合表达式 ⇒ 解析 + 求值，任何失败都以 [`Diag`] 上抛，由调用侧决定「保持属性原值」。
 pub fn eval_marker(inner: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<String, Diag> {
     let src = inner.trim();

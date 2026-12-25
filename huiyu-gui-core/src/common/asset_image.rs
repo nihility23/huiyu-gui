@@ -24,7 +24,7 @@ use once_cell::sync::Lazy;
 /// 两条与「按路径缓存」同源的约束：
 /// 1. 键是**路径串**，不校验 mtime/字节数 ⇒ 同名覆盖永远命中旧图，需显式 [`invalidate`]；
 /// 2. 按 RGBA 字节数预算 [`DECODE_CACHE_BUDGET`] 做 FIFO 淘汰 ⇒ 「每次换个临时文件名」
-/// 这种 cache-buster 用法不会像过去那样把整幅解码位图无界驻留到进程退出。
+///    这种 cache-buster 用法不会像过去那样把整幅解码位图无界驻留到进程退出。
 static DECODE_CACHE: Lazy<Mutex<DecodeCacheStore>> = Lazy::new(|| Mutex::new(DecodeCacheStore::default()));
 
 /// 解码缓存字节预算：一张 2346×1911 的 PNG 解码成 RGBA8 是 17.9 MB（相对文件的 210 KB
@@ -244,12 +244,9 @@ pub fn load_rgba(path: &str) -> Option<DecodedRgba> {
     let decoded: Option<(Arc<Vec<u8>>, u32, u32)> = if is_svg_source(path, &bytes) {
         // advice §1：SVG 走 resvg 光栅化，产物与位图同为「非预乘 RGBA8」，
         // 之后 Image / Icon 的缩放、tint、box-shadow 管线完全复用，无需分支。
-        match decode_svg_rgba(&bytes) {
-            Some(v) => Some(v),
-            None => {
-                note_failure(path, "SVG 光栅化", "resvg 解析 / 渲染失败");
-                return None;
-            }
+        if let Some(v) = decode_svg_rgba(&bytes) { Some(v) } else {
+            note_failure(path, "SVG 光栅化", "resvg 解析 / 渲染失败");
+            return None;
         }
     } else {
         match image::load_from_memory(&bytes) {

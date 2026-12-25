@@ -1840,7 +1840,7 @@ mod stream_tests {
         let hub = StreamHub::new(&ctx);
         assert!(!hub.nv12_supported, "headless_ctx 未申请 NV12 feature");
         let layer = hub.acquire_layer("nv12", false).unwrap();
-        let accepted = layer.push_frame_nv12(&vec![76u8; 16], &vec![128u8; 8], 4, 4, 0, false);
+        let accepted = layer.push_frame_nv12(&[76u8; 16], &[128u8; 8], 4, 4, 0, false);
         assert!(!accepted, "无 NV12 feature 时必须回落（返回 false）");
         assert_eq!(layer.seq(), 0, "回落的帧不得推进序号");
     }

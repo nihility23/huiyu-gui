@@ -153,15 +153,14 @@ impl MouseAreaDemo {
     /// @mousedrag：拖拽态下按抓取偏移让小球跟随光标。
     #[callback]
     async fn on_area_drag(&mut self, event: &Event) {
-        if self.dragging.get() {
-            if let Some((lx, ly)) = parse_xy(event) {
+        if self.dragging.get()
+            && let Some((lx, ly)) = parse_xy(event) {
                 let (gx, gy) = self.grab.get();
                 let (nx, ny) = (lx - gx, ly - gy);
                 self.ball.set(Some((nx, ny)));
                 self.status_label = format!("● 拖拽中… 小球 @ ({:.0}, {:.0})", nx, ny);
                 self.repaint();
             }
-        }
     }
 
     /// @mouseup：结束拖拽。
@@ -237,11 +236,10 @@ impl MouseAreaDemo {
     /// @mousemove：非拖拽时实时回报光标坐标（经 event-throttle 节流，仅更新文本不重绘画布）。
     #[callback]
     async fn on_area_move(&mut self, event: &Event) {
-        if !self.dragging.get() {
-            if let Some((lx, ly)) = parse_xy(event) {
+        if !self.dragging.get()
+            && let Some((lx, ly)) = parse_xy(event) {
                 self.status_label = format!("光标悬停 @ ({:.0}, {:.0})", lx, ly);
             }
-        }
     }
 }
 

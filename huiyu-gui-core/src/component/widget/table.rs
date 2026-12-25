@@ -67,9 +67,9 @@ pub trait TableItemData: Send + Sync + 'static {
     ///
     /// 取值来源有两条：
     /// 1. `FieldGettable` 的 blanket 实现会读取 `children` 字段（需为 `Vec<Self>`），
-    /// 故 `#[derive(FieldAccessor)]` 且含 `children: Vec<Self>` 的结构体开箱即可作树形行；
+    ///    故 `#[derive(FieldAccessor)]` 且含 `children: Vec<Self>` 的结构体开箱即可作树形行；
     /// 2. 结构不自洽（如 `children: Vec<u64>`）或需要拼装其它类型时，手写
-    /// `TableItemData` 实现并覆写本方法，再经 [`Table::set_data_from_items`] 绑定。
+    ///    `TableItemData` 实现并覆写本方法，再经 [`Table::set_data_from_items`] 绑定。
     fn children(&self) -> Option<Vec<Box<dyn TableItemData>>> {
         None
     }
@@ -457,11 +457,10 @@ impl TableColumn {
     /// 把宽度钳进本列的 `[min_width, max_width]` 区间（拖拽/自适应分摊共用）。
     pub fn clamp_width(&self, w: f32) -> f32 {
         let mut v = w.max(self.min_width.max(8.0));
-        if let Some(max) = self.max_width {
-            if max > 0.0 {
+        if let Some(max) = self.max_width
+            && max > 0.0 {
                 v = v.min(max.max(self.min_width.max(8.0)));
             }
-        }
         v
     }
 
@@ -1154,7 +1153,7 @@ impl Table {
     /// 再按展开态展开为可见扁平行 `data`；普通表格直接搬入 `data`。
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TableItemData>>) {
         self.source_data = items;
-        if !self.tree_enabled && self.source_data.iter().any(|i| i.children().map_or(false, |c| !c.is_empty())) {
+        if !self.tree_enabled && self.source_data.iter().any(|i| i.children().is_some_and(|c| !c.is_empty())) {
             self.tree_enabled = true;
         }
         if self.tree_enabled {
@@ -1229,12 +1228,11 @@ impl Table {
     /// 递归收集带子行的节点 key（供 `expand_all_tree_rows` 使用）。
     fn collect_tree_keys(nodes: &[Box<dyn TableItemData>], out: &mut HashSet<String>) {
         for n in nodes {
-            if let Some(kids) = n.children() {
-                if !kids.is_empty() {
+            if let Some(kids) = n.children()
+                && !kids.is_empty() {
                     out.insert(n.key());
                     Self::collect_tree_keys(&kids, out);
                 }
-            }
         }
     }
 
@@ -1398,11 +1396,10 @@ impl Table {
             &mut self.hovered_col,
             &mut self.group_column,
         ] {
-            if let Some(r) = *idx {
-                if let Some(p) = group.iter().position(|&i| i == r) {
+            if let Some(r) = *idx
+                && let Some(p) = group.iter().position(|&i| i == r) {
                     *idx = Some(group[dnd_mapped_index(p, pos, to)]);
                 }
-            }
         }
         true
     }
@@ -1496,13 +1493,11 @@ impl Table {
             .iter()
             .find(|c| c.tag == "TableRowLayout")
             .and_then(|c| c.children.first())
-        {
-            if let Some(live) = self.row_layout_template.as_mut() {
+            && let Some(live) = self.row_layout_template.as_mut() {
                 let mut one = vec![live.clone()];
                 sync_baked_styles(&mut one, std::slice::from_ref(row_tpl));
                 *live = one.remove(0);
             }
-        }
     }
 
     // ========== 列管理 ==========
@@ -1595,7 +1590,7 @@ impl Table {
     /// 开关全部列的拖拽调宽能力（DSL `column-resizable: false`）。
     pub fn set_columns_resizable(&mut self, resizable: bool) {
         self.columns_resizable = resizable;
-        for c in self.columns.iter_mut() {
+        for c in &mut self.columns {
             c.resizable = resizable;
         }
     }
@@ -1752,7 +1747,7 @@ impl Table {
                 }
                 if self.columns[i].resizable {
                     let d = (mx - right).abs();
-                    if d <= HOT && best.map_or(true, |(_, bd)| d < bd) {
+                    if d <= HOT && best.is_none_or(|(_, bd)| d < bd) {
                         best = Some((i, d));
                     }
                 }
@@ -1874,11 +1869,10 @@ impl Table {
     /// 取 `row-style` 回调对该行的结果（带单行缓存：同一行背景 + 多列文本连续查询不重复跑回调）。
     fn row_style_callback_at(&self, row_idx: usize) -> Option<TableRowStyle> {
         let name = self.row_style.as_ref()?;
-        if let Some((ri, cached)) = &*self.row_style_cache.borrow() {
-            if *ri == row_idx {
+        if let Some((ri, cached)) = &*self.row_style_cache.borrow()
+            && *ri == row_idx {
                 return cached.clone();
             }
-        }
         let f = {
             let map = TABLE_ROW_STYLES.read().unwrap();
             map.get(name).copied()
@@ -1904,7 +1898,7 @@ impl Table {
     /// 设置表级可编辑属性：为 true 时让所有列变为可编辑（等价于 DSL 中 Table 的 editable: true）
     pub fn set_editable(&mut self, editable: bool) {
         if editable {
-            for col in self.columns.iter_mut() {
+            for col in &mut self.columns {
                 col.editable = true;
             }
         }
@@ -1973,7 +1967,7 @@ impl Table {
         let total: f32 = self.columns.iter().map(|c| c.width).sum();
         if total > 0.0 && total < avail {
             let scale = avail / total;
-            for col in self.columns.iter_mut() {
+            for col in &mut self.columns {
                 // 分摊后仍需满足各列 min/max 约束（否则 max-width 会被自适应拉伸突破）
                 col.width = col.clamp_width(col.width * scale);
             }
@@ -2347,7 +2341,7 @@ impl Table {
         // 行序/行集变了（排序、分组、拖拽换序、树展开）：按行下标记忆的样式缓存当场作废，
         // 否则排序后首个绘制行可能复用上一帧「同下标不同数据」的旧背景色（改了数据不改背景）。
         *self.row_style_cache.borrow_mut() = None;
-        if self.group_column.is_some() && !self.group_column.map_or(false, |c| c < self.columns.len()) {
+        if self.group_column.is_some() && !self.group_column.is_some_and(|c| c < self.columns.len()) {
             self.group_column = None;
         }
         let Some(col) = self.group_column else {
@@ -2754,7 +2748,7 @@ impl Table {
     /// 两档护栏：
     /// - **完全未声明** ⇒ 仍取历史缺省 `(10, 10)`，既有页面逐像素不变（零回归）；
     /// - **显式声明（含 `padding: 0px`）** ⇒ 按声明值走。后者若按「四值全 0」判定会被误判成
-    /// 未声明，让胶囊凭空加宽 20px，故这里以「属性键是否存在」而非「值是否为 0」分档。
+    ///   未声明，让胶囊凭空加宽 20px，故这里以「属性键是否存在」而非「值是否为 0」分档。
     fn cell_tag_hpad(component: &Component) -> (f32, f32) {
         let declared = [
             "padding", "padding-left", "padding-right", "padding-top", "padding-bottom",
@@ -2859,11 +2853,10 @@ impl Table {
             Rectangle::new(x as i32, y as i32, width as i32, height as i32)
         };
         let mut draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
-        if border_width > 0.0 {
-            if let Some(bc) = border_color {
+        if border_width > 0.0
+            && let Some(bc) = border_color {
                 draw_attr = draw_attr.stroke_attr(StrokeAttr::new().line_width(border_width as u32).color_style(ColorStyle::Color(bc)));
             }
-        }
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
         // 按钮文本居中（真实测量宽度）
@@ -3205,22 +3198,21 @@ impl Table {
         }
 
         // 列宽拖拽热区优先：表头带内列右缘 ±3px 直接进入调宽拖拽，不触发排序/列序拖拽。
-        if my >= self.y && my <= self.y + self.header_height {
-            if let Some(ci) = self.hit_resize_border(mx, my) {
+        if my >= self.y && my <= self.y + self.header_height
+            && let Some(ci) = self.hit_resize_border(mx, my) {
                 self.cancel_scroll_anim(true);
                 self.resize_col = Some(ci);
                 self.resize_start_x = mx;
                 self.resize_start_width = self.columns[ci].width;
                 return None;
             }
-        }
 
         // 检查是否点击了表头（hit_col 同时覆盖锁定列带与可滚带）
         if my >= self.y && my <= self.y + self.header_height {
             // 多级表头：仅叶子格所在层带参与排序，上层分组标题点击不排序；
             // 叶子格顶缘按列取（短链列的叶子自上面几层就开始贯通）。
-            if let Some(i) = self.hit_col(mx) {
-                if my >= self.header_leaf_top(i) {
+            if let Some(i) = self.hit_col(mx)
+                && my >= self.header_leaf_top(i) {
                     self.sort_by_column(i);
                     return Some(TableClickInfo {
                         row_index: 0,
@@ -3229,7 +3221,6 @@ impl Table {
                         child_handler: None,
                     });
                 }
-            }
             return None;
         }
 
@@ -3330,12 +3321,11 @@ impl Table {
         let mut edit_col = col_index;
         if let Some(f) = self.span_fn_active() {
             let grid = self.build_span_grid(f);
-            if let Some(cell) = grid.get(slot).and_then(|r| r.get(col_index)) {
-                if let CellSpan::Covered { owner } = *cell {
+            if let Some(cell) = grid.get(slot).and_then(|r| r.get(col_index))
+                && let CellSpan::Covered { owner } = *cell {
                     edit_row = self.slot_to_data(owner.0).unwrap_or(row_index);
                     edit_col = owner.1;
                 }
-            }
         }
 
         if edit_row < self.data.len()
@@ -3360,8 +3350,8 @@ impl Table {
 
     /// 确认编辑，将编辑文本写回数据
     pub fn commit_edit(&mut self) {
-        if let (Some(row), Some(col)) = (self.editing_row, self.editing_col) {
-            if row < self.data.len() && col < self.columns.len() {
+        if let (Some(row), Some(col)) = (self.editing_row, self.editing_col)
+            && row < self.data.len() && col < self.columns.len() {
                 let field = self.columns[col].field.clone();
                 let value = self.editing_text.clone();
                 self.data[row].set_value(&field, &value);
@@ -3370,7 +3360,6 @@ impl Table {
                 self.edit_overrides.insert((row, field.clone()), value.clone());
                 self.last_committed = Some((row, field, value));
             }
-        }
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
@@ -3926,7 +3915,7 @@ impl Table {
         }
         // 声明了 `elide` 方向（start/middle）时走与 Label 同源的统一省略；
         // `end`/未声明沿用既有「逐字回退 + …」（measure_width 同源，零回归）。
-        let mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
+        let mode = crate::component::widget::text_overflow::Elide::from_dsl(&self.elide);
         if mode == crate::component::widget::text_overflow::Elide::Start
             || mode == crate::component::widget::text_overflow::Elide::Middle
         {
@@ -4029,9 +4018,9 @@ impl Table {
                 lines.push(String::new());
             }
             // 行数被砍 ⇒ 末行必须让用户看出「下面还有」：补 `…`（已带则不动，不叠两个）。
-            if cap_cut {
-                if let Some(last) = lines.last_mut() {
-                    if !last.ends_with('\u{2026}') {
+            if cap_cut
+                && let Some(last) = lines.last_mut()
+                    && !last.ends_with('\u{2026}') {
                         let cand = format!("{}\u{2026}", last);
                         *last = if self.measure_width(render, &cand, font_size) <= avail_w {
                             cand
@@ -4039,8 +4028,6 @@ impl Table {
                             self.fit_text(render, &cand, font_size, avail_w)
                         };
                     }
-                }
-            }
         } else {
             // 存量口径（未声明 `max-lines`）：一格只画一行。
             // 必须**先切掉首个硬换行之后的部分**再截断：渲染层位图高度现已按实际行数算
@@ -4142,7 +4129,7 @@ impl Table {
         let sum: f32 = widths.iter().sum();
         if sum > 0.0 {
             let k = geo.w / sum;
-            for w in widths.iter_mut() {
+            for w in &mut widths {
                 *w *= k;
             }
         }
@@ -4355,11 +4342,9 @@ impl Table {
                 // 否则子件按 `gravity` 下移后半截点不动。未声明时 child_y == item_y，逐位不变。
                 if mx >= child_x && mx <= child_x + child_width
                     && my >= child_y && my <= child_y + child_height
-                {
-                    if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+                    && let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                         return Some(handler.clone());
                     }
-                }
             }
             return None;
         }
@@ -4388,11 +4373,10 @@ impl Table {
                 .unwrap_or((self.row_height - 12.0).max(16.0))
                 .min(self.row_height);
             let cy = cell_y + (self.row_height - ch) / 2.0;
-            if mx >= cx && mx <= cx + cw && my >= cy && my <= cy + ch {
-                if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
+            if mx >= cx && mx <= cx + cw && my >= cy && my <= cy + ch
+                && let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                     return Some(handler.clone());
                 }
-            }
         }
         None
     }
@@ -5167,8 +5151,8 @@ impl Table {
             //
             // 默认值＝跟随表级：**只有能解析的列级色才铺**。写坏的串不铺，表级底色自然透出——
             // 若走 `resolve_paint`，非法值会被回退成主题 surface 实心块，反而把表级配色盖掉。
-            if is_leaf && j == i + 1 {
-                if let Some(col_bg) = self.columns[c0]
+            if is_leaf && j == i + 1
+                && let Some(col_bg) = self.columns[c0]
                     .header_bg_color
                     .as_ref()
                     .and_then(|c| crate::ui::gradient_util::parse_color_style(c))
@@ -5177,18 +5161,16 @@ impl Table {
                     let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(col_bg));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
                 }
-            }
 
             // 排序高亮 / 分组预览高亮：仅叶子单列（多级下不铺满整条表头，避免误读）
-            if is_leaf && j == i + 1 {
-                if Some(c0) == self.sort_column || self.group_preview_col.get() == Some(c0) {
+            if is_leaf && j == i + 1
+                && (Some(c0) == self.sort_column || self.group_preview_col.get() == Some(c0)) {
                     let alpha: u8 = if Some(c0) == self.group_preview_col.get() { 88 } else { 40 };
                     let hl = Color::rgba(theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, alpha);
                     let r = Rectangle::new(x as i32, self.y as i32, width as i32, self.header_height as i32);
                     let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(hl)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
                 }
-            }
 
             // 表头两族线：竖线画在合并格右缘（覆盖本格实际跨的层高），
             // 横线仅在单元格未贯通到底时补一条底缘（开关 `header-column-line` / `header-row-line`）。
@@ -5217,7 +5199,7 @@ impl Table {
             // 落在表头下缘（自 body_top 起），补上「数据格有 tooltip、表头没有」的缺口。
             // 命中判据「悬停表头列落在本格覆盖列区间 `cols[i..j]`」，兼容多级/合并表头。
             if display_title != title
-                && self.hovered_header_col.map_or(false, |hc| cols[i..j].contains(&hc))
+                && self.hovered_header_col.is_some_and(|hc| cols[i..j].contains(&hc))
             {
                 *self.cell_tooltip.borrow_mut() = Some(CellTooltip {
                     text: header_name,
@@ -5275,7 +5257,7 @@ impl Table {
         let font_size = 13.0;
         let cy = y + self.row_height / 2.0;
         crate::common::icon_draw::draw_chevron(
-            render, self.x + 12.0, cy, 3.0, 3.0, 1.6, theme.on_surface_color.clone(),
+            render, self.x + 12.0, cy, 3.0, 3.0, 1.6, theme.on_surface_color,
             if collapsed { b'r' } else { b'd' },
         );
         let label = format!("{}（{}）", g.key, g.members.len());
@@ -5353,13 +5335,11 @@ impl Table {
         let col = &self.columns[col_idx];
 
         // span-method：覆盖格与合并锚点均跳过（锚点留待 pass 2 置顶绘制）
-        if let Some(g) = grid {
-            if let Some(cell) = g.get(self.data_to_slot(row_idx).unwrap_or(row_idx)).and_then(|rowg| rowg.get(col_idx)) {
-                if !matches!(cell, CellSpan::Plain) {
+        if let Some(g) = grid
+            && let Some(cell) = g.get(self.data_to_slot(row_idx).unwrap_or(row_idx)).and_then(|rowg| rowg.get(col_idx))
+                && !matches!(cell, CellSpan::Plain) {
                     return;
                 }
-            }
-        }
 
         let row_data = &self.data[row_idx];
         let is_hovered = self.hovered_row == Some(row_idx);
@@ -5434,7 +5414,7 @@ impl Table {
                     let ax = x_offset + 4.0 + depth as f32 * 14.0;
                     let ay = y + self.row_height / 2.0;
                     crate::common::icon_draw::draw_chevron(
-                        render, ax, ay, 3.0, 3.0, 1.6, theme.on_surface_color.clone(),
+                        render, ax, ay, 3.0, 3.0, 1.6, theme.on_surface_color,
                         if self.tree_row_expanded(row_idx) { b'd' } else { b'r' },
                     );
                 }
@@ -5481,13 +5461,11 @@ impl Table {
             // （用户需求「表格文本要能鼠标划选并复制」）：选区高亮带画在文字之前，
             // 底色不盖字；边界下标直接取按下/拖拽解析出的那一张，故高亮与光标落位逐像素对齐。
             // 多行格不参与划选（见 `text_cell_at`），此处再守一道，防「选区建立后才改回多行」的陈旧态。
-            if geo.lines.len() == 1 {
-                if let Some(sel) = self.text_selection.as_ref() {
-                    if sel.0 == row_idx && sel.1 == col_idx {
+            if geo.lines.len() == 1
+                && let Some(sel) = self.text_selection.as_ref()
+                    && sel.0 == row_idx && sel.1 == col_idx {
                         self.draw_text_selection(render, &geo, sel.2, sel.3);
                     }
-                }
-            }
 
             // 逐行各发一次 `Shape::Text`（与 Label / TextArea 同一条多行口径）。
             // 渲染层位图高已按实际行数算，故每行都能完整落地；单行格只循环一次，
@@ -5903,19 +5881,17 @@ impl Widget for Table {
         // ⓪  行集先落地：后面每一步（排序 / 按 key 找回勾选与选中）都要以「有行的 data」
         //    为坐标系，空表回注等于全部落空。仅在新实例**仍无行**时回灌：本钩子跑在数据 RE-SYNC
         //    与 `{{}}` 绑定重放**之后**，绑定表此刻已由模型推下新行，不得用重建前的旧行盖掉。
-        if let Some(rows) = st.rows {
-            if self.data.is_empty() && !rows.is_empty() {
+        if let Some(rows) = st.rows
+            && self.data.is_empty() && !rows.is_empty() {
                 self.set_data_from_items(rows);
             }
-        }
         // ① 排序先落地：后面按 key 找回下标要以「施加过排序的 data」为坐标系
-        if let Some((col, ascending)) = st.sort {
-            if col < self.columns.len() {
+        if let Some((col, ascending)) = st.sort
+            && col < self.columns.len() {
                 self.sort_column = Some(col);
                 self.sort_ascending = ascending;
                 self.apply_sort();
             }
-        }
         // ② 树展开：**整体替换**而非并入——快照就是该 widget id 的权威运行期态。
         //    典型分歧场景是 DSL `expand-all: true` 下用户手动折叠：旧实例已把隐式全展开
         //    物化成显式集合，回注时须同时关掉隐式标志，否则被折叠的节点会重新撑开。
@@ -5974,13 +5950,12 @@ impl Widget for Table {
             if self.hit_resize_border(x, y).is_some() {
                 return None;
             }
-            if let Some(i) = self.hit_col(x) {
-                if self.cols_in_group(FixedColumn::None).contains(&i) {
+            if let Some(i) = self.hit_col(x)
+                && self.cols_in_group(FixedColumn::None).contains(&i) {
                     self.drag_col_source.set(Some(i));
                     let rect = self.col_screen_rect(i);
                     return Some((i, self.columns[i].title.clone(), rect));
                 }
-            }
             return None;
         }
         if self.row_height <= 0.0 {
@@ -6106,8 +6081,8 @@ impl Widget for Table {
         // 落点插入位与幽灵/插入线同一口径（drop_index_at），表头以下才重排行。
         // 后半：行拖到表头带 = 按命中列分组/解除分组（组件内部结构变化，
         // 不回写绑定模型 → Restructured）；分组激活时身体区落放不做跨组行重排（交 @drop）。
-        if y <= self.y + self.header_height {
-            if let Some(i) = self.hit_col(x).filter(|i| self.cols_in_group(FixedColumn::None).contains(i)) {
+        if y <= self.y + self.header_height
+            && let Some(i) = self.hit_col(x).filter(|i| self.cols_in_group(FixedColumn::None).contains(i)) {
                 let target = if self.group_column == Some(i) { None } else { Some(i) };
                 return if self.set_group_column(target) {
                     DndAuto::Restructured
@@ -6116,7 +6091,6 @@ impl Widget for Table {
                 };
             }
             // 表头带但未命中可滚列（gutter/锁定列缝）：回退旧语义＝插到第 0 行。
-        }
         if self.group_column.is_some() {
             return DndAuto::Ignored;
         }
@@ -6274,15 +6248,14 @@ impl Widget for Table {
         self.draw_fixed_column_lines(render);
 
         // 列宽拖拽提示线：在表格最上层描一道主色竖线，标示当前正在调的列边界
-        if let Some(ci) = self.resize_col {
-            if ci < self.columns.len() {
+        if let Some(ci) = self.resize_col
+            && ci < self.columns.len() {
                 let theme = crate::theme::get_theme();
                 let right = self.col_x(ci) + self.columns[ci].width;
                 let rect = Rectangle::new((right - 1.0) as i32, self.y as i32, 2, self.height as i32);
                 let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
             }
-        }
 
         // 外框最后画：表头底色、行背景与行/列分隔线都是「铺满整表矩形」的，
         // 若先画外框会被它们逐条盖掉（顶部被表头底色、左右被行背景、底部被末行背景/行线），
@@ -6415,16 +6388,13 @@ impl Hoverable for Table {
 
         // 计算悬停的行槽位并映射到数据行（后半：分组带行无悬停/列悬停态）
         self.hovered_header_col = None;
-        match self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
-            Some((_, RowSlot::Data(row_index))) => {
-                self.hovered_row = Some(row_index);
-                // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
-                self.hovered_col = self.hit_col(mx);
-            }
-            _ => {
-                self.hovered_row = None;
-                self.hovered_col = None;
-            }
+        if let Some((_, RowSlot::Data(row_index))) = self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
+            self.hovered_row = Some(row_index);
+            // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
+            self.hovered_col = self.hit_col(mx);
+        } else {
+            self.hovered_row = None;
+            self.hovered_col = None;
         }
     }
 

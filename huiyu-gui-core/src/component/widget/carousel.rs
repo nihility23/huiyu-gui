@@ -82,12 +82,9 @@ impl Carousel {
     /// 追加一个图片幻灯片：从 `src` 路径加载图片（路径解析与 Image 控件一致），
     /// `content` 为叠加显示的标题。加载失败时退化为纯文本幻灯片（保留标题）。
     pub fn add_image_item(&mut self, content: &str, src: &str) {
-        match Self::load_rgba(src) {
-            Some((data, w, h)) => self.items.push(CarouselItem::with_image(content, data, w, h)),
-            None => {
-                tracing::warn!("Carousel: image '{}' 加载失败，退化为文本幻灯片", src);
-                self.items.push(CarouselItem::new(content));
-            }
+        if let Some((data, w, h)) = Self::load_rgba(src) { self.items.push(CarouselItem::with_image(content, data, w, h)) } else {
+            tracing::warn!("Carousel: image '{}' 加载失败，退化为文本幻灯片", src);
+            self.items.push(CarouselItem::new(content));
         }
     }
 
@@ -160,12 +157,11 @@ impl Carousel {
 
             for i in 0..self.items.len() {
                 let dot_x = start_x + (i as f32) * dot_spacing;
-                if mx >= dot_x && mx <= dot_x + dot_size && my >= dot_y && my <= dot_y + dot_size {
-                    if i != self.current_index {
+                if mx >= dot_x && mx <= dot_x + dot_size && my >= dot_y && my <= dot_y + dot_size
+                    && i != self.current_index {
                         self.go_to(i);
                         return true;
                     }
-                }
             }
         }
 

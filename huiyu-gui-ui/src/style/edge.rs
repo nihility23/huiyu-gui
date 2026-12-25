@@ -1,7 +1,6 @@
 //! 边缘/间距模块
 //! 
 /// 定义四边（上下左右）的数据结构，用于表示边距和内边距。
-
 use crate::style::unit::Unit;
 
 /// 边缘结构体
@@ -23,15 +22,15 @@ pub struct Edge{
 impl Edge{
     pub fn new(left:&str,right:&str,top:&str,bottom:&str) -> Self{
         Self{
-            left:Unit::str_to_unit(left).unwrap_or(Unit::default()),
-            right:Unit::str_to_unit(right).unwrap_or(Unit::default()),
-            top:Unit::str_to_unit(top).unwrap_or(Unit::default()),
-            bottom:Unit::str_to_unit(bottom).unwrap_or(Unit::default()),
+            left:Unit::str_to_unit(left).unwrap_or_default(),
+            right:Unit::str_to_unit(right).unwrap_or_default(),
+            top:Unit::str_to_unit(top).unwrap_or_default(),
+            bottom:Unit::str_to_unit(bottom).unwrap_or_default(),
         }
     }
 
     pub fn new_same(value: &str) -> Self{
-        let v = Unit::str_to_unit(value).unwrap_or(Unit::default());
+        let v = Unit::str_to_unit(value).unwrap_or_default();
         Self{
             left:v,
             right:v,
@@ -41,8 +40,8 @@ impl Edge{
     }
 
     pub fn new_face_each(top_down: &str, left_right: &str) -> Self{
-        let top_down_unit = Unit::str_to_unit(top_down).unwrap_or(Unit::default());
-        let left_right_unit = Unit::str_to_unit(left_right).unwrap_or(Unit::default());
+        let top_down_unit = Unit::str_to_unit(top_down).unwrap_or_default();
+        let left_right_unit = Unit::str_to_unit(left_right).unwrap_or_default();
         Self{
             left:left_right_unit,
             right:left_right_unit,

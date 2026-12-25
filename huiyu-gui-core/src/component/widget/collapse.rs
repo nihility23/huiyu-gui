@@ -57,7 +57,7 @@ pub enum CollapseMode {
 impl CollapseMode {
     /// 解析 DSL / `{{}}` 绑定的模式字符串：`accordion`（含别名 `single`）→ 手风琴，
     /// 其余（含 `multiple`）→ 多开。缺省与旧行为一致，落在多开模式。
-    pub fn from_str(value: &str) -> Self {
+    pub fn from_dsl(value: &str) -> Self {
         match value.trim().to_lowercase().as_str() {
             "accordion" | "single" => CollapseMode::Accordion,
             _ => CollapseMode::Multiple,
@@ -530,7 +530,7 @@ impl Widget for Collapse {
     /// 用户偏好，需要随模型实时切换（`mode: {{collapseMode}}`），故必须走 set_attr。
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
-            "mode" => self.set_mode(CollapseMode::from_str(value)),
+            "mode" => self.set_mode(CollapseMode::from_dsl(value)),
             "header-height" | "header_height" => {
                 if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
                     self.set_header_height(v);

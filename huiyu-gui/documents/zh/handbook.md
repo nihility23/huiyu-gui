@@ -134,7 +134,7 @@
 | 视图 / 命令门面 | [widget_factory.md](../../../huiyu-gui/documents/zh/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 | 界面自动化 / 进程内事件注入 | [ui_automation.md](../../../huiyu-gui/documents/zh/ui_automation.md) | `global_api::{widget_id_by_dsl_id, trigger_widget_event, trigger_widget_event_by_id}` + `WidgetFactory::dispatch_event`（按 `(widget_id, EventType)` 注入已接线回调，不做坐标命中 / 状态切换 / 冒泡，返回 `bool` 仅表示回调是否已受理） |
 | 表达式绑定 | [binding_expression.md](../../../huiyu-gui/documents/zh/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
-| 条件分支指令 | [conditional_branch.md](../../../huiyu-gui/documents/zh/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
+| 条件分支组件 | [conditional_branch.md](../../../huiyu-gui/documents/zh/conditional_branch.md) | `Case` / `When` / `Else` 组件式条件分支（解析期脱糖到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
 | 国际化 i18n | [i18n.md](../../../huiyu-gui/documents/zh/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
 | 设置持久化 Settings | [settings.md](../../../huiyu-gui/documents/zh/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
 | 命令行与单实例 | [app-args.md](../../../huiyu-gui/documents/zh/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
@@ -1395,36 +1395,40 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 **一期不做**：`a.b` 嵌套路径、`arr[0]` 索引、方法调用、`parent.*` / 按 id 引用、`if` / `for` 语句块、
 赋值型双向绑定、嵌入 JS / Rhai 脚本引擎、响应式属性系统。
 
-### 5.2.1 条件分支指令 `if` / `else-if` / `else`
+### 5.2.1 条件分支组件 `Case` / `When` / `Else`
 
-给**连续兄弟组件**标注 `if` / `else-if` / `else` 即可写出**互斥条件分支**——求值为真的**第一个**分支
-照常构建，其余分支整棵子树**不建件、不占位、不渲染、不响应事件**：
+用 `Case` 容器 + `When` / `Else` 分支组件提供条件，即可写出**互斥条件分支**——求值为真的**第一个**
+`When` 分支照常构建，其余分支整棵子树**不建件、不占位、不渲染、不响应事件**：
 
 ```qml
 HLayout {
-    Label { if: {{mode == 0}}      text: "模式 A" }
-    Label { else-if: {{mode == 1}} text: "模式 B" }
-    Label { else: true             text: "其它模式" }   # else 的值仅占位、被忽略
+    Case {
+        When { condition: {{mode == 0}} Label { text: "模式 A" } }
+        When { condition: {{mode == 1}} Label { text: "模式 B" } }
+        Else { Label { text: "其它模式" } }
+    }
 }
 ```
 
-它是「给兄弟分支各算一个 `hidden` 标志」的**语法糖**，不是第二套显隐机制：建窗注册时
-`WidgetFactory::transform_conditional_branches` 把一条条件链**折叠**成各分支的 `hidden: {{表达式}}`
-（分支 k 的 `hidden = (C0)||…||(C_{k-1})||!(Ck)`，`else` 的 `hidden = (C0)||…`），命中语义交给运行期
-既有 `hidden` 布局通道（布局绑定 → `eval_binding_expr` → 重排 → `is_hidden_component` 级联截断）。
-**不新写第二个求值器**，locate / build / render / 事件 / 交互零改动。完整口径（分组规则、失败容错、
-作用域模型、Badge 限制）见 [conditional_branch.md](../../../huiyu-gui/documents/zh/conditional_branch.md)，可运行演示见
+它是「给分支各算一个 `hidden` 标志」的**组件形式语法**，不是第二套显隐机制：解析期
+`huiyu_gui_ui::tree::case_when::fold_case_when` 把 `Case` 结构节点**脱糖**成各分支子节点的
+`hidden: {{表达式}}` 并平铺回原位（分支 k 的 `hidden = (C0)||…||(C_{k-1})||!(Ck)`，`Else` 的
+`hidden = (C0)||…`），命中语义交给运行期既有 `hidden` 布局通道（布局绑定 → `eval_binding_expr` →
+重排 → `is_hidden_component` 级联截断）。**不新写第二个求值器**，locate / build / render / 事件 /
+交互零改动，且 `layout_results` 天然逐位对齐。完整口径（分支规则、失败容错、作用域模型、Badge 限制）
+见 [conditional_branch.md](../../../huiyu-gui/documents/zh/conditional_branch.md)，可运行演示见
 示例应用 `ac/conditional_branch`。
 
-- **分组**：连续的指令兄弟构成一条链，中间插入无指令兄弟即断链；链首必须 `if`，`else` 后至多一条且
-  居链尾，命中即锁定其后分支。孤立 `else-if`/`else`（无 `if` 前导）⇒ 告警并当普通件正常渲染（不静默隐藏）。
-- **反应式**：折叠出的 `hidden` 表达式随其引用的**视图字段**变化经 `apply_layout_bindings` 重解析、整树重建。
+- **分组**：`Case` 内按声明顺序求值 `When.condition`，首次命中即锁定其后分支；`Else` 至多一条且
+  必须居链尾。游离 `When`/`Else`（不在 `Case` 内）⇒ 告警并透传其子节点（不静默隐藏）。
+- **反应式**：脱糖出的 `hidden` 表达式随其引用的**视图字段**变化经 `apply_layout_bindings` 重解析、整树重建。
 - **作用域**：一期支持视图字段 + **Repeater 行模板**（按当前行字段/`index` 逐行求值显隐）；
   List / Tree / Table 的**虚拟化行**行作用域归 Phase 2。
 - **失败口径**：条件求值失败（语法错/未知字段/除零）⇒ 去重诊断 + 该件的 `hidden` **保持原值不翻面**
   （与 §5.2 定案 A「失败保持原值」同源，不强制把该支当作假），绝不 panic、绝不整页消失。
-- **边界**：`Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）；`if`/`else-if`/`else` 三键进
-  `UNIVERSAL_ATTRS`、由条件 pass 泛化消费（满足 catalog 门禁⑭），设计器无损 CST 逐字节还原（`d3_full_flow_roundtrip_is_lossless` 已取样 `conditional_branch.ui`）。
+- **边界**：`Badge` 根上的 `hidden` 有自有语义；`Case`/`When`/`Else` 三标签进 `RESERVED_TAGS`、
+  由解析期脱糖消费（不进 `UNIVERSAL_ATTRS`），设计器无损 CST 逐字节还原
+ （`d3_full_flow_roundtrip_is_lossless` 已取样 `conditional_branch.ui`）。
 
 ### 5.3 列表 / 模板变量 `$field` / `$index`
 

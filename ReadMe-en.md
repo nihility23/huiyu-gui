@@ -46,7 +46,7 @@ The core rendering stack is **pure Rust, self-drawn**: **tiny-skia** rasterizati
 
 ## Theme skinning
 
-Built-in `Style` rules + `var(--token)` runtime semantic palette: one palette drives both the named `Theme` and the style tokens, so switching skins **never rebuilds the widget tree** — input, scroll and pagination state are all preserved. Run `cargo run -p huiyu-gui-example` and switch between the three built-in skins from the top bar:
+Built-in `Style` rules + `var(--token)` runtime semantic palette: one palette drives both the named `Theme` and the style tokens, so switching skins **never rebuilds the widget tree** — input, scroll and pagination state are all preserved. Run `cargo run -p huiyu-gui-example` and switch between the three built-in skins from the theme bar:
 
 ![Three Huiyu GUI skins side by side: Default Blue / Eye-care Green / Elegant Purple](docs/assets/skins-compare.png)
 
@@ -61,6 +61,17 @@ Built-in `Style` rules + `var(--token)` runtime semantic palette: one palette dr
 **Elegant Purple · `#7C5CE0`**
 
 ![Huiyu GUI example launcher in Elegant Purple skin](docs/assets/skin-purple.png)
+
+## Example launcher
+
+The launcher itself is a data-driven showcase: 30 example entries are presented as a brand header, theme bar, and a six-column rounded card grid — no hand-stacked card declarations.
+
+- **GridLayout + Repeater**: `GridLayout { columns: 6 }` hosts `Repeater { model: {{cards}} }`; one delegate template expands into 30 cards (glyph badge / title / description / "Enter →") arranged in 6 columns × 5 rows.
+- **One callback, reverse lookup**: every card button uses `@click: "goto_card"` and resolves its target via `global_api::repeater_item_field(event.widget_id, "target")`.
+- **Data-driven theme bar**: `Repeater { model: {{themes}} }` expands the three skin buttons, marking the active one with `✓` and switching skins via the `skin` field.
+- **Semantic skinning**: cards / text / borders / buttons use `Style` semantic classes and `var(--page)` tokens, so theme changes never rebuild the widget tree.
+
+See [`huiyu-gui-example/assets/ui/ac/launcher.ui`](huiyu-gui-example/assets/ui/ac/launcher.ui) and [`huiyu-gui-example/src/view/launcher.rs`](huiyu-gui-example/src/view/launcher.rs).
 
 ## Quick start in 30 seconds
 

@@ -66,11 +66,10 @@ fn os_drop_cursor_pos(app: &mut Application, window_id: WindowId) -> Option<Pos>
 fn request_drop_flush_redraw(app: &Application, window_id: WindowId) {
     let wid: u64 = window_id.into();
     let windows = app.windows.blocking_read();
-    if let Some(window) = windows.get(&wid) {
-        if let Ok(win) = window.lock() {
+    if let Some(window) = windows.get(&wid)
+        && let Ok(win) = window.lock() {
             win.winit_window.request_redraw();
         }
-    }
 }
 
 /// 取窗口当前**权威** DPI 缩放因子。
@@ -81,8 +80,8 @@ fn request_drop_flush_redraw(app: &Application, window_id: WindowId) {
 ///
 /// 取源优先级（针对"拖拽期窗口 DPI 上下文滞后"这一实测时序坑专门排序）：
 /// 1. **窗口当前所在显示器的 scale_factor**（`current_monitor()` → `GetDpiForMonitor`）：
-/// 窗口中心一越过屏幕边界，`MonitorFromWindow` 即返回新屏，其 DPI 立刻是 96——不受 PMv2
-/// 拖拽过程中窗口自身 DPI 上下文要等落位/松手才更新的滞后影响，是最早可用的权威信号。
+///    窗口中心一越过屏幕边界，`MonitorFromWindow` 即返回新屏，其 DPI 立刻是 96——不受 PMv2
+///    拖拽过程中窗口自身 DPI 上下文要等落位/松手才更新的滞后影响，是最早可用的权威信号。
 /// 2. `GetDpiForWindow`（经 HWND）：落位后精确，但拖拽期可能仍返回旧屏值，作次选兜底。
 /// 3. winit `scale_factor()`：前两者皆不可得（旧系统 / 非 Windows / 句柄异常）时的最终兜底。
 fn live_scale(win: &WinitWindow) -> f32 {
@@ -97,13 +96,11 @@ fn live_scale(win: &WinitWindow) -> f32 {
         }
         // 2) GetDpiForWindow(HWND)。
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = win.window_handle() {
-            if let RawWindowHandle::Win32(w32) = handle.as_raw() {
-                if let Some(s) = crate::dpi_awareness::window_dpi_scale(w32.hwnd.get() as isize) {
+        if let Ok(handle) = win.window_handle()
+            && let RawWindowHandle::Win32(w32) = handle.as_raw()
+                && let Some(s) = crate::dpi_awareness::window_dpi_scale(w32.hwnd.get() as isize) {
                     return s;
                 }
-            }
-        }
     }
     win.scale_factor() as f32
 }
@@ -260,7 +257,7 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
             let mut multi_result = huiyu_gui_ui::tree::locate::locate_start_windows(&components);
             // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
             // 不盖印则 resumed 建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
-            for window_def in multi_result.windows.iter_mut() {
+            for window_def in &mut multi_result.windows {
                 window_def.ui_name = ui_name.clone();
             }
             
@@ -426,11 +423,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 window_attrs = window_attrs.with_maximized(true);
             }
             
-            if window_def.config.fullscreen || window_def.config.display_mode == "fullscreen" {
-                if let Some(monitor) = event_loop.primary_monitor() {
+            if (window_def.config.fullscreen || window_def.config.display_mode == "fullscreen")
+                && let Some(monitor) = event_loop.primary_monitor() {
                     window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                 }
-            }
             
             window_attrs = window_attrs.with_active(window_def.config.focused);
 
@@ -776,13 +772,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             return;
                         };
                         match windows.get(&window_id) {
-                            Some(window) => match window.try_lock() {
-                                Ok(win) => win.pending_resize,
-                                Err(_) => {
-                                    // 让路：下一拍 / `about_to_wait` 的补投重试
-                                    RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    return;
-                                }
+                            Some(window) => if let Ok(win) = window.try_lock() { win.pending_resize } else {
+                                // 让路：下一拍 / `about_to_wait` 的补投重试
+                                RESIZE_DEFERRED.store(true, std::sync::atomic::Ordering::Relaxed);
+                                return;
                             },
                             None => None,
                         }
@@ -832,15 +825,12 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // 处理成功 ⇒ 清掉挂起项。**只清掉自己消费的那一次**：重建期间 OS 可能已经
                         // 写进一个更新的尺寸，无条件清空会把它吞掉（表现为「拖到最后反而停在中间尺寸」）。
                         // 拿不到锁也无害：下一拍会再幂等重建一次。
-                        if let Ok(windows) = app.windows.try_read() {
-                            if let Some(window) = windows.get(&window_id) {
-                                if let Ok(mut win) = window.try_lock() {
-                                    if win.pending_resize == Some((pw, ph, psf)) {
+                        if let Ok(windows) = app.windows.try_read()
+                            && let Some(window) = windows.get(&window_id)
+                                && let Ok(mut win) = window.try_lock()
+                                    && win.pending_resize == Some((pw, ph, psf)) {
                                         win.pending_resize = None;
                                     }
-                                }
-                            }
-                        }
                         // handle_window_resize 内部已 draw() + on_dirty_update；若它因 view 缺失等
                         // 早退未绘制，needs_full_redraw（Resized 置位）仍为真，这里兜底补一次全量
                         // draw 后**直接返回**，不再落入下方增量 render_dirty_window —— 避免 resize
@@ -1099,11 +1089,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         return;
                     }
                 };
-                if dpi_changed {
-                    if let Some(view_id) = view_id_for_dpi {
+                if dpi_changed
+                    && let Some(view_id) = view_id_for_dpi {
                         WidgetFactory::set_view_dpi(view_id, scale_factor);
                     }
-                }
 
                 
                 tracing::debug!("=== Window Resized ===");
@@ -1312,15 +1301,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                     let dx = pos.x - prev.x;
                                     let dy = pos.y - prev.y;
                                     // 判向锁轴：累计位移超过死区时一次性确定主轴（0=未判定，1=纵，2=横）
-                                    if app.touch_axis_lock == 0 {
-                                        if let Some(ref s) = app.touch_start {
+                                    if app.touch_axis_lock == 0
+                                        && let Some(ref s) = app.touch_start {
                                             let total_dx = (pos.x - s.x).abs();
                                             let total_dy = (pos.y - s.y).abs();
                                             if total_dx.max(total_dy) >= 8.0 {
                                                 app.touch_axis_lock = if total_dx > total_dy { 2 } else { 1 };
                                             }
                                         }
-                                    }
                                     let wheel_x = if app.touch_axis_lock == 2 { -dx } else { 0.0 };
                                     let wheel_y = if app.touch_axis_lock != 2 { dy } else { 0.0 };
                                     if wheel_x.abs() >= 2.0 || wheel_y.abs() >= 2.0 {
@@ -1342,7 +1330,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                                 // 轻点（tap）：起点到抬起总位移小于 12 逻辑像素才派发点击+双击判定，
                                 // 与桌面 MouseInput 的按下即点击等效，但拖动滚动不会误触按钮。
                                 let tapped = touch.phase == TouchPhase::Ended
-                                    && app.touch_start.as_ref().map_or(false, |s| {
+                                    && app.touch_start.as_ref().is_some_and(|s| {
                                         (pos.x - s.x).abs() < 12.0 && (pos.y - s.y).abs() < 12.0
                                     });
                                 if tapped {
@@ -1459,18 +1447,16 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
         // 挂起项仍留在窗口里，等下一拍 `RedrawRequested` 消费；但「拖拽结束那一拍」之后 OS 未必
         // 再发 WM_PAINT，光等就可能永久停在旧布局。故这里在空闲时补一次 request_redraw，
         // 让它有机会被消费。只在**确实让路过**时走一次（一个原子读，常态零成本）。
-        if RESIZE_DEFERRED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            if let Ok(windows) = app.windows.try_read() {
+        if RESIZE_DEFERRED.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && let Ok(windows) = app.windows.try_read() {
                 let handles: Vec<_> = windows.values().cloned().collect();
                 for window in handles {
-                    if let Ok(win) = window.try_lock() {
-                        if win.pending_resize.is_some() {
+                    if let Ok(win) = window.try_lock()
+                        && win.pending_resize.is_some() {
                             win.winit_window.request_redraw();
                         }
-                    }
                 }
             }
-        }
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()
@@ -1565,11 +1551,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         window_attrs = window_attrs.with_maximized(true);
                     }
                     
-                    if window_config.fullscreen || window_config.display_mode == "fullscreen" {
-                        if let Some(monitor) = event_loop.primary_monitor() {
+                    if (window_config.fullscreen || window_config.display_mode == "fullscreen")
+                        && let Some(monitor) = event_loop.primary_monitor() {
                             window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                         }
-                    }
                     
                     window_attrs = window_attrs.with_active(window_config.focused);
                     

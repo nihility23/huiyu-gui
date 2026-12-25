@@ -2,7 +2,6 @@
 //! 
 /// 瀹炵幇缁勪欢鐨勫竷灞€瀹氫綅绠楁硶锛岃礋璐ｆ牴鎹粍浠跺睘鎬у拰鐖跺鍣ㄧ害鏉燂紝
 /// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
-
 use tracing::{debug, warn};
 use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};
@@ -23,7 +22,7 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
 
 /// 解析尺寸类 Number 值（width / height）为像素：
 /// - 单位为 `%`（如 `width: 30%`）→ 按父级可用空间 `available * value / 100` 换算（对齐 CSS 百分比语义，
-/// 基准为父容器内容区，即已扣除 padding/border/margin 后的 available）；
+///   基准为父容器内容区，即已扣除 padding/border/margin 后的 available）；
 /// - 其它单位/无单位 → 走 [`convert_to_px`]（px/dp/pt/hx）。
 fn resolve_number_px(value: f32, unit: Option<&str>, available: f32) -> f32 {
     if unit == Some("%") {
@@ -245,7 +244,7 @@ pub fn scale_result_about(node: &mut LayoutResult, ox: f32, oy: f32, scale: f32)
     node.y = oy + (node.y - oy) * scale;
     node.width *= scale;
     node.height *= scale;
-    for child in node.children.iter_mut() {
+    for child in &mut node.children {
         scale_result_about(child, ox, oy, scale);
     }
 }
@@ -368,9 +367,9 @@ pub fn component_alpha(component: &Component) -> u8 {
 ///
 /// 返回 `None` = 不可解析。调用方各自决定兜底语义，这是**刻意**不合并成一处的部分：
 /// - [`component_alpha`]（读组件树静态声明）把 `None` 折成 **255**——「写了个看不懂的 opacity」
-/// 等价于「没写」，与属性缺失同值；
+///   等价于「没写」，与属性缺失同值；
 /// - 运行期写入（`{{}}` 绑定重放 / 内层件穿透 / 动画补间帧）把 `None` 当作**保持现值不变**——
-/// 表达式的瞬时坏值不该把已经生效的透明度抹成不透明。
+///   表达式的瞬时坏值不该把已经生效的透明度抹成不透明。
 pub fn alpha_from_text(text: &str) -> Option<u8> {
     let text = text.trim();
     if text.is_empty() {
@@ -421,7 +420,7 @@ pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
 ///
 /// 值形态：
 /// - 单值 `gravity: center` → 两轴都定；`gravity: bottom` 只钉垂直轴，水平轴保持未声明，
-/// 由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
+///   由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
 /// - 组合值 `gravity: "left|bottom"` 或裸写 `gravity: left|bottom` → 逐轴各定其一。分隔符兼容 `|` 与空格。
 /// - 连字符写法归一为下划线后再查表（`center-vertical` ≡ `center_vertical`）。
 /// - 大小写不敏感。
@@ -651,9 +650,9 @@ pub struct FlowPlanItem {
 ///
 /// 断行规则（定案）：
 /// - **单项超宽不强行拆**：一行只有这件时无论如何都留下（CSS `min-content` 口径），
-/// 否则一个比容器还宽的子件会被切成 1px 高的碎片；
+///   否则一个比容器还宽的子件会被切成 1px 高的碎片；
 /// - 换行只发生在「本行已有件且这件放不下」，行首不留前置 `space`、行末不计尾部 `space`
-/// （`trailing` 由调用方按既有「相邻可见子件之间才插 `space`」的口径折进来）；
+///   （`trailing` 由调用方按既有「相邻可见子件之间才插 `space`」的口径折进来）；
 /// - `main_available <= 0` ⇒ 全部单行（无从判定放不放得下）。
 pub fn flow_wrap_plan(items: &[(f32, f32, f32)], main_available: f32, line_spacing: f32) -> Vec<FlowPlanItem> {
     let mut out = vec![FlowPlanItem::default(); items.len()];
@@ -803,7 +802,7 @@ fn flow_line_uses(plan: &[FlowPlanItem], items: &[(f32, f32, f32)]) -> Vec<f32> 
     let lines = plan.iter().map(|p| p.line + 1).max().unwrap_or(0);
     let mut uses = vec![0.0f32; lines];
     for (i, p) in plan.iter().enumerate() {
-        let same_line_next = plan.get(i + 1).map_or(false, |n| n.line == p.line);
+        let same_line_next = plan.get(i + 1).is_some_and(|n| n.line == p.line);
         let end = p.main_start + items[i].0 + if same_line_next { items[i].2 } else { 0.0 };
         uses[p.line] = uses[p.line].max(end);
     }
@@ -1155,7 +1154,7 @@ fn flow_content_extent(component: &Component, key: &str, context_available: f32,
 fn translate_result(node: &mut LayoutResult, dx: f32, dy: f32) {
     node.x += dx;
     node.y += dy;
-    for child in node.children.iter_mut() {
+    for child in &mut node.children {
         translate_result(child, dx, dy);
     }
 }
@@ -1406,11 +1405,9 @@ impl WindowConfig {
                     AttrValue::Color(c) | AttrValue::String(c) => Some(c.trim().to_string()),
                     _ => None,
                 })
-            {
-                if !v.is_empty() {
+                && !v.is_empty() {
                     config.background_color = v;
                 }
-            }
         }
 
         // 常驻层开关：`persistent-layer: none|all|auto`（也接受布尔 `false|true`），
@@ -1766,7 +1763,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
     let mut windows = Vec::new();
     let mut non_window_layouts = Vec::new();
     
-    for component in tree.iter() {
+    for component in tree {
         if component.tag == "Window" {
             let config = WindowConfig::from_component(component);
             let mut layouts = Vec::new();
@@ -1957,7 +1954,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
     if is_scale_container(&component.tag) {
         let s = component_scale(component);
         if (s - 1.0).abs() > 1e-4 {
-            for child in children_results.iter_mut() {
+            for child in &mut children_results {
                 scale_result_about(child, x, y, s);
             }
         }
@@ -2478,7 +2475,7 @@ pub fn propagate_form_attrs(tree: &mut Vec<Component>) {
             let inline = node.attributes.get("inline").cloned();
             let show_msg = node.attributes.get("show-message").cloned();
             let hide_ast = node.attributes.get("hide-required-asterisk").cloned();
-            for item in node.children.iter_mut() {
+            for item in &mut node.children {
                 if item.tag != "FormItem" {
                     continue;
                 }
@@ -2811,7 +2808,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     } else if columns > 0 {
         columns
     } else if rows_attr > 0 {
-        if rows_attr >= cell_count { cell_count.max(1) } else { (cell_count + rows_attr - 1) / rows_attr }
+        if rows_attr >= cell_count { cell_count.max(1) } else { cell_count.div_ceil(rows_attr) }
     } else {
         cell_count.max(1)
     };
@@ -2857,7 +2854,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             [occupancy.len() + sr, 0]
         };
         let mut placed = None;
-        for &limit in limits.iter() {
+        for &limit in &limits {
             if limit == 0 {
                 break;
             }
@@ -2873,11 +2870,10 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         // 占用表**只长不缩**：`Vec::resize_with` 在新长度更小时会把尾部截掉，而落位顺序与
         // 行号无关（列优先下第 2 件常落在比第 1 件更靠前的行），直接 resize 会连带删掉
         // 已登记的高行号占位，表现为后到的件把别人占过的格子又占一遍。
-        if let Some(extra) = (r + sr).checked_sub(occupancy.len()) {
-            if extra > 0 {
+        if let Some(extra) = (r + sr).checked_sub(occupancy.len())
+            && extra > 0 {
                 occupancy.resize_with(occupancy.len() + extra.max(1), || vec![false; sim_cols]);
             }
-        }
         for rr in r..r + sr {
             for cc in c..c + sc {
                 occupancy[rr][cc] = true;
@@ -3321,11 +3317,10 @@ pub fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
     
     if padding_left == 0.0 && padding_top == 0.0 && padding_right == 0.0 && padding_bottom == 0.0 {
         // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?padding: 10px 20px锛?
-        if let Some(v) = component.attributes.get("padding") {
-            if let Some(box4) = expand_box_shorthand(v) {
+        if let Some(v) = component.attributes.get("padding")
+            && let Some(box4) = expand_box_shorthand(v) {
                 return box4;
             }
-        }
         let padding = get_attr_as_float(component, "padding", 0.0);
         if padding > 0.0 {
             return (padding, padding, padding, padding);
@@ -3347,11 +3342,10 @@ fn get_margins(component: &Component) -> (f32, f32, f32, f32) {
     
     if margin_left == 0.0 && margin_top == 0.0 && margin_right == 0.0 && margin_bottom == 0.0 {
         // 绠€鍐欏舰寮忥細鏀寔 CSS 椋庢牸鐨?1~4 涓€硷紙濡?margin: 10px 20px锛?
-        if let Some(v) = component.attributes.get("margin") {
-            if let Some(box4) = expand_box_shorthand(v) {
+        if let Some(v) = component.attributes.get("margin")
+            && let Some(box4) = expand_box_shorthand(v) {
                 return box4;
             }
-        }
         let margin = get_attr_as_float(component, "margin", 0.0);
         if margin > 0.0 {
             return (margin, margin, margin, margin);
@@ -4170,12 +4164,12 @@ fn is_layout_channel_wrap_text_candidate(component: &Component, dimension: &str)
 ///
 /// 两条规则：
 /// 1. 子件在该轴写 `match_parent` / `weight` ⇒ **不**把父的可用尺寸当成自己的贡献。
-/// 父靠子撑开、子又靠父满铺是循环定义，必须选一边：这里按**内在尺寸**口径退化为该子件
-/// 自己的内容尺寸（与 CSS 固有宽度把百分比当 `auto` 同向）。改造前这里拿到的是随手写死的
-/// 800×600，于是一个 `height: match_parent` 的 Label 就把 `wrap_content` 行盒顶到 600，
-/// 同容器其余行全部被推到窗外（实测症状）。
+///    父靠子撑开、子又靠父满铺是循环定义，必须选一边：这里按**内在尺寸**口径退化为该子件
+///    自己的内容尺寸（与 CSS 固有宽度把百分比当 `auto` 同向）。改造前这里拿到的是随手写死的
+///    800×600，于是一个 `height: match_parent` 的 Label 就把 `wrap_content` 行盒顶到 600，
+///    同容器其余行全部被推到窗外（实测症状）。
 /// 2. 其余取值（定长 / 百分比 / 缺省）⇒ 用**真实**可用宽高上下文求解，`width: 50%` 终于按
-/// 父实际可用宽折算而不是按 800 折。
+///    父实际可用宽折算而不是按 800 折。
 ///
 /// 只量「子件给父盒贡献多少」；**落位**侧仍按父盒最终尺寸把 `match_parent` 子件铺满（父宽已
 /// 由内容定下），故不会出现「测量让位、落位又撑爆」的两套口径。
@@ -6119,7 +6113,7 @@ Window { width: 320 height: 220
         assert!(defs[0].ui_name.is_empty(), "locate 侧不得凭空猜测来源名");
         assert_eq!(defs[0].view_ui_name(), "心电信息管理系统");
 
-        for d in defs.iter_mut() {
+        for d in &mut defs {
             d.ui_name = "ui/login".to_string();
         }
         // 盖印后：`.ui` 名压过标题（常驻层名单 / get_id_by_ui_name 等均按它比对），标题只留给 view_name。

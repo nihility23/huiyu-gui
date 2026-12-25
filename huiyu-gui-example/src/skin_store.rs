@@ -50,6 +50,8 @@ pub const ALL: [Skin; 3] = [Skin::Blue, Skin::Green, Skin::Purple];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkinPalette {
     // ---- 容器与文字 ----
+    /// 页面底色（启动中心浅色画布，随主题淡染）
+    pub page: &'static str,
     /// 常驻导航 Rail / 品牌标识底色（在浅色栏上保持 ≥ 5:1 对比度）
     pub bar_bg: &'static str,
     /// 页面主渐变背景
@@ -96,6 +98,7 @@ impl SkinPalette {
     /// 展开为框架运行期样式 token 表。
     pub fn tokens(self) -> HashMap<String, String> {
         HashMap::from([
+            ("page".into(), self.page.into()),
             ("bar-bg".into(), self.bar_bg.into()),
             ("bar-gradient".into(), self.bar_gradient.into()),
             ("header-bg".into(), self.header_bg.into()),
@@ -158,6 +161,7 @@ impl Skin {
     pub fn palette(self) -> SkinPalette {
         match self {
             Skin::Blue => SkinPalette {
+                page: "#edf2f9",
                 bar_bg: "#1e5eb8",
                 bar_gradient: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)",
                 header_bg: "#ffffff",
@@ -173,6 +177,7 @@ impl Skin {
                 panel_bg: "#0e2b4e", panel_card: "#16375f", panel_border: "#2c517d", panel_text: "#9db8d6",
             },
             Skin::Green => SkinPalette {
+                page: "#eaf4ef",
                 bar_bg: "#1b7a4b",
                 bar_gradient: "linear-gradient(135deg, #eaf7f0 0%, #f2f8f5 60%, #eaf6f6 100%)",
                 header_bg: "#ffffff",
@@ -188,6 +193,7 @@ impl Skin {
                 panel_bg: "#0e3324", panel_card: "#164431", panel_border: "#2c6b4e", panel_text: "#a0d8bc",
             },
             Skin::Purple => SkinPalette {
+                page: "#f1eef9",
                 bar_bg: "#5b42aa",
                 bar_gradient: "linear-gradient(135deg, #f1edff 0%, #f7f3fd 60%, #f5f0fb 100%)",
                 header_bg: "#ffffff",
@@ -326,12 +332,11 @@ mod imp {
 
     pub fn save(name: &str) {
         let path = store_path();
-        if let Some(parent) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent) {
                 warn!("[Skin] 创建数据目录失败（{}）：{e}；本次不落盘", parent.display());
                 return;
             }
-        }
         if let Err(e) = std::fs::write(&path, name) {
             warn!("[Skin] 写入皮肤失败（{}）：{e}", path.display());
         }

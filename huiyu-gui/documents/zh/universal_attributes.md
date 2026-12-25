@@ -29,21 +29,25 @@
 
 ---
 
-## 标识与构建期指令
+## 标识与构建期属性
 
 | 属性 | 说明 | 类型 | 消费点 |
 |------|------|------|--------|
 | `id` | DSL 字符串标识，供 `global_api::with_widget_by_id` 等命令式定位 | string | 注册表 |
 | `name` | 组件命名（层级 / 自动化定位） | string | 注册表 |
-| `if` / `else-if` / `else` | 连续兄弟互斥显隐的语法糖，命中第一条照常构建、其余整棵不建件 | expression | `transform_conditional_branches` 折叠进 `hidden` |
 | `action` | 声明式动作引用键（值为 action id） | string | `widget_factory::apply_actions_rec` |
 | `stop-propagation` | 冒泡阻断：`true` / `all` 或事件名列表 | boolean / string | build 阶段折叠进注册表 |
 | `layer-dock` / `layer-strip` | 常驻层把手 / 条带把手，值为目标层 `ui_name` | string | 注册表，不下发组件 |
 
+条件分支已改为组件形式（`Case` / `When` / `Else`），不再占用通用属性键；详见
+[条件分支组件 conditional_branch](conditional_branch.md)：
+
 ```text
-Icon  { if: {{locked}} src: "assets/image/icons/lock.svg" tint: #9A9AA6 width: 16px height: 16px }
-Label { else-if: {{streak >= 7}} text: "连击 7 天" width: wrap_content height: 20px color: #FF7A29 }
-Label { else: text: {{today_tip}} width: wrap_content height: 20px color: #9A9AA6 }
+Case {
+    When { condition: {{locked}} Icon { src: "assets/image/icons/lock.svg" tint: #9A9AA6 width: 16px height: 16px } }
+    When { condition: {{streak >= 7}} Label { text: "连击 7 天" width: wrap_content height: 20px color: #FF7A29 } }
+    Else { Label { text: {{today_tip}} width: wrap_content height: 20px color: #9A9AA6 } }
+}
 ```
 
 ## 显隐与状态

@@ -27,11 +27,10 @@ pub fn request_capture(adb: PathBuf, serial: String) {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
             let path = std::env::temp_dir().join(format!("hygui_shot_{nanos}.png"));
-            if std::fs::write(&path, &bytes).is_ok() {
-                if let Ok(mut g) = PENDING.lock() {
+            if std::fs::write(&path, &bytes).is_ok()
+                && let Ok(mut g) = PENDING.lock() {
                     *g = Some(path.to_string_lossy().to_string());
                 }
-            }
         }
         _ => {}
     });

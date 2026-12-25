@@ -49,9 +49,44 @@ const MAX_INCLUDE_DEPTH: u32 = 32;
 /// 匹配 `Include` 标签块起始（`Include` + 空白 + 左花括号 `{`）的正则。
 ///
 /// `caps.end()` 即 `{` 之后的位置，块体从该位置起通过花括号配平截取。
+/// `\b` 保证不会命中 `MyInclude {` 这类以标识符结尾的标签名；注释与字符串字面量内的命中由
+/// [`is_inside_comment_or_string`] 在调用处过滤。
 fn include_block_regex() -> Regex {
-    // `Include` 后允许空白，紧跟 `{`
-    Regex::new(r"(?xi) Include \s* \{").expect("valid include regex")
+    Regex::new(r"(?xi) \b Include \s* \{").expect("valid include regex")
+}
+
+/// 判断 `pos` 是否落在行注释（`#` 或 `//`）或字符串/模板字面量内。
+/// 供 `Include` 扫描过滤注释与字符串里的示例文本，避免 `Include { ... }` 被误展开。
+fn is_inside_comment_or_string(s: &str, pos: usize) -> bool {
+    let line_start = s[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line = &s[line_start..pos];
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_string = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                in_string = true;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        in_string = false;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if !in_string && bytes.get(i + 1) == Some(&b'/') => return true,
+            b'#' if !in_string && !looks_like_color(&line[i + 1..]) => return true,
+            _ => i += 1,
+        }
+    }
+    in_string
 }
 
 /// 匹配 `TabPage {` / `TabItem {` 块起始（左侧非标识符字符），供 `src: "ui/xxx"` 视图内联。
@@ -88,8 +123,8 @@ fn extract_tab_page_src(body: &str) -> Option<(String, (usize, usize))> {
                     if let Some(after_colon) = after_key.strip_prefix(':') {
                         let val_rel = rest.len() - after_colon.trim_start().len();
                         let mut k = i + val_rel;
-                        if k < body.len() && (bytes[k] == b'"' || bytes[k] == b'`') {
-                            if let Ok(src) = parse_quoted(body, &mut k) {
+                        if k < body.len() && (bytes[k] == b'"' || bytes[k] == b'`')
+                            && let Ok(src) = parse_quoted(body, &mut k) {
                                 let mut end = k;
                                 while end < body.len()
                                     && matches!(bytes[end], b' ' | b'\t' | b',')
@@ -98,7 +133,6 @@ fn extract_tab_page_src(body: &str) -> Option<(String, (usize, usize))> {
                                 }
                                 return Some((src, (i, end)));
                             }
-                        }
                     }
                 }
             }
@@ -115,19 +149,12 @@ struct IncludeArgs {
     slots: HashMap<String, String>,
 }
 
-/// 判断 `#` 之后是否为颜色字面量（如 `#409EFF`），用于与 DSL 行注释区分。
+/// 判断 `#` 之后是否进入颜色字面量（首字符为十六进制数字），与 `tokenizer` 的
+/// `#[logos(skip r"#[^0-9a-fA-F][^\n]*")]` 口径严格一致：
+/// `#` 后紧跟 hex 字符一律按颜色处理（非法位数由 tokenizer 报诊断），
+/// 注释须以 `#` + 非 hex 字符（通常是空格）或 `//` 开头。
 fn looks_like_color(rest: &str) -> bool {
-    let hex_len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_hexdigit())
-        .count();
-    if !(3..=8).contains(&hex_len) {
-        return false;
-    }
-    matches!(
-        rest.as_bytes().get(hex_len),
-        None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b';')
-    )
+    rest.bytes().next().is_some_and(|b| b.is_ascii_hexdigit())
 }
 
 /// 跳过空白与 `#` 行注释（不把 `#409EFF` 这类颜色值当注释）。
@@ -138,8 +165,8 @@ fn skip_ws_and_comments(s: &str, i: &mut usize) {
             *i += 1;
         }
         if *i < s.len()
-            && bytes[*i] == b'#'
-            && !looks_like_color(&s[*i + 1..])
+            && ((bytes[*i] == b'#' && !looks_like_color(&s[*i + 1..]))
+                || (bytes[*i] == b'/' && bytes.get(*i + 1) == Some(&b'/')))
         {
             while *i < s.len() && bytes[*i] != b'\n' {
                 *i += 1;
@@ -416,14 +443,11 @@ fn apply_slots(template: &str, slots: &HashMap<String, String>) -> String {
     let mut rest = template;
     while let Some(open) = rest.find("{{") {
         let after = &rest[open + 2..];
-        let close = match after.find("}}") {
-            Some(c) => c,
-            None => {
-                out.push_str(&rest[..open]);
-                out.push_str("{{");
-                out.push_str(after);
-                return out;
-            }
+        let close = if let Some(c) = after.find("}}") { c } else {
+            out.push_str(&rest[..open]);
+            out.push_str("{{");
+            out.push_str(after);
+            return out;
         };
         let expr = after[..close].trim();
         out.push_str(&rest[..open]);
@@ -662,6 +686,11 @@ fn expand_impl(
     // 因此已展开内容不会被重复扫描，仅继续查找其后剩余的 Include。
     while let Some(caps) = block_re.find(&result[cursor..]) {
         let whole_start = cursor + caps.start();
+        // 注释里写的示例 `Include { ... }` 不是真指令，跳过以免误展开或误报循环引用
+        if is_inside_comment_or_string(&result, whole_start) {
+            cursor = cursor + caps.end();
+            continue;
+        }
         let brace_end = caps.end() + cursor; // `{` 之后的位置
 
         let (body, body_end) = extract_brace_body_after_open(&result[brace_end..])
@@ -1196,5 +1225,26 @@ mod tests {
         let content = r#"Tab { TabPage { title: "A" src: "ui/a" } }"#;
         let err = expand_includes_with(content, &base(), fs.reader(), MemFs::normalizer()).unwrap_err();
         assert!(err.contains("Circular tab page view"), "unexpected: {}", err);
+    }
+
+    #[test]
+    fn include_regex_ignores_comments_strings_and_identifier_suffix() {
+        let fs = MemFs {
+            files: [("assets/part.ui".to_string(), "Label { text: \"ok\" }".to_string())]
+                .into_iter().collect(),
+        };
+        let content = r##"
+            # 示例：Include { src: "missing.ui" }
+            // 另一条注释：Include { src: "missing2.ui" }
+            MyInclude { src: "part.ui" }
+            Label { text: "Include { src: \"in-string.ui\" }" }
+            Include { src: "part.ui" }
+        "##;
+        let out = expand_includes_with(content, &base(), fs.reader(), MemFs::normalizer()).unwrap();
+        assert!(out.contains("Label { text: \"ok\" }"), "真实 Include 应展开: {}", out);
+        assert!(out.contains("MyInclude { src: \"part.ui\" }"), "非独立标签不得命中");
+        assert!(out.contains("# 示例：Include { src: \"missing.ui\" }"), "注释不得展开");
+        assert!(out.contains("// 另一条注释：Include { src: \"missing2.ui\" }"), "// 注释不得展开");
+        assert!(out.contains("Include { src: \\\"in-string.ui\\\" }"), "字符串内不得展开");
     }
 }

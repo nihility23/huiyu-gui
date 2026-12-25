@@ -282,9 +282,9 @@ mod tests {
     /// DSL `@drag*` 名经 from_str 映射到事件族。
     #[test]
     fn from_str_maps_drag_family() {
-        assert_eq!(EventType::from_str("dragstart"), Some(EventType::DragStart));
-        assert_eq!(EventType::from_str("dragover"), Some(EventType::DragOver));
-        assert_eq!(EventType::from_str("drop"), Some(EventType::Drop));
-        assert_eq!(EventType::from_str("dragend"), Some(EventType::DragEnd));
+        assert_eq!(EventType::from_dsl("dragstart"), Some(EventType::DragStart));
+        assert_eq!(EventType::from_dsl("dragover"), Some(EventType::DragOver));
+        assert_eq!(EventType::from_dsl("drop"), Some(EventType::Drop));
+        assert_eq!(EventType::from_dsl("dragend"), Some(EventType::DragEnd));
     }
 }

@@ -118,16 +118,13 @@ impl RepeaterDemo {
     #[callback]
     async fn click_repeater_item(&mut self, event: &Event) {
         let widget_id = event.widget_id;
-        match global_api::repeater_context(widget_id) {
-            Some((_repeater_id, index)) => {
-                let name = global_api::repeater_item_field(widget_id, "name").unwrap_or_default();
-                self.status_label = format!("点击了第 {} 项：{}", index + 1, name);
-                debug!("[RepeaterDemo] Repeater item {} (name={}) clicked", index, name);
-            }
-            None => {
-                self.status_label = "未反查到 Repeater 项（该按钮不是注入子件？）".to_string();
-                debug!("[RepeaterDemo] reverse lookup missed widget_id={}", widget_id);
-            }
+        if let Some((_repeater_id, index)) = global_api::repeater_context(widget_id) {
+            let name = global_api::repeater_item_field(widget_id, "name").unwrap_or_default();
+            self.status_label = format!("点击了第 {} 项：{}", index + 1, name);
+            debug!("[RepeaterDemo] Repeater item {} (name={}) clicked", index, name);
+        } else {
+            self.status_label = "未反查到 Repeater 项（该按钮不是注入子件？）".to_string();
+            debug!("[RepeaterDemo] reverse lookup missed widget_id={}", widget_id);
         }
     }
 

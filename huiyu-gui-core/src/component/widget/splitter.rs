@@ -284,8 +284,8 @@ impl Splitter {
 
     /// 第 `i` 条的比例区间：受相邻条不交叉 + 相邻面板 min px
     /// + （二面板且单条时）全局 min/max ratio 共同约束。
-    /// `apply_ratio=false` 时不叠加最后那项——③ 折叠要把面板压到它**自己的** px 下限，
-    /// 而 `min-ratio`/`max-ratio` 管的是拖拽行程，不该拦住折叠。
+    ///   `apply_ratio=false` 时不叠加最后那项——③ 折叠要把面板压到它**自己的** px 下限，
+    ///   而 `min-ratio`/`max-ratio` 管的是拖拽行程，不该拦住折叠。
     fn bounds_at(&self, i: usize, apply_ratio: bool) -> (f32, f32) {
         let len = self.axis_len();
         if len <= 0.0 || i >= self.boundaries.len() {
@@ -424,11 +424,10 @@ impl Splitter {
             }
             v
         } else {
-            if cur.is_none() {
-                if let Some(slot) = self.collapse_saved.get_mut(i) {
+            if cur.is_none()
+                && let Some(slot) = self.collapse_saved.get_mut(i) {
                     *slot = Some(self.boundaries[i]);
                 }
-            }
             let v = self.collapse_frac(i, side);
             if let Some(slot) = self.collapsed.get_mut(i) {
                 *slot = Some(side);
@@ -515,9 +514,9 @@ impl Splitter {
     ///
     /// - 存在 `SplitterPanel` 子标签：按出现顺序映射到面板 0/1/…，其子件为该面板内容；
     /// - 否则隐式：每个直接子件各占一个面板（保留完整子树结构）。
-    /// 每面板可带 `min-width`（水平）/`min-height`（垂直）px 下限。
-    /// 布局容器展平到 `self.containers`（画背景）；叶子展平到 `self.children`（命中/交互）。
-    /// `relayout` 每次拖拽/尺寸变化按面板矩形在 DSL 树上递归重跑盒布局。
+    ///   每面板可带 `min-width`（水平）/`min-height`（垂直）px 下限。
+    ///   布局容器展平到 `self.containers`（画背景）；叶子展平到 `self.children`（命中/交互）。
+    ///   `relayout` 每次拖拽/尺寸变化按面板矩形在 DSL 树上递归重跑盒布局。
     pub fn build_children(&mut self, kids: &[Component]) {
         self.children.clear();
         self.containers.clear();
@@ -528,7 +527,7 @@ impl Splitter {
         let has_panel = kids.iter().any(|k| k.tag == "SplitterPanel");
         if has_panel {
             let mut pi = 0usize;
-            for k in kids.iter() {
+            for k in kids {
                 if k.tag == "SplitterPanel" {
                     plan.push((pi, k.children.clone(), Self::read_panel_min_both(k), Self::host_decl(k)));
                     pi += 1;
@@ -543,7 +542,7 @@ impl Splitter {
         }
         self.panel_count = plan.len().max(2);
         self.panel_min_decl = vec![(0.0, 0.0); self.panel_count];
-        for &(pi, _, mp, _) in plan.iter() {
+        for &(pi, _, mp, _) in &plan {
             if pi < self.panel_count {
                 self.panel_min_decl[pi] = mp;
             }
@@ -558,7 +557,7 @@ impl Splitter {
                 self.panel_roots[panel] = hosted.clone();
                 self.panel_hosts[panel] = host;
             }
-            for c in hosted.iter() {
+            for c in &hosted {
                 self.create_flow(c, panel);
             }
         }
@@ -683,13 +682,13 @@ impl Splitter {
     /// 与 `relayout` 的绝对坐标安置互补：`relayout` 管面板几何变化，本方法管整体平移
     /// （ScrollView 滚动即此类，只改宿主原点、不改面板尺寸）。
     fn translate_children(&mut self, dx: f32, dy: f32) {
-        for c in self.children.iter() {
+        for c in &self.children {
             if let Ok(mut w) = c.widget.lock() {
                 let (cx, cy) = w.get_position();
                 w.set_position(cx + dx, cy + dy);
             }
         }
-        for ct in self.containers.iter() {
+        for ct in &self.containers {
             if let Ok(mut w) = ct.widget.lock() {
                 let (cx, cy) = w.get_position();
                 w.set_position(cx + dx, cy + dy);
@@ -715,10 +714,10 @@ impl Splitter {
     /// 不涉文本测量，故与 `handle_content_drag` 分开）。
     pub fn drag_inner_bar(&mut self, mx: f32, my: f32) -> Option<(u64, f32, bool)> {
         use crate::operation::hoverable::Hoverable;
-        for c in self.children.iter() {
+        for c in &self.children {
             let cid = c.id;
-            if let Ok(mut w) = c.widget.lock() {
-                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+            if let Ok(mut w) = c.widget.lock()
+                && let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     if inner.is_dragging {
                         let old = inner.split_ratio;
                         inner.handle_mouse_move(mx, my);
@@ -730,7 +729,6 @@ impl Splitter {
                         return Some((did, ratio, changed));
                     }
                 }
-            }
         }
         None
     }
@@ -890,8 +888,8 @@ impl Splitter {
 
     /// 按 component id 在 self.children 中找到叶子并设置位置/尺寸（含嵌套 Splitter 级联）。
     fn apply_leaf_rect(&mut self, id: u64, x: f32, y: f32, w: f32, h: f32) {
-        if let Some(c) = self.children.iter().find(|c| c.id == id) {
-            if let Ok(mut widget) = c.widget.lock() {
+        if let Some(c) = self.children.iter().find(|c| c.id == id)
+            && let Ok(mut widget) = c.widget.lock() {
                 widget.set_position(x, y);
                 widget.set_size(w.max(0.0), h.max(0.0));
                 // S4：嵌套 Splitter 级联
@@ -899,17 +897,15 @@ impl Splitter {
                     inner.relayout();
                 }
             }
-        }
     }
 
     /// 按 component id 在 self.containers 中找到容器并设置位置/尺寸（容器只画背景）。
     fn apply_container_rect(&mut self, id: u64, x: f32, y: f32, w: f32, h: f32) {
-        if let Some(ct) = self.containers.iter().find(|ct| ct.id == id) {
-            if let Ok(mut widget) = ct.widget.lock() {
+        if let Some(ct) = self.containers.iter().find(|ct| ct.id == id)
+            && let Ok(mut widget) = ct.widget.lock() {
                 widget.set_position(x, y);
                 widget.set_size(w.max(0.0), h.max(0.0));
             }
-        }
     }
 
     /// 取出并清空子件冒泡的语义事件。
@@ -928,14 +924,12 @@ impl Splitter {
         if let Some(ct) = self.containers.iter().find(|ct| ct.id == widget_id) {
             return Some(ct.widget.clone());
         }
-        for c in self.children.iter() {
-            if let Ok(cw) = c.widget.lock() {
-                if let Some(inner) = cw.as_any().downcast_ref::<Splitter>() {
-                    if let Some(found) = inner.find_widget_by_id(widget_id) {
+        for c in &self.children {
+            if let Ok(cw) = c.widget.lock()
+                && let Some(inner) = cw.as_any().downcast_ref::<Splitter>()
+                    && let Some(found) = inner.find_widget_by_id(widget_id) {
                         return Some(found);
                     }
-                }
-            }
         }
         None
     }
@@ -968,16 +962,14 @@ impl Splitter {
         ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
         for wp in ptrs {
             if let Ok(mut w) = wp.lock() {
-                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                    if inner.set_inner_widget_attr(widget_id, attr_name, value) {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>()
+                    && inner.set_inner_widget_attr(widget_id, attr_name, value) {
                         return true;
                     }
-                }
-                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.set_inner_widget_attr(widget_id, attr_name, value) {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
+                    && tab.set_inner_widget_attr(widget_id, attr_name, value) {
                         return true;
                     }
-                }
             }
         }
         false
@@ -995,16 +987,14 @@ impl Splitter {
         ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
         for wp in ptrs {
             if let Ok(w) = wp.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if tab.id == dsl_id {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                    && tab.id == dsl_id {
                         return Some(wp.clone());
                     }
-                }
-                if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
-                    if let Some(found) = inner.find_inner_tab(dsl_id) {
+                if let Some(inner) = w.as_any().downcast_ref::<Splitter>()
+                    && let Some(found) = inner.find_inner_tab(dsl_id) {
                         return Some(found);
                     }
-                }
             }
         }
         None
@@ -1031,16 +1021,14 @@ impl Splitter {
                 if w.dsl_id() == dsl_id {
                     return Some(wp.clone());
                 }
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner) = tab.find_widget_by_dsl_id(dsl_id) {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                    && let Some(inner) = tab.find_widget_by_dsl_id(dsl_id) {
                         return Some(inner);
                     }
-                }
-                if let Some(inner_sp) = w.as_any().downcast_ref::<Splitter>() {
-                    if let Some(found) = inner_sp.find_inner_widget_by_dsl_id(dsl_id) {
+                if let Some(inner_sp) = w.as_any().downcast_ref::<Splitter>()
+                    && let Some(found) = inner_sp.find_inner_widget_by_dsl_id(dsl_id) {
                         return Some(found);
                     }
-                }
             }
         }
         None
@@ -1065,7 +1053,7 @@ impl Splitter {
         use crate::component::widget::loading::Loading;
         use crate::component::widget::sprite_animation::SpriteAnimation;
         use crate::component::widget::timer::Timer;
-        for c in self.children.iter() {
+        for c in &self.children {
             let Ok(w) = c.widget.lock() else { continue };
             if w.as_any().downcast_ref::<Loading>().is_some()
                 || w.as_any().downcast_ref::<SpriteAnimation>().is_some()
@@ -1075,52 +1063,43 @@ impl Splitter {
             }
             // 定时器按 liveness 判定（同 ScrollView 口径）：非可视、只发信号，
             // 停摆的 Timer 不应让面板宿主常驻逐帧驱动。
-            if let Some(timer) = w.as_any().downcast_ref::<Timer>() {
-                if timer.is_running() {
+            if let Some(timer) = w.as_any().downcast_ref::<Timer>()
+                && timer.is_running() {
                     return true;
                 }
-            }
-            if let Some(carousel) = w.as_any().downcast_ref::<crate::component::widget::carousel::Carousel>() {
-                if carousel.autoplay && carousel.get_item_count() > 1 {
+            if let Some(carousel) = w.as_any().downcast_ref::<crate::component::widget::carousel::Carousel>()
+                && carousel.autoplay && carousel.get_item_count() > 1 {
                     return true;
                 }
-            }
             // 嵌套宿主按其 liveness 递归判定（避免空闲宿主常驻空转，同 ScrollView 口径）
-            if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
-                if inner.has_animation() {
+            if let Some(inner) = w.as_any().downcast_ref::<Splitter>()
+                && inner.has_animation() {
                     return true;
                 }
-            }
-            if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                if scroll.has_animation() {
+            if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                && scroll.has_animation() {
                     return true;
                 }
-            }
-            if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>() {
-                if list.scroll_anim_active() {
+            if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>()
+                && list.scroll_anim_active() {
                     return true;
                 }
-            }
-            if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
-                if tree.scroll_anim_active() {
+            if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
+                && tree.scroll_anim_active() {
                     return true;
                 }
-            }
-            if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
-                if table.scroll_anim_active() {
+            if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>()
+                && table.scroll_anim_active() {
                     return true;
                 }
-            }
-            if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
-                if ta.scroll_anim_active() {
+            if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
+                && ta.scroll_anim_active() {
                     return true;
                 }
-            }
-            if let Some(re) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
-                if re.scroll_anim_active() {
+            if let Some(re) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>()
+                && re.scroll_anim_active() {
                     return true;
                 }
-            }
         }
         false
     }
@@ -1146,7 +1125,7 @@ impl Splitter {
             .as_millis() as u64;
         let mut repaint = false;
         let mut keep = false;
-        for c in self.children.iter() {
+        for c in &self.children {
             let cid = c.id;
             let Ok(mut w) = c.widget.lock() else { continue };
             if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
@@ -1339,8 +1318,8 @@ impl Splitter {
         }
         if let Ok(mut w) = wp.lock() {
             // Input：聚焦并按点击位置定位光标
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if !input.is_disabled {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && !input.is_disabled {
                     if let Some(dir) = input.step_button_dir(mx, my) {
                         let before = input.text.clone();
                         input.apply_step(dir);
@@ -1362,16 +1341,14 @@ impl Splitter {
                     }
                     return true;
                 }
-            }
             // TextArea：聚焦并开始拖拽选区
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if !ta.is_readonly {
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && !ta.is_readonly {
                     ta.set_focused(true);
                     ta.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());
                     return true;
                 }
-            }
             // Button：置按下态并以 @click handler 名冒泡
             if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                 btn.is_pressed = true;
@@ -1397,12 +1374,11 @@ impl Splitter {
                 return true;
             }
             // Slider：按下定位并冒泡 @change
-            if let Some(sl) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                if sl.handle_mouse_click(mx, my) {
+            if let Some(sl) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                && sl.handle_mouse_click(mx, my) {
                     self.pending_events.push(Event::new(EventType::Change, cid).with_value(sl.value));
                     return true;
                 }
-            }
             // Tree：展开/折叠 + 选中，内部 handle_mouse_pressed 已就地切换 expanded 态，
             // 这里仅按子件 id 冒泡 @click（与主注册表顶层 Tree 分支同口径）。
             // 缺此分支时点击会落到末尾 Label 兜底被吞掉，导致 SplitterPanel 内的树「点不开」。
@@ -1461,11 +1437,10 @@ impl Splitter {
                     }
                     TabStripAction::Ignored => {
                         // 内容区：交页内子件自理（Code 聚焦/拖选等），回收其冒泡事件
-                        if let Some(handler_name) = tab.handle_content_click(mx, my) {
-                            if !handler_name.is_empty() {
+                        if let Some(handler_name) = tab.handle_content_click(mx, my)
+                            && !handler_name.is_empty() {
                                 self.pending_events.push(Event::new(EventType::Click, cid).with_value(handler_name));
                             }
-                        }
                         let bubbled = tab.take_pending_events();
                         self.pending_events.extend(bubbled);
                     }
@@ -1512,7 +1487,7 @@ impl Splitter {
     /// delta_y 语义「正值=向上」，与 `Tree/List/Table::scroll_by` 一致；TextArea/Code/Tab/ScrollView
     /// 的滚动入口约定「正值=向下」，故传 `-delta_y`（与顶层各分支同口径）。
     pub fn handle_content_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> bool {
-        for c in self.children.iter() {
+        for c in &self.children {
             let Ok(mut w) = c.widget.lock() else { continue };
             let (cx, cy) = w.get_position();
             let (cw, ch) = w.get_size();
@@ -1572,11 +1547,10 @@ impl Splitter {
                 return true;
             }
             // S4：嵌套 Splitter——下钻其面板子件（内层自行按更细矩形命中）
-            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                if inner.handle_content_wheel(x, y, delta_x, delta_y) {
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>()
+                && inner.handle_content_wheel(x, y, delta_x, delta_y) {
                     return true;
                 }
-            }
         }
         false
     }
@@ -1584,27 +1558,24 @@ impl Splitter {
     /// 抬起：复位所有子件按下/拖拽态（Button 高亮 / Input 选区拖拽 / Slider 拖拽 /
     /// Tab 页内件拖拽态）。`x/y` 为抬起点，仅透传给 Tab 的通用抬起兜底钩子。
     pub fn handle_content_mouse_release(&mut self, x: f32, y: f32) {
-        for c in self.children.iter() {
+        for c in &self.children {
             if let Ok(mut w) = c.widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     btn.is_pressed = false;
                 }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_dragging {
                         input.end_drag_selection();
                     }
-                }
-                if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if ta.is_dragging {
+                if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && ta.is_dragging {
                         ta.end_drag_selection();
                     }
-                }
                 // Tree：滚动条拖拽抬起复位，避免残留 is_dragging_scrollbar 态
-                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                    if tree.is_scrolling() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>()
+                    && tree.is_scrolling() {
                         tree.handle_mouse_released();
                     }
-                }
                 // TabControl：转发抬起到页内件（Code 扩选/滚动条滑块、页内 Splitter 条等），
                 // 冒泡事件（@select / 页内 Splitter @change 等）一并回收上抛。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -1633,7 +1604,7 @@ impl Splitter {
     /// 返回是否有需重绘的变化。
     pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> bool {
         let mut changed = false;
-        for c in self.children.iter() {
+        for c in &self.children {
             let wp = c.widget.clone();
             let cid = c.id;
             if let Ok(mut w) = wp.lock() {
@@ -1648,11 +1619,10 @@ impl Splitter {
                         changed = true;
                     }
                 } else if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging && !input.is_disabled {
-                        if input.update_drag_selection(mx, render) {
+                    if input.is_dragging && !input.is_disabled
+                        && input.update_drag_selection(mx, render) {
                             changed = true;
                         }
-                    }
                 } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if ta.is_dragging {
                         if ta.update_drag_selection(mx, my, render) {
@@ -1710,7 +1680,7 @@ impl Splitter {
     /// 嵌套 Splitter 的条悬停例外——否则内层条不会提亮（S4）。
     pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
         let mut changed = false;
-        for c in self.children.iter() {
+        for c in &self.children {
             let inside = if let Ok(w) = c.widget.lock() {
                 let (cx, cy) = w.get_position();
                 let (cw, ch) = w.get_size();
@@ -1718,8 +1688,8 @@ impl Splitter {
             } else {
                 false
             };
-            if let Ok(mut w) = c.widget.lock() {
-                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+            if let Ok(mut w) = c.widget.lock()
+                && let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     let was = inner.is_hovered;
                     if inside {
                         inner.handle_mouse_move(mx, my);
@@ -1732,7 +1702,6 @@ impl Splitter {
                         changed = true;
                     }
                 }
-            }
         }
         changed
     }
@@ -1746,12 +1715,11 @@ impl Splitter {
         let before = self.is_hovered;
         self.hovered_bar = None;
         let mut changed = false;
-        for c in self.children.iter() {
-            if let Ok(mut w) = c.widget.lock() {
-                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+        for c in &self.children {
+            if let Ok(mut w) = c.widget.lock()
+                && let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     changed |= inner.clear_bar_hover();
                 }
-            }
         }
         self.update_is_hovered();
         changed || (before != self.is_hovered)
@@ -1786,12 +1754,11 @@ impl Splitter {
     /// 清除除 `keep` 外所有子件的输入焦点。返回是否有子件原本处于聚焦态。
     fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) -> bool {
         let mut had_focus = false;
-        for c in self.children.iter() {
-            if let Some(k) = keep {
-                if std::sync::Arc::ptr_eq(k, &c.widget) {
+        for c in &self.children {
+            if let Some(k) = keep
+                && std::sync::Arc::ptr_eq(k, &c.widget) {
                     continue;
                 }
-            }
             if let Ok(mut w) = c.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     had_focus |= input.is_focused;
@@ -1852,14 +1819,13 @@ impl Splitter {
 
     /// 聚焦子件的软键盘类型，供 registry 写入 ime_mode。
     pub fn ime_mode(&self) -> u8 {
-        if let Some(wp) = self.focused_child.as_ref() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child.as_ref()
+            && let Ok(w) = wp.lock() {
                 if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
                     return inner.ime_mode();
                 }
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
-        }
         0
     }
 
@@ -1874,12 +1840,10 @@ impl Splitter {
             if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                 return inner.tick_cursor();
             }
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if input.is_focused { return input.tick_cursor(); }
-            }
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused { return ta.tick_cursor(); }
-            }
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && input.is_focused { return input.tick_cursor(); }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused { return ta.tick_cursor(); }
         }
         false
     }
@@ -1907,15 +1871,14 @@ impl Splitter {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     if ch == '\n' || ch == '\r' { ta.insert_newline(); } else { ta.insert_char(ch); }
                     if cid != 0 {
                         self.pending_events.push(Event::new(EventType::Input, cid).with_value(ta.text.clone()));
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -1950,11 +1913,10 @@ impl Splitter {
                         return true;
                     }
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     return ta.handle_key(key, mods);
                 }
-            }
         }
         false
     }
@@ -1972,9 +1934,8 @@ impl Splitter {
             }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused { input.set_ime_preedit(Some(text.to_string())); return true; }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused { ta.set_ime_preedit(Some(text.to_string())); return true; }
-            }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused { ta.set_ime_preedit(Some(text.to_string())); return true; }
         }
         false
     }
@@ -2002,15 +1963,14 @@ impl Splitter {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     ta.commit_ime_text(text);
                     if cid != 0 {
                         self.pending_events.push(Event::new(EventType::Input, cid).with_value(ta.text.clone()));
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -2038,15 +1998,14 @@ impl Splitter {
                     }
                     return ok;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && ta.paste_pending {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && ta.paste_pending {
                     let ok = ta.apply_paste_result(text);
                     if ok && cid != 0 {
                         self.pending_events.push(Event::new(EventType::Input, cid).with_value(ta.text.clone()));
                     }
                     return ok;
                 }
-            }
         }
         false
     }
@@ -2065,8 +2024,8 @@ impl Clickable for Splitter {
         if let Some(i) = self.hit_bar(mx, my) {
             // S2：双击复位——同一条在 350ms 内连续按下→回写默认比例，不拖拽（消费事件）
             let now = crate::common::time_compat::Instant::now();
-            if let Some((j, when)) = self.last_bar_press {
-                if j == i && now.duration_since(when).as_millis() < 350 {
+            if let Some((j, when)) = self.last_bar_press
+                && j == i && now.duration_since(when).as_millis() < 350 {
                     if i < self.boundaries.len() && i < self.default_boundaries.len() {
                         self.boundaries[i] = self.default_boundaries[i];
                         self.split_ratio = self.boundaries[i];
@@ -2080,7 +2039,6 @@ impl Clickable for Splitter {
                     self.relayout();
                     return true; // 双击消费，不起拖
                 }
-            }
             self.last_bar_press = Some((i, now));
             self.is_dragging = true;
             self.dragging_bar = Some(i);
@@ -2400,12 +2358,11 @@ impl Widget for Splitter {
                 SplitDirection::Vertical => CursorShape::RowResize,
             });
         }
-        for c in self.children.iter() {
-            if let Ok(w) = c.widget.lock() {
-                if let Some(shape) = w.cursor_shape() {
+        for c in &self.children {
+            if let Ok(w) = c.widget.lock()
+                && let Some(shape) = w.cursor_shape() {
                     return Some(shape);
                 }
-            }
         }
         None
     }
@@ -2445,12 +2402,11 @@ impl Widget for Splitter {
         if let Some(child) = self.children.iter().find(|c| c.id == id) {
             return Some((child.widget.clone(), (0.0, 0.0)));
         }
-        for child in self.children.iter() {
-            if let Ok(cw) = child.widget.lock() {
-                if let Some(found) = cw.dnd_inner_find(id) {
+        for child in &self.children {
+            if let Ok(cw) = child.widget.lock()
+                && let Some(found) = cw.dnd_inner_find(id) {
                     return Some(found);
                 }
-            }
         }
         None
     }

@@ -364,7 +364,7 @@ impl Pagination {
         if self.page_size == 0 || self.total == 0 {
             return 1;
         }
-        (self.total + self.page_size - 1) / self.page_size
+        self.total.div_ceil(self.page_size)
     }
 
     /// 夹取当前页到 [1, page_count]
@@ -809,12 +809,11 @@ impl Pagination {
     /// 处理下拉浮层内的点击（屏幕坐标）：命中条选项则切换 page_size 并夹取当前页，随后收起。
     /// 调用方以 snapshot diff 判定是否派发 @sizechange/@change。
     pub fn handle_overlay_click(&mut self, mx: f32, my: f32) {
-        if let Some(s) = self.size_item_at(mx, my) {
-            if s != self.page_size && s > 0 {
+        if let Some(s) = self.size_item_at(mx, my)
+            && s != self.page_size && s > 0 {
                 self.page_size = s;
                 self.clamp_current();
             }
-        }
         self.collapse_size_dropdown();
     }
 
@@ -948,11 +947,10 @@ impl Pagination {
             // 每页条数折叠按钮的文字尾部 ▾ 是排版/断言用的占位符，不交给字体绘制
             // （U+25BE 在 web 字体下缺字成方框）；改为在按钮右缘画几何箭头。
             let show_size_arrow = matches!(e.kind, PgCell::SizeOption(_)) && self.size_dropdown;
-            if show_size_arrow {
-                if let Some(stripped) = display_text.strip_suffix(" ▾") {
+            if show_size_arrow
+                && let Some(stripped) = display_text.strip_suffix(" ▾") {
                     display_text = stripped.to_string();
                 }
-            }
 
             // 状态色：禁用 > 选中 > 悬停/聚焦 > 常规；强调色全部来自皮肤 token，
             // 换肤后无需重建分页 widget 即随皮肤变色。
@@ -1082,11 +1080,10 @@ impl Widget for Pagination {
         if let Some(v) = st.total {
             self.total = v;
         }
-        if let Some(v) = st.page_size {
-            if v > 0 {
+        if let Some(v) = st.page_size
+            && v > 0 {
                 self.page_size = v;
             }
-        }
         if let Some(v) = st.current {
             self.current = v;
         }
@@ -1107,13 +1104,12 @@ impl Widget for Pagination {
                 return;
             }
             "page-size" => {
-                if let Ok(v) = value.parse::<usize>() {
-                    if v > 0 {
+                if let Ok(v) = value.parse::<usize>()
+                    && v > 0 {
                         self.page_size = v;
                         self.clamp_current();
                         self.reconcile_page_size_options();
                     }
-                }
                 return;
             }
             "current" => {

@@ -22,9 +22,9 @@
 //! 1. **窗口级** [`WINDOW_RETENTION`]（某窗做过窗口级登记则该窗整体改用其自身策略，[`set_retained_for_window`] 等）；
 //! 2. **界面级 DSL 声明** [`DSL_RETENTION`]（`.ui` 的 `Window` 根自写 `persistent-layer: none` / `dialog: true`）；
 //! 3. **进程级** [`RETENTION`]（应用装配期的名单，默认 `All` = 所有窗口、所有界面都叠）。
-//! 窗口维不仅是显示开关，同时是**多窗 resize 串扰的门**：rail 实例仍为进程单例（几何烘死一份），
-//! 故不显示 rail 的窗口必须早退于 rail 重排循环，否则拖动它会搬走别窗的条带（详见
-//! [`WINDOW_RETENTION`] 头注的口径边界）。
+//!    窗口维不仅是显示开关，同时是**多窗 resize 串扰的门**：rail 实例仍为进程单例（几何烘死一份），
+//!    故不显示 rail 的窗口必须早退于 rail 重排循环，否则拖动它会搬走别窗的条带（详见
+//!    [`WINDOW_RETENTION`] 头注的口径边界）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -465,12 +465,11 @@ pub fn set_strip(ui_name: &str, strip: f32) -> bool {
     let mut changed = false;
     {
         let mut specs = PERSISTENT_SPEC.write().unwrap();
-        if let Some(pos) = specs.iter().position(|(n, _)| n == ui_name) {
-            if let LayerAnchor::Edge(dock) = specs[pos].1 {
+        if let Some(pos) = specs.iter().position(|(n, _)| n == ui_name)
+            && let LayerAnchor::Edge(dock) = specs[pos].1 {
                 specs[pos].1 = LayerAnchor::Edge(dock.with_strip(strip));
                 changed = true;
             }
-        }
     }
     {
         let mut layers = PERSISTENT.write().unwrap();
@@ -777,7 +776,7 @@ pub fn apply_layer_drag_for(window: Option<u64>, req: &LayerDragRequest, win_w: 
 fn translate_layout(l: &mut LayoutResult, dx: f32, dy: f32) {
     l.x += dx;
     l.y += dy;
-    for c in l.children.iter_mut() {
+    for c in &mut l.children {
         translate_layout(c, dx, dy);
     }
 }
@@ -1064,7 +1063,7 @@ pub fn clear_dsl_retention() {
 ///
 /// `window` 语义（三态，判据写死以免调用点靠猜）：
 /// - `Some(id)` 且该窗×该页在 [`RUNTIME_VISIBILITY`] 有登记 ⇒ 直接用该**显/隐**值（运行期命令式
-/// 意图最高优先，压过下面三层；见 [`set_runtime_visible`]）；
+///   意图最高优先，压过下面三层；见 [`set_runtime_visible`]）；
 /// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖下面两层）；
 /// - `Some(id)` 但未登记 ⇒ 往下走界面级 DSL 声明；
 /// - `None` ⇒ 「不限定/未知窗口」，运行期覆盖与窗口级同样不看。
@@ -1075,8 +1074,8 @@ pub fn clear_dsl_retention() {
 pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
     // 运行期按页显隐覆盖：「现在就收起 / 现在就展开」的
     // 命令式意图压过全部登记制策略；读锁在 if-let 语句尾即释放，不与下面的取锁嵌套。
-    if let Some(w) = window {
-        if let Some(visible) = RUNTIME_VISIBILITY
+    if let Some(w) = window
+        && let Some(visible) = RUNTIME_VISIBILITY
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .get(&w)
@@ -1085,7 +1084,6 @@ pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
         {
             return visible;
         }
-    }
     // 显式限定守卫作用域（同 [`anchor_of`] 的自死锁规避）：读锁在闭包末尾即释放，
     // 之后才允许再取 RETENTION，否则两张表若被同线程嵌套加读锁属多余风险。
     let scoped = window.and_then(|w| WINDOW_RETENTION.read().unwrap().get(&w).cloned());
@@ -1627,6 +1625,8 @@ mod tests {
     /// 本用例是消费端门禁：把各平台 `load_ui`（盖印来源名）+ `resumed`（分两轴登记）的口径在此复刻一遍，
     /// 断言「名单里写 `.ui` 路径」与「启动页实际登记的键」落在同一根轴上——改造前登记的是**窗口标题**，
     /// 于是业务写在名单里的 `"ui/login"` 永远命中不到启动页（只能别扭地把标题串也塞进名单）。
+    // 测试串行锁：故意跨 await 持有以隔离进程级常驻层全局状态，所有用例按同一顺序获取，不构成死锁
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn startup_view_gate_addresses_content_by_source_ui_name() {
         use crate::ui::widget_factory::WidgetFactory;
@@ -1900,6 +1900,8 @@ mod tests {
     /// 无头单测里视图拿不到真实窗口尺寸（`relayout_persistent_layers` 会在 0 尺寸处早退），
     /// 故本用例钉的是**门控登记与判定链**；重排 + 全量渲染的落地链与  把手拖拽
     /// 共用同一条 `relayout_persistent_layers` 通路（那边已有真机走查记录）。
+    // 测试串行锁：故意跨 await 持有以隔离进程级常驻层全局状态，所有用例按同一顺序获取，不构成死锁
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn set_persistent_visible_api_flips_gate_per_window_view() {
         use crate::ui::widget_factory::WidgetFactory;

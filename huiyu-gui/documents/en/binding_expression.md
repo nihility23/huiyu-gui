@@ -261,7 +261,7 @@ unifying `$field` and `{{}}` scopes, designer-side expression highlight / comple
 - The lossless CST captures `{{...}}` as whole original text under `TokKind::Interp` (no inner tokenization), so
   `parse → serialize` round-trips expressions containing operators / quotes / commas / `%` byte-for-byte.
   Gate `d3_full_flow_roundtrip_is_lossless`'s sample list already includes `binding_expression.ui` and
-  `conditional_branch.ui` (the latter's `if:` / `else-if:` / `else:` attribute keys round-trip byte-for-byte like `min-width`).
+  `conditional_branch.ui` (the latter's `Case` / `When` / `Else` tags and `condition` keys round-trip byte-for-byte).
 - The property panel renders expressions as ordinary text boxes under `AttrKind::Interp`; no new control shapes needed.
 
 ---

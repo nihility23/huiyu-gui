@@ -77,7 +77,7 @@ impl EasingCurve {
     }
 
     /// 从字符串解析缓动曲线类型
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_dsl(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "linear" => Some(EasingCurve::Linear),
             "ease-in" | "easein" => Some(EasingCurve::EaseIn),
@@ -132,7 +132,7 @@ pub enum AnimatableProperty {
 }
 
 impl AnimatableProperty {
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_dsl(s: &str) -> Option<Self> {
         let t = s.trim();
         if t.is_empty() {
             return None;
@@ -460,7 +460,7 @@ impl TweenValue {
             TweenValue::Rgba(c) => {
                 let ch = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
                 let (r, g, b, a) = (ch(c[0]), ch(c[1]), ch(c[2]), ch(c[3]));
-                if a >= 255 {
+                if a == 255 {
                     format!("#{:02x}{:02x}{:02x}", r, g, b)
                 } else {
                     format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a)
@@ -507,50 +507,50 @@ mod e1_tests {
     #[test]
     fn legacy_2d_names_still_parse() {
         // 回归：X/Y/W/H/Opacity 保留旧名不变。
-        assert_eq!(AP::from_str("x"), Some(AP::X));
-        assert_eq!(AP::from_str("y"), Some(AP::Y));
-        assert_eq!(AP::from_str("width"), Some(AP::Width));
-        assert_eq!(AP::from_str("w"), Some(AP::Width));
-        assert_eq!(AP::from_str("height"), Some(AP::Height));
-        assert_eq!(AP::from_str("h"), Some(AP::Height));
-        assert_eq!(AP::from_str("opacity"), Some(AP::Opacity));
-        assert_eq!(AP::from_str("alpha"), Some(AP::Opacity));
+        assert_eq!(AP::from_dsl("x"), Some(AP::X));
+        assert_eq!(AP::from_dsl("y"), Some(AP::Y));
+        assert_eq!(AP::from_dsl("width"), Some(AP::Width));
+        assert_eq!(AP::from_dsl("w"), Some(AP::Width));
+        assert_eq!(AP::from_dsl("height"), Some(AP::Height));
+        assert_eq!(AP::from_dsl("h"), Some(AP::Height));
+        assert_eq!(AP::from_dsl("opacity"), Some(AP::Opacity));
+        assert_eq!(AP::from_dsl("alpha"), Some(AP::Opacity));
     }
 
     #[test]
     fn new_3d_names_parse() {
         // 3D 实体变换属性名，支持 -/_ 分隔与简写 px/py/pz。
-        assert_eq!(AP::from_str("position-x"), Some(AP::PositionX));
-        assert_eq!(AP::from_str("position_x"), Some(AP::PositionX));
-        assert_eq!(AP::from_str("px"), Some(AP::PositionX));
-        assert_eq!(AP::from_str("position-y"), Some(AP::PositionY));
-        assert_eq!(AP::from_str("py"), Some(AP::PositionY));
-        assert_eq!(AP::from_str("position-z"), Some(AP::PositionZ));
-        assert_eq!(AP::from_str("pz"), Some(AP::PositionZ));
-        assert_eq!(AP::from_str("scale"), Some(AP::Scale));
-        assert_eq!(AP::from_str("rotate"), Some(AP::Rotate));
-        assert_eq!(AP::from_str("rotation"), Some(AP::Rotate));
-        assert_eq!(AP::from_str("rotation-offset"), Some(AP::Rotate));
-        assert_eq!(AP::from_str("rotation_offset"), Some(AP::Rotate));
+        assert_eq!(AP::from_dsl("position-x"), Some(AP::PositionX));
+        assert_eq!(AP::from_dsl("position_x"), Some(AP::PositionX));
+        assert_eq!(AP::from_dsl("px"), Some(AP::PositionX));
+        assert_eq!(AP::from_dsl("position-y"), Some(AP::PositionY));
+        assert_eq!(AP::from_dsl("py"), Some(AP::PositionY));
+        assert_eq!(AP::from_dsl("position-z"), Some(AP::PositionZ));
+        assert_eq!(AP::from_dsl("pz"), Some(AP::PositionZ));
+        assert_eq!(AP::from_dsl("scale"), Some(AP::Scale));
+        assert_eq!(AP::from_dsl("rotate"), Some(AP::Rotate));
+        assert_eq!(AP::from_dsl("rotation"), Some(AP::Rotate));
+        assert_eq!(AP::from_dsl("rotation-offset"), Some(AP::Rotate));
+        assert_eq!(AP::from_dsl("rotation_offset"), Some(AP::Rotate));
         // 大小写不敏感
-        assert_eq!(AP::from_str("Position-Y"), Some(AP::PositionY));
-        assert_eq!(AP::from_str("SCALE"), Some(AP::Scale));
+        assert_eq!(AP::from_dsl("Position-Y"), Some(AP::PositionY));
+        assert_eq!(AP::from_dsl("SCALE"), Some(AP::Scale));
     }
 
     #[test]
     fn unknown_names_become_custom_attr() {
         // 空串仍拒绝（保持默认 X，不吞掉整条声明却也无从落值）。
-        assert_eq!(AP::from_str(""), None);
-        assert_eq!(AP::from_str("   "), None);
+        assert_eq!(AP::from_dsl(""), None);
+        assert_eq!(AP::from_dsl("   "), None);
         // 未具名属性名一律收编为 CustomAttr（归一为小写），不再整条静默丢弃。
-        assert_eq!(AP::from_str("bogus"), Some(AP::CustomAttr("bogus".into())));
+        assert_eq!(AP::from_dsl("bogus"), Some(AP::CustomAttr("bogus".into())));
         assert_eq!(
-            AP::from_str("Scroll-Offset-X"),
+            AP::from_dsl("Scroll-Offset-X"),
             Some(AP::CustomAttr("scroll-offset-x".into()))
         );
         // 未带轴后缀的 "position" 不再拒绝：按通用属性落 set_attr，
         // Scene3D 不认识即 no-op（ DSL 写错时表现为动画空转而非被吞）。
-        assert_eq!(AP::from_str("position"), Some(AP::CustomAttr("position".into())));
+        assert_eq!(AP::from_dsl("position"), Some(AP::CustomAttr("position".into())));
         assert!(!AP::CustomAttr("stroke-width".into()).is_entity3d());
     }
 

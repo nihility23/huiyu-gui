@@ -234,9 +234,9 @@ pub trait VideoOps: Send + Sync {
 /// 与剪贴板/WebView 同款能力槽：core 只定义 trait 与调用入口 [`open_url`]，
 /// 真实实现由各平台 backend 注入：
 /// - **Web**：`huiyu-gui-platform-web` 注入 web-sys 实现，按 `target` 语义决定
-/// 当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
+///   当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
 /// - **桌面**：无需注入，[`open_url`] 回退内建实现（cmd start / open / xdg-open）
-/// 调起系统默认浏览器打开 URL。
+///   调起系统默认浏览器打开 URL。
 /// - **Android / iOS**：不注入且无内建回退，[`open_url`] 安全 no-op。
 pub trait BrowserOps: Send + Sync {
     /// 按 `target` 语义打开 `url`：`""`/`"_self"` 当前页跳转；`"_blank"`/具名 开新标签页。
@@ -373,7 +373,7 @@ pub trait NetworkOps: Send + Sync {
 /// 后续接 WebUSB / `UsbManager` 时只加一个 backend、core 与业务代码零改动：
 /// - **Web**：WebUSB 只能由用户手势 `requestDevice()` 选设备，`list_devices()` 只能返回已授权设备；
 /// - **Android**：`UsbManager` 枚举 + `ACTION_USB_PERMISSION` 授权 Intent + `openDevice` 后走
-/// `ParcelFileDescriptor` 传输（与相机权限同一套壳 Activity 静态桥形式）；
+///   `ParcelFileDescriptor` 传输（与相机权限同一套壳 Activity 静态桥形式）；
 /// - **iOS**：无通用 USB 主机 API（仅 MFi / ExternalAccessory 特定硬件），预期永不注入。
 ///
 /// 错误一律用 `Err(String)`（人类可读原因）表达，由 `Usb` 门面统一记账并供 `Usb::error` 读取，
@@ -424,11 +424,11 @@ pub trait PermissionOps: Send + Sync {
 /// core 的回调并发调度（[`crate::app::callback_pump`]）需要「起一个后台任务、但该任务**必须
 /// 仍在 UI 消息泵线程上执行**」的能力。这个保证只有持有 Runtime 的平台 backend 能给：
 /// - **原生三端**：UI Runtime 已换 `Builder::new_current_thread()` 且只由 `huiyu-ui-loop`
-/// 线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
-/// 契约由「注释里的约定」升级为运行时保证（见各平台 backend 的 `executor.rs`）；
+///   线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
+///   契约由「注释里的约定」升级为运行时保证（见各平台 backend 的 `executor.rs`）；
 /// - **Web**：JS 单线程，`spawn_local` 天然同线程；
 /// - **未注入**（core 单测 / headless 无平台）：[`spawn_ui`] 返回 `false`，调用方必须退化为
-/// 「就地 await」，即保持改造前的串行语义——测试无需真实平台即可跑通。
+///   「就地 await」，即保持改造前的串行语义——测试无需真实平台即可跑通。
 ///
 /// 载荷用 [`BoxFuture`]（native 带 `Send`、wasm 不带），故四端可用同一段 core 代码。
 pub trait TaskOps: Send + Sync {
@@ -575,11 +575,10 @@ impl TrayOps for DegradedTray {
             let hit = state.menu.iter().any(|item| item.action == action && item.enabled);
             (state.handler.clone(), hit)
         };
-        if hit {
-            if let Some(handler) = handler {
+        if hit
+            && let Some(handler) = handler {
                 handler(action);
             }
-        }
         hit
     }
 }
@@ -809,34 +808,25 @@ pub fn tray_set_menu(items: Vec<TrayMenu>) {
 
 /// 当前托盘菜单快照；未注入返回空表（并一次性 warn）。
 pub fn tray_menu() -> Vec<TrayMenu> {
-    match tray_ops() {
-        Some(ops) => ops.menu(),
-        None => {
-            warn_unimplemented("tray.menu");
-            Vec::new()
-        }
+    if let Some(ops) = tray_ops() { ops.menu() } else {
+        warn_unimplemented("tray.menu");
+        Vec::new()
     }
 }
 
 /// 当前托盘 tooltip；未注入返回空串（并一次性 warn）。
 pub fn tray_tooltip() -> String {
-    match tray_ops() {
-        Some(ops) => ops.tooltip(),
-        None => {
-            warn_unimplemented("tray.tooltip");
-            String::new()
-        }
+    if let Some(ops) = tray_ops() { ops.tooltip() } else {
+        warn_unimplemented("tray.tooltip");
+        String::new()
     }
 }
 
 /// 当前托盘图标路径；未注入返回空串（并一次性 warn）。
 pub fn tray_icon() -> String {
-    match tray_ops() {
-        Some(ops) => ops.icon(),
-        None => {
-            warn_unimplemented("tray.icon");
-            String::new()
-        }
+    if let Some(ops) = tray_ops() { ops.icon() } else {
+        warn_unimplemented("tray.icon");
+        String::new()
     }
 }
 
@@ -850,12 +840,9 @@ pub fn tray_set_click_handler(handler: Option<Arc<dyn Fn(&str) + Send + Sync>>) 
 
 /// 派发一次托盘菜单点击，返回是否命中并回调。未注入返回 false + 一次性 warn。
 pub fn tray_click(action: &str) -> bool {
-    match tray_ops() {
-        Some(ops) => ops.click(action),
-        None => {
-            warn_unimplemented("tray.click");
-            false
-        }
+    if let Some(ops) = tray_ops() { ops.click(action) } else {
+        warn_unimplemented("tray.click");
+        false
     }
 }
 
@@ -866,12 +853,9 @@ pub fn notification_show(
     message_type: MessageType,
     duration_ms: u64,
 ) -> bool {
-    match notification_ops() {
-        Some(ops) => ops.show(title, message, message_type, duration_ms),
-        None => {
-            warn_unimplemented("notification.show");
-            false
-        }
+    if let Some(ops) = notification_ops() { ops.show(title, message, message_type, duration_ms) } else {
+        warn_unimplemented("notification.show");
+        false
     }
 }
 
@@ -959,23 +943,17 @@ pub fn web_kv_available() -> bool {
 
 /// 按存储域读取 KV。未注入时返回 `None` + 一次性 warn。
 pub fn web_kv_get(scope: WebKvScope, key: &str) -> Option<String> {
-    match web_kv_ops() {
-        Some(ops) => ops.get(scope, key),
-        None => {
-            warn_web_kv_unavailable("web_kv.get");
-            None
-        }
+    if let Some(ops) = web_kv_ops() { ops.get(scope, key) } else {
+        warn_web_kv_unavailable("web_kv.get");
+        None
     }
 }
 
 /// 按存储域写入 KV。未注入时返回 `Err` + 一次性 warn。
 pub fn web_kv_set(scope: WebKvScope, key: &str, value: &str) -> Result<(), String> {
-    match web_kv_ops() {
-        Some(ops) => ops.set(scope, key, value),
-        None => {
-            warn_web_kv_unavailable("web_kv.set");
-            Err("Web KV 仅在 Web(WASM) 端可用：当前平台未注入 WebKvOps".to_string())
-        }
+    if let Some(ops) = web_kv_ops() { ops.set(scope, key, value) } else {
+        warn_web_kv_unavailable("web_kv.set");
+        Err("Web KV 仅在 Web(WASM) 端可用：当前平台未注入 WebKvOps".to_string())
     }
 }
 
@@ -997,12 +975,9 @@ pub fn web_kv_clear(scope: WebKvScope) {
 
 /// 按存储域枚举 key。未注入时返回空表 + 一次性 warn。
 pub fn web_kv_keys(scope: WebKvScope) -> Vec<String> {
-    match web_kv_ops() {
-        Some(ops) => ops.keys(scope),
-        None => {
-            warn_web_kv_unavailable("web_kv.keys");
-            Vec::new()
-        }
+    if let Some(ops) = web_kv_ops() { ops.keys(scope) } else {
+        warn_web_kv_unavailable("web_kv.keys");
+        Vec::new()
     }
 }
 
@@ -1114,8 +1089,8 @@ pub fn open_view_window(ui_name: &str) -> bool {
 /// `Window` 根视图时据此决定「新开窗口」还是「原地替换」：
 /// - 桌面 / Web / iOS：支持（Web 经 [`WindowOps`] 另开浏览器标签页，语义等价）；
 /// - **Android：否**——Activity 只提供一个 NativeWindow，winit 的 Android 后端不支持第二次
-/// `create_window`。故 `Window` 根视图与普通视图一样在当前界面原地显示，
-/// 「根是不是 `Window`」对 Android 没有区别。
+///   `create_window`。故 `Window` 根视图与普通视图一样在当前界面原地显示，
+///   「根是不是 `Window`」对 Android 没有区别。
 pub fn supports_multi_window() -> bool {
     !cfg!(target_os = "android")
 }
@@ -1703,7 +1678,7 @@ mod arboard_backend {
             if borrow.is_none() {
                 *borrow = arboard::Clipboard::new().ok();
             }
-            borrow.as_mut().map(|cb| f(cb))
+            borrow.as_mut().map(f)
         })
     }
 

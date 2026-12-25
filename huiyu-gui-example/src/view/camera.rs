@@ -157,20 +157,17 @@ impl CameraView {
     #[callback]
     async fn stop_record(&mut self) {
         debug!("[CameraView] stop_record");
-        match global_api::camera_stop_record(CAM_ID) {
-            Some(path) => {
-                // ⚠ 封盘（写 moov）在写盘线程收尾，这里读到的帧数可能略滞后；
-                // 路径本身已是最终目标，先常驻展示，避免「录完路径消失」
-                let frames = global_api::camera_recorded_frames(CAM_ID);
-                self.record_info = format!("已保存：{}（共 {} 帧）", path, frames);
-                self.status_label = format!("录像已保存：{}", path);
-            }
-            None => {
-                let last = global_api::camera_record_path(CAM_ID)
-                    .unwrap_or_else(|| record_path());
-                self.record_info = format!("当前没有进行中的录像（最近一次保存：{}）", last);
-                self.status_label = "当前没有进行中的录像".to_string();
-            }
+        if let Some(path) = global_api::camera_stop_record(CAM_ID) {
+            // ⚠ 封盘（写 moov）在写盘线程收尾，这里读到的帧数可能略滞后；
+            // 路径本身已是最终目标，先常驻展示，避免「录完路径消失」
+            let frames = global_api::camera_recorded_frames(CAM_ID);
+            self.record_info = format!("已保存：{}（共 {} 帧）", path, frames);
+            self.status_label = format!("录像已保存：{}", path);
+        } else {
+            let last = global_api::camera_record_path(CAM_ID)
+                .unwrap_or_else(record_path);
+            self.record_info = format!("当前没有进行中的录像（最近一次保存：{}）", last);
+            self.status_label = "当前没有进行中的录像".to_string();
         }
     }
 

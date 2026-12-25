@@ -46,7 +46,7 @@ Huiyu GUI 把「界面结构」与「业务逻辑」彻底分开：界面用 QML
 
 ## 主题换肤
 
-内置 `Style` 样式块与 `var(--token)` 运行期语义色板：一套色板同时驱动命名 `Theme` 与样式 token，切换皮肤时**不重建组件树**，输入、滚动、分页等状态原样保留。运行 `cargo run -p huiyu-gui-example` 即可在顶部一键切换三套内置皮肤：
+内置 `Style` 样式块与 `var(--token)` 运行期语义色板：一套色板同时驱动命名 `Theme` 与样式 token，切换皮肤时**不重建组件树**，输入、滚动、分页等状态原样保留。运行 `cargo run -p huiyu-gui-example` 即可在主题条一键切换三套内置皮肤：
 
 ![Huiyu GUI 三套皮肤对比：默认蓝 / 护眼绿 / 典雅紫](docs/assets/skins-compare.png)
 
@@ -61,6 +61,17 @@ Huiyu GUI 把「界面结构」与「业务逻辑」彻底分开：界面用 QML
 **典雅紫 · `#7C5CE0`**
 
 ![典雅紫皮肤下的 Huiyu GUI 示例中心](docs/assets/skin-purple.png)
+
+## 示例中心（启动页）
+
+启动页本身就是一份数据驱动的综合演示：30 个示例入口以「品牌徽标头 + 主题条 + 六列圆角卡片网格」呈现，不再逐卡片手写堆叠。
+
+- **GridLayout + Repeater**：`GridLayout { columns: 6 }` 内嵌 `Repeater { model: {{cards}} }`，一份委托模板展开 30 张卡片（字形徽标 / 标题 / 描述 /「进入 →」），按 6 列 × 5 行自动排布；
+- **单一回调反查**：卡片按钮统一 `@click: "goto_card"`，通过 `global_api::repeater_item_field(event.widget_id, "target")` 反查当前项目标视图；
+- **主题条同样数据驱动**：`Repeater { model: {{themes}} }` 展开三套皮肤按钮，当前皮肤带 `✓` 标记，点击反查 `skin` 字段即时换肤；
+- **语义样式换肤**：卡片 / 文字 / 边框 / 按钮走 `Style` 语义 class 与 `var(--page)` 等 token，三套主题只改色板、不重建组件树。
+
+源码见 [`huiyu-gui-example/assets/ui/ac/launcher.ui`](huiyu-gui-example/assets/ui/ac/launcher.ui) 与 [`huiyu-gui-example/src/view/launcher.rs`](huiyu-gui-example/src/view/launcher.rs)。
 
 ## 30 秒上手
 

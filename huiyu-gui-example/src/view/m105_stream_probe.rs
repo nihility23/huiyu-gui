@@ -307,8 +307,8 @@ mod tests {
         assert_eq!(red(&a), 24, "phase=0 白条应占 24 列");
         assert_eq!(red(&b), 24, "phase=80 白条应仍占 24 列");
         // 同一列在两帧里必须落在白条的相反侧：这才叫「随相位滚动」，而非两张同一底图。
-        assert_eq!(a[0 * 4 + 2], 255, "phase=0 时列 0 应在白条内");
-        assert_eq!(b[0 * 4 + 2], 30, "phase=80 时列 0 已滚出白条");
+        assert_eq!(a[2], 255, "phase=0 时列 0 应在白条内");
+        assert_eq!(b[2], 30, "phase=80 时列 0 已滚出白条");
         assert_eq!(b[80 * 4 + 2], 255, "phase=80 时列 80 应落在白条起点");
         assert_eq!(a[80 * 4 + 2], 30, "phase=0 时列 80 应在白条之外");
     }

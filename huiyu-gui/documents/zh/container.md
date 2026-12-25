@@ -803,7 +803,7 @@ VLayout {
 | `hidden` | 不渲染/不占位/不交互，级联整棵子树 | No render / no layout space / no interaction; cascades to subtree | boolean | false |
 | `enabled / disabled` | 启用/禁用交互（互为反向） | Enable / disable interaction (opposites) | boolean | true / false |
 | `opacity` | 渲染层透明度，级联子树；0 仍占位仍可点 | Render opacity, cascades; 0 still occupies space and stays clickable | number / string | 1 |
-| `if / else-if / else` | 连续兄弟互斥显隐，构建期折叠为 hidden | Mutually exclusive sibling visibility, folded into hidden at build time | expression | — |
+| `Case / When / Else` | 组件式条件分支，解析期折叠为 hidden | Component-form conditional branches, desugared into hidden at parse time | expression | — |
 | `background / background-color` | 背景色 / 渐变（渐变须加引号） | Background colour / gradient (quote gradient values) | string | theme |
 | `color` | 前景 / 文字颜色 | Foreground / text colour | string | theme |
 | `font-size` | 字号 | Font size | number (px) | theme |
@@ -936,7 +936,7 @@ VLayout {
 - **`ScrollView` 里写 `padding: 24px 12px 12px 12px` 或四边 `padding-*`，整块纹丝不动**（已解）：同一条声明在顶层容器生效、搬进滚动容器就被静默丢成 0，不报错也不告警。病例是 `ScrollView::get_container_padding` 里那第二份私有读法——四边只认连字符写法、简写只认单个数字，而 tokenizer 把 `padding: 8px 12px` 存成 `AttrValue::Values`，`get_attr_px` 见到它就返回 `None`。同类分叉另有两处：`Table` 单元格标签的左右内边距（旧实现只认单个数字，其余一律落回缺省 10）、`Popup` 工厂臂（旧只匹配 `AttrValue::String`，于是 catalog 明确登记了的 `padding` 怎么写都不响）。现三处一律转调统一出口 `layout_util::padding`（→ `locate::get_padding`）。金标 `every_padding_spelling_resolves_identically_to_main_engine`（九种写法逐个与主引擎对拍）、`hlayout_in_scrollview_consumes_multi_value_padding`、`grid_in_scrollview_consumes_multi_value_padding`、`tag_hpad_reads_every_padding_spelling_like_the_main_engine`、`popup_padding_accepts_number_and_shorthand`。**三条边界**：① 横向流（`Table` / `List` / `Tree` 行模板、`ScrollView` 的 `HLayout` 档）只吃左右、不吃上下，是既有设计语义而非本次缺陷（见上一条）；② `padding: -4px` 这类负数简写统一出口按 `> 0` 采信 ⇒ 落回 0（旧私有读法会折成四边负值），这是本批**唯一**的行为差异，需收缩请用 `margin`；③ `Popup` 只有一枚 `f32`（内容左上角偏移、横竖共用），故只取横向档 ⇒ 非对称声明的纵向差异受字段形状限制仍未生效，已登记为余项。
 - **`ScrollView` 标签自己身上的 `padding` 完全不生效（含单值）——未解，已登记余项**：上面那条讲的是**滚动容器内的模板容器**，与本条是两件事。`ScrollView` 组件没有 padding 字段、`catalog` 的 `ScrollView` 行也**未登记** `padding`（只有 `background-color` / `border-*` / `grid-*` / `scroll-*` / `space`），工厂臂一个字都不读；而且它的直接子件会被自动包成一枚合成 `VLayout`，那一层只带 `space`、**不继承 `padding`** ⇒ 写在 `ScrollView { … }` 上的内边距没有任何落点，写单值也一样。要留白请把 `padding` 写在 ScrollView **里面那层容器子件**上（见上条与「该写在哪」口诀）。补齐它需要先定字段形状（内容盒内缩 vs 仅首层模板内缩）并让合成模板继承，本批未做。
 - **`hidden` 之后仍能按 id 命中**：不会。隐藏子树不建件，`find_widget_by_id` / DSL `id:` 命中都拿不到它；需要「保留实例只改可见性」请用 `visible` 绑定，`hidden` 面向的是「这一块这次不要」。
-- **想按条件让一组兄弟互斥显示**：不用逐个手写 `hidden: {{...}}`——给连续兄弟标注 `if` / `else-if` / `else`，框架建窗时把它折叠成各分支的 `hidden` 表达式、复用上面这条隐藏子树口径（级联整棵子树不建件、不占位）。详见 [条件分支指令 conditionalBranch](conditional_branch.md)。注意 `Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）。
+- **想按条件让一组兄弟互斥显示**：不用逐个手写 `hidden: {{...}}`——把分支写进 `Case { When { condition: {{...}} ... } Else { ... } }`，框架解析期把它脱糖成各分支的 `hidden` 表达式、复用上面这条隐藏子树口径（级联整棵子树不建件、不占位）。详见 [条件分支组件 conditionalBranch](conditional_branch.md)。注意 `Badge` 根上的 `hidden` 有自有语义。
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了「不适用清单」那三处（`Table` 列单元格模板、`Splitter` 面板自身分配、`ScrollView` 内的 `GridLayout` / `PathLayout`）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件、或有 `match_parent` 子件（两者都算「余量已有人分」，互斥）。自绘容器的模板与内容区自 起**已消费**该属性，不再属于排查项。
@@ -998,7 +998,7 @@ VLayout {
 - [Splitter 分隔器](splitter.md)
 - [PathLayout 路径布局](path_layout.md)
 - [Divider 分割线](divider.md)
-- [条件分支指令 conditionalBranch](conditional_branch.md)（`if` / `else-if` / `else` 折叠到 `hidden` 的兄弟互斥显隐）
+- [条件分支组件 conditionalBranch](conditional_branch.md)（`Case` / `When` / `Else` 脱糖到 `hidden` 的组件式条件分支）
 
 ## 数据行中的 StackLayout（2026-12-09）
 

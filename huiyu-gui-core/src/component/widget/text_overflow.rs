@@ -27,7 +27,7 @@ pub enum Elide {
 
 impl Elide {
     /// 解析 DSL 字符串（大小写不敏感、`trim`）；不识别一律落 [`Elide::None`]，绝不 panic。
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "start" => Elide::Start,
             "middle" => Elide::Middle,
@@ -243,11 +243,11 @@ mod tests {
     /// `Elide::from_str` 覆盖四档、大小写不敏感、不识别落 None。
     #[test]
     fn elide_from_str() {
-        assert_eq!(Elide::from_str("start"), Elide::Start);
-        assert_eq!(Elide::from_str("  MIDDLE "), Elide::Middle);
-        assert_eq!(Elide::from_str("End"), Elide::End);
-        assert_eq!(Elide::from_str("whatever"), Elide::None);
-        assert_eq!(Elide::from_str(""), Elide::None);
+        assert_eq!(Elide::from_dsl("start"), Elide::Start);
+        assert_eq!(Elide::from_dsl("  MIDDLE "), Elide::Middle);
+        assert_eq!(Elide::from_dsl("End"), Elide::End);
+        assert_eq!(Elide::from_dsl("whatever"), Elide::None);
+        assert_eq!(Elide::from_dsl(""), Elide::None);
         assert!(!Elide::None.is_active());
         assert!(Elide::End.is_active());
     }

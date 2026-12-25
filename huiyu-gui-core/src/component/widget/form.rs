@@ -46,7 +46,7 @@ pub enum LabelPosition {
 }
 
 impl LabelPosition {
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "left" => LabelPosition::Left,
             "top" => LabelPosition::Top,
@@ -136,54 +136,47 @@ impl FormItem {
         }
 
         // 正则
-        if let Some(pat) = r.pattern.as_deref() {
-            if !regex_match(pat, value) {
+        if let Some(pat) = r.pattern.as_deref()
+            && !regex_match(pat, value) {
                 return Some(r.message.clone().unwrap_or_else(|| "格式不正确".to_string()));
             }
-        }
 
         // min/max：数值类型（或值可解析为数字）按数值比较，否则按长度
         if r.min.is_some() || r.max.is_some() {
             let is_num = r.vtype.as_deref() == Some("number") || value.trim().parse::<f64>().is_ok();
             if is_num {
                 if let Ok(n) = value.trim().parse::<f64>() {
-                    if let Some(mn) = r.min {
-                        if n < mn {
+                    if let Some(mn) = r.min
+                        && n < mn {
                             return Some(r.message.clone().unwrap_or_else(|| format!("不能小于 {}", mn)));
                         }
-                    }
-                    if let Some(mx) = r.max {
-                        if n > mx {
+                    if let Some(mx) = r.max
+                        && n > mx {
                             return Some(r.message.clone().unwrap_or_else(|| format!("不能大于 {}", mx)));
                         }
-                    }
                 }
             } else {
                 let len = chars.len();
-                if let Some(mn) = r.min.map(|v| v as usize) {
-                    if len < mn {
+                if let Some(mn) = r.min.map(|v| v as usize)
+                    && len < mn {
                         return Some(r.message.clone().unwrap_or_else(|| format!("长度不能少于 {} 个字符", mn)));
                     }
-                }
-                if let Some(mx) = r.max.map(|v| v as usize) {
-                    if len > mx {
+                if let Some(mx) = r.max.map(|v| v as usize)
+                    && len > mx {
                         return Some(r.message.clone().unwrap_or_else(|| format!("长度不能超过 {} 个字符", mx)));
                     }
-                }
             }
         }
 
         // 长度
-        if let Some(ml) = r.min_length {
-            if chars.len() < ml {
+        if let Some(ml) = r.min_length
+            && chars.len() < ml {
                 return Some(r.message.clone().unwrap_or_else(|| format!("长度不能少于 {} 个字符", ml)));
             }
-        }
-        if let Some(ml) = r.max_length {
-            if chars.len() > ml {
+        if let Some(ml) = r.max_length
+            && chars.len() > ml {
                 return Some(r.message.clone().unwrap_or_else(|| format!("长度不能超过 {} 个字符", ml)));
             }
-        }
 
         None
     }
@@ -261,15 +254,14 @@ impl FormItem {
         }
 
         // 错误提示（红字），位于字段下方、内容区左对齐
-        if self.show_message {
-            if let Some(msg) = &self.error {
+        if self.show_message
+            && let Some(msg) = &self.error {
                 let err_font = 12.0;
                 let err_text = Text::new(self.content_x() as i32, self.error_y() as i32, msg.clone())
                     .with_font(Font::new(theme.font_family.clone(), err_font));
                 let err_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(245, 108, 108))));
                 render.draw_shape(Shape::Text(ShapeAttr(err_text, err_attr)));
             }
-        }
     }
 }
 
@@ -308,7 +300,7 @@ impl Widget for FormItem {
         // 枚举/含空串与回退语义的字段手动处理，保留原有行为
         match attr_name {
             "label-position" => {
-                self.label_position = LabelPosition::from_str(value);
+                self.label_position = LabelPosition::from_dsl(value);
                 return;
             }
             "required" => {

@@ -71,7 +71,7 @@ pub enum ChartType {
 
 impl ChartType {
     /// 从 DSL 字符串解析图表类型（大小写不敏感，`_` 与 `-` 等价）
-    pub fn from_str(s: &str) -> ChartType {
+    pub fn from_dsl(s: &str) -> ChartType {
         match s.to_lowercase().replace('_', "-").as_str() {
             "hbar" | "barh" | "bar-horizontal" | "horizontal" | "horizontal-bar" => ChartType::HBar,
             "line" => ChartType::Line,
@@ -107,7 +107,7 @@ pub enum ValuePosition {
 
 impl ValuePosition {
     /// 从 DSL 字符串解析数值位置（大小写不敏感，`_` 与 `-` 等价）
-    pub fn from_str(s: &str) -> ValuePosition {
+    pub fn from_dsl(s: &str) -> ValuePosition {
         match s.to_lowercase().replace('_', "-").as_str() {
             "inside" | "inner" | "in" => ValuePosition::Inside,
             _ => ValuePosition::Outside,
@@ -248,11 +248,10 @@ impl Chart {
     /// 把 6552 拉到 10000（上半图留大片空白）、把 140 拉到 200；新算法保持“整 tick 刻度”前提下
     /// 量级不变（6552 → 7000、140 → 140、37 → 40），实际数据贴顶。
     fn axis_max(&self, series: &[f32]) -> f32 {
-        if let Some(m) = self.max_value {
-            if m > 0.0 {
+        if let Some(m) = self.max_value
+            && m > 0.0 {
                 return m;
             }
-        }
         let raw = series.iter().cloned().fold(f32::MIN, f32::max);
         nice_axis_max(raw)
     }
@@ -328,11 +327,10 @@ impl Chart {
     /// **整量级**（原型按 0-1000、每 200 一格），与 [nice_axis_max] 的 5 段 step 规整不同。
     /// `max-value` 显式覆盖优先；无数据时回退 100（与业务自绘控件一致）。
     fn magnitude_axis_max(&self, values: impl Iterator<Item = f32>) -> f32 {
-        if let Some(m) = self.max_value {
-            if m > 0.0 {
+        if let Some(m) = self.max_value
+            && m > 0.0 {
                 return m;
             }
-        }
         let max = values.fold(0.0f32, f32::max);
         if max <= 0.0 {
             return 100.0;
@@ -1954,7 +1952,7 @@ impl Widget for Chart {
         // 枚举字段与需自定义列表解析的字段（宏按类型自动跳过）仍手动处理
         match attr_name {
             "type" => {
-                self.chart_type = ChartType::from_str(value);
+                self.chart_type = ChartType::from_dsl(value);
                 return;
             }
             "categories" => {
@@ -2030,7 +2028,7 @@ impl Widget for Chart {
                 return;
             }
             "value-position" | "value_position" => {
-                self.value_position = ValuePosition::from_str(value);
+                self.value_position = ValuePosition::from_dsl(value);
                 return;
             }
             "center-text" | "center_text" => {
@@ -2104,41 +2102,41 @@ mod tests {
 
     #[test]
     fn chart_type_from_str_aliases() {
-        assert_eq!(ChartType::from_str("bar"), ChartType::Bar);
-        assert_eq!(ChartType::from_str("hbar"), ChartType::HBar);
-        assert_eq!(ChartType::from_str("bar_horizontal"), ChartType::HBar);
-        assert_eq!(ChartType::from_str("line"), ChartType::Line);
-        assert_eq!(ChartType::from_str("radar"), ChartType::Radar);
-        assert_eq!(ChartType::from_str("pie"), ChartType::Pie);
-        assert_eq!(ChartType::from_str("scatter"), ChartType::Scatter);
-        assert_eq!(ChartType::from_str("bar_line"), ChartType::BarLine);
-        assert_eq!(ChartType::from_str("barline"), ChartType::BarLine);
-        assert_eq!(ChartType::from_str("area"), ChartType::Area);
-        assert_eq!(ChartType::from_str("donut"), ChartType::Donut);
-        assert_eq!(ChartType::from_str("doughnut"), ChartType::Donut);
-        assert_eq!(ChartType::from_str("ring"), ChartType::Donut);
-        assert_eq!(ChartType::from_str("gauge"), ChartType::Gauge);
-        assert_eq!(ChartType::from_str("meter"), ChartType::Gauge);
-        assert_eq!(ChartType::from_str("dial"), ChartType::Gauge);
-        assert_eq!(ChartType::from_str("stacked-bar"), ChartType::StackedBar);
-        assert_eq!(ChartType::from_str("stacked_bar"), ChartType::StackedBar);
-        assert_eq!(ChartType::from_str("stackbar"), ChartType::StackedBar);
-        assert_eq!(ChartType::from_str("rose"), ChartType::Rose);
-        assert_eq!(ChartType::from_str("nightingale"), ChartType::Rose);
-        assert_eq!(ChartType::from_str("polar_bar"), ChartType::Rose);
-        assert_eq!(ChartType::from_str("funnel"), ChartType::Funnel);
-        assert_eq!(ChartType::from_str("heatmap"), ChartType::Heatmap);
-        assert_eq!(ChartType::from_str("heat"), ChartType::Heatmap);
-        assert_eq!(ChartType::from_str("waterfall"), ChartType::Waterfall);
-        assert_eq!(ChartType::from_str("bubble"), ChartType::Bubble);
-        assert_eq!(ChartType::from_str("kline"), ChartType::Kline);
-        assert_eq!(ChartType::from_str("candlestick"), ChartType::Kline);
-        assert_eq!(ChartType::from_str("candle"), ChartType::Kline);
-        assert_eq!(ChartType::from_str("stacked_area"), ChartType::StackedArea);
-        assert_eq!(ChartType::from_str("areastack"), ChartType::StackedArea);
-        assert_eq!(ChartType::from_str("percent-bar"), ChartType::PercentBar);
-        assert_eq!(ChartType::from_str("percentage"), ChartType::PercentBar);
-        assert_eq!(ChartType::from_str("unknown"), ChartType::Bar);
+        assert_eq!(ChartType::from_dsl("bar"), ChartType::Bar);
+        assert_eq!(ChartType::from_dsl("hbar"), ChartType::HBar);
+        assert_eq!(ChartType::from_dsl("bar_horizontal"), ChartType::HBar);
+        assert_eq!(ChartType::from_dsl("line"), ChartType::Line);
+        assert_eq!(ChartType::from_dsl("radar"), ChartType::Radar);
+        assert_eq!(ChartType::from_dsl("pie"), ChartType::Pie);
+        assert_eq!(ChartType::from_dsl("scatter"), ChartType::Scatter);
+        assert_eq!(ChartType::from_dsl("bar_line"), ChartType::BarLine);
+        assert_eq!(ChartType::from_dsl("barline"), ChartType::BarLine);
+        assert_eq!(ChartType::from_dsl("area"), ChartType::Area);
+        assert_eq!(ChartType::from_dsl("donut"), ChartType::Donut);
+        assert_eq!(ChartType::from_dsl("doughnut"), ChartType::Donut);
+        assert_eq!(ChartType::from_dsl("ring"), ChartType::Donut);
+        assert_eq!(ChartType::from_dsl("gauge"), ChartType::Gauge);
+        assert_eq!(ChartType::from_dsl("meter"), ChartType::Gauge);
+        assert_eq!(ChartType::from_dsl("dial"), ChartType::Gauge);
+        assert_eq!(ChartType::from_dsl("stacked-bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_dsl("stacked_bar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_dsl("stackbar"), ChartType::StackedBar);
+        assert_eq!(ChartType::from_dsl("rose"), ChartType::Rose);
+        assert_eq!(ChartType::from_dsl("nightingale"), ChartType::Rose);
+        assert_eq!(ChartType::from_dsl("polar_bar"), ChartType::Rose);
+        assert_eq!(ChartType::from_dsl("funnel"), ChartType::Funnel);
+        assert_eq!(ChartType::from_dsl("heatmap"), ChartType::Heatmap);
+        assert_eq!(ChartType::from_dsl("heat"), ChartType::Heatmap);
+        assert_eq!(ChartType::from_dsl("waterfall"), ChartType::Waterfall);
+        assert_eq!(ChartType::from_dsl("bubble"), ChartType::Bubble);
+        assert_eq!(ChartType::from_dsl("kline"), ChartType::Kline);
+        assert_eq!(ChartType::from_dsl("candlestick"), ChartType::Kline);
+        assert_eq!(ChartType::from_dsl("candle"), ChartType::Kline);
+        assert_eq!(ChartType::from_dsl("stacked_area"), ChartType::StackedArea);
+        assert_eq!(ChartType::from_dsl("areastack"), ChartType::StackedArea);
+        assert_eq!(ChartType::from_dsl("percent-bar"), ChartType::PercentBar);
+        assert_eq!(ChartType::from_dsl("percentage"), ChartType::PercentBar);
+        assert_eq!(ChartType::from_dsl("unknown"), ChartType::Bar);
     }
 
     #[test]
@@ -2300,11 +2298,11 @@ mod tests {
 
     #[test]
     fn value_position_from_str_aliases() {
-        assert_eq!(ValuePosition::from_str("inside"), ValuePosition::Inside);
-        assert_eq!(ValuePosition::from_str("inner"), ValuePosition::Inside);
-        assert_eq!(ValuePosition::from_str("IN"), ValuePosition::Inside);
-        assert_eq!(ValuePosition::from_str("outside"), ValuePosition::Outside);
-        assert_eq!(ValuePosition::from_str("anything"), ValuePosition::Outside);
+        assert_eq!(ValuePosition::from_dsl("inside"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_dsl("inner"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_dsl("IN"), ValuePosition::Inside);
+        assert_eq!(ValuePosition::from_dsl("outside"), ValuePosition::Outside);
+        assert_eq!(ValuePosition::from_dsl("anything"), ValuePosition::Outside);
     }
 
     #[test]

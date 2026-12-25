@@ -149,14 +149,11 @@ impl Video {
         {
             // 本地 .flv/.mp4/.webm 等：读字节交给内建 VideoEngine 解码线程。
             // （远程 HLS/M3U8 点播不在框架内建，交由宿主页面/应用侧自行取流。）
-            let bytes = match read_media_bytes(path) {
-                Some(b) => b,
-                None => {
-                    tracing::warn!("Video: 无法读取源文件 '{}'", path);
-                    // 仍创建引擎以便 render 显示错误占位
-                    self.ensure_engine();
-                    return;
-                }
+            let bytes = if let Some(b) = read_media_bytes(path) { b } else {
+                tracing::warn!("Video: 无法读取源文件 '{}'", path);
+                // 仍创建引擎以便 render 显示错误占位
+                self.ensure_engine();
+                return;
             };
             self.ensure_engine();
             let data = Arc::new(bytes);
@@ -436,11 +433,10 @@ impl Widget for Video {
             "play" => {
                 #[cfg(target_arch = "wasm32")]
                 crate::platform::video_play(&self.handle, 0);
-                if self.engine.is_none() {
-                    if let Some(src) = self.src.clone() {
+                if self.engine.is_none()
+                    && let Some(src) = self.src.clone() {
                         self.load_src(&src);
                     }
-                }
                 if let Some(e) = &self.engine {
                     e.send(VideoCmd::Play);
                 }
@@ -508,15 +504,12 @@ fn read_media_bytes(path: &str) -> Option<Vec<u8>> {
         return Some(b);
     }
     let p = std::path::Path::new(path);
-    if !p.is_absolute() {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Ok(b) = std::fs::read(dir.join(path)) {
+    if !p.is_absolute()
+        && let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+                && let Ok(b) = std::fs::read(dir.join(path)) {
                     return Some(b);
                 }
-            }
-        }
-    }
     None
 }
 

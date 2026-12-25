@@ -258,6 +258,10 @@ enum RawToken {
     Color8,
     #[regex(r"#[0-9a-fA-F]{3}")]
     Color3,
+    /// 非法位数十六进制颜色：整段吞掉并交给 warn_bad_color_once 定向诊断，
+    /// 不再被静默拆成「合法颜色 + 数字」。声明在 Color3/6/8 之后，同长度由合法颜色优先。
+    #[regex(r"#[0-9a-fA-F][0-9a-fA-F]*")]
+    BadColor,
     // 支持 `\"` 转义（advice §84）：`\"` 不终止字符串，`\\` 表示一个字面反斜杠。
     // 写成 `(\\.|[^"\\])*` —— 转义对优先，其余任意非引号/非反斜杠字符（含换行）照收。
     #[regex(r#""(\\.|[^"\\])*""#)]
@@ -347,6 +351,12 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
             }
             Some(Token::Color(expanded))
         }
+        RawToken::BadColor => {
+            // 报定向诊断后保留为字符串字面量占位：既不伪造颜色值，也不让下游把下一个属性名
+            // 误当作本属性的值而吞掉后续属性/组件（直接返回 None 会破坏 token 对齐）。
+            warn_bad_color_once(lex.slice());
+            Some(Token::StringLit(lex.slice().to_string()))
+        }
         RawToken::DoubleString => {
             let s = lex.slice();
             let content = unescape_double_quoted(&s[1..s.len()-1]);
@@ -392,53 +402,54 @@ fn tokenize(input: &str) -> Vec<Token> {
     let mut lex = RawToken::lexer(input);
 
     while let Some(result) = lex.next() {
-        match result {
-            Ok(raw) => {
-                if raw == RawToken::Url {
-                    // logos 的 #[token("url")] 会匹配裸词 `url`，与 CSS 函数 url(...) 及「名为 url 的属性」
-                    // 共用同一 token。仅当其后首个非空白字符为 '(' 时才是 url() 函数，需吞掉 (...) 内容；
-                    // 否则 `url` 是被当作属性名/标识符使用（如 Html 的 `url: "https://..."`），按普通 Ident
-                    // 输出。此前无条件进 parse_url_content，遇 `url:` 会 panic "Expected '(' after url" 打死 UI 线程。
-                    let is_url_fn = lex
-                        .remainder()
-                        .chars()
-                        .find(|c| !c.is_whitespace())
-                        == Some('(');
+        if let Ok(raw) = result {
+            if raw == RawToken::Url {
+                // logos 的 #[token("url")] 会匹配裸词 `url`，与 CSS 函数 url(...) 及「名为 url 的属性」
+                // 共用同一 token。仅当其后首个非空白字符为 '(' 时才是 url() 函数，需吞掉 (...) 内容；
+                // 否则 `url` 是被当作属性名/标识符使用（如 Html 的 `url: "https://..."`），按普通 Ident
+                // 输出。此前无条件进 parse_url_content，遇 `url:` 会 panic "Expected '(' after url" 打死 UI 线程。
+                let is_url_fn = lex
+                    .remainder()
+                    .chars()
+                    .find(|c| !c.is_whitespace())
+                    == Some('(');
+                if is_url_fn
+                    && let Some(url_content) = parse_url_content(lex.remainder())
+                {
+                    // 特殊处理 url(...) 语法
+                    tokens.push(Token::Url(url_content.content));
+                    // 将 lexer 前进到 url(...) 之后的位置
+                    lex.bump(url_content.consumed_bytes);
+                } else {
+                    // url(...) 未闭合 / 畸形时降级为普通标识符，不 panic、不吞后续结构
                     if is_url_fn {
-                        // 特殊处理 url(...) 语法
-                        let remainder = lex.remainder();
-                        let url_content = parse_url_content(remainder);
-                        tokens.push(Token::Url(url_content.content));
-                        // 将 lexer 前进到 url(...) 之后的位置
-                        lex.bump(url_content.consumed_bytes);
-                    } else {
-                        tokens.push(Token::Ident("url".to_string()));
+                        warn_parse_once(None);
                     }
-                } else if let Some(token) = convert_token(raw, &lex) {
-                    tokens.push(token);
+                    tokens.push(Token::Ident("url".to_string()));
                 }
+            } else if let Some(token) = convert_token(raw, &lex) {
+                tokens.push(token);
             }
-            Err(_) => {
-                // 未识别字符**不再 panic**。
-                // 旧行为在此 `panic!("Unexpected character in UI file")`，历史上曾在 GUI 里打死 UI 线程
-                // 致整窗卡死（见上方颜色/注释规则的注释）。表达式接入后，主词法器仍可能遇到残留的
-                // 畸形写法（如表达式外的裸中文、`{{` 落单），统一改为「跳过 + 去重告警」，
-                // 页面其余部分照常工作。
-                //
-                // **绝不能再手动 bump**：logos 派生的错误分支是
-                // `fn _error(lex) { lex.bump_unchecked(1); lex.error(); }`，而
-                // `error()` 内部 `token_end = source.find_boundary(token_end)` 已把游标推到
-                // **下一个字符边界**（对 `&str` 逐字节前跳到 UTF-8 边界），
-                // 即返回时游标必然已前进、`slice()` 就是那段非法文本；
-                // 此处再 bump 一次会跨进下一个字符中间，命中 logos 的
-                // `assert!(source.is_boundary(token_end), "Invalid Lexer bump")`。
-                let bad = lex.slice();
-                if bad.is_empty() {
-                    // 理论不可达（logos 保证前跳）；兜底「停词法」而非死循环，交给解析侧报结构错误
-                    break;
-                }
-                warn_lex_once(bad);
+        } else {
+            // 未识别字符**不再 panic**。
+            // 旧行为在此 `panic!("Unexpected character in UI file")`，历史上曾在 GUI 里打死 UI 线程
+            // 致整窗卡死（见上方颜色/注释规则的注释）。表达式接入后，主词法器仍可能遇到残留的
+            // 畸形写法（如表达式外的裸中文、`{{` 落单），统一改为「跳过 + 去重告警」，
+            // 页面其余部分照常工作。
+            //
+            // **绝不能再手动 bump**：logos 派生的错误分支是
+            // `fn _error(lex) { lex.bump_unchecked(1); lex.error(); }`，而
+            // `error()` 内部 `token_end = source.find_boundary(token_end)` 已把游标推到
+            // **下一个字符边界**（对 `&str` 逐字节前跳到 UTF-8 边界），
+            // 即返回时游标必然已前进、`slice()` 就是那段非法文本；
+            // 此处再 bump 一次会跨进下一个字符中间，命中 logos 的
+            // `assert!(source.is_boundary(token_end), "Invalid Lexer bump")`。
+            let bad = lex.slice();
+            if bad.is_empty() {
+                // 理论不可达（logos 保证前跳）；兜底「停词法」而非死循环，交给解析侧报结构错误
+                break;
             }
+            warn_lex_once(bad);
         }
     }
 
@@ -451,8 +462,8 @@ struct UrlParseResult {
     consumed_bytes: usize,
 }
 
-/// 解析 url(...) 的内容，返回内容和消耗的字节数
-fn parse_url_content(remainder: &str) -> UrlParseResult {
+/// 解析 url(...) 的内容，返回内容和消耗的字节数；畸形写法返回 `None`（不 panic）。
+fn parse_url_content(remainder: &str) -> Option<UrlParseResult> {
     let mut chars = remainder.chars().peekable();
     let mut consumed = 0usize;
 
@@ -472,7 +483,7 @@ fn parse_url_content(remainder: &str) -> UrlParseResult {
             consumed += '('.len_utf8();
             chars.next();
         }
-        _ => panic!("Expected '(' after url"),
+        _ => return None,
     }
 
     // 跳过空白
@@ -488,14 +499,13 @@ fn parse_url_content(remainder: &str) -> UrlParseResult {
     // 检查是否有引号
     let mut has_quotes = false;
     let mut quote_char = '"';
-    if let Some(&ch) = chars.peek() {
-        if ch == '"' || ch == '\'' {
+    if let Some(&ch) = chars.peek()
+        && (ch == '"' || ch == '\'') {
             has_quotes = true;
             quote_char = ch;
             consumed += ch.len_utf8();
             chars.next();
         }
-    }
 
     // 读取内容
     let mut content = String::new();
@@ -527,13 +537,13 @@ fn parse_url_content(remainder: &str) -> UrlParseResult {
         Some(&')') => {
             consumed += ')'.len_utf8();
         }
-        _ => panic!("Expected ')' to close url()"),
+        _ => return None,
     }
 
-    UrlParseResult {
+    Some(UrlParseResult {
         content,
         consumed_bytes: consumed,
-    }
+    })
 }
 
 /// 同一个非法片段的**进程级去重告警**表（口径同 `warn_unknown_tag_once`）。
@@ -555,6 +565,25 @@ fn warn_lex_once(bad: &str) {
             &format!("lex={bad}"),
             "UI 文件含无法识别的文本，已跳过（不再 panic）",
             "检查该处是否有拼写错误或非法字符",
+        );
+    }
+}
+
+/// 非法位数颜色字面量的进程级去重诊断表（如 `#12345` / `#1234567`）。
+static BAD_COLOR_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// `#` 后紧跟十六进制字符但位数不是 3 / 6 / 8 时给出定向诊断（不再静默拆成颜色 + 数字）。
+fn warn_bad_color_once(slice: &str) {
+    let need_warn = BAD_COLOR_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(slice.to_string());
+    if need_warn {
+        unified_degrade_warn(
+            DegradeDomain::Lex,
+            &format!("bad-color={slice}"),
+            &format!("非法颜色字面量 '{slice}'：十六进制位数只能是 3 / 6 / 8"),
+            "改写成 #rgb / #rrggbb / #rrggbbaa；若想写注释请以 '# '（井号加空格）或 '//' 开头",
         );
     }
 }
@@ -675,6 +704,13 @@ fn interp_attr_value(raw: &str) -> AttrValue {
 
 // ======================== 3. 语法分析 (Parser) ========================
 
+/// 行模板锚点标签：其子树由 List / Table / Tree / GridView / Repeater 等按行数据自行展开
+/// `{{}}`，故双引号串内的 `{{field}}` 是合法写法，不适用 `warn_quoted_interp` 的字面量告警。
+const ROW_TEMPLATE_TAGS: &[&str] = &[
+    "ListItemLayout", "TreeItemLayout", "TableRowLayout", "GridItemLayout",
+    "TableColumnLayout", "Column", "Option", "Radio", "DropdownItem", "Repeater",
+];
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -734,31 +770,41 @@ impl Parser {
 
     /// 解析一个伪类块 `:hover { ... }` / `:clicked { ... }` / `:pressed { ... }`，
     /// 将属性写入 [Component] 对应的 map。调用方已消费 `:` 与伪类名 `pseudo`；
-    /// 此处消费紧随其后的 `{ key: value ... }`。未知伪类直接 panic（与原兜底行为一致）。
-    fn parse_pseudo_block(&mut self, component: &mut Component, pseudo: &str) {
-        // 目标伪类桶：:hover / :clicked / :pressed / :active 四选一；未知伪类直接 panic。
+    /// 此处消费紧随其后的 `{ key: value ... }`。未知伪类经统一诊断出口告警并跳过整块（不 panic）。
+    fn parse_pseudo_block(&mut self, component: &mut Component, pseudo: &str, in_row_template: bool) {
+        // 目标伪类桶：:hover / :clicked / :pressed / :active 四选一；未知伪类告警后跳过块内容。
         let bucket = match pseudo {
-            "hover" => 0u8,
-            "clicked" => 1u8,
-            "pressed" => 2u8,
-            "active" => 3u8,
-            other => panic!("Unknown pseudo-class: :{}", other),
+            "hover" => Some(0u8),
+            "clicked" => Some(1u8),
+            "pressed" => Some(2u8),
+            "active" => Some(3u8),
+            other => {
+                unified_degrade_warn(
+                    DegradeDomain::Parse,
+                    &format!("pseudo=:{other}"),
+                    &format!("未知伪类 :{other}，仅支持 :hover / :clicked / :pressed / :active"),
+                    "改用上述四种伪类之一，或检查拼写",
+                );
+                None
+            }
         };
         self.expect(Token::LBrace);
         while let Some(tok) = self.peek() {
             if *tok == Token::RBrace {
                 break;
             }
-            let (key, value) = self.parse_attribute();
-            // advice §85 静态诊断：伪类块不支持的属性（如 border-width）写了会被忽略，报一次。
-            warn_pseudo_unsupported(&component.tag, pseudo, &key);
-            let map = match bucket {
-                1 => &mut component.clicked_attributes,
-                2 => &mut component.pressed_attributes,
-                3 => &mut component.active_attributes,
-                _ => &mut component.hover_attributes,
-            };
-            map.insert(key, value);
+            let (key, value) = self.parse_attribute(in_row_template);
+            if let Some(bucket) = bucket {
+                // advice §85 静态诊断：伪类块不支持的属性（如 border-width）写了会被忽略，报一次。
+                warn_pseudo_unsupported(&component.tag, pseudo, &key);
+                let map = match bucket {
+                    1 => &mut component.clicked_attributes,
+                    2 => &mut component.pressed_attributes,
+                    3 => &mut component.active_attributes,
+                    _ => &mut component.hover_attributes,
+                };
+                map.insert(key, value);
+            }
         }
         self.expect(Token::RBrace);
     }
@@ -767,20 +813,21 @@ impl Parser {
     pub fn parse_program(&mut self) -> Vec<Component> {
         let mut components = Vec::new();
         while self.pos < self.tokens.len() {
-            components.push(self.parse_component());
+            components.push(self.parse_component(false));
         }
         components
     }
 
     /// 解析单个组件，例如 `VLayout { ... }` 或 `Label { text: "Hi" }`
-    fn parse_component(&mut self) -> Component {
+    fn parse_component(&mut self, parent_in_row_template: bool) -> Component {
         let tag = self.expect_ident();
+        let in_row_template = parent_in_row_template || ROW_TEMPLATE_TAGS.contains(&tag.as_str());
         let mut component = Component::new(tag);
         
         if let Some(Token::Colon) = self.peek() {
             self.consume();
             let pseudo = self.expect_ident();
-            self.parse_pseudo_block(&mut component, &pseudo);
+            self.parse_pseudo_block(&mut component, &pseudo, in_row_template);
             return component;
         }
         
@@ -794,7 +841,7 @@ impl Parser {
                 if let Some(Token::Colon) = self.peek() {
                     self.consume();
                     let pseudo = self.expect_ident();
-                    self.parse_pseudo_block(&mut component, &pseudo);
+                    self.parse_pseudo_block(&mut component, &pseudo, in_row_template);
                     continue;
                 }
                 
@@ -802,11 +849,11 @@ impl Parser {
                     let next_pos = self.pos + 1;
                     
                     if next_pos < self.tokens.len() && self.tokens[next_pos] == Token::LBrace {
-                        component.children.push(self.parse_component());
+                        component.children.push(self.parse_component(in_row_template));
                         continue;
                     }
                 }
-                let (key, value) = self.parse_attribute();
+                let (key, value) = self.parse_attribute(in_row_template);
                 component.attributes.insert(key, value);
             }
             self.expect(Token::RBrace);
@@ -816,7 +863,7 @@ impl Parser {
     }
 
     /// 解析一个属性: `key : value`
-    fn parse_attribute(&mut self) -> (String, AttrValue) {
+    fn parse_attribute(&mut self, in_row_template: bool) -> (String, AttrValue) {
         let key = self.expect_ident();
         self.expect(Token::Colon);
         
@@ -825,19 +872,25 @@ impl Parser {
             match self.peek().cloned() {
                 Some(Token::Number(n)) => {
                     self.consume();
-                    AttrValue::Weight(n as i32)
+                    // `Weight(i32)` 是历史口径：小数四舍五入后再转整数，避免 `1.6` 被静默截成 `1`
+                    AttrValue::Weight(n.round() as i32)
                 }
                 _ => self.parse_attr_value(),
             }
-        } else if (key == "border" || key == "focus_border") && self.is_border_shorthand() {
+        } else if key == "border" && self.is_border_shorthand() {
             // CSS 三段简写（厚度 线型 颜色，如 `1px solid #ccc`）才走本分支。
             // 其余写法（`border: false`、`border: "none"`、`border: #ccc`、`border: {{expr}}`）
             // 是「开关 / 单值」语义，交给下面的一般分支：旧代码对 border 无条件按三段强读，
             // 凑不满三段会在 unwrap() 上 panic，还会把下一个属性名当作三段之一吞掉。
-            let val1 = self.parse_single_attr_value_border().unwrap();
-            let val2 = self.parse_single_attr_value_border().unwrap();
-            let val3 = self.parse_single_attr_value_border().unwrap();
-            AttrValue::Border(Box::new(val1), Box::new(val2), Box::new(val3))
+            let val1 = self.parse_single_attr_value_border();
+            let val2 = self.parse_single_attr_value_border();
+            let val3 = self.parse_single_attr_value_border();
+            if let (Some(a), Some(b), Some(c)) = (val1, val2, val3) {
+                AttrValue::Border(Box::new(a), Box::new(b), Box::new(c))
+            } else {
+                warn_parse_once(None);
+                AttrValue::String(String::new())
+            }
         } else {
             // 一般属性：支持"一个属性多个值"（CSS 简写风格，如 margin: 10px 20px 30px 40px）。
             // 单值时保持原样返回（向后兼容），多值时返回 AttrValue::Values。
@@ -845,8 +898,11 @@ impl Parser {
         };
         
         // 双引号内的 `{{}}` 是最难查的一类误写（不报错、不告警，直接把占位符画上屏）
-        // ⇒ 在此统一提示。伪类块（`:hover` 等）同样经本函数，一并覆盖；只告警，不改上面已算好的 value。
-        warn_quoted_interp(&key, &value);
+        // ⇒ 在此统一提示。行模板子树（ROW_TEMPLATE_TAGS）由组件按行展开 `{{}}`，属合法写法，故豁免；
+        // 只告警，不改上面已算好的 value。
+        if !in_row_template {
+            warn_quoted_interp(&key, &value);
+        }
         warn_unsupported_text_gradient(&key, &value);
 
         (key, value)
@@ -908,43 +964,30 @@ impl Parser {
         }
     }
 
-    /// 判断 border / focus_border 的后续 token 是否构成 CSS 三段简写（厚度 线型 颜色）。
-    /// 逐段消耗「数值（可带单位）/ 颜色 / 字符串 / 标识符」；遇到属性名（`Ident` 紧跟 `:`）、
-    /// 子组件标签（`Ident` 紧跟 `{`）、右花括号或不属于简写词形的 token 即停。
-    /// 只有能连足三段时才按简写读，否则归为「开关 / 单值」写法。
+    /// 判断 `border` 的后续 token 是否构成 CSS 三段简写（厚度 + 线型 + 颜色）。
+    /// 第一段须为数值（可带单位），第二段须为线型关键字（`solid`/`dashed`/`dotted` 等），
+    /// 第三段为颜色 / 颜色串 / 标识符；避免把任意三个连续 token 误当简写吞掉后续属性。
     fn is_border_shorthand(&self) -> bool {
-        let mut parts = 0usize;
         let mut k = self.pos;
-        while k < self.tokens.len() {
-            if matches!(self.tokens[k], Token::RBrace) {
-                break;
-            }
-            // 属性名或子组件标签：简写到此为止（剩余段数不足）
-            if let Token::Ident(_) = &self.tokens[k] {
-                if matches!(self.tokens.get(k + 1), Some(Token::Colon) | Some(Token::LBrace)) {
-                    break;
-                }
-            }
-            match &self.tokens[k] {
-                Token::Number(_) => {
-                    parts += 1;
-                    k += 1;
-                    // 单位跟在其后，与数值同属一段
-                    if matches!(self.tokens.get(k), Some(Token::Unit(_))) {
-                        k += 1;
-                    }
-                }
-                Token::Color(_) | Token::StringLit(_) | Token::Ident(_) => {
-                    parts += 1;
-                    k += 1;
-                }
-                _ => break,
-            }
-            if parts >= 3 {
-                return true;
-            }
+        if !matches!(self.tokens.get(k), Some(Token::Number(_))) {
+            return false;
         }
-        false
+        k += 1;
+        if matches!(self.tokens.get(k), Some(Token::Unit(_))) {
+            k += 1;
+        }
+        const STYLES: &[&str] = &[
+            "solid", "dashed", "dotted", "double", "none",
+            "groove", "ridge", "inset", "outset",
+        ];
+        if !matches!(self.tokens.get(k), Some(Token::Ident(s)) if STYLES.contains(&s.as_str())) {
+            return false;
+        }
+        k += 1;
+        matches!(
+            self.tokens.get(k),
+            Some(Token::Color(_) | Token::StringLit(_) | Token::Ident(_))
+        )
     }
 
     /// 检查下一个 token 是否是一个属性名或者结束标记
@@ -959,17 +1002,15 @@ impl Parser {
         }
         // 检查是否是下一个属性名（Ident 后面跟着 Colon）
         let pos2 = pos1 + 1;
-        if pos2 < self.tokens.len() {
-            if matches!(&self.tokens[pos1], Token::Ident(_)) && matches!(self.tokens[pos2], Token::Colon) {
+        if pos2 < self.tokens.len()
+            && matches!(&self.tokens[pos1], Token::Ident(_)) && matches!(self.tokens[pos2], Token::Colon) {
                 return true;
             }
-        }
         // 检查是否是 Ident 后面跟着 LBrace（组件标签）
-        if pos2 < self.tokens.len() {
-            if matches!(&self.tokens[pos1], Token::Ident(_)) && matches!(self.tokens[pos2], Token::LBrace) {
+        if pos2 < self.tokens.len()
+            && matches!(&self.tokens[pos1], Token::Ident(_)) && matches!(self.tokens[pos2], Token::LBrace) {
                 return true;
             }
-        }
         false
     }
 
@@ -1204,7 +1245,11 @@ pub fn try_parse_layout(input: &str) -> Result<Vec<Component>, String> {
 fn parse_layout_unchecked(input: &str) -> Vec<Component> {
     let tokens = tokenize(input);
     let mut parser = Parser::new(tokens);
-    parser.parse_program()
+    let mut components = parser.parse_program();
+    // `Case` / `When` / `Else` 是构建期结构节点：在此脱糖为普通组件树上的 `hidden` 表达式，
+    // 保证 `locate` 与 `layout_results` 从一开始就逐位对齐（不新增第二套求值器）。
+    super::case_when::fold_case_when(&mut components);
+    components
 }
 
 // ======================== 4b. 结构校验（编译期门禁用） ========================
@@ -1226,18 +1271,15 @@ pub fn validate_layout_structure(input: &str) -> Result<(), String> {
     while let Some(result) = lex.next() {
         let span = lex.span();
         let line = input[..span.start].bytes().filter(|&b| b == b'\n').count() + 1;
-        let raw = match result {
-            Ok(r) => r,
-            Err(_) => {
-                // 未闭合 `{{name` 这类畸形在 logos 层直接出 Err（无闭合 `}}` ⇒ InterpRaw 最长匹配失败，
-                // `{{` 单独又与后续标识符粘连失败）。运行期 tokenize 选择跳过，但编译期门禁必须拦下——
-                // 这正是「语法错能绿编、运行期白屏」的典型形态。
-                let bad = lex.slice();
-                if bad.contains("{{") {
-                    return Err(format!("第 {} 行：未闭合的 '{{{{' 插值（词法器无法解析 '{}'）", line, bad));
-                }
-                continue; // 其余畸形字符与 tokenize 同口径跳过
+        let raw = if let Ok(r) = result { r } else {
+            // 未闭合 `{{name` 这类畸形在 logos 层直接出 Err（无闭合 `}}` ⇒ InterpRaw 最长匹配失败，
+            // `{{` 单独又与后续标识符粘连失败）。运行期 tokenize 选择跳过，但编译期门禁必须拦下——
+            // 这正是「语法错能绿编、运行期白屏」的典型形态。
+            let bad = lex.slice();
+            if bad.contains("{{") {
+                return Err(format!("第 {} 行：未闭合的 '{{{{' 插值（词法器无法解析 '{}'）", line, bad));
             }
+            continue; // 其余畸形字符与 tokenize 同口径跳过
         };
         match raw {
             RawToken::LBrace => depth += 1,
@@ -1598,6 +1640,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn row_template_quoted_interp_is_not_warned() {
+        let key = "text={{row_template_probe}}";
+        let _ = parse_layout(r#"List { ListItemLayout { Label { text: "{{row_template_probe}}" } } }"#);
+        assert!(
+            !QUOTE_INTERP_WARNED.read().unwrap().contains(key),
+            "行模板子树内双引号 {{}} 由组件按行展开，不应告警"
+        );
+        let _ = attrs_of(r#"Label { text: "{{row_template_probe}}" }"#);
+        assert!(
+            QUOTE_INTERP_WARNED.read().unwrap().contains(key),
+            "普通组件内双引号 {{}} 仍应告警"
+        );
+    }
+
     /// 告警只钉「双引号」这一种误写，正确的两个通道（反引号模板 / 裸 `{{}}`）不得误报。
     #[test]
     fn proper_binding_forms_do_not_trigger_quoted_interp_warning() {
@@ -1706,9 +1763,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_pseudo_class_panics() {
-        let r = std::panic::catch_unwind(|| parse_layout(r#"Button { :bogus { color: #ffffff } }"#));
-        assert!(r.is_err(), "未知伪类应 panic");
+    fn unknown_pseudo_class_does_not_panic() {
+        let comps = parse_layout(r#"Button { :bogus { color: #ffffff } text: "ok" }"#);
+        assert_eq!(comps.len(), 1, "未知伪类应跳过整块而不丢弃宿主组件");
+        assert!(
+            comps[0].hover_attributes.is_empty()
+                && comps[0].clicked_attributes.is_empty()
+                && comps[0].pressed_attributes.is_empty()
+                && comps[0].active_attributes.is_empty(),
+            "未知伪类不得写入任何伪类桶"
+        );
+        assert!(
+            matches!(comps[0].attributes.get("text"), Some(AttrValue::String(s)) if s == "ok"),
+            "块内属性消费后应继续正常解析宿主后续属性"
+        );
     }
 
     #[test]
@@ -1728,6 +1796,18 @@ mod tests {
         let a = attrs_of(r#"Box { background: url("res/a.png") }"#);
         assert!(matches!(a.get("background"), Some(AttrValue::Url(u)) if u == "res/a.png"),
             "url() 函数值应解析为 AttrValue::Url，实际={:?}", a.get("background"));
+    }
+
+    #[test]
+    #[test]
+    fn malformed_url_fn_does_not_panic() {
+        let comps = parse_layout(r#"Box { background: url("res/a.png" width: 10px }"#);
+        assert_eq!(comps.len(), 1, "url() 未闭合时不得 panic 或丢弃宿主组件");
+        assert!(
+            matches!(comps[0].attributes.get("width"), Some(AttrValue::Number(10.0, Some(u))) if u == "px"),
+            "畸形 url() 之后的属性仍应正常解析，实际={:?}",
+            comps[0].attributes
+        );
     }
 
     #[test]
@@ -1863,6 +1943,57 @@ mod tests {
         assert!(matches!(a.get("border"), Some(AttrValue::Expression(s)) if s == "w > 0"),
             "border 的表达式不得被三段简写吞掉，实际={:?}", a.get("border"));
         assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))), "相邻属性需完好");
+    }
+
+    /// 合法 3 / 6 / 8 位 hex 必须继续由 Color3/6/8 精确吃掉，且不触发 bad-color 诊断。
+    #[test]
+    fn valid_hex_colors_emit_no_bad_color_diagnostic() {
+        let cases = [
+            ("#fff", "#ffffff"),
+            ("#AbC", "#AAbbCC"),
+            ("#123456", "#123456"),
+            ("#12345678", "#12345678"),
+        ];
+        for (raw, want) in cases {
+            let a = attrs_of(&format!("Label {{ background-color: {raw} }}"));
+            assert!(
+                matches!(a.get("background-color"), Some(AttrValue::Color(c)) if c == want),
+                "{raw} 应解析为 Color({want:?})，实际={:?}",
+                a.get("background-color")
+            );
+            assert!(
+                !crate::degrade::is_degrade_warned(DegradeDomain::Lex, &format!("bad-color={raw}")),
+                "合法颜色 {raw} 不得触发 bad-color 诊断"
+            );
+        }
+        // `# ` 注释与含 hex 字符的注释仍按注释跳过，不产生颜色或诊断
+        let a = attrs_of("Label {\n  # 注释内容 abc123\n  background-color: #fff\n}");
+        assert!(matches!(a.get("background-color"), Some(AttrValue::Color(c)) if c == "#ffffff"));
+    }
+
+    /// 非法位数 hex（1/2/4/5/7/9 位）不再静默拆成「颜色 + 数字」，而是整段吞掉并给定向诊断。
+    #[test]
+    fn bad_hex_digit_counts_emit_targeted_diagnostic() {
+        for raw in ["#1", "#12", "#1234", "#12345", "#1234567", "#123456789"] {
+            let src = format!("Label {{ background-color: {raw} }}");
+            let r = std::panic::catch_unwind(|| parse_layout(&src));
+            assert!(r.is_ok(), "非法位数颜色不得 panic: {src}");
+            assert!(
+                crate::degrade::is_degrade_warned(DegradeDomain::Lex, &format!("bad-color={raw}")),
+                "{raw} 应命中统一降级诊断 bad-color={raw}"
+            );
+        }
+    }
+
+    /// 非法 hex 后紧跟的合法属性与后续组件必须照常解析（不吞掉后续结构）。
+    #[test]
+    fn bad_hex_does_not_swallow_following_attributes() {
+        let comps = parse_layout("Label { background-color: #12345; width: 80px }\nButton { text: \"ok\" }");
+        assert_eq!(comps.len(), 2, "后续组件不得被非法颜色吞掉");
+        assert_eq!(comps[1].tag, "Button");
+        assert!(matches!(comps[0].attributes.get("width"), Some(AttrValue::Number(80.0, _))),
+            "相邻合法属性 width 应完好，实际={:?}", comps[0].attributes.get("width"));
+        assert!(crate::degrade::is_degrade_warned(DegradeDomain::Lex, "bad-color=#12345"));
     }
 }
 

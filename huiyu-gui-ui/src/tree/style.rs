@@ -43,6 +43,7 @@ pub const PSEUDO_STYLE_PROPS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// `Style` 块允许下发的全部属性（常规 + 伪类属性）。
+/// 与 [`STYLE_PROPS`] + [`PSEUDO_STYLE_PROPS`] 的首项必须逐项一致，由 `all_style_props_match_sources` 门禁钉住。
 pub const ALL_STYLE_PROPS: &[&str] = &[
     "background-color", "color", "font-size", "font-family", "font-weight",
     "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
@@ -261,16 +262,14 @@ impl SimpleSelector {
     }
 
     fn matches(&self, comp: &Component) -> bool {
-        if let Some(t) = &self.tag {
-            if &comp.tag != t {
+        if let Some(t) = &self.tag
+            && &comp.tag != t {
                 return false;
             }
-        }
-        if let Some(want_id) = &self.id {
-            if !matches!(comp.attributes.get("id"), Some(AttrValue::String(s)) if s == want_id) {
+        if let Some(want_id) = &self.id
+            && !matches!(comp.attributes.get("id"), Some(AttrValue::String(s)) if s == want_id) {
                 return false;
             }
-        }
         if !self.classes.is_empty() {
             let have = comp_class_list(comp);
             if !self.classes.iter().all(|c| have.iter().any(|h| h == c)) {
@@ -386,11 +385,10 @@ impl Ancestor {
         if sel.tag.as_deref().is_some_and(|t| t != self.tag) {
             return false;
         }
-        if let Some(want_id) = &sel.id {
-            if self.id.as_deref() != Some(want_id.as_str()) {
+        if let Some(want_id) = &sel.id
+            && self.id.as_deref() != Some(want_id.as_str()) {
                 return false;
             }
-        }
         self.classes.iter().all(|c| sel.classes.iter().any(|want| want == c))
     }
 }
@@ -576,6 +574,20 @@ fn apply_styles_rec(
 mod tests {
     use super::*;
     use super::super::tokenizer::parse_layout;
+
+    /// 门禁：`ALL_STYLE_PROPS` 必须与 `STYLE_PROPS` + `PSEUDO_STYLE_PROPS` 同源，防止两处手抄漂移。
+    #[test]
+    fn all_style_props_match_sources() {
+        let expected: Vec<&str> = STYLE_PROPS
+            .iter()
+            .copied()
+            .chain(PSEUDO_STYLE_PROPS.iter().map(|(style_key, _, _, _)| *style_key))
+            .collect();
+        assert_eq!(
+            ALL_STYLE_PROPS, expected.as_slice(),
+            "ALL_STYLE_PROPS 与 STYLE_PROPS + PSEUDO_STYLE_PROPS 不一致，请同步更新"
+        );
+    }
 
     fn parse_rules(dsl: &str) -> (Vec<Component>, Vec<StyleRule>) {
         let mut comps = parse_layout(dsl);

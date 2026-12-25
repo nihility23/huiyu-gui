@@ -182,12 +182,11 @@ pub fn submit_project_scan(root: &str) {
         }
         if let Ok(mut slot) = SCAN_INFLIGHT.lock() {
             // 代次守卫：提交过更新扫描则本次结果作废（新槽的完成标志恒 false、由其线程自行置位）。
-            if slot.as_ref().map(|(g, _, _)| *g == gid) == Some(true) {
-                if let Some((_, flag, result)) = slot.as_mut() {
+            if slot.as_ref().map(|(g, _, _)| *g == gid) == Some(true)
+                && let Some((_, flag, result)) = slot.as_mut() {
                     *result = nodes;
                     flag.store(true, Ordering::SeqCst);
                 }
-            }
         }
     });
 }
@@ -456,8 +455,8 @@ pub fn scan_include_srcs(content: &str) -> Vec<String> {
             while j < n && chars[j].is_whitespace() {
                 j += 1;
             }
-            if j < n && chars[j] == '{' {
-                if let Some(end) = find_matching_brace(&chars, j) {
+            if j < n && chars[j] == '{'
+                && let Some(end) = find_matching_brace(&chars, j) {
                     let body: String = chars[j + 1..end].iter().collect();
                     if let Some(src) = parse_include_block_src(&body) {
                         out.push(src);
@@ -465,7 +464,6 @@ pub fn scan_include_srcs(content: &str) -> Vec<String> {
                     i = end + 1;
                     continue;
                 }
-            }
             i += wl;
             continue;
         }
@@ -493,8 +491,8 @@ pub fn scan_tab_page_view_srcs(content: &str) -> Vec<String> {
                 while j < n && chars[j].is_whitespace() {
                     j += 1;
                 }
-                if j < n && chars[j] == '{' {
-                    if let Some(end) = find_matching_brace(&chars, j) {
+                if j < n && chars[j] == '{'
+                    && let Some(end) = find_matching_brace(&chars, j) {
                         let body: String = chars[j + 1..end].iter().collect();
                         if let Some(src) = parse_tab_view_src(&body) {
                             out.push(src);
@@ -502,7 +500,6 @@ pub fn scan_tab_page_view_srcs(content: &str) -> Vec<String> {
                         i = end + 1;
                         continue;
                     }
-                }
                 i += wl;
                 continue;
             }
@@ -826,9 +823,7 @@ HLayout {
             if let Some(n) = take_scan_result() {
                 break n;
             }
-            if start.elapsed() > Duration::from_secs(2) {
-                panic!("后台扫描未在 2s 内回投结果");
-            }
+            assert!(start.elapsed() <= Duration::from_secs(2), "后台扫描未在 2s 内回投结果");
             std::thread::sleep(Duration::from_millis(5));
         };
         // 目录在前、文件在后：应见 sub_a / sub_b / a.txt 三项。

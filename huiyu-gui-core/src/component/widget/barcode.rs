@@ -64,7 +64,7 @@ fn encode_code128b(data: &str) -> Vec<u8> {
     let mut weight: usize = 1;
     for byte in data.bytes() {
         // 超出 Code B 可打印范围的字节按空格处理，避免越界
-        let v = if byte < 32 || byte > 127 { 0usize } else { (byte as usize) - 32 };
+        let v = if !(32..=127).contains(&byte) { 0usize } else { (byte as usize) - 32 };
         values.push(v);
         checksum += v * weight;
         weight += 1;

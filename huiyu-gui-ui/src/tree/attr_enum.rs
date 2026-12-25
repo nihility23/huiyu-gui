@@ -61,17 +61,14 @@ pub trait KeywordEnum: Sized + Default {
 /// 复用：告警只发一次，兜底策略留给调用方。
 pub fn parse_enum_opt<E: KeywordEnum>(raw: &str, subject: &str) -> Option<E> {
     let key = normalize_keyword(raw);
-    match E::from_keyword(&key) {
-        Some(v) => Some(v),
-        None => {
-            degrade_warn(
-                DegradeDomain::AttrValue,
-                subject,
-                &format!("未知枚举值 `{raw}`"),
-                &format!("合法取值：{}（缺省回落默认）", E::keywords().join(" | ")),
-            );
-            None
-        }
+    if let Some(v) = E::from_keyword(&key) { Some(v) } else {
+        degrade_warn(
+            DegradeDomain::AttrValue,
+            subject,
+            &format!("未知枚举值 `{raw}`"),
+            &format!("合法取值：{}（缺省回落默认）", E::keywords().join(" | ")),
+        );
+        None
     }
 }
 

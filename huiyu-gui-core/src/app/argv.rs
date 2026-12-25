@@ -142,7 +142,7 @@ mod tests {
         let (app, fw) = classify(Vec::<String>::new());
         assert!(app.is_empty() && fw.is_empty());
         // 裸 `-x` / `-abc` 不带 `--hy-` 前缀 ⇒ 归应用（前缀是 `--hy-` 整段，非单/双横线）
-        let (app, fw) = classify(vec!["prog", "-x", "--other", "--hy-z"].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let (app, fw) = classify(["prog", "-x", "--other", "--hy-z"].iter().map(|s| s.to_string()));
         assert_eq!(app, vec!["-x".to_string(), "--other".to_string()]);
         assert_eq!(fw, vec!["--hy-z".to_string()]);
     }

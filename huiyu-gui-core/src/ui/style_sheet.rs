@@ -17,7 +17,7 @@ use huiyu_gui_ui::tree::style::{
     apply_styles_with_tokens, capture_inline_styles, extract_style_blocks, InlineStyleSnapshot,
     StyleRule, StyleTokens,
 };
-use huiyu_gui_ui::tree::tokenizer::Component;
+use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 
 /// 全局样式规则表（进程级；按 `(group, selector, props)` 去重，重复解析不叠加）。
 /// `group` 仅服务于已弃用的分组机制；现行规则恒为 `None`。
@@ -25,6 +25,29 @@ static STYLE_RULES: Lazy<RwLock<Vec<StyleRule>>> = Lazy::new(|| RwLock::new(Vec:
 
 /// 已登记规则的去重键集合。
 static RULE_KEYS: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
+
+/// 私有样式规则及其作用域锚点（按 `(scope, group, selector, props)` 去重）。
+///
+/// 与 [`STYLE_RULES`] 分开存放：私有规则不进入全局表、不泄漏到其他视图或兄弟容器；
+/// 应用时按作用域分层叠加到全局规则之上。
+static PRIVATE_RULES: Lazy<RwLock<Vec<(StyleRule, StyleScope)>>> =
+    Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 已登记私有规则的去重键集合。
+static PRIVATE_KEYS: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
+
+/// 私有 `Style` 块的作用域。
+///
+/// 锚点用「根组件 `id` + 自顶层的下标路径」而非任意节点 `id`：自定义组件展开会重发
+/// 子树 `id`，但根 `id` 与路径不变，故解析缓存与 `reapply_styles_to_live_views` 仍能命中；
+/// 根 `id` 同时保证同名路径不会跨 `.ui` 视图串扰。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StyleScope {
+    /// 声明在容器内部的 `Style`：只作用于该容器及其子树。
+    Container { root_id: u64, path: Vec<usize> },
+    /// 顶层 `Style { private: true }`：只作用于本次 `.ui` 解析出的根组件树（文件私有）。
+    FileRoots(Vec<u64>),
+}
 
 /// 每个组件（id 全局唯一）最初的 inline 样式属性，运行期重放幂等性的唯一依据。
 static INLINE_STYLES: Lazy<RwLock<InlineStyleSnapshot>> = Lazy::new(|| RwLock::new(HashMap::new()));
@@ -35,33 +58,194 @@ static ACTIVE_GROUP: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(Non
 /// 运行期样式 token 表（`var(--name)` 的实际取值），由宿主皮肤色板注册。
 static STYLE_TOKENS: Lazy<RwLock<StyleTokens>> = Lazy::new(|| RwLock::new(StyleTokens::new()));
 
+/// 判断一个 `Style` 块是否声明为私有。
+///
+/// - 显式 `private: true`（或 `private: "true"` 等真值）⇒ 私有；
+/// - 显式 `private: false` / `"global"` ⇒ 全局；
+/// - 未写 `private` 时：写在容器内部默认私有，顶层保持历史全局语义。
+fn is_private_style(attrs: &HashMap<String, AttrValue>, nested: bool) -> bool {
+    match attrs.get("private") {
+        Some(AttrValue::Bool(v)) => *v,
+        Some(AttrValue::String(s)) => {
+            let s = s.trim().to_ascii_lowercase();
+            !matches!(s.as_str(), "" | "false" | "0" | "no" | "global")
+        }
+        Some(AttrValue::Number(n, _)) => *n != 0.0,
+        None => nested,
+        _ => nested,
+    }
+}
+
+/// 按文档顺序摘出全部 `Style` 块；`Some(scope)` 表示私有，`None` 表示全局。
+///
+/// 一次性摘除全部 `Style` 块（含顶层全局块），保证后续兄弟节点的下标路径与最终组件树一致。
+fn collect_style_blocks(components: &mut Vec<Component>) -> Vec<(Component, Option<StyleScope>)> {
+    fn walk(
+        nodes: &mut Vec<Component>,
+        root_id: u64,
+        path: &[usize],
+        root_ids: &[u64],
+        out: &mut Vec<(Component, Option<StyleScope>)>,
+    ) {
+        let mut i = 0;
+        while i < nodes.len() {
+            if nodes[i].tag == "Style" {
+                let nested = !path.is_empty();
+                let scope = if is_private_style(&nodes[i].attributes, nested) {
+                    Some(if nested {
+                        StyleScope::Container { root_id, path: path.to_vec() }
+                    } else {
+                        StyleScope::FileRoots(root_ids.to_vec())
+                    })
+                } else {
+                    None
+                };
+                let mut block = nodes.remove(i);
+                // `private` 是作用域声明而非样式属性，摘掉后再交给规则提取。
+                block.attributes.remove("private");
+                out.push((block, scope));
+                continue;
+            }
+            let mut child_path = path.to_vec();
+            child_path.push(i);
+            let child_root_id = if path.is_empty() { nodes[i].id } else { root_id };
+            walk(&mut nodes[i].children, child_root_id, &child_path, root_ids, out);
+            i += 1;
+        }
+    }
+    let root_ids: Vec<u64> = components.iter().map(|c| c.id).collect();
+    let mut out = Vec::new();
+    walk(components, 0, &[], &root_ids, &mut out);
+    out
+}
+
 /// 摘除组件树中的 `Style` 块并登记规则（去重、保持文档顺序）。
+///
+/// 私有 `Style` 块（写在容器内部，或显式 `private: true`）单独登记进 [`PRIVATE_RULES`]，
+/// 不进入全局表；其余保持历史全局语义。
 pub fn extract_dsl_styles(components: &mut Vec<Component>) {
     let start_order = STYLE_RULES.read().unwrap().len();
-    let new_rules = extract_style_blocks(components, start_order);
-    if new_rules.is_empty() {
-        return;
-    }
-    let mut rules = STYLE_RULES.write().unwrap();
-    let mut keys = RULE_KEYS.write().unwrap();
-    for rule in new_rules {
-        let key = rule.dedupe_key();
-        if keys.insert(key) {
-            rules.push(rule);
+    let blocks = collect_style_blocks(components);
+
+    let mut order = start_order;
+    let mut new_global = Vec::new();
+    let mut new_private = Vec::new();
+    for (block, scope) in blocks {
+        let mut one = vec![block];
+        for rule in extract_style_blocks(&mut one, order) {
+            order += 1;
+            match &scope {
+                Some(s) => new_private.push((format!("{:?}|{}", s, rule.dedupe_key()), rule, s.clone())),
+                None => new_global.push(rule),
+            }
         }
+    }
+    if !new_private.is_empty() {
+        let mut keys = PRIVATE_KEYS.write().unwrap();
+        let mut rules = PRIVATE_RULES.write().unwrap();
+        for (key, rule, scope) in new_private {
+            if keys.insert(key) {
+                rules.push((rule, scope));
+            }
+        }
+    }
+    if !new_global.is_empty() {
+        let mut rules = STYLE_RULES.write().unwrap();
+        let mut keys = RULE_KEYS.write().unwrap();
+        for rule in new_global {
+            let key = rule.dedupe_key();
+            if keys.insert(key) {
+                rules.push(rule);
+            }
+        }
+    }
+}
+
+/// 私有规则叠加所需的只读上下文。
+struct PrivateApplyCtx<'a> {
+    private: &'a [(StyleRule, StyleScope)],
+    active: Option<&'a str>,
+    snap: &'a InlineStyleSnapshot,
+    tokens: &'a StyleTokens,
+}
+
+/// 在全局规则已应用的基础上，按作用域叠加私有规则（inline 恒胜，同层后者胜）。
+fn apply_private_scoped(
+    nodes: &mut [Component],
+    ctx: &PrivateApplyCtx<'_>,
+    inherited: &[&StyleRule],
+    root_id: u64,
+    path: &[usize],
+    is_top_level: bool,
+) {
+    for (i, c) in nodes.iter_mut().enumerate() {
+        let mut child_path = path.to_vec();
+        child_path.push(i);
+        let child_root_id = if is_top_level { c.id } else { root_id };
+        let mut extra: Vec<&StyleRule> = Vec::new();
+        for (rule, scope) in ctx.private {
+            let hit = match scope {
+                StyleScope::FileRoots(ids) => is_top_level && ids.contains(&c.id),
+                StyleScope::Container { root_id: rid, path: sp } => {
+                    *rid == child_root_id && *sp == child_path
+                }
+            };
+            if hit {
+                extra.push(rule);
+            }
+        }
+        if extra.is_empty() {
+            apply_private_scoped(
+                &mut c.children,
+                ctx,
+                inherited,
+                child_root_id,
+                &child_path,
+                false,
+            );
+            continue;
+        }
+        // 稳定排序保留文档顺序：同优先级时后声明的规则胜出。
+        let mut combined = inherited.to_vec();
+        combined.extend(extra);
+        combined.sort_by_key(|r| r.order);
+        let owned: Vec<StyleRule> = combined.iter().map(|r| (*r).clone()).collect();
+        apply_styles_with_tokens(std::slice::from_mut(c), &owned, ctx.active, ctx.snap, ctx.tokens);
+        apply_private_scoped(
+            &mut c.children,
+            ctx,
+            &combined,
+            child_root_id,
+            &child_path,
+            false,
+        );
     }
 }
 
 /// 把当前样式规则应用到组件树，并按 [`style_tokens`] 展开 `var(--token)`（inline 恒胜，同层后者胜）。
 pub fn apply_to_tree(components: &mut [Component]) {
     let rules = STYLE_RULES.read().unwrap().clone();
-    if rules.is_empty() {
+    let private = PRIVATE_RULES.read().unwrap().clone();
+    if rules.is_empty() && private.is_empty() {
         return;
     }
     let active = ACTIVE_GROUP.read().unwrap().clone();
     let snap = INLINE_STYLES.read().unwrap().clone();
     let tokens = STYLE_TOKENS.read().unwrap().clone();
-    apply_styles_with_tokens(components, &rules, active.as_deref(), &snap, &tokens);
+
+    if !rules.is_empty() {
+        apply_styles_with_tokens(components, &rules, active.as_deref(), &snap, &tokens);
+    }
+    if !private.is_empty() {
+        let base: Vec<&StyleRule> = rules.iter().collect();
+        let ctx = PrivateApplyCtx {
+            private: &private,
+            active: active.as_deref(),
+            snap: &snap,
+            tokens: &tokens,
+        };
+        apply_private_scoped(components, &ctx, &base, 0, &[], true);
+    }
 }
 
 /// 抓拍组件的 inline 样式属性（仅首次；解析缓存未命中时由 `parse_layout_cached` 调用）。
@@ -131,6 +315,10 @@ pub fn set_style_tokens(tokens: StyleTokens) -> bool {
     true
 }
 
+/// 样式表是进程级全局表，跨模块单测共用这把串行锁，避免 `clear_all()` 互相踩踏。
+#[cfg(test)]
+pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 当前登记的规则数（诊断 / 单测用）。
 pub fn rule_count() -> usize {
     STYLE_RULES.read().unwrap().len()
@@ -141,6 +329,8 @@ pub fn rule_count() -> usize {
 pub fn clear_all() {
     STYLE_RULES.write().unwrap().clear();
     RULE_KEYS.write().unwrap().clear();
+    PRIVATE_RULES.write().unwrap().clear();
+    PRIVATE_KEYS.write().unwrap().clear();
     INLINE_STYLES.write().unwrap().clear();
     *ACTIVE_GROUP.write().unwrap() = None;
     STYLE_TOKENS.write().unwrap().clear();
@@ -152,6 +342,7 @@ mod tests {
 
     #[test]
     fn dsl_styles_register_dedupe_and_apply_to_tree() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         clear_all();
         let dsl = r##"Style { selector: "Button.primary" background-color: "#409EFF" }
             VLayout { Button { class: "primary" } }"##;
@@ -170,6 +361,140 @@ mod tests {
             "got {:?}",
             b.attributes.get("background-color")
         );
+        clear_all();
+    }
+
+    fn bg(c: &Component) -> Option<String> {
+        c.attributes
+            .get("background-color")
+            .map(huiyu_gui_ui::tree::style::attr_value_repr)
+    }
+
+    fn find_tag<'a>(nodes: &'a [Component], tag: &str) -> Option<&'a Component> {
+        nodes.iter().find(|c| c.tag == tag).or_else(|| {
+            nodes.iter().find_map(|c| find_tag(&c.children, tag))
+        })
+    }
+
+    /// 写在容器内部的 `Style` 默认私有：只作用于该容器及子树，不泄漏到兄弟容器。
+    #[test]
+    fn nested_style_is_private_to_its_container() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        let dsl = r##"
+            VLayout {
+                Style { selector: "Button.primary" background-color: "#111111" }
+                Button { class: "primary" text: "inside" }
+            }
+            HLayout {
+                Button { class: "primary" text: "outside" }
+            }
+        "##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        assert_eq!(rule_count(), 0, "私有规则不得进入全局表");
+        apply_to_tree(&mut c);
+        let inside = find_tag(&c[0].children, "Button").unwrap();
+        let outside = find_tag(&c[1].children, "Button").unwrap();
+        assert_eq!(bg(inside).as_deref(), Some("#111111"));
+        assert_eq!(bg(outside), None, "兄弟容器内的 Button 不得被私有规则命中");
+        clear_all();
+    }
+
+    /// 私有规则也遵循 inline > #id > .class > tag 与同层后者胜。
+    #[test]
+    fn private_style_participates_in_cascade() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        let dsl = r##"
+            Style { selector: "Button" background-color: "#000000" }
+            VLayout {
+                Style { selector: "Button" background-color: "#111111" }
+                Style { selector: ".primary" background-color: "#222222" }
+                Button { class: "primary" text: "a" }
+                Button { id: "ok" class: "primary" text: "b" }
+                Button { background-color: "#999999" text: "c" }
+            }
+            Button { text: "outside" }
+        "##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        extract_dsl_styles(&mut c);
+        assert_eq!(rule_count(), 1, "重复解析不得叠加全局规则");
+        apply_to_tree(&mut c);
+        let buttons: Vec<&Component> = c[0].children.iter().filter(|x| x.tag == "Button").collect();
+        assert_eq!(bg(buttons[0]).as_deref(), Some("#222222"));
+        assert_eq!(bg(buttons[1]).as_deref(), Some("#222222"));
+        assert_eq!(bg(buttons[2]).as_deref(), Some("#999999"), "inline 恒胜");
+        assert_eq!(bg(&c[1]).as_deref(), Some("#000000"), "全局规则仍生效");
+        clear_all();
+    }
+
+    /// 显式 `private: false` 让嵌套 Style 回归全局语义。
+    #[test]
+    fn explicit_private_false_keeps_nested_style_global() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        let dsl = r##"
+            VLayout {
+                Style { private: false selector: "Button" background-color: "#333333" }
+            }
+            HLayout { Button {} }
+        "##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        assert_eq!(rule_count(), 1);
+        apply_to_tree(&mut c);
+        assert_eq!(bg(find_tag(&c[1].children, "Button").unwrap()).as_deref(), Some("#333333"));
+        clear_all();
+    }
+
+    /// 顶层 `private: true` 是文件私有：只影响本次 `.ui` 的根树，不泄漏到其他视图。
+    #[test]
+    fn top_level_private_style_is_file_scoped() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        let dsl = r##"
+            Style { private: true selector: "Button" background-color: "#444444" }
+            VLayout { Button {} }
+        "##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        assert_eq!(rule_count(), 0);
+        apply_to_tree(&mut c);
+        assert_eq!(bg(find_tag(&c[0].children, "Button").unwrap()).as_deref(), Some("#444444"));
+
+        let other = huiyu_gui_ui::tree::tokenizer::parse_layout(r#"VLayout { Button {} }"#);
+        let mut other = other;
+        capture_inline(&other);
+        apply_to_tree(&mut other);
+        assert_eq!(bg(find_tag(&other[0].children, "Button").unwrap()), None,
+            "文件私有规则不得泄漏到其他 .ui 树");
+        clear_all();
+    }
+
+    /// 容器私有规则按「根 id + 路径」隔离，同结构的其他 `.ui` 树不得命中。
+    #[test]
+    fn container_private_style_does_not_leak_across_views() {
+        clear_all();
+        let dsl = r##"
+            VLayout { Style { selector: "Button" background-color: "#555555" } Button {} }
+        "##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        apply_to_tree(&mut c);
+        assert_eq!(bg(find_tag(&c[0].children, "Button").unwrap()).as_deref(), Some("#555555"));
+
+        let mut other = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&other);
+        apply_to_tree(&mut other);
+        assert_eq!(bg(find_tag(&other[0].children, "Button").unwrap()), None,
+            "同路径但不同根 id 的视图不得命中私有规则");
         clear_all();
     }
 }

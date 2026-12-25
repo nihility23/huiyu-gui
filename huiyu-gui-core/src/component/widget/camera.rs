@@ -417,11 +417,11 @@ impl Camera {
     }
 
     /// 只读访问最新帧（避免大帧数据拷贝的场景）。
-    pub fn read<R>(id: &str, mut f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
+    pub fn read<R>(id: &str, f: impl FnMut(&CameraFrame) -> R) -> Option<R> {
         let reg = CAMERAS.lock().unwrap();
         let inst = reg.get(id)?;
         let s = inst.shared.lock().unwrap();
-        s.frame.as_ref().map(|frame| f(frame))
+        s.frame.as_ref().map(f)
     }
 
     /// 当前帧序号（0 表示尚无帧；每采集一帧自增）
@@ -912,8 +912,8 @@ fn deliver_frame(
     // 先取流层句柄的快照：锁只在 UI 线程填充时短暂持有，采集线程只读一个 Arc clone，
     // 不在持锁期间 push_frame（push_frame 契约不阻塞、不触碰 GPU，但也不该占着共享锁）。
     let layer = stream_layer.lock().unwrap().clone();
-    if let Some(layer) = layer {
-        if layer.push_frame(&rgba, fw, fh) {
+    if let Some(layer) = layer
+        && layer.push_frame(&rgba, fw, fh) {
             let mut s = shared.lock().unwrap();
             if s.open {
                 s.frame_seq += 1;
@@ -943,7 +943,6 @@ fn deliver_frame(
             }
         }
         // 层被拒（尺寸非法/已释放）：静默回落 CPU，记录可观测的帧号不动。
-    }
 
     // CPU 兜底：维持原语义，写共享状态等 tick 搬运。
     let mut s = shared.lock().unwrap();

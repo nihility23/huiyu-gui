@@ -290,11 +290,10 @@ impl Select {
     /// 可滚上限与「滚动到选中项」必须走本口径：面板被视口压矮后若仍按 8 行算，
     /// 选中项会被滚到画不出来的位置（越滚越空）。
     fn effective_visible_height(&self) -> f32 {
-        if self.is_expanded {
-            if let Some((_, _, _, ph)) = self.dropdown_placed {
+        if self.is_expanded
+            && let Some((_, _, _, ph)) = self.dropdown_placed {
                 return ph;
             }
-        }
         self.dropdown_visible_height()
     }
 
@@ -404,11 +403,10 @@ impl Select {
     /// 锚在主体下沿。Overlay 绘制/命中、bounds 与滚轮命中共用本函数，保证「看到的」
     /// 就是「点得中的」。
     pub fn dropdown_panel_rect(&self) -> (f32, f32, f32, f32) {
-        if self.is_expanded {
-            if let Some(rect) = self.dropdown_placed {
+        if self.is_expanded
+            && let Some(rect) = self.dropdown_placed {
                 return rect;
             }
-        }
         self.dropdown_rect_in(None)
     }
 
@@ -452,7 +450,7 @@ impl Select {
 
     /// 判断某个原始索引选项当前是否可用（越界视为不可用）
     pub fn is_option_disabled(&self, orig_idx: usize) -> bool {
-        self.options.get(orig_idx).map_or(true, |opt| opt.disabled)
+        self.options.get(orig_idx).is_none_or(|opt| opt.disabled)
     }
 
     /// 指定某个原始索引选项的可用性（越界忽略）。不影响已选中的值——
@@ -471,12 +469,9 @@ impl Select {
         if self.is_option_disabled(orig_idx) {
             return;
         }
-        match self.selected_set.iter().position(|&i| i == orig_idx) {
-            Some(pos) => { self.selected_set.remove(pos); }
-            None => {
-                self.selected_set.push(orig_idx);
-                self.selected_set.sort();
-            }
+        if let Some(pos) = self.selected_set.iter().position(|&i| i == orig_idx) { self.selected_set.remove(pos); } else {
+            self.selected_set.push(orig_idx);
+            self.selected_set.sort();
         }
         self.pending_change = Some(self.get_selected_value_string());
     }
@@ -689,7 +684,7 @@ impl Select {
     /// 键盘导航：在当前可见列表中相对 hover 移动一格，沿途跳过禁用项。
     /// - 无 hover 时：`delta>0` 从首项向后找、`delta<0` 从末项向前找；
     /// - 首/尾不循环（与旧行为一致），走到边界仍无可用项则保持原 hover。
-    /// 返回 hover 是否发生位移。
+    ///   返回 hover 是否发生位移。
     pub fn move_hover_by(&mut self, delta: i32) -> bool {
         let len = self.filtered_indices.len() as i32;
         if len == 0 {
@@ -1084,8 +1079,6 @@ impl Select {
             parse_color(color).unwrap_or(theme.border_color)
         } else if self.is_focused {
             theme.border_focused_color
-        } else if self.is_hovered {
-            theme.border_color
         } else {
             theme.border_color
         };
@@ -2134,7 +2127,7 @@ mod tests {
         assert_eq!(s.enter_target(), Some(0));
 
         // 全部禁用：无落点、不位移（由调用方 Enter 分支决定收起）
-        for opt in s.options.iter_mut() {
+        for opt in &mut s.options {
             opt.disabled = true;
         }
         assert_eq!(s.enter_target(), None);

@@ -628,7 +628,7 @@ impl Microphone {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let queue = with_shared(id, |s| s.sink_queue.clone()).flatten();
-            return queue.map(|q| q.dropped.load(Ordering::Relaxed)).unwrap_or(0);
+            queue.map(|q| q.dropped.load(Ordering::Relaxed)).unwrap_or(0)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -673,15 +673,14 @@ impl Microphone {
                 ..Default::default()
             },
         );
-        if ok {
-            if let Some((muted, gain, sink)) = kept {
+        if ok
+            && let Some((muted, gain, sink)) = kept {
                 Self::set_muted(id, muted);
                 Self::set_gain_db(id, gain);
                 if sink.is_some() {
                     Self::set_sink(id, sink);
                 }
             }
-        }
         ok
     }
 
@@ -751,10 +750,10 @@ impl Microphone {
         // 原生：占位 WAV 头 + 独立写盘线程（回调只往通道 send）
         #[cfg(all(feature = "sys-microphone", not(target_arch = "wasm32")))]
         {
-            return match shared_of(id) {
+            match shared_of(id) {
                 Some(shared) => native::start_record(id, path, shared),
                 None => false,
-            };
+            }
         }
         // Web：内存累积，stop_record 时一次性生成 WAV 交平台下载
         #[cfg(target_arch = "wasm32")]
@@ -1177,11 +1176,10 @@ mod native {
         let mut opened: Option<(cpal::Stream, u32, u16)> = None;
         for (mut config, format, use_fixed) in candidates {
             // 显式缓冲帧数只加在协商档：cpal 的 BufferSize::Fixed（后端不支持时开流会报错）
-            if use_fixed {
-                if let Some(frames) = options.buffer_frames.filter(|f| *f > 0) {
+            if use_fixed
+                && let Some(frames) = options.buffer_frames.filter(|f| *f > 0) {
                     config.buffer_size = cpal::BufferSize::Fixed(frames);
                 }
-            }
             let rate = config.sample_rate;
             let channels = config.channels;
             let stream = match format {
@@ -1281,8 +1279,8 @@ mod native {
         wanted_channels: Option<u16>,
     ) -> Result<(StreamConfig, SampleFormat), String> {
         let prefer = wanted_channels.unwrap_or(1).max(1);
-        if wanted_rate > 0 {
-            if let Ok(ranges) = device.supported_input_configs() {
+        if wanted_rate > 0
+            && let Ok(ranges) = device.supported_input_configs() {
                 // 打分（越小越优先）：先看声道是否命中，再看格式档位
                 let mut best: Option<(u8, u8, StreamConfig, SampleFormat)> = None;
                 for range in ranges {
@@ -1308,7 +1306,6 @@ mod native {
                     return Ok((config, format));
                 }
             }
-        }
         let supported = device
             .default_input_config()
             .map_err(|e| format!("读取默认输入配置失败：{e}"))?;

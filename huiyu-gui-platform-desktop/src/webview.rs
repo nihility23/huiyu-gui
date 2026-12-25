@@ -256,12 +256,9 @@ pub fn apply_html_command(
             hosts,
         } => {
             let key = (window_id, handle.clone());
-            let arc_win = match snapshot_window(app, window_id) {
-                Some(win) => win,
-                None => {
-                    tracing::debug!("HtmlOp::Upsert: window {} 不存在，跳过 handle {}", window_id, handle);
-                    return;
-                }
+            let arc_win = if let Some(win) = snapshot_window(app, window_id) { win } else {
+                tracing::debug!("HtmlOp::Upsert: window {} 不存在，跳过 handle {}", window_id, handle);
+                return;
             };
             let scale = arc_win.scale_factor() as f32;
             let rect = to_rect(x, y, w, h, scale);
@@ -392,14 +389,13 @@ pub fn apply_html_command(
             w,
             h,
         } => {
-            if webviews.contains_key(&(window_id, handle.clone())) {
-                if let Some(arc_win) = snapshot_window(app, window_id) {
+            if webviews.contains_key(&(window_id, handle.clone()))
+                && let Some(arc_win) = snapshot_window(app, window_id) {
                     let scale = arc_win.scale_factor() as f32;
                     if let Some((webview, _)) = webviews.get(&(window_id, handle)) {
                         let _ = webview.set_bounds(to_rect(x, y, w, h, scale));
                     }
                 }
-            }
         }
         HtmlCommand::SetVisible {
             handle,
@@ -446,8 +442,8 @@ pub fn apply_html_command(
         }
         HtmlCommand::EvaluateResult { handle, window_id, js } => {
             // #4：执行 JS 并把结果经 @evalresult 回传。evaluate_script_with_callback 的回调需 Send。
-            if let Some((webview, _)) = webviews.get(&(window_id, handle.clone())) {
-                if let Some(proxy) = app.event_loop_proxy.as_ref() {
+            if let Some((webview, _)) = webviews.get(&(window_id, handle.clone()))
+                && let Some(proxy) = app.event_loop_proxy.as_ref() {
                     let p = proxy.clone();
                     let h = handle.clone();
                     let _ = webview.evaluate_script_with_callback(&js, move |result| {
@@ -458,7 +454,6 @@ pub fn apply_html_command(
                         }));
                     });
                 }
-            }
         }
         HtmlCommand::QueryHistory { handle, window_id } => {
             // #6：查询导航历史状态，结果经 @historystate 事件回传。

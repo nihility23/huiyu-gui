@@ -662,7 +662,7 @@ impl TabControl {
     /// 不强制截断就会原样画到框外字压字（`render_tab_item` 的 Label 分支不做裁剪）。
     fn display_title(&self, render: &dyn Render, title: &str, avail_w: f32) -> String {
         use crate::component::widget::text_overflow::{self, Elide};
-        let mut mode = Elide::from_str(&self.elide);
+        let mut mode = Elide::from_dsl(&self.elide);
         if !mode.is_active()
             && self.max_lines == 0
             && self.tab_overflow == TabOverflow::Ellipsis
@@ -2128,7 +2128,7 @@ impl TabControl {
             let r = Radius::new(Unit::Px(radius), Unit::Px(radius), Unit::Px(radius), Unit::Px(radius));
             let add_fill = if self.hovered_add { theme.surface_color } else { theme.background_color };
             let add_border = if self.hovered_add { theme.primary_color } else { theme.border_color };
-            let fill_rect = Rectangle::new_with_radius(cross_lo as i32, y_top as i32, cross_len as i32, TAB_ADD_W as i32, r.clone());
+            let fill_rect = Rectangle::new_with_radius(cross_lo as i32, y_top as i32, cross_len as i32, TAB_ADD_W as i32, r);
             render.draw_shape(Shape::Rectangle(ShapeAttr(fill_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(add_fill))))));
             let stroke_rect = Rectangle::new_with_radius(cross_lo as i32, y_top as i32, cross_len as i32, TAB_ADD_W as i32, r);
@@ -2195,11 +2195,10 @@ impl TabControl {
                 }
                 // 锁定守卫：switchable=false 或该页 disabled 时，点击副栏页签不切换（× 合回不受影响）
                 let disabled = self.split_pages.borrow().get(index).map(|p| p.disabled).unwrap_or(false);
-                if self.switchable && !disabled {
-                    if self.select_split_page(index) {
+                if self.switchable && !disabled
+                    && self.select_split_page(index) {
                         return TabStripAction::SplitSelected(index);
                     }
-                }
                 return TabStripAction::Ignored;
             }
         }
@@ -2256,11 +2255,10 @@ impl TabControl {
                 }
                 main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + self.item_spacing();
             }
-            if let Hit::None = hit {
-                if self.addable && main >= main_offset && main <= main_offset + TAB_ADD_W {
+            if let Hit::None = hit
+                && self.addable && main >= main_offset && main <= main_offset + TAB_ADD_W {
                     hit = Hit::Add;
                 }
-            }
         }
 
         match hit {
@@ -2421,11 +2419,10 @@ impl TabControl {
                     }
                     main_offset += self.page_main_extent(page) + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + self.item_spacing();
                 }
-                if h_tab.is_none() && h_close.is_none() {
-                    if self.addable && sx >= main_offset && sx <= main_offset + TAB_ADD_W {
+                if h_tab.is_none() && h_close.is_none()
+                    && self.addable && sx >= main_offset && sx <= main_offset + TAB_ADD_W {
                         h_add = true;
                     }
-                }
             }
         }
         self.hovered_tab = h_tab;
@@ -2467,12 +2464,11 @@ impl TabControl {
                             any_released = true;
                         }
                     }
-                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                        if slider.is_dragging {
+                    if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                        && slider.is_dragging {
                             slider.handle_mouse_release();
                             any_released = true;
                         }
-                    }
                     // 页内 Code 结束滚动条拖拽 / 结束原生拖动扩展选区；非空选区以子件 id 冒泡 @select
                     //（与 registry 顶层 Code 抬起臂同语义；事件经 pending_events 由顶层统一回收）。
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
@@ -2480,13 +2476,12 @@ impl TabControl {
                             any_released = true;
                         }
                         if code.is_dragging {
-                            if let Some(selected_text) = code.end_drag_selection() {
-                                if *cid != 0 {
+                            if let Some(selected_text) = code.end_drag_selection()
+                                && *cid != 0 {
                                     self.pending_events.push(crate::event::event::Event::new(
                                         crate::event::event::EventType::Select, *cid)
                                         .with_value(selected_text));
                                 }
-                            }
                             any_released = true;
                         }
                     }
@@ -2507,14 +2502,13 @@ impl TabControl {
         let interactive = self.find_interactive_entries();
         for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused && !input.is_readonly {
                         input.insert_char(c);
                         return true;
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused && !textarea.is_readonly {
                         if c == '\n' || c == '\r' {
                             textarea.insert_newline();
                         } else {
@@ -2522,24 +2516,20 @@ impl TabControl {
                         }
                         return true;
                     }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         rich.handle_char_input(c);
                         return true;
                     }
-                }
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() {
-                        if table.handle_edit_char(c) {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && table.is_editing()
+                        && table.handle_edit_char(c) {
                             return true;
                         }
-                    }
-                }
                 // 页内 Code 逐字符输入——以子件 id 为源冒泡 @input（携实时全文，
                 // 与顶层 Code 字符臂同口径；页内件不在主注册表，顶层以 Tab id 发的事件命中不了 DSL 声明在子件上的 handler）。
-                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                    if code.is_focused && !code.readonly {
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && code.is_focused && !code.readonly {
                         code.insert_char(c);
                         if *cid != 0 {
                             self.pending_events.push(crate::event::event::Event::new(
@@ -2553,7 +2543,6 @@ impl TabControl {
                         }
                         return true;
                     }
-                }
             }
         }
         false
@@ -2564,34 +2553,27 @@ impl TabControl {
         let interactive = self.find_interactive_entries();
         for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused && !input.is_readonly {
                         // 含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴，统一交由组件处理。
                         if input.handle_key(key) { return true; }
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
-                        if textarea.handle_key(key, mods) { return true; }
-                    }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
-                        if rich.handle_key(key, mods) { return true; }
-                    }
-                }
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() {
-                        if table.handle_edit_key(key) {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused
+                        && textarea.handle_key(key, mods) { return true; }
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused
+                        && rich.handle_key(key, mods) { return true; }
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && table.is_editing()
+                        && table.handle_edit_key(key) {
                             return true;
                         }
-                    }
-                }
                 // 页内 Code 命名按键（退格/删除/回车/Tab/方向键/Ctrl 系）——
                 // 同字符臂以子件 id 冒泡 @input；可打印字符另走 handle_char_input。
-                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                    if code.is_focused {
-                        if code.handle_key(key) {
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && code.is_focused
+                        && code.handle_key(key) {
                             if *cid != 0 {
                                 self.pending_events.push(crate::event::event::Event::new(
                                     crate::event::event::EventType::Input, *cid)
@@ -2604,8 +2586,6 @@ impl TabControl {
                             }
                             return true;
                         }
-                    }
-                }
             }
         }
         false
@@ -2616,24 +2596,21 @@ impl TabControl {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused {
                         input.set_ime_preedit(Some(text.to_string()));
                         return true;
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused {
                         textarea.set_ime_preedit(Some(text.to_string()));
                         return true;
                     }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         rich.set_ime_preedit(Some(text.to_string()));
                         return true;
                     }
-                }
             }
         }
         false
@@ -2644,24 +2621,21 @@ impl TabControl {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && !input.is_readonly {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused && !input.is_readonly {
                         input.commit_ime_text(text);
                         return true;
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && !textarea.is_readonly {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused && !textarea.is_readonly {
                         textarea.commit_ime_text(text);
                         return true;
                     }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused && !rich.is_readonly {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused && !rich.is_readonly {
                         rich.commit_ime_text(text);
                         return true;
                     }
-                }
             }
         }
         false
@@ -2672,20 +2646,16 @@ impl TabControl {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && input.paste_pending {
-                        if input.apply_paste_result(text.clone()) {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused && input.paste_pending
+                        && input.apply_paste_result(text.clone()) {
                             return true;
                         }
-                    }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && textarea.paste_pending {
-                        if textarea.apply_paste_result(text.clone()) {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused && textarea.paste_pending
+                        && textarea.apply_paste_result(text.clone()) {
                             return true;
                         }
-                    }
-                }
             }
         }
         false
@@ -2702,32 +2672,27 @@ impl TabControl {
         }
         let page = &mut pages[self.selected_index];
         // 容器模板缓存件（带 template_id）
-        for c in page.cached_widgets.iter_mut() {
-            if let Ok(mut w) = c.widget.lock() {
-                if let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>() {
-                    if upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
+        for c in &mut page.cached_widgets {
+            if let Ok(mut w) = c.widget.lock()
+                && let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>()
+                    && upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
                         if paths.is_empty() {
                             return Vec::new();
                         }
                         return vec![Event::new(EventType::Change, c.template_id).with_value(paths.join(","))];
                     }
-                }
-            }
         }
         // 非容器模板内容件（按索引对应 content_widget_ids）
         for (i, id) in page.content_widget_ids.iter().enumerate() {
-            if let Some(wp) = page.content_widgets.get(i) {
-                if let Ok(mut w) = wp.lock() {
-                    if let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>() {
-                        if upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
+            if let Some(wp) = page.content_widgets.get(i)
+                && let Ok(mut w) = wp.lock()
+                    && let Some(upload) = w.as_any_mut().downcast_mut::<UploadComponent>()
+                        && upload.pick_token == Some(token) && upload.apply_file_picked(token, paths.clone()) {
                             if paths.is_empty() {
                                 return Vec::new();
                             }
                             return vec![Event::new(EventType::Change, *id).with_value(paths.join(","))];
                         }
-                    }
-                }
-            }
         }
         Vec::new()
     }
@@ -2737,21 +2702,18 @@ impl TabControl {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>()
+                    && input.is_focused {
                         return true;
                     }
-                }
-                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused {
                         return true;
                     }
-                }
-                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         return true;
                     }
-                }
             }
         }
         false
@@ -2793,16 +2755,14 @@ impl TabControl {
                     }
                     // 页内 Code 失焦——清焦点态（编辑回写已逐键走 @input，失焦不再补发；
                     // 与 registry 顶层 Code 失焦臂同语义，但页内件不单独发 @blur——顶层 blur 链只认主注册表 id）。
-                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        if code.is_focused { code.set_focused(false); any_changed = true; }
-                    }
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                        && code.is_focused { code.set_focused(false); any_changed = true; }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
                     }
-                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
-                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                        && button.is_hovered { button.is_hovered = false; any_changed = true; }
                 }
             }
             for widget_ptr in &page.content_widgets {
@@ -2819,16 +2779,14 @@ impl TabControl {
                         if rich.is_focused { rich.set_focused(false); any_changed = true; }
                         if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
                     }
-                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        if code.is_focused { code.set_focused(false); any_changed = true; }
-                    }
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                        && code.is_focused { code.set_focused(false); any_changed = true; }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
                     }
-                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
-                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                        && button.is_hovered { button.is_hovered = false; any_changed = true; }
                 }
             }
             for (_key, widget_ptr) in &page.cached_widget_map {
@@ -2845,16 +2803,14 @@ impl TabControl {
                         if rich.is_focused { rich.set_focused(false); any_changed = true; }
                         if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
                     }
-                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        if code.is_focused { code.set_focused(false); any_changed = true; }
-                    }
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                        && code.is_focused { code.set_focused(false); any_changed = true; }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
                     }
-                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                        if button.is_hovered { button.is_hovered = false; any_changed = true; }
-                    }
+                    if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                        && button.is_hovered { button.is_hovered = false; any_changed = true; }
                 }
             }
         }
@@ -2868,21 +2824,18 @@ impl TabControl {
         let mut any_changed = false;
         for widget_ptr in &interactive {
             if let Ok(w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                    if input.tick_cursor() {
+                if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>()
+                    && input.tick_cursor() {
                         any_changed = true;
                     }
-                }
-                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.tick_cursor() {
+                if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
+                    && textarea.tick_cursor() {
                         any_changed = true;
                     }
-                }
-                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.tick_cursor() {
+                if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.tick_cursor() {
                         any_changed = true;
                     }
-                }
             }
         }
         any_changed
@@ -2893,21 +2846,18 @@ impl TabControl {
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused {
                         input.update_scroll_offset(render);
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
                     }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         rich.scroll_y = rich.update_scroll(render);
                     }
-                }
             }
         }
     }
@@ -3202,11 +3152,10 @@ impl TabControl {
                 return Some(widget_ptr.clone());
             }
             for (i, id) in page.content_widget_ids.iter().enumerate() {
-                if *id == widget_id {
-                    if let Some(widget_ptr) = page.content_widgets.get(i) {
+                if *id == widget_id
+                    && let Some(widget_ptr) = page.content_widgets.get(i) {
                         return Some(widget_ptr.clone());
                     }
-                }
             }
             page.cached_widget_map
                 .values()
@@ -3308,11 +3257,10 @@ impl TabControl {
             }
         }
         for (i, dsl) in page.content_dsl_ids.iter().enumerate() {
-            if dsl == dsl_id {
-                if let Some(w) = page.content_widgets.get(i) {
+            if dsl == dsl_id
+                && let Some(w) = page.content_widgets.get(i) {
                     return Some(w.clone());
                 }
-            }
         }
         None
     }
@@ -3345,12 +3293,11 @@ impl TabControl {
     ///  按子件 u64 id 穿透设属性（绑定重放 `set_widget_attr` 兜底穿透用，与
     /// ScrollView/Dialog 的 `set_inner_widget_attr` 同款）；多页同 id 经当前页优先命中可见页。
     pub fn set_inner_widget_attr(&mut self, id: u64, attr: &str, value: &str) -> bool {
-        if let Some(w) = self.find_widget_by_id(id) {
-            if let Ok(mut widget) = w.lock() {
+        if let Some(w) = self.find_widget_by_id(id)
+            && let Ok(mut widget) = w.lock() {
                 widget.set_attr(attr, value);
                 return true;
             }
-        }
         false
     }
 
@@ -3374,8 +3321,8 @@ impl TabControl {
         let adjusted_y = y + self.pane_scroll(pane);
         let mut consumed = false;
         for (_cid, w) in self.pane_page_entries(pane) {
-            if let Ok(mut widget) = w.lock() {
-                if let Some(code) = widget.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+            if let Ok(mut widget) = w.lock()
+                && let Some(code) = widget.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                     let (wx, wy) = code.get_position();
                     let (ww, wh) = code.get_size();
                     if x >= wx && x <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
@@ -3386,7 +3333,6 @@ impl TabControl {
                         consumed = true;
                     }
                 }
-            }
         }
         consumed
     }
@@ -3402,13 +3348,11 @@ impl TabControl {
     pub fn has_animation(&self) -> bool {
         for pane in [TabPane::Main, TabPane::Split] {
             for (_cid, w) in self.pane_page_entries(pane) {
-                if let Ok(w) = w.lock() {
-                    if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                        if scroll.has_animation() {
+                if let Ok(w) = w.lock()
+                    && let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                        && scroll.has_animation() {
                             return true;
                         }
-                    }
-                }
             }
         }
         false
@@ -3424,13 +3368,11 @@ impl TabControl {
         let mut advanced = false;
         for pane in [TabPane::Main, TabPane::Split] {
             for (_cid, w) in self.pane_page_entries(pane) {
-                if let Ok(mut w) = w.lock() {
-                    if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                        if scroll.advance_scroll_anim() {
+                if let Ok(mut w) = w.lock()
+                    && let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                        && scroll.advance_scroll_anim() {
                             advanced = true;
                         }
-                    }
-                }
             }
         }
         advanced
@@ -3637,13 +3579,12 @@ impl TabControl {
                         use crate::operation::clickable::Clickable;
                         let hit_bar = splitter.handle_mouse_click(mx, adjusted_y);
                         // ③：页内条上的折叠按钮→即时 `@change`（源 id = 该子件 id，与抬起定值同口径）
-                        if let Some(frac) = splitter.take_collapse_change() {
-                            if *cid != 0 {
+                        if let Some(frac) = splitter.take_collapse_change()
+                            && *cid != 0 {
                                 self.pending_events.push(crate::event::event::Event::new(
                                     crate::event::event::EventType::Change, *cid)
                                     .with_value(frac));
                             }
-                        }
                         // 回收条上折叠按钮等按下时自立的 @change（与抬起/移动路径同款）
                         let bubbled = splitter.take_pending_events();
                         if !bubbled.is_empty() {
@@ -3674,11 +3615,10 @@ impl TabControl {
                             return Some(String::new());
                         }
                     }
-                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
-                        if collapse.handle_click(mx, adjusted_y).is_some() {
+                    if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>()
+                        && collapse.handle_click(mx, adjusted_y).is_some() {
                             return Some(String::new());
                         }
-                    }
                     if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                         // 与顶层 CheckBox 臂同语义：禁用项不切换；切换成功则按子件 id 冒泡 @change
                         //（值=新勾选态）。此前只 toggle 不发事件，嵌在滚动容器里、走本转发的页内
@@ -3777,14 +3717,12 @@ impl TabControl {
         let adjusted_y = my + self.pane_scroll(pane);
         let interactive = self.pane_interactive(pane);
         for widget_ptr in &interactive {
-            if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if mx >= table.x && mx <= table.x + table.width && adjusted_y >= table.y && adjusted_y <= table.y + table.height {
+            if let Ok(mut w) = widget_ptr.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && mx >= table.x && mx <= table.x + table.width && adjusted_y >= table.y && adjusted_y <= table.y + table.height {
                         table.handle_mouse_dbclick(mx, adjusted_y);
                         return true;
                     }
-                }
-            }
         }
         false
     }
@@ -3796,25 +3734,20 @@ impl TabControl {
         for pane in [TabPane::Main, TabPane::Split] {
         let mut pages = self.pane_pages(pane).borrow_mut();
         for page in pages.iter_mut() {
-            for c in page.cached_widgets.iter_mut() {
-                if let Ok(mut w) = c.widget.lock() {
-                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                        if let Some((row, field, value)) = table.take_last_committed() {
+            for c in &mut page.cached_widgets {
+                if let Ok(mut w) = c.widget.lock()
+                    && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                        && let Some((row, field, value)) = table.take_last_committed() {
                             out.push((c.template_id, row, field, value));
                         }
-                    }
-                }
             }
             for (i, id) in page.content_widget_ids.iter().enumerate() {
-                if let Some(w) = page.content_widgets.get(i) {
-                    if let Ok(mut ww) = w.lock() {
-                        if let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                            if let Some((row, field, value)) = table.take_last_committed() {
+                if let Some(w) = page.content_widgets.get(i)
+                    && let Ok(mut ww) = w.lock()
+                        && let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                            && let Some((row, field, value)) = table.take_last_committed() {
                                 out.push((*id, row, field, value));
                             }
-                        }
-                    }
-                }
             }
         }
         }
@@ -3828,31 +3761,26 @@ impl TabControl {
         for pane in [TabPane::Main, TabPane::Split] {
         let mut pages = self.pane_pages(pane).borrow_mut();
         for page in pages.iter_mut() {
-            for c in page.cached_widgets.iter_mut() {
-                if let Ok(mut w) = c.widget.lock() {
-                    if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                        if table.is_editing() {
+            for c in &mut page.cached_widgets {
+                if let Ok(mut w) = c.widget.lock()
+                    && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                        && table.is_editing() {
                             table.commit_edit();
                             if let Some((row, field, value)) = table.take_last_committed() {
                                 out.push((c.template_id, row, field, value));
                             }
                         }
-                    }
-                }
             }
             for (i, id) in page.content_widget_ids.iter().enumerate() {
-                if let Some(w) = page.content_widgets.get(i) {
-                    if let Ok(mut ww) = w.lock() {
-                        if let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                            if table.is_editing() {
+                if let Some(w) = page.content_widgets.get(i)
+                    && let Ok(mut ww) = w.lock()
+                        && let Some(table) = ww.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                            && table.is_editing() {
                                 table.commit_edit();
                                 if let Some((row, field, value)) = table.take_last_committed() {
                                     out.push((*id, row, field, value));
                                 }
                             }
-                        }
-                    }
-                }
             }
         }
         }
@@ -3887,13 +3815,12 @@ impl TabControl {
         let mut changed = false;
         for pane in [TabPane::Main, TabPane::Split] {
             for (_cid, w) in self.pane_interactive_entries(pane) {
-                if let Ok(mut widget) = w.lock() {
-                    if let Some(splitter) =
+                if let Ok(mut widget) = w.lock()
+                    && let Some(splitter) =
                         widget.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
                     {
                         changed |= splitter.clear_bar_hover();
                     }
-                }
             }
         }
         changed
@@ -3920,8 +3847,8 @@ impl TabControl {
             let adjusted_y = my + offset;
             if let Ok(mut w) = widget_ptr.lock() {
                 // Splitter 拖拽中：直接转发鼠标移动，不做 bounds 检查
-                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
-                    if splitter.is_dragging {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
+                    && splitter.is_dragging {
                         use crate::operation::hoverable::Hoverable;
                         let old_ratio = splitter.split_ratio;
                         splitter.handle_mouse_move(mx, adjusted_y);
@@ -3941,10 +3868,9 @@ impl TabControl {
                         }
                         continue;
                     }
-                }
                 // Slider 拖拽中：直接转发鼠标移动
-                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                    if slider.is_dragging {
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                    && slider.is_dragging {
                         use crate::operation::hoverable::Hoverable;
                         let was_hovered = slider.is_hovered;
                         slider.handle_mouse_move(mx, adjusted_y);
@@ -3953,7 +3879,6 @@ impl TabControl {
                         }
                         continue;
                     }
-                }
                 // Code 拖选中——拖动扩展选区 / 滚动条滑块拖拽（无 render，缓存几何反算），拖拽态不做 bounds 检查
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                     if code.is_scrollbar_dragging {
@@ -4049,11 +3974,10 @@ impl TabControl {
                     }
                 } else {
                     // 鼠标不在该组件上，取消 hover 和 pressed
-                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
-                        if splitter.clear_bar_hover() {
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
+                        && splitter.clear_bar_hover() {
                             changed = true;
                         }
-                    }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         let was_hovered = btn.is_hovered;
                         btn.is_hovered = false;
@@ -4062,18 +3986,16 @@ impl TabControl {
                             changed = true;
                         }
                     }
-                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                        if list.is_hovered() {
+                    if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>()
+                        && list.is_hovered() {
                             list.clear_hover();
                             changed = true;
                         }
-                    }
-                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                        if tree.is_hovered() {
+                    if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>()
+                        && tree.is_hovered() {
                             tree.clear_hover();
                             changed = true;
                         }
-                    }
                     // 通用悬停出口（离开侧）：复位自定义组件的 `:hover`，否则高亮常驻。
                     if w.on_mouse_hover(false) {
                         changed = true;
@@ -4422,8 +4344,8 @@ impl TabControl {
             return;
         }
         // 先尝试从 cached_widgets 中查找缓存实例（保留交互状态，避免 create_widget）
-        if let Some(widget_ptr) = self.find_cached_widget(pane, component) {
-            if let Ok(mut w) = widget_ptr.lock() {
+        if let Some(widget_ptr) = self.find_cached_widget(pane, component)
+            && let Ok(mut w) = widget_ptr.lock() {
                 // 始终更新位置和尺寸（Tab 移动或内容变化时位置可能改变）
                 let (ww, wh) = w.get_size();
                 let (wx, wy) = w.get_position();
@@ -4436,7 +4358,6 @@ impl TabControl {
                 render_child_in_alpha(&**w, render, component.id);
                 return;
             }
-        }
 
         // 先尝试用已知组件类型手动渲染
         match component.tag.as_str() {
@@ -4465,11 +4386,10 @@ impl TabControl {
             x, y, width, height,
             children: Vec::new(),
         };
-        if let Some(widget_ptr) = create_widget(component, &layout, 1.0) {
-            if let Ok(w) = widget_ptr.lock() {
+        if let Some(widget_ptr) = create_widget(component, &layout, 1.0)
+            && let Ok(w) = widget_ptr.lock() {
                 render_child_in_alpha(&**w, render, component.id);
             }
-        }
     }
 
     fn render_label_at(
@@ -4796,13 +4716,11 @@ impl TabControl {
         let main_screen = if vertical { y } else { x };
         let cross = if vertical { x } else { y };
         // 竖向 × 在交叉轴末侧：越过关闭区不算标签主体
-        if vertical {
-            if let Some((cx0, _)) = self.vertical_close_x() {
-                if cross >= cx0 {
+        if vertical
+            && let Some((cx0, _)) = self.vertical_close_x()
+                && cross >= cx0 {
                     return None;
                 }
-            }
-        }
         let main = main_screen + self.strip_scroll;
         if main > self.strip_right_edge() {
             return None;
@@ -5236,11 +5154,10 @@ impl Widget for TabControl {
                 all.push(c.widget.clone());
             }
             for (i, w) in page.content_widgets.iter().enumerate() {
-                if let Some(dsl) = page.content_dsl_ids.get(i) {
-                    if !dsl.is_empty() {
+                if let Some(dsl) = page.content_dsl_ids.get(i)
+                    && !dsl.is_empty() {
                         named.push((dsl.clone(), w.clone()));
                     }
-                }
                 all.push(w.clone());
             }
         }
@@ -5354,11 +5271,10 @@ impl Widget for TabControl {
         }
         let base = self.pane_scroll(TabPane::Main);
         for (_, child) in self.inner_widget_entries() {
-            if let Ok(cw) = child.lock() {
-                if let Some((w, (dx, dy))) = cw.dnd_inner_find(id) {
+            if let Ok(cw) = child.lock()
+                && let Some((w, (dx, dy))) = cw.dnd_inner_find(id) {
                     return Some((w, (dx, dy + base)));
                 }
-            }
         }
         // 非当前选中页的子件（`find_widget_by_id` 会逐页取到）：仅供能力位/回写按 id 寻址，
         // 不参与屏幕命中（`drag_inner_hit` 只认当前页）。
@@ -5408,12 +5324,11 @@ impl Widget for TabControl {
                 };
             }
             // b) 落点在主栏标签条任意页上 → 该页合回主栏末尾并选中（拖回，IDEA「detach 收回」手感）
-            if self.drag_strip_tab(x, y).is_some() {
-                if self.merge_split_back(src).is_some() {
+            if self.drag_strip_tab(x, y).is_some()
+                && self.merge_split_back(src).is_some() {
                     self.split_scroll = 0.0;
                     return DndAuto::Restructured;
                 }
-            }
             return DndAuto::Ignored;
         }
         // 1) 标签条内：同源重排（插入线语义与 `drop_index_at` 一致）
@@ -5424,12 +5339,11 @@ impl Widget for TabControl {
             };
         }
         // 2) 内容区四缘：分屏（主栏仅一页 / 落在中间区则不介入）
-        if let Some(zone) = self.drag_split_intent(x, y) {
-            if zone != SplitZone::Center && self.move_tab_to_split(src, zone) {
+        if let Some(zone) = self.drag_split_intent(x, y)
+            && zone != SplitZone::Center && self.move_tab_to_split(src, zone) {
                 self.split_scroll = 0.0;
                 return DndAuto::Restructured;
             }
-        }
         DndAuto::Ignored
     }
 
@@ -5728,11 +5642,10 @@ impl Widget for TabControl {
             });
         }
         for (_cid, widget) in self.find_interactive_entries() {
-            if let Ok(w) = widget.lock() {
-                if let Some(shape) = w.cursor_shape() {
+            if let Ok(w) = widget.lock()
+                && let Some(shape) = w.cursor_shape() {
                     return Some(shape);
                 }
-            }
         }
         None
     }
@@ -5785,11 +5698,10 @@ impl Widget for TabControl {
                 self.scroll_arrow_next = value.to_string();
             }
             "current" | "current-index" | "currentIndex" | "index" => {
-                if let Ok(idx) = value.trim().parse::<usize>() {
-                    if idx < self.get_page_count() {
+                if let Ok(idx) = value.trim().parse::<usize>()
+                    && idx < self.get_page_count() {
                         self.select_page(idx);
                     }
-                }
             }
             "width" => {
                 if let Ok(w) = value.parse::<f32>() {

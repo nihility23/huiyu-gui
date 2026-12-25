@@ -128,9 +128,7 @@ impl RecordHandle {
             Ok(mut g) => g.take(),
             Err(_) => None,
         };
-        if tx.is_none() {
-            return None;
-        }
+        tx.as_ref()?;
         drop(tx);
         // 路径有意不清空：UI 侧要常驻显示「录到哪儿了」
         self.path()

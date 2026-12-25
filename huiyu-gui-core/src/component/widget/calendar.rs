@@ -616,7 +616,7 @@ impl Widget for Calendar {
                 self.other_month_text_color
             };
 
-            let text_width = if cell_day >= 1 && cell_day <= 31 {
+            let text_width = if (1..=31).contains(&cell_day) {
                 self.day_text_widths.borrow()[(cell_day - 1) as usize]
             } else {
                 0.0

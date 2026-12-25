@@ -60,27 +60,24 @@ impl QrCode {
             self.size = 0;
             return;
         }
-        match qrcode::QrCode::with_error_correction_level(self.data.as_bytes(), self.ec_level) {
-            Ok(code) => {
-                let w = code.width();
-                // to_colors 返回行优先扁平 Vec<Color>，长度 w*w；非 Light 即深色模块
-                let colors = code.to_colors();
-                let mut m: Vec<Vec<bool>> = Vec::with_capacity(w);
-                for r in 0..w {
-                    let mut row = Vec::with_capacity(w);
-                    for c in 0..w {
-                        row.push(colors[r * w + c] != qrcode::Color::Light);
-                    }
-                    m.push(row);
+        if let Ok(code) = qrcode::QrCode::with_error_correction_level(self.data.as_bytes(), self.ec_level) {
+            let w = code.width();
+            // to_colors 返回行优先扁平 Vec<Color>，长度 w*w；非 Light 即深色模块
+            let colors = code.to_colors();
+            let mut m: Vec<Vec<bool>> = Vec::with_capacity(w);
+            for r in 0..w {
+                let mut row = Vec::with_capacity(w);
+                for c in 0..w {
+                    row.push(colors[r * w + c] != qrcode::Color::Light);
                 }
-                self.matrix = m;
-                self.size = w;
+                m.push(row);
             }
-            Err(_) => {
-                // 内容过长等编码失败：清空，仅绘制背景
-                self.matrix = Vec::new();
-                self.size = 0;
-            }
+            self.matrix = m;
+            self.size = w;
+        } else {
+            // 内容过长等编码失败：清空，仅绘制背景
+            self.matrix = Vec::new();
+            self.size = 0;
         }
     }
 

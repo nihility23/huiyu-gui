@@ -570,7 +570,7 @@ mod tests {
         assert!(
             events.iter().any(|e| e.event_type == EventType::Click && e.widget_id == 90_100),
             "自定义组件按下应以自身 id 派发 Click，实得 {:?}",
-            events.iter().map(|e| (e.event_type.clone(), e.widget_id)).collect::<Vec<_>>()
+            events.iter().map(|e| (e.event_type, e.widget_id)).collect::<Vec<_>>()
         );
         assert!(reg.get_dirty_widgets().contains(&90_100), "消费按下应标脏本组件");
         let (pressed, _hovered, count) = probe_state(&ptr);

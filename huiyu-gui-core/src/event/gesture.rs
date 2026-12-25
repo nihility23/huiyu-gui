@@ -169,12 +169,11 @@ impl GestureRecognizer {
     /// 单指按下：进入 Pending。若已有主指且来自不同 id，视为第二指——转 Multi。
     pub fn on_down(&mut self, p: TouchStamp, source_id: u64) {
         self.source_id = source_id;
-        if self.phase == Phase::Pending || self.phase == Phase::Panning {
-            if p.id != self.pointer.id {
+        if (self.phase == Phase::Pending || self.phase == Phase::Panning)
+            && p.id != self.pointer.id {
                 self.on_second_down(p);
                 return;
             }
-        }
         self.phase = Phase::Pending;
         self.pointer = Pointer {
             id: p.id,
@@ -273,15 +272,14 @@ impl GestureRecognizer {
         if p.id == self.pointer.id {
             self.pointer.last_x = p.x;
             self.pointer.last_y = p.y;
-        } else if let Some(s) = self.second.as_mut() {
+        } else {
+            let s = self.second.as_mut()?;
             if p.id == s.id {
                 s.last_x = p.x;
                 s.last_y = p.y;
             } else {
                 return None;
             }
-        } else {
-            return None;
         }
         let a = (self.pointer.last_x, self.pointer.last_y);
         let b = (self.second.as_ref().map(|s| (s.last_x, s.last_y)))?;

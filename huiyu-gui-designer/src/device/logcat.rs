@@ -86,7 +86,8 @@ fn run_pass(adb: &PathBuf, serial: &str, tag: &str, stream_gen: u64) -> bool {
         // tag 精确过滤：其余全部静音（*:S 放最后覆盖前面规则之外的默认）。
         cmd.args([format!("{tag}:V").as_str(), "*:S"]);
     }
-    let read = match cmd.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()
+    
+    match cmd.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()
     {
         Ok(child) => match child.stdout {
             Some(stdout) => {
@@ -107,8 +108,7 @@ fn run_pass(adb: &PathBuf, serial: &str, tag: &str, stream_gen: u64) -> bool {
             push_line(&format!("—— 启动 adb logcat 失败：{e} ——"));
             false
         }
-    };
-    read
+    }
 }
 
 /// 停止采集（代际递增令读线程在下一次行边界/检查点退出）。
@@ -197,13 +197,11 @@ pub fn render_tail(level: Option<char>, keyword: &str) -> String {
     let mut shown = 0usize;
     let dropped = start;
     for line in guard.iter().skip(start) {
-        if let Some(want) = level {
-            if let Some(got) = level_of(line) {
-                if got != want {
+        if let Some(want) = level
+            && let Some(got) = level_of(line)
+                && got != want {
                     continue;
                 }
-            }
-        }
         if !kw.is_empty() && !line.contains(kw) {
             continue;
         }

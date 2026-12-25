@@ -620,11 +620,10 @@ impl Widget for Slider {
             // color 作为填充色的低优先级后备（fill-color 优先），需附带副作用。
             "color" => {
                 self.color = Some(value.to_string());
-                if self.fill_color.is_none() {
-                    if let Ok(c) = Color::parse(value) {
+                if self.fill_color.is_none()
+                    && let Ok(c) = Color::parse(value) {
                         self.fill_color = Some(c);
                     }
-                }
                 return;
             }
             // icon 系列走方法型 setter（需解码），不走字段宏。

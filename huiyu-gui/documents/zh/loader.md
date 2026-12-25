@@ -184,6 +184,6 @@ VLayout {
 
 - [Include 引入](include.md)
 - [重复器 repeater](repeater.md)
-- [条件分支指令](conditional_branch.md)
+- [条件分支组件](conditional_branch.md)
 - [表达式绑定](binding_expression.md)
 - [容器 container](container.md)

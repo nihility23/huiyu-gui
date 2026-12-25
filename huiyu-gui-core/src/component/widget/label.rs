@@ -109,11 +109,10 @@ pub(crate) mod text_ink_memo {
         }
         let m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
         let entry = m.get(&key(family, font_size, letter_spacing, bold))?;
-        if let Some((seen, w)) = &entry.whole {
-            if seen == text {
+        if let Some((seen, w)) = &entry.whole
+            && seen == text {
                 return Some(*w);
             }
-        }
         let mut sum = 0.0f32;
         for ch in text.chars() {
             if ch.is_control() {
@@ -146,11 +145,10 @@ pub(crate) mod text_ink_memo {
         }
         let m = MEMO.lock().unwrap_or_else(|e| e.into_inner());
         let entry = m.get(&key(family, font_size, letter_spacing, bold))?;
-        if let Some((seen, w)) = &entry.whole {
-            if seen == text {
+        if let Some((seen, w)) = &entry.whole
+            && seen == text {
                 return Some(*w);
             }
-        }
         let mut sum = 0.0f32;
         let mut n = 0usize;
         for ch in text.chars() {
@@ -899,7 +897,7 @@ impl Label {
         // 与单行版式语义不一致，保守整帧。
         let constrained = {
             use crate::component::widget::text_overflow::Elide;
-            Elide::from_str(&self.elide).is_active() || self.max_lines > 0
+            Elide::from_dsl(&self.elide).is_active() || self.max_lines > 0
         };
         if !self.multiline && !constrained && new_text.contains('\n') {
             return true;
@@ -1082,20 +1080,17 @@ impl Label {
             // 只按声明盒高铺底会在增量帧擦不净旧字形底缘（残影）；铺满后「旧足迹 ⊂ 新足迹」
             // 即与整帧 clear+重画逐像素一致（C8 判据见 `text_change_needs_full_render`）。
             // 未布局（无从裁剪）时退回旧口径 max(盒宽, 实测字宽 + 2)，逐位零回归。
-            let (er_x, er_y, er_w, er_h) = match clip {
-                Some((cx, cy, cw, ch)) => (cx, cy, cw, ch),
-                None => {
-                    let draw_w = if self.text.is_empty() || self.multiline {
-                        // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
-                        self.width
-                    } else {
-                        // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
-                        self.width.max(measured_w + 2.0)
-                    };
-                    let x0 = self.x.floor();
-                    let y0 = self.y.floor();
-                    (x0, y0, (self.x + draw_w).ceil() - x0, (self.y + self.height).ceil() - y0)
-                }
+            let (er_x, er_y, er_w, er_h) = if let Some((cx, cy, cw, ch)) = clip { (cx, cy, cw, ch) } else {
+                let draw_w = if self.text.is_empty() || self.multiline {
+                    // 多行 Label：文本已按 self.width 软换行，每行都不超控件宽度，背景宽度直接取控件宽度。
+                    self.width
+                } else {
+                    // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
+                    self.width.max(measured_w + 2.0)
+                };
+                let x0 = self.x.floor();
+                let y0 = self.y.floor();
+                (x0, y0, (self.x + draw_w).ceil() - x0, (self.y + self.height).ceil() - y0)
             };
             // 动态文本变短时，上一帧更长文字画在 [本帧右界, 上一帧右界] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
             // 两处关键修正：
@@ -1240,7 +1235,7 @@ impl Label {
 
         // 仅当声明了 elide（非 none）或 max-lines>0 时才按控件宽度截断；否则保持既有
         // 「整段单行、允许溢出」语义（含 \n 的原样交给渲染器），零回归。
-        let mode = Elide::from_str(&self.elide);
+        let mode = Elide::from_dsl(&self.elide);
         let constrained = mode.is_active() || self.max_lines > 0;
         let shown = if constrained {
             text_overflow::wrap_and_elide(render, &self.text, self.font_size, self.width.max(1.0), Some(1), mode)
@@ -1289,7 +1284,7 @@ impl Label {
 
         // 按显式换行符 \n 分段、再逐段按控件宽度做字符级软换行——算法与 `text_overflow::wrap_and_elide`
         // 同源（已下沉为共享实现，六件一致）。：在此叠加 `elide` 省略号与 `max-lines` 行数上限。
-        let mode = Elide::from_str(&self.elide);
+        let mode = Elide::from_dsl(&self.elide);
         let max_lines = if self.max_lines > 0 { Some(self.max_lines) } else { None };
         let lines = text_overflow::wrap_and_elide(render, &self.text, self.font_size, self.width.max(1.0), max_lines, mode);
         let line_height = self.effective_line_height();
@@ -1466,16 +1461,14 @@ impl Widget for Label {
             // 「简写不把另一轴拽回 left/top」语义一致）。不可识别方位词按未声明处理。
             "gravity" | "align" => {
                 let (h, v) = huiyu_gui_ui::tree::locate::gravity_axes(value);
-                if let Some(kw) = h {
-                    if let Some(align) = HAlign::from_keyword(&kw) {
+                if let Some(kw) = h
+                    && let Some(align) = HAlign::from_keyword(&kw) {
                         self.h_align = align;
                     }
-                }
-                if let Some(kw) = v {
-                    if let Some(align) = VAlign::from_keyword(&kw) {
+                if let Some(kw) = v
+                    && let Some(align) = VAlign::from_keyword(&kw) {
                         self.v_align = align;
                     }
-                }
                 return;
             }
             _ => {}

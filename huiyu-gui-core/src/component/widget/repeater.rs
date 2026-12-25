@@ -193,11 +193,10 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
         // 但内层 `model` 绑定的字段（读自外层当前项的子列表）会影响展开结果，需计入以供
         // 签名递归展开（见 `WidgetFactory::repeater_signature`）。
         if child.tag == "Repeater" {
-            if let Some(f) = repeater_model_field(child) {
-                if f != "index" {
+            if let Some(f) = repeater_model_field(child)
+                && f != "index" {
                     out.insert(f);
                 }
-            }
             continue;
         }
         gather_fields_node(child, out);
@@ -217,8 +216,8 @@ fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) 
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            if let Some(rel) = text[i + 2..].find("}}") {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{'
+            && let Some(rel) = text[i + 2..].find("}}") {
                 let key = text[i + 2..i + 2 + rel].trim();
                 if !key.is_empty() && key != "index" {
                     out.insert(key.to_string());
@@ -226,7 +225,6 @@ fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) 
                 i = i + 2 + rel + 2;
                 continue;
             }
-        }
         let ch = text[i..].chars().next().unwrap();
         i += ch.len_utf8();
     }
@@ -289,7 +287,7 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
                 *v = bake_as_literal(key, val);
             }
         }
-        // 条件分支指令折叠出的 `hidden: {{表达式}}`（见 `WidgetFactory::transform_conditional_branches`）：
+        // 条件分支组件折叠出的 `hidden: {{表达式}}`（见 `case_when::fold_case_when`）：
         // 引用的字段全部能按当前行数据 / `index` 解出 ⇒ 就地按行求值烘成字面串（`"true"`/`"false"` 等），
         // 此后不再是绑定，交 `is_hidden_component` 的 `attr_bool` 直接消费；有任一字段解不出（如条件绑
         // 视图字段）⇒ 原样保留 `Expression`，交视图级布局绑定兜底（与 `Interpolation` 未命中同口径）。
@@ -323,11 +321,10 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
 /// 把行数据烘出的文本落回属性：数字型布局属性要先还原成类型化变体，否则布局求解只认
 /// `Number / Weight / MatchParent / WrapContent`、会把 `String` 当未写而静默采用默认值（§20）。
 fn bake_as_literal(key: &str, text: String) -> AttrValue {
-    if is_typed_layout_attr(key) {
-        if let Some(typed) = coerce_baked_layout_value(key, &text) {
+    if is_typed_layout_attr(key)
+        && let Some(typed) = coerce_baked_layout_value(key, &text) {
             return typed;
         }
-    }
     AttrValue::String(text)
 }
 
@@ -447,21 +444,18 @@ fn bake_text(text: &str, item: &dyn ListItemData, index: usize) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            match text[i + 2..].find("}}") {
-                Some(rel) => {
-                    let key = &text[i + 2..i + 2 + rel];
-                    match resolve_token(key, item, index) {
-                        Some(val) => out.push_str(&val),
-                        // 未命中：保留原始 {{key}} 片段，交视图字段绑定兜底。
-                        None => out.push_str(&text[i..i + 2 + rel + 2]),
-                    }
-                    i = i + 2 + rel + 2;
-                    continue;
+            if let Some(rel) = text[i + 2..].find("}}") {
+                let key = &text[i + 2..i + 2 + rel];
+                match resolve_token(key, item, index) {
+                    Some(val) => out.push_str(&val),
+                    // 未命中：保留原始 {{key}} 片段，交视图字段绑定兜底。
+                    None => out.push_str(&text[i..i + 2 + rel + 2]),
                 }
-                None => {
-                    out.push('{');
-                    i += 1;
-                }
+                i = i + 2 + rel + 2;
+                continue;
+            } else {
+                out.push('{');
+                i += 1;
             }
         } else {
             let ch = text[i..].chars().next().unwrap();

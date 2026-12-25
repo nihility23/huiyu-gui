@@ -530,7 +530,7 @@ const STALL_REARM_MS: u128 = 10_000;
 /// 读定），把它当参数传只会让单测「测的是自己喂的那个数」而不是线上真用的那个。
 pub(crate) fn is_stalled(held_ms: u128, since_last_warn_ms: Option<u128>) -> bool {
     held_ms >= crate::common::perf::stall_callback_ms()
-        && since_last_warn_ms.map_or(true, |gap| gap >= STALL_REARM_MS)
+        && since_last_warn_ms.is_none_or(|gap| gap >= STALL_REARM_MS)
 }
 
 /// 一条停摆读数（[`stalled_rows_in`] 的产出，字段全展开便于断言）。
@@ -552,7 +552,7 @@ pub(crate) struct StallRow {
 /// phase」——那正是区分「单视图自锁」与「全局卡死」的唯一线索，而这条线索在事后无法重建。
 fn stalled_rows_in(st: &mut State, now: crate::common::time_compat::Instant) -> Vec<StallRow> {
     let mut rows = Vec::new();
-    for (view_id, probe) in st.probes.iter_mut() {
+    for (view_id, probe) in &mut st.probes {
         // 探针只在有在途任务期间存在；再确认一次 `inflight`，避免「刚排空但探针待回收」的窗口误报。
         if !st.inflight.contains(view_id) {
             continue;
@@ -730,7 +730,7 @@ pub(crate) fn stalled_dump() -> String {
         .collect::<Vec<_>>()
         .join(" | ");
     // P1b：有入口栈的视图单独成段，把「卡住那一轮是从哪条调用链进来的」一并落盘。
-    for (v, _, _, h, _, _, bt) in rows.iter() {
+    for (v, _, _, h, _, _, bt) in &rows {
         if let Some(bt) = bt {
             out.push_str(&format!("\n[entry-stack] view={v};handler={h}{}", truncate_bt(bt)));
         }
@@ -818,11 +818,10 @@ pub(crate) fn note_round_begin(view_id: ViewId, handler: &str) {
     // P1b：取证开关打开时刷新「本轮入口栈」——停摆时能把它连同 phase/handler 一起 dump。
     // 默认关闭（`cb_trace()` 读 env 一次），故常态零成本。
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::common::perf::cb_trace() {
-        if let Some(probe) = st.probes.get_mut(&view_id) {
+    if crate::common::perf::cb_trace()
+        && let Some(probe) = st.probes.get_mut(&view_id) {
             probe.entry_bt = Some(std::backtrace::Backtrace::force_capture().to_string());
         }
-    }
 }
 
 /// 一轮回调结束（回调体 + 收尾三段全部跑完）。
@@ -1047,14 +1046,13 @@ fn push(st: &mut State, view_id: ViewId, item: PendingCallback) -> usize {
     if matches!(
         item.event.event_type,
         EventType::MouseMove | EventType::MouseDrag | EventType::Scroll
-    ) {
-        if let Some(slot) = queue.iter_mut().find(|p| {
+    )
+        && let Some(slot) = queue.iter_mut().find(|p| {
             p.event.event_type == item.event.event_type && p.event.widget_id == item.event.widget_id
         }) {
             slot.event = item.event;
             return 0;
         }
-    }
 
     // 溢出：丢最旧（保留最新交互态），并计数交由调用方 warn 一次。
     let mut dropped = 0usize;
@@ -1619,11 +1617,10 @@ impl CancelScope {
 
 impl Drop for CancelScope {
     fn drop(&mut self) {
-        if self.token.is_cancelled() {
-            if let Some(cleanup) = self.cleanup.take() {
+        if self.token.is_cancelled()
+            && let Some(cleanup) = self.cleanup.take() {
                 cleanup();
             }
-        }
         // 预算随 scope 一起收摊。顺序上放在清理**之后**，因为真取消发生时
         // `cancel()` 早已把到点时刻清零，这里的 CAS 自然失手，什么都不会多做。
         if self.armed != 0 {
@@ -1906,7 +1903,7 @@ pub(crate) fn is_high_frequency(event_type: EventType) -> bool {
 /// - `Scroll` / `Wheel`：滚动每帧都派发（含渐进/惯性动画逐帧落位），首当其冲；
 /// - `MouseMove` / `MouseDrag`：指针采样率 90–240Hz，量级同样致命；
 /// - `Input`：拖动类（Slider / Splitter）与打字类的**实时**事件，逐采样点/逐字符派发，
-/// 手势结束才有的 `Change` 仍走回灌（那才是「改完了」的时刻）。
+///   手势结束才有的 `Change` 仍走回灌（那才是「改完了」的时刻）。
 ///
 /// 其余事件（点击、`@change`、键盘、定时器 tick、异步回投等）仍逐轮回灌——它们是低频离散
 /// 交互，且「点一下、行数据变了、画面立刻跟上」正是既有文档口径（见
@@ -1959,12 +1956,12 @@ pub(crate) fn plan_view_sync(dirty: Option<Vec<String>>, strict: bool) -> SyncPl
 ///
 /// 两条规则各自的「为什么」：
 /// 1. **手动参与者（`Some(m)`）⇒ `m ∪ auto`**：视图既然已靠 `mark_dirty` 进入节流档，
-/// auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流，与「失败面恒为多执行」的兜底同向。
+///    auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流，与「失败面恒为多执行」的兜底同向。
 /// 2. **未参与（`None`）⇒ `None`（全量），不看 auto 是否为空**：`(len, 首行键)` 指纹
-/// 看不见等长就地改（中间行改动、首行不变）；曾把 auto 非空升成 `Some(auto)` ⇒ `Only(auto)`，
-/// 同一回调里只要有别的表改了长度，这些就地改过的表就被整档跳过（advice §19）。
-/// 「未知 ⇒ 全量」优先于节流收益：没参与脏集协议的视图一律全量，指纹只给已 opt-in 的视图补漏。
-/// **自动标脏永远不产生 Skip、也不单独收窄成 Only**。
+///    看不见等长就地改（中间行改动、首行不变）；曾把 auto 非空升成 `Some(auto)` ⇒ `Only(auto)`，
+///    同一回调里只要有别的表改了长度，这些就地改过的表就被整档跳过（advice §19）。
+///    「未知 ⇒ 全量」优先于节流收益：没参与脏集协议的视图一律全量，指纹只给已 opt-in 的视图补漏。
+///    **自动标脏永远不产生 Skip、也不单独收窄成 Only**。
 pub(crate) fn merge_collection_diff(
     manual: Option<Vec<String>>,
     auto: Vec<String>,
@@ -2235,7 +2232,7 @@ mod tests {
             ("rotate", EventType::Rotate),
         ] {
             assert_eq!(
-                EventType::from_str(name),
+                EventType::from_dsl(name),
                 Some(expect),
                 "DSL @{name} 必须映射到 {expect:?}"
             );
@@ -3270,7 +3267,7 @@ mod tests {
     /// 1. 钩子内请求本视图服务 ⇒ 判为重入且**记进掩码**（去重：同一服务请求两次仍是一位）；
     /// 2. 钩的是**别的视图**不得牵连本作用域（跨视图并行时必须各判各的）；
     /// 3. 回调分支优先于钩子分支（两层作用域同时成立时只走转投消息那一条，
-    /// 否则「消息 + 就地补做」各来一遍，等于把同一轮回灌付两次）。
+    ///    否则「消息 + 就地补做」各来一遍，等于把同一轮回灌付两次）。
     #[test]
     fn lifecycle_scope_defers_by_mask_and_yields_to_the_callback_branch() {
         let rt = tokio::runtime::Builder::new_current_thread()

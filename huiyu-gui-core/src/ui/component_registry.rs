@@ -51,11 +51,11 @@ static COMPONENT_REGISTRY: Lazy<RwLock<HashMap<String, ComponentDef>>> =
 /// 本函数作为底层原语，供 Rust 侧显式注册复用。
 pub fn register_component_def(def: ComponentDef) -> bool {
     let name = def.name.clone();
-    let overridden = {
+    
+    {
         let mut map = COMPONENT_REGISTRY.write().unwrap();
         map.insert(name.clone(), def).is_some()
-    };
-    overridden
+    }
 }
 
 /// 按名查询已注册模板的克隆；未命中返回 `None`。
@@ -297,14 +297,13 @@ fn build_instance(src: &Component, params: &HashMap<String, AttrValue>) -> Compo
 /// 交运行期 View 字段绑定兜底（两级查找：形参优先、View 字段兜底）。
 fn substitute_attrs(map: &mut HashMap<String, AttrValue>, params: &HashMap<String, AttrValue>) {
     for (_k, v) in map.iter_mut() {
-        if let AttrValue::Interpolation(name) = v {
-            if let Some(pv) = params.get(name.as_str()) {
+        if let AttrValue::Interpolation(name) = v
+            && let Some(pv) = params.get(name.as_str()) {
                 *v = pv.clone();
                 continue;
             }
-        }
-        if let AttrValue::Template(t) = v {
-            if t.contains("{{") {
+        if let AttrValue::Template(t) = v
+            && t.contains("{{") {
                 let replaced = substitute_template_text(t, params);
                 *v = if replaced.contains("{{") {
                     AttrValue::Template(replaced)
@@ -312,7 +311,6 @@ fn substitute_attrs(map: &mut HashMap<String, AttrValue>, params: &HashMap<Strin
                     AttrValue::String(replaced)
                 };
             }
-        }
     }
 }
 
@@ -324,20 +322,17 @@ fn substitute_template_text(t: &str, params: &HashMap<String, AttrValue>) -> Str
     let mut i = 0usize;
     while i < b.len() {
         if i + 1 < b.len() && b[i] == b'{' && b[i + 1] == b'{' {
-            match t[i + 2..].find("}}") {
-                Some(rel) => {
-                    let key = t[i + 2..i + 2 + rel].trim();
-                    let span = &t[i..i + 2 + rel + 2]; // 原始 {{key}} 片段
-                    match params.get(key).and_then(|pv| param_to_text(pv)) {
-                        Some(txt) => out.push_str(&txt),
-                        None => out.push_str(span), // 非形参 或 形参为运行期绑定：原样保留
-                    }
-                    i = i + 2 + rel + 2;
+            if let Some(rel) = t[i + 2..].find("}}") {
+                let key = t[i + 2..i + 2 + rel].trim();
+                let span = &t[i..i + 2 + rel + 2]; // 原始 {{key}} 片段
+                match params.get(key).and_then(param_to_text) {
+                    Some(txt) => out.push_str(&txt),
+                    None => out.push_str(span), // 非形参 或 形参为运行期绑定：原样保留
                 }
-                None => {
-                    out.push('{');
-                    i += 1;
-                }
+                i = i + 2 + rel + 2;
+            } else {
+                out.push('{');
+                i += 1;
             }
         } else {
             let c = t[i..].chars().next().unwrap();

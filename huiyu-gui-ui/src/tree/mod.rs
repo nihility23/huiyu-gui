@@ -24,3 +24,4 @@ pub mod scaffold;
 pub mod hitmap;
 pub mod include;
 pub mod style;
+pub mod case_when;

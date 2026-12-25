@@ -80,7 +80,7 @@ impl VisibleRange {
     }
 }
 
-impl<'r> IntoIterator for &'r VisibleRange {
+impl IntoIterator for &VisibleRange {
     type Item = usize;
     type IntoIter = std::ops::Range<usize>;
 

@@ -116,11 +116,11 @@ impl Shape {
             }
             Shape::Circle(mut a) => { a.0.center_x += dx; a.0.center_y += dy; Shape::Circle(a) }
             Shape::Polygon(mut a) => {
-                for p in a.0.points.iter_mut() { p.x += ix; p.y += iy; }
+                for p in &mut a.0.points { p.x += ix; p.y += iy; }
                 Shape::Polygon(a)
             }
             Shape::Polyline(mut a) => {
-                for sub in a.0.subpaths.iter_mut() {
+                for sub in &mut a.0.subpaths {
                     for p in sub.iter_mut() { p.x += ix; p.y += iy; }
                 }
                 Shape::Polyline(a)

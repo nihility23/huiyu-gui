@@ -1,7 +1,6 @@
 //! 颜色样式模块
 //! 
 /// 定义颜色样式的枚举类型，用于填充和描边操作。
-
 use crate::style::color::Color;
 use crate::style::gradient::Gradient;
 

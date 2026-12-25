@@ -297,14 +297,13 @@ impl Switch {
         let mut cursor = self.label_content_x(total, on_right, GAP);
 
         // 图片
-        if let Some(im) = image {
-            if img_w > 0.0 {
+        if let Some(im) = image
+            && img_w > 0.0 {
                 let iy = draw_y + (draw_h - img_h) / 2.0;
                 let img_data = ImageData::new(im.data.clone(), im.width, im.height, cursor, iy, img_w, img_h);
                 render.draw_shape(Shape::Image(img_data));
                 cursor += img_w + inner;
             }
-        }
 
         // 文字
         if let Some(t) = text {

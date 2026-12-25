@@ -40,7 +40,7 @@ impl Color {
         Color{red:r,green:g,blue:b,alpha:255}
     }
     pub fn rgba(r:u8,g:u8,b:u8,alpha:u8) -> Color {
-        Color{red:r,green:g,blue:b,alpha:alpha}
+        Color{red:r,green:g,blue:b,alpha}
     }
 
     pub fn hsl(h:u16,s:f32,l:f32) -> Color {
@@ -66,19 +66,16 @@ impl Color {
     }
 
     pub fn is_color(str : &str)->bool {
-        match Self::parse(str) {
-            Ok(_)=> true,
-            Err(_)=> false
-        }
+        Self::parse(str).is_ok()
     }
 
     pub fn parse(str : &str) -> Result<Color,String> {
         let binding = str.replace(' ', "");
         let str = binding.as_str();
         match str {
-            s if s.starts_with("#")=> {return Self::parse_hex(str);}
-            s if s.starts_with("rgb")=> {return Self::parse_rgb(str);}
-            s if s.starts_with("hsl")=> {return Self::parse_hsl(str);}
+            s if s.starts_with("#")=> {Self::parse_hex(str)}
+            s if s.starts_with("rgb")=> {Self::parse_rgb(str)}
+            s if s.starts_with("hsl")=> {Self::parse_hsl(str)}
             _=>Err(format!("{} is not a valid color", str))
         }
 

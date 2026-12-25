@@ -112,12 +112,11 @@ pub fn parse_linear_gradient(s: &str) -> Option<GradientDescriptor> {
 /// - 纯色串 → `ColorStyle::Color`；
 /// - 无法识别 → `None`（由调用方自行兜底，便于工厂区分「未设置」与「已设置」）。
 pub fn parse_color_style(s: &str) -> Option<ColorStyle> {
-    if is_gradient_str(s) {
-        if let Some(desc) = parse_linear_gradient(s) {
+    if is_gradient_str(s)
+        && let Some(desc) = parse_linear_gradient(s) {
             let stops: Vec<(Color, f32)> = desc.stops.iter().map(|st| (st.color, st.pos)).collect();
             return Some(ColorStyle::Gradient(Gradient::linear(desc.dir, &stops)));
         }
-    }
     if let Some(c) = parse_color(s) {
         return Some(ColorStyle::Color(c));
     }
@@ -131,11 +130,10 @@ pub fn parse_color_style(s: &str) -> Option<ColorStyle> {
 ///
 /// 各组件的 `background-color`/`border-color` 统一走此入口，从而同时支持纯色与渐变。
 pub fn resolve_paint(s: Option<&String>, fallback: Color) -> ColorStyle {
-    if let Some(s) = s {
-        if let Some(cs) = parse_color_style(s) {
+    if let Some(s) = s
+        && let Some(cs) = parse_color_style(s) {
             return cs;
         }
-    }
     ColorStyle::Color(fallback)
 }
 

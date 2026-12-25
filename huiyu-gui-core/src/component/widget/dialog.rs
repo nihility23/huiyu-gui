@@ -69,7 +69,6 @@ pub struct DialogChild {
 ///
 /// 之所以连间距都开成常量而不是让 `button-width` 连带调间距：`confirm-color` 那类
 /// 诉求（红「确定」）不改几何，而改宽度时必须让两颗按钮一起挪，写死间距最容易算歪。
-
 /// 内置按钮缺省宽度（改造前的 `70`）
 pub const DIALOG_BUTTON_WIDTH: f32 = 70.0;
 /// 内置按钮高度（改造前的 `30`；**未**开放为属性——`button_area_height`(50) 是内容区预留
@@ -444,9 +443,9 @@ impl Dialog {
     ///  遮罩关闭判据。点必须落在 **live 与绘制快照两份面板矩形之外**才可能算遮罩点击——
     ///
     /// - 只看 live 矩形（改造前行为）：`set_position`/`set_size` 等不改 Overlay 的路径会让画面
-    /// 停在旧快照上，「点在画出来的面板内、却在 live 矩形外」被误判成点遮罩 ⇒ 整框消失丢输入；
+    ///   停在旧快照上，「点在画出来的面板内、却在 live 矩形外」被误判成点遮罩 ⇒ 整框消失丢输入；
     /// - 两份矩形之外才关：画面与命中任一份说「点在框里」，就保持打开。绘制快照缺省（从未建帧，
-    /// 纯程序态点击）回落旧行为（只看 live）。
+    ///   纯程序态点击）回落旧行为（只看 live）。
     fn mask_hit_outside(&self, mx: f32, my: f32) -> bool {
         let outside_live = mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height;
         if !outside_live {
@@ -508,8 +507,8 @@ impl Dialog {
         if let Ok(mut w) = wp.lock() {
             use crate::operation::clickable::Clickable;
             // Input：聚焦并按点击位置定位光标
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if !input.is_disabled {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && !input.is_disabled {
                     if let Some(dir) = input.step_button_dir(mx, my) {
                         let before = input.text.clone();
                         input.apply_step(dir);
@@ -531,16 +530,14 @@ impl Dialog {
                     }
                     return true;
                 }
-            }
             // TextArea：聚焦并开始拖拽选区
-            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if !textarea.is_readonly {
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && !textarea.is_readonly {
                     textarea.set_focused(true);
                     textarea.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());
                     return true;
                 }
-            }
             // Button：置按下态并以 @click handler 名冒泡（value=handler，走事件 value 兜底路由）
             if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                 btn.is_pressed = true;
@@ -582,14 +579,13 @@ impl Dialog {
                 return true;
             }
             // Slider：按下定位并冒泡 @change
-            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                if slider.handle_mouse_click(mx, my) {
+            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                && slider.handle_mouse_click(mx, my) {
                     self.pending_events.push(
                         Event::new(EventType::Change, cid).with_value(slider.event_value()),
                     );
                     return true;
                 }
-            }
             // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误关闭）
             return true;
         }
@@ -600,21 +596,19 @@ impl Dialog {
         self.is_dragging = false;
         self.is_pressed = false;
         // 内容子组件的按下态复位（Button 按住高亮 / Input 选区拖拽 / Slider 拖拽）
-        for dc in self.content_children.iter() {
+        for dc in &self.content_children {
             if let Ok(mut w) = dc.widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     btn.is_pressed = false;
                 }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_dragging {
                         input.end_drag_selection();
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_dragging {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_dragging {
                         textarea.end_drag_selection();
                     }
-                }
             }
         }
     }
@@ -718,7 +712,7 @@ impl Dialog {
                 for (off, alpha) in [(6.0_f32, 18_u8), (3.0_f32, 26_u8)] {
                     let shadow_rect = Rectangle::new_with_radius(
                         (x + off) as i32, (y + off) as i32, width as i32, height as i32,
-                        radius.clone(),
+                        radius,
                     );
                     render.draw_shape(Shape::Rectangle(ShapeAttr(shadow_rect, DrawAttr::new()
                         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, alpha)))))));
@@ -728,7 +722,7 @@ impl Dialog {
             // 对话框主体（圆角）
             let bg_style = bg_opt.clone().unwrap_or(ColorStyle::Color(theme.dialog_bg_color));
             let dialog_rect = if border_radius > 0.0 {
-                Rectangle::new_with_radius(x as i32, y as i32, width as i32, height as i32, radius.clone())
+                Rectangle::new_with_radius(x as i32, y as i32, width as i32, height as i32, radius)
             } else {
                 Rectangle::new(x as i32, y as i32, width as i32, height as i32)
             };
@@ -737,7 +731,7 @@ impl Dialog {
 
             // 标题栏：浅灰底 + 上缘圆角 + 1px 分隔线
             let title_rect = if border_radius > 0.0 {
-                Rectangle::new_with_radius(x as i32, y as i32, width as i32, title_bar_height as i32, radius.clone())
+                Rectangle::new_with_radius(x as i32, y as i32, width as i32, title_bar_height as i32, radius)
             } else {
                 Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32)
             };
@@ -836,7 +830,7 @@ impl Dialog {
 
                 let draw_confirm = |render: &mut dyn Render, bx: f32, by: f32, bw: f32, bh: f32| {
                     let rect = Rectangle::new_with_radius(
-                        bx as i32, by as i32, bw as i32, bh as i32, btn_radius.clone(),
+                        bx as i32, by as i32, bw as i32, bh as i32, btn_radius,
                     );
                     render.draw_shape(Shape::Rectangle(ShapeAttr(rect, DrawAttr::new()
                         .fill_attr(FillAttr::new().color_style(confirm_paint.clone())))));
@@ -860,7 +854,7 @@ impl Dialog {
                         .unwrap_or(ColorStyle::Color(theme.button_bg_normal));
                     let cancel_border = Rectangle::new_with_radius(
                         cancel_x as i32, cancel_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32,
-                        btn_radius.clone(),
+                        btn_radius,
                     );
                     render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_border, DrawAttr::new()
                         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_border_normal))))));
@@ -925,7 +919,7 @@ impl Dialog {
     /// Dialog 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
     /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
     /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
-    /// 记录相对对话框原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
+    ///   记录相对对话框原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
     ///
     /// 参数由「子件切片」改为**宿主节点**：隐式竖排本身就是一个流式容器，它的
     /// `gravity`/`justify-content` 声明只写在宿主身上。若只传切片，
@@ -1145,7 +1139,7 @@ impl Dialog {
     pub fn position_children(&mut self) {
         let ox = self.x;
         let oy = self.y;
-        for dc in self.content_children.iter_mut() {
+        for dc in &mut self.content_children {
             let ax = ox + dc.base_x;
             let ay = oy + dc.base_y;
             if let Ok(mut w) = dc.widget.lock() {
@@ -1219,7 +1213,7 @@ impl Dialog {
             w.set_size(child_w, new_h);
         }
         // 其后兄弟整体平移，随后统一按面板原点重排绝对坐标
-        for dc in self.content_children[idx + 1..].iter_mut() {
+        for dc in &mut self.content_children[idx + 1..] {
             dc.base_y += dy;
         }
         self.position_children();
@@ -1233,12 +1227,11 @@ impl Dialog {
     /// 清除除 `keep` 外所有内容子组件的输入焦点（同一时刻只有一个输入源）
     fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) {
         // 提交旧聚焦 Input/TextArea 的失焦语义（@change 由 registry 侧不处理，保持简单：仅清 is_focused）
-        for dc in self.content_children.iter() {
-            if let Some(k) = keep {
-                if std::sync::Arc::ptr_eq(&k, &dc.widget) {
+        for dc in &self.content_children {
+            if let Some(k) = keep
+                && std::sync::Arc::ptr_eq(k, &dc.widget) {
                     continue;
                 }
-            }
             if let Ok(mut w) = dc.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && input.is_number {
@@ -1279,8 +1272,8 @@ impl Dialog {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     if c == '\n' || c == '\r' {
                         ta.insert_newline();
                     } else {
@@ -1293,7 +1286,6 @@ impl Dialog {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -1327,11 +1319,10 @@ impl Dialog {
                         return true;
                     }
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     return ta.handle_key(key, mods);
                 }
-            }
         }
         false
     }
@@ -1348,12 +1339,11 @@ impl Dialog {
                     input.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     ta.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            }
         }
         false
     }
@@ -1376,8 +1366,8 @@ impl Dialog {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     ta.commit_ime_text(text);
                     if cid != 0 {
                         self.pending_events.push(
@@ -1386,7 +1376,6 @@ impl Dialog {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -1428,11 +1417,10 @@ impl Dialog {
         if !self.is_visible {
             return 0;
         }
-        if let Some(wp) = self.focused_child_ptr() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child_ptr()
+            && let Ok(w) = wp.lock() {
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
-        }
         0
     }
 
@@ -1443,12 +1431,10 @@ impl Dialog {
             None => return false,
         };
         if let Ok(mut w) = wp.lock() {
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if input.is_focused { return input.tick_cursor(); }
-            }
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused { return ta.tick_cursor(); }
-            }
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && input.is_focused { return input.tick_cursor(); }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused { return ta.tick_cursor(); }
         }
         false
     }
@@ -1513,7 +1499,7 @@ impl Widget for Dialog {
     /// 浮层内部件**不进主注册表**，K1 的 `collect_focus_chain` 收不到，只能经本钩子交出（判据 1 封闭作用域来源）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
-        for dc in self.content_children.iter() {
+        for dc in &self.content_children {
             if crate::component::widget::focus_util::is_focusable_tag(&dc.tag) {
                 ids.push(dc.id);
             }
@@ -1615,12 +1601,11 @@ impl Widget for Dialog {
         if let Some(dc) = self.content_children.iter().find(|dc| dc.id == id) {
             return Some((dc.widget.clone(), (0.0, 0.0)));
         }
-        for dc in self.content_children.iter() {
-            if let Ok(cw) = dc.widget.lock() {
-                if let Some(found) = cw.dnd_inner_find(id) {
+        for dc in &self.content_children {
+            if let Ok(cw) = dc.widget.lock()
+                && let Some(found) = cw.dnd_inner_find(id) {
                     return Some(found);
                 }
-            }
         }
         None
     }
@@ -2507,7 +2492,7 @@ mod tests {
 
     /// **复现「管理科室树空白」的完整链路**：Dialog → VLayout(weight) → Tree{data 绑定}
     /// + TreeItemLayout 行模板，数据经 `WidgetRegistry::set_tree_data_any`（sync_view_data
-    /// 的同一条出口）回灌。三件事必须同时成立：
+    ///   的同一条出口）回灌。三件事必须同时成立：
     /// 1. Dialog 自己的纵向布局把 `height:0 + weight:1` 的树撑到实际高度（撑不到＝权重缺口）；
     /// 2. `set_tree_data_any` 按数值 id 下钻 Dialog 命中树（命中不了＝回灌静默丢失）；
     /// 3. 转换器注册后子树递归成真节点、勾选联动可用（缺了＝整树退化成空壳行）。

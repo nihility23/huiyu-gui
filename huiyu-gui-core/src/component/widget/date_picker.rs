@@ -458,8 +458,8 @@ impl DatePicker {
             if my >= cell_start_y && my <= panel_y + Self::PANEL_H {
                 let row = ((my - cell_start_y) / cell_h) as usize;
                 let col = ((mx - col_base) / cell_w).max(0.0) as usize;
-                if row < 6 && col < 7 {
-                    if let Some(d) = Self::cell_day_of_view(vy, vm, row * 7 + col) {
+                if row < 6 && col < 7
+                    && let Some(d) = Self::cell_day_of_view(vy, vm, row * 7 + col) {
                         let clicked = (vy, vm, d);
                         let clicked_key = Self::date_key(vy, vm, d);
                         match (self.range_start, self.range_end) {
@@ -491,7 +491,6 @@ impl DatePicker {
                             }
                         }
                     }
-                }
             }
             return DatePickerClickAction::KeepExpanded(None);
         }
@@ -850,7 +849,7 @@ impl DatePicker {
                 let is_range_endpoint = range_mode && is_current_month
                     && (Some(cell_key) == anchor_key || Some(cell_key) == end_key);
                 let in_band = range_mode && is_current_month && !is_range_endpoint
-                    && band.map_or(false, |(lo, hi)| cell_key >= lo && cell_key <= hi);
+                    && band.is_some_and(|(lo, hi)| cell_key >= lo && cell_key <= hi);
 
                 // 单元格背景
                 if is_selected || is_range_endpoint {

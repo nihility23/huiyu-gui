@@ -349,7 +349,7 @@ impl TreeSelect {
     /// - 自身命中 ⇒ 整棵子树全部显示（子孙强制展开）；
     /// - 自身未命中但有命中后代 ⇒ 作为路径节点显示并强制展开，子孙继续按规则判；
     /// - 既不自身命中也无命中后代 ⇒ 整枝隐藏。
-    /// 搜索态下的展开是**纯显示态**，不改 `self.expanded`（清空搜索即恢复）。
+    ///   搜索态下的展开是**纯显示态**，不改 `self.expanded`（清空搜索即恢复）。
     fn rebuild_rows(&mut self) {
         let filter = self.search_filter();
         let mut rows: Vec<TreeSelectRow> = Vec::new();
@@ -386,13 +386,12 @@ impl TreeSelect {
     ) {
         let has_children = !node.children.is_empty();
         // 搜索态可见性：自身命中或后代命中才显示
-        if let Some(q) = filter {
-            if !node.label.to_lowercase().contains(q)
+        if let Some(q) = filter
+            && !node.label.to_lowercase().contains(q)
                 && !Self::subtree_has_match(&node.children, q)
             {
                 return;
             }
-        }
         let expanded = has_children && match filter {
             // 搜索态：可见父级一律展开（自身命中看整子树 / 仅后代命中看路径）
             Some(_) => true,
@@ -768,12 +767,11 @@ impl TreeSelect {
             self.is_clear_hovered = false;
             changed = true;
         }
-        if let Ok(mut vis) = self.visual.lock() {
-            if vis.hover.is_some() {
+        if let Ok(mut vis) = self.visual.lock()
+            && vis.hover.is_some() {
                 vis.hover = None;
                 changed = true;
             }
-        }
         changed
     }
 

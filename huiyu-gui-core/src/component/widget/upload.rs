@@ -263,9 +263,9 @@ impl UploadComponent {
 impl UploadComponent {
     pub fn render(&self, render: &mut dyn Render) {
         let bg_color = if self.is_hovered || self.is_dragging {
-            self.bg_hover_color.clone()
+            self.bg_hover_color
         } else {
-            self.bg_color.clone()
+            self.bg_color
         };
 
         // 背景
@@ -275,9 +275,9 @@ impl UploadComponent {
 
         // 边框：已选图用主色强调（表示可再次点击更换），未选为中性色
         let border_color = if self.image_data.is_some() {
-            self.border_active_color.clone()
+            self.border_active_color
         } else {
-            self.border_color.clone()
+            self.border_color
         };
         let border_width = 2.0;
         let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
@@ -303,9 +303,9 @@ impl UploadComponent {
 
         // 未选择：绘制居中的 "+" 图标 + 提示文字
         let icon_color = if self.is_hovered || self.is_dragging {
-            self.icon_hover_color.clone()
+            self.icon_hover_color
         } else {
-            self.icon_color.clone()
+            self.icon_color
         };
         let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color)));
         let cx = self.x + self.width / 2.0;
@@ -319,7 +319,7 @@ impl UploadComponent {
 
         let text_obj = Text::new((cx - 42.0) as i32, (self.y + self.height - 22.0) as i32, "点击选择图片".to_string())
             .with_font(Font::new("Microsoft YaHei".to_string(), 13.0));
-        let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.hint_color.clone())));
+        let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.hint_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, text_attr)));
     }
 }

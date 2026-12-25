@@ -734,18 +734,15 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     // 权限声明按打包参数重写清单（必须在 gradle 之前）：只改标记块，其余清单内容原样保留。
     if let Some(groups) = &o.permissions {
-        match apply_manifest_permissions(&android_dir, groups)? {
-            true => println!(
-                "   清单权限 <- {}",
-                if groups.is_empty() { "none".to_string() } else { groups.join(",") }
-            ),
-            false => {
-                println!(
-                    "   警告: {}/app/src/main/AndroidManifest.xml 缺少 hygui:permissions 标记，",
-                    android_dir.display()
-                );
-                println!("         --permissions 未生效（老壳工程需自补标记行，见 ReadMe §10.3）");
-            }
+        if apply_manifest_permissions(&android_dir, groups)? == true { println!(
+            "   清单权限 <- {}",
+            if groups.is_empty() { "none".to_string() } else { groups.join(",") }
+        ) } else {
+            println!(
+                "   警告: {}/app/src/main/AndroidManifest.xml 缺少 hygui:permissions 标记，",
+                android_dir.display()
+            );
+            println!("         --permissions 未生效（老壳工程需自补标记行，见 ReadMe §10.3）");
         }
     }
     // 统一注入内嵌 Gradle Wrapper（钉定版本），使打包不依赖本机安装的 gradle。
@@ -1371,9 +1368,9 @@ fn prof(o: &Opts) -> &'static str {
 
 /// 未用位置参数指定 crate 名时的自动推导，以及「位置参数与清单包名」的对齐：
 /// - 缺省：项目根清单的 `[package] name`（**独立 crate** 自成一根，读清单最准）；虚拟 workspace 根
-/// 没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
+///   没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
 /// - 显式传入的名字若与清单包名只差 `-`/`_`（如目录名 `my-app`、包名 `my_app`），按清单修正：
-/// `cargo build -p` 不认形变名，不修正会报「包不存在」。
+///   `cargo build -p` 不认形变名，不修正会报「包不存在」。
 fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
     if o.pkg.is_empty() {
         // 独立 crate：根清单的 `[package] name` 才是真包名（目录名常与它不同形）；
@@ -1389,18 +1386,17 @@ fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
                 .unwrap_or_default()
         });
     }
-    if let Some(name) = cargo_package_name(&crate_dir(root, &o.pkg).join("Cargo.toml")) {
-        if name != o.pkg && same_crate_name(&name, &o.pkg) {
+    if let Some(name) = cargo_package_name(&crate_dir(root, &o.pkg).join("Cargo.toml"))
+        && name != o.pkg && same_crate_name(&name, &o.pkg) {
             o.pkg = name;
         }
-    }
     o
 }
 
 /// 把项目根收敛到 cargo 的实际构建根：
 /// - 自身有 `Cargo.toml`（workspace 根 / **独立 crate**）→ 就是它，`target/` 也在它下面；
 /// - 自身只是容器目录（如 `~/code/` 下只放着 `my_app/`）→ 下沉到 crate 目录，否则 `target/` 与
-/// `cargo build -p` 的工作区都会错位。
+///   `cargo build -p` 的工作区都会错位。
 fn normalize_root(root: PathBuf, pkg: &str) -> PathBuf {
     if root.join("Cargo.toml").is_file() {
         return root;
@@ -2231,7 +2227,7 @@ fn parse_port(raw: &str) -> Result<u16, String> {
 /// 语法：`cargo hygui <动作>? <平台>? [crate] [选项]`
 /// - 动作：`build`（缺省）/ `run` / `debug`；
 /// - 平台：`windows|win` · `linux` · `mac|macos|darwin` · `web|wasm` · `android` · `ios` · `all` ·
-/// `init|setup` · `desktop|host|native`（= 本机平台）；**给了动作未给平台时默认 desktop**；
+///   `init|setup` · `desktop|host|native`（= 本机平台）；**给了动作未给平台时默认 desktop**；
 /// - 旧语法（平台在前、无动作）等价 `build <平台>`，保持向后兼容。
 fn parse_from<I>(raw: I) -> Result<Opts, String>
 where

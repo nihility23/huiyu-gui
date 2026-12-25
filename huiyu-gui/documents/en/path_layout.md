@@ -72,7 +72,7 @@ horizontal segment `M 0,0 L 100,0`.
 | `hidden` | No render / no layout space / no interaction; cascades to subtree | boolean | false |
 | `enabled / disabled` | Enable / disable interaction (opposites) | boolean | true / false |
 | `opacity` | Render opacity, cascades; 0 still occupies space and stays clickable | number / string | 1 |
-| `if / else-if / else` | Mutually exclusive sibling visibility, folded into hidden at build time | expression | — |
+| `Case / When / Else` | Component-form conditional branches, desugared into hidden at parse time | expression | — |
 | `background / background-color` | Background colour / gradient (quote gradient values) | string | theme |
 | `color` | Foreground / text colour | string | theme |
 | `font-size` | Font size | number (px) | theme |

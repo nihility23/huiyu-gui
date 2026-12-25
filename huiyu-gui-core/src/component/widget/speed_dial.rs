@@ -533,12 +533,12 @@ impl SpeedDial {
         let (tw, th) = (self.item_size, self.item_width);
         let shape = self.item_shape;
         let show_panel_bg = self.show_panel_bg;
-        let panel_bg = self.panel_bg_color.clone();
+        let panel_bg = self.panel_bg_color;
         let panel_radius = self.panel_radius;
-        let item_bg = self.item_bg.clone();
-        let item_fg = self.item_fg.clone();
-        let item_disabled_fg = self.item_disabled_fg.clone();
-        let item_hover_bg = self.item_hover_bg.clone();
+        let item_bg = self.item_bg;
+        let item_fg = self.item_fg;
+        let item_disabled_fg = self.item_disabled_fg;
+        let item_hover_bg = self.item_hover_bg;
         let hovered_item_shared = Arc::clone(&self.hovered_item_shared);
 
         // 触发器屏幕矩形（用于 click_fn 判定点击触发器区）
@@ -546,8 +546,8 @@ impl SpeedDial {
         let tcenter = (self.x + self.width / 2.0, self.y - so + self.height / 2.0);
         let tr = self.trigger_radius();
         // 触发器渲染数据（本体即浮层，常驻 Overlay 顶部绘制）
-        let trigger_bg = self.bg_color.clone();
-        let trigger_fg = self.icon_color.clone();
+        let trigger_bg = self.bg_color;
+        let trigger_fg = self.icon_color;
         let trigger_icon = self.icon.clone();
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
@@ -562,7 +562,7 @@ impl SpeedDial {
             // 触发器：底圆 + 图标字形（展开态字形用「×」暗示收起）
             let tcircle = Circle::new(tcenter.0, tcenter.1, tr);
             let tattr_bg = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_bg.clone())));
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_bg)));
             render.draw_shape(Shape::Circle(ShapeAttr(tcircle, tattr_bg)));
             // 触发器：底圆 + 图标。默认「+」与展开态「×」用矢量线条绘制（线宽均匀、真居中），
             // 文本字形「+/×」在不同字号下基线偏移明显、笔画单薄，视觉上显得不居中不好看。
@@ -577,12 +577,12 @@ impl SpeedDial {
                         p1: Point::new(x1.round() as i32, y1.round() as i32),
                         p2: Point::new(x2.round() as i32, y2.round() as i32),
                         width: lw,
-                        color: fg.clone(),
+                        color: *fg,
                     };
                     let attr = DrawAttr::new().stroke_attr(
                         StrokeAttr::new()
                             .line_width(lw.round().max(1.0) as u32)
-                            .color_style(ColorStyle::Color(fg.clone())),
+                            .color_style(ColorStyle::Color(*fg)),
                     );
                     Shape::Line(ShapeAttr(l, attr))
                 };
@@ -601,12 +601,12 @@ impl SpeedDial {
                 let ttext = Text::new(tgx as i32, tgy as i32, trigger_icon.clone())
                     .with_font(Font::new("Microsoft YaHei".to_string(), tfs));
                 let tattr_fg = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_fg.clone())));
+                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(trigger_fg)));
                 render.draw_shape(Shape::Text(ShapeAttr(ttext, tattr_fg)));
             }
             // 背景面板（可选）
-            if show_panel_bg {
-                if let Some((px, py, pw, ph)) = panel {
+            if show_panel_bg
+                && let Some((px, py, pw, ph)) = panel {
                     let rect = Rectangle::new_with_radius(
                         px as i32,
                         py as i32,
@@ -615,10 +615,9 @@ impl SpeedDial {
                         Radius::new_with_same(Unit::Px(panel_radius as i32)),
                     );
                     let attr = DrawAttr::new()
-                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_bg.clone())));
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_bg)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
                 }
-            }
 
             for (i, item) in items.iter().enumerate() {
                 let (bx, by, bw, bh) = match boxes.get(i) {
@@ -628,14 +627,13 @@ impl SpeedDial {
                 let is_hover = hovered == Some(i);
                 let base_bg = item
                     .background_color
-                    .clone()
-                    .unwrap_or_else(|| item_bg.clone());
-                let fill = if is_hover { item_hover_bg.clone() } else { base_bg };
+                    .unwrap_or_else(|| item_bg);
+                let fill = if is_hover { item_hover_bg } else { base_bg };
 
                 let fg = if item.enabled {
-                    item_fg.clone()
+                    item_fg
                 } else {
-                    item_disabled_fg.clone()
+                    item_disabled_fg
                 };
 
                 match shape {
@@ -679,7 +677,7 @@ impl SpeedDial {
                             )
                             .with_font(Font::new("Microsoft YaHei".to_string(), fs));
                             let tattr = DrawAttr::new()
-                                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg.clone())));
+                                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg)));
                             render.draw_shape(Shape::Text(ShapeAttr(t, tattr)));
                             cursor += render.get_text_width(icon, fs) + 8.0;
                         }
@@ -704,11 +702,10 @@ impl SpeedDial {
         // 其余放行穿透到底层（点外收起由 2.7 分支兜底）。
         let click_panel = panel;
         let click_fn: OverlayClickFn = Box::new(move |mx: f32, my: f32| -> bool {
-            if let Some((px, py, pw, ph)) = click_panel {
-                if mx >= px && mx <= px + pw && my >= py && my <= py + ph {
+            if let Some((px, py, pw, ph)) = click_panel
+                && mx >= px && mx <= px + pw && my >= py && my <= py + ph {
                     return true;
                 }
-            }
             // 触发器圆形区
             let dx = mx - tcenter.0;
             let dy = my - tcenter.1;

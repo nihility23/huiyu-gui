@@ -220,12 +220,11 @@ impl TableBlock {
             .map(|(rr, cc)| self.cell(rr, cc))
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>().join("\n");
-        if !extra.is_empty() {
-            if let Some(anchor) = self.cell_mut(r, c) {
+        if !extra.is_empty()
+            && let Some(anchor) = self.cell_mut(r, c) {
                 if !anchor.is_empty() { anchor.push('\n'); }
                 anchor.push_str(&extra);
             }
-        }
         self.merges.push(TableMerge { row: r, col: c, rowspan, colspan });
         true
     }
@@ -664,14 +663,14 @@ impl RichEditor {
         let n = s.chars().count();
         self.cursor = start + n;
         // 右移 start >= insertion point 的 spans / images
-        for sp in self.spans.iter_mut() {
+        for sp in &mut self.spans {
             if sp.start >= start { sp.start += n; }
             if sp.end >= start { sp.end += n; }
         }
-        for img in self.images.iter_mut() {
+        for img in &mut self.images {
             if img.anchor >= start { img.anchor += n; }
         }
-        for tb in self.tables.iter_mut() {
+        for tb in &mut self.tables {
             if tb.anchor >= start { tb.anchor += n; }
         }
         self.rebuild_paras();
@@ -833,9 +832,8 @@ impl RichEditor {
         let mut pieces: Vec<(usize, usize, SpanStyle)> = Vec::new();
         for (s, e, st) in cov {
             let ns = transform(&st);
-            if let Some(last) = pieces.last_mut() {
-                if last.1 == s && last.2 == ns { last.1 = e; continue; }
-            }
+            if let Some(last) = pieces.last_mut()
+                && last.1 == s && last.2 == ns { last.1 = e; continue; }
             pieces.push((s, e, ns));
         }
         // 移除 [lo,hi) 内的旧 span
@@ -909,8 +907,8 @@ impl RichEditor {
 
     /// 当前选区/光标对应的样式状态（工具栏高亮用）
     pub fn style_state(&self) -> (bool, bool, bool, bool) {
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s != e {
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s != e {
                 let (lo, hi) = if s <= e { (s, e) } else { (e, s) };
                 let (mut b, mut i, mut u, mut k) = (true, true, true, true);
                 let mut any = false;
@@ -922,7 +920,6 @@ impl RichEditor {
                 }
                 if any { return (b, i, u, k); }
             }
-        }
         let st = &self.typing_style;
         (st.bold, st.italic, st.underline, st.strike)
     }
@@ -949,13 +946,12 @@ impl RichEditor {
         if url.is_empty() { return; }
         self.push_history();
         // 有选区：给选区加链接；无选区：插入 url 文本并加链接
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s != e {
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s != e {
                 let (lo, hi) = if s <= e { (s, e) } else { (e, s) };
                 self.apply_style(lo, hi, |st| { let mut n = st.clone(); n.link = Some(url.clone()); n });
                 return;
             }
-        }
         let (a, b) = self.insert_at_cursor(&url);
         self.apply_style(a, b, |st| { let mut n = st.clone(); n.link = Some(url.clone()); n });
     }
@@ -1117,7 +1113,7 @@ impl RichEditor {
 
     /// 命中颜色格：`Some(Some(c))` 选中颜色；`Some(None)` 选择"清除"；`None` 未命中格。
     pub fn picker_swatch_at(&self, x: f32, y: f32) -> Option<Option<Color>> {
-        if self.color_picker.is_none() { return None; }
+        self.color_picker?;
         let (px, py, _w, _h) = self.picker_rect();
         let cw = SWATCH + SWATCH_PAD;
         let c = ((x - px - SWATCH_PAD) / cw).floor();
@@ -1171,9 +1167,8 @@ impl RichEditor {
 
     /// 指示当前生效的字色/底色（选区首字符优先，否则待输入样式）。
     fn eff_indicator_style(&self) -> SpanStyle {
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s != e { return self.style_at(s.min(e)); }
-        }
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s != e { return self.style_at(s.min(e)); }
         self.typing_style.clone()
     }
     pub fn current_color(&self) -> Option<Color> { self.eff_indicator_style().color }
@@ -1224,30 +1219,27 @@ impl RichEditor {
         let idx = self.open_menu?;
         let (px, py, w, h) = self.menu_rect();
         if x < px || x > px + w || y < py || y > py + h { return None; }
-        match idx {
-            TB_TABLE => {
-                let cell = MENU_GRID_CELL;
-                let ox = x - px - 8.0;
-                let oy = y - py - 8.0;
-                if ox < 0.0 || oy < 0.0 { return None; }
-                let c = (ox / cell).floor();
-                let r = (oy / cell).floor();
-                if r >= 0.0 && (r as usize) < TABLE_MAX.0 && c >= 0.0 && (c as usize) < TABLE_MAX.1 {
-                    Some((r as usize + 1) as isize * 100 + (c as usize + 1) as isize)
-                } else {
-                    None
-                }
+        if idx == TB_TABLE {
+            let cell = MENU_GRID_CELL;
+            let ox = x - px - 8.0;
+            let oy = y - py - 8.0;
+            if ox < 0.0 || oy < 0.0 { return None; }
+            let c = (ox / cell).floor();
+            let r = (oy / cell).floor();
+            if r >= 0.0 && (r as usize) < TABLE_MAX.0 && c >= 0.0 && (c as usize) < TABLE_MAX.1 {
+                Some((r as usize + 1) as isize * 100 + (c as usize + 1) as isize)
+            } else {
+                None
             }
-            _ => {
-                let n = match idx {
-                    TB_FONTSIZE => FONT_SIZES.len(),
-                    TB_FONTFAM => FONT_FAMILIES.len(),
-                    TB_H1 => HEADING_LABELS.len(),
-                    _ => return None,
-                };
-                let i = ((y - py - 4.0) / MENU_ITEM_H).floor();
-                if i >= 0.0 && (i as usize) < n { Some(i as isize) } else { None }
-            }
+        } else {
+            let n = match idx {
+                TB_FONTSIZE => FONT_SIZES.len(),
+                TB_FONTFAM => FONT_FAMILIES.len(),
+                TB_H1 => HEADING_LABELS.len(),
+                _ => return None,
+            };
+            let i = ((y - py - 4.0) / MENU_ITEM_H).floor();
+            if i >= 0.0 && (i as usize) < n { Some(i as isize) } else { None }
         }
     }
 
@@ -1298,27 +1290,25 @@ impl RichEditor {
     }
 
     fn set_font_size_target(&mut self, v: f32) {
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s != e {
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s != e {
                 let (lo, hi) = if s <= e { (s, e) } else { (e, s) };
                 self.push_history();
                 self.apply_style(lo, hi, |st| { let mut n = st.clone(); n.font_size = Some(v); n });
                 return;
             }
-        }
         self.typing_style.font_size = Some(v);
     }
 
     fn set_font_family_target(&mut self, v: &str) {
         let v = v.to_string();
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s != e {
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s != e {
                 let (lo, hi) = if s <= e { (s, e) } else { (e, s) };
                 self.push_history();
                 self.apply_style(lo, hi, move |st| { let mut n = st.clone(); n.font_family = Some(v.clone()); n });
                 return;
             }
-        }
         self.typing_style.font_family = Some(v);
     }
 
@@ -1394,8 +1384,8 @@ impl RichEditor {
         for l in &layout {
             if let LineKind::Table(anchor) = &l.kind {
                 let top = acc + 4.0;
-                if y >= acc && y < acc + l.height {
-                    if let Some(tb) = self.table_at(*anchor) {
+                if y >= acc && y < acc + l.height
+                    && let Some(tb) = self.table_at(*anchor) {
                         let widths = tb.col_pixel_widths(self.content_width());
                         let rel_x = x - text_x;
                         if rel_x >= 0.0 {
@@ -1414,7 +1404,6 @@ impl RichEditor {
                             }
                         }
                     }
-                }
             }
             acc += l.height;
         }
@@ -1430,9 +1419,9 @@ impl RichEditor {
         for l in &layout {
             if let LineKind::Table(anchor) = &l.kind {
                 let top = acc + 4.0;
-                if y >= acc && y < acc + l.height {
-                    if let Some(tb) = self.table_at(*anchor) {
-                        if y <= top + tb.nrows as f32 * tb.row_h {
+                if y >= acc && y < acc + l.height
+                    && let Some(tb) = self.table_at(*anchor)
+                        && y <= top + tb.nrows as f32 * tb.row_h {
                             let widths = tb.col_pixel_widths(self.content_width());
                             let mut bx = text_x;
                             for b in 1..tb.ncols {
@@ -1440,8 +1429,6 @@ impl RichEditor {
                                 if (x - bx).abs() <= 4.0 { return Some((*anchor, b)); }
                             }
                         }
-                    }
-                }
             }
             acc += l.height;
         }
@@ -1461,8 +1448,8 @@ impl RichEditor {
             let text_x = self.content_text_x();
             let mut found = None;
             for l in &layout {
-                if let LineKind::Table(a) = &l.kind {
-                    if *a == anchor {
+                if let LineKind::Table(a) = &l.kind
+                    && *a == anchor {
                         let tb = self.table_at(anchor);
                         let widths = tb.map(|t| t.col_pixel_widths(self.content_width())).unwrap_or_default();
                         if b < widths.len() {
@@ -1472,7 +1459,6 @@ impl RichEditor {
                         }
                         break;
                     }
-                }
             }
             match found { Some(v) => v, None => return false }
         };
@@ -1486,7 +1472,7 @@ impl RichEditor {
 
     fn table_move_focus(&mut self, dr: isize, dc: isize) {
         let Some((anchor, r, c)) = self.table_focus else { return };
-        let (nrows, ncols) = match self.table_at(anchor) { Some(t) => (t.nrows, t.ncols), None => { self.table_focus = None; return } };
+        let (nrows, ncols) = if let Some(t) = self.table_at(anchor) { (t.nrows, t.ncols) } else { self.table_focus = None; return };
         let nr = (r as isize + dr).clamp(0, nrows as isize - 1) as usize;
         let nc = (c as isize + dc).clamp(0, ncols as isize - 1) as usize;
         let resolved = self.table_at(anchor).map(|t| t.resolve_cell(nr, nc)).unwrap_or((nr, nc));
@@ -1514,18 +1500,16 @@ impl RichEditor {
         let Some((anchor, r, col)) = self.table_focus else { return };
         if self.is_readonly { return; }
         self.push_history();
-        if let Some(tb) = self.table_at_mut(anchor) {
-            if let Some(cell) = tb.cell_mut(r, col) { cell.push(c); }
-        }
+        if let Some(tb) = self.table_at_mut(anchor)
+            && let Some(cell) = tb.cell_mut(r, col) { cell.push(c); }
     }
 
     fn table_backspace(&mut self) -> bool {
         let Some((anchor, r, c)) = self.table_focus else { return false };
         if self.is_readonly { return true; }
         self.push_history();
-        if let Some(tb) = self.table_at_mut(anchor) {
-            if let Some(cell) = tb.cell_mut(r, c) { cell.pop(); }
-        }
+        if let Some(tb) = self.table_at_mut(anchor)
+            && let Some(cell) = tb.cell_mut(r, c) { cell.pop(); }
         true
     }
 
@@ -1818,9 +1802,8 @@ impl RichEditor {
         if !self.is_dragging { return None; }
         self.is_dragging = false;
         let selected = self.get_selected_text();
-        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end) {
-            if s == e { self.selection_start = None; self.selection_end = None; return None; }
-        }
+        if let (Some(s), Some(e)) = (self.selection_start, self.selection_end)
+            && s == e { self.selection_start = None; self.selection_end = None; return None; }
         selected
     }
 
@@ -2002,8 +1985,8 @@ impl RichEditor {
             let nchars = chars.len();
 
             // 图片行：内容为单个 IMG_MARK
-            if nchars == 1 && chars[0] == IMG_MARK {
-                if let Some(img) = self.image_at(line_start) {
+            if nchars == 1 && chars[0] == IMG_MARK
+                && let Some(img) = self.image_at(line_start) {
                     out.push(WrappedLine {
                         para_idx: li,
                         height: img.h + 8.0,
@@ -2013,11 +1996,10 @@ impl RichEditor {
                     global_char += nchars + 1;
                     continue;
                 }
-            }
 
             // 表格行：内容为单个 TABLE_MARK
-            if nchars == 1 && chars[0] == TABLE_MARK {
-                if let Some(tb) = self.table_at(line_start) {
+            if nchars == 1 && chars[0] == TABLE_MARK
+                && let Some(tb) = self.table_at(line_start) {
                     out.push(WrappedLine {
                         para_idx: li,
                         height: tb.nrows as f32 * tb.row_h + 8.0,
@@ -2027,7 +2009,6 @@ impl RichEditor {
                     global_char += nchars + 1;
                     continue;
                 }
-            }
 
             let para = self.para_at(li);
             let base = self.base_size_for(para);
@@ -2684,9 +2665,8 @@ impl RichEditor {
     }
 
     pub fn handle_key(&mut self, key: &str, mods: KeyMods) -> bool {
-        if self.table_focus.is_some() {
-            if self.table_edit_key(key, mods) { return true; }
-        }
+        if self.table_focus.is_some()
+            && self.table_edit_key(key, mods) { return true; }
         if self.link_mode {
             match key {
                 "Escape" => { self.cancel_link(); return true; }
@@ -2821,7 +2801,7 @@ fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> 
     CLIPBOARD.with(|c| {
         let mut b = c.borrow_mut();
         if b.is_none() { *b = arboard::Clipboard::new().ok(); }
-        b.as_mut().map(|cb| f(cb))
+        b.as_mut().map(f)
     })
 }
 
@@ -3140,13 +3120,12 @@ impl Widget for RichEditor {
             if y > content_bottom { break; }
             match &l.kind {
                 LineKind::Image(anchor) => {
-                    if let Some(img) = self.image_at(*anchor) {
-                        if let Some(ref data) = img.data {
+                    if let Some(img) = self.image_at(*anchor)
+                        && let Some(ref data) = img.data {
                             let ix = text_x + l.x_offset;
                             let img_data = ImageData::new(Arc::clone(data), img.nat_w, img.nat_h, ix, y + 4.0, img.w, img.h);
                             render.draw_shape(Shape::Image(img_data));
                         }
-                    }
                 }
                 LineKind::Table(anchor) => {
                     if let Some(tb) = self.table_at(*anchor) {
@@ -3236,9 +3215,9 @@ impl Widget for RichEditor {
         }
 
         // ---- 光标 ----
-        if self.is_focused && !self.link_mode {
-            if let Some((cx, cy)) = self.char_point(self.cursor, render) {
-                if cy >= tb_y + self.toolbar_height && cy <= content_bottom {
+        if self.is_focused && !self.link_mode
+            && let Some((cx, cy)) = self.char_point(self.cursor, render)
+                && cy >= tb_y + self.toolbar_height && cy <= content_bottom {
                     // 光标隐藏时以「解析后纯色底」擦除（渐变取首色标）。
                     let erase_color = self.background_color.as_ref()
                         .map(|cs| cs.unwrap_or_color(theme.input_bg_normal))
@@ -3249,23 +3228,18 @@ impl Widget for RichEditor {
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(col)))
                             .clip_mask(content_clip.clone()))));
                 }
-            }
-        }
 
         // ---- IME 预编辑文本（画在光标处） ----
-        if self.is_focused {
-            if let Some(pre) = self.ime_preedit.as_ref() {
-                if let Some((cx, cy)) = self.char_point(self.cursor, render) {
-                    if cy >= tb_y + self.toolbar_height && cy <= content_bottom {
+        if self.is_focused
+            && let Some(pre) = self.ime_preedit.as_ref()
+                && let Some((cx, cy)) = self.char_point(self.cursor, render)
+                    && cy >= tb_y + self.toolbar_height && cy <= content_bottom {
                         let mut t = Text::new(cx as i32, cy as i32, pre.clone());
                         t.font = Font::new(self.font_family.clone(), self.font_size);
                         render.draw_shape(Shape::Text(ShapeAttr(t,
                             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.foreground_color)))
                                 .clip_mask(content_clip.clone()))));
                     }
-                }
-            }
-        }
 
         // ---- 颜色选择面板（置于最后，覆盖在内容之上） ----
         if self.color_picker.is_some() {

@@ -148,8 +148,8 @@ impl Widget for Mask {
                 self.fill_rect(render, right, cy, (mask_right - right).max(0.0), ch);
 
                 // 镂空高亮描边（可选，圆角仅装饰）
-                if let Some(bc_style) = c.border_color.clone() {
-                    if c.border_width > 0.0 && cw > 0.0 && ch > 0.0 {
+                if let Some(bc_style) = c.border_color.clone()
+                    && c.border_width > 0.0 && cw > 0.0 && ch > 0.0 {
                         let draw_attr = DrawAttr::new()
                             .stroke_attr(StrokeAttr::new()
                                 .line_width(c.border_width as u32)
@@ -166,7 +166,6 @@ impl Widget for Mask {
                             huiyu_gui_graphics::shape::ShapeAttr(hole, draw_attr)
                         ));
                     }
-                }
             }
         }
     }

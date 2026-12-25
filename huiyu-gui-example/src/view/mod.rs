@@ -25,7 +25,7 @@ pub mod binding_expression;
 pub mod i18n;
 // 应用设置持久化实机页（计数 I64 + 文本 String 落盘、重启读回；桌面跨会话持久、其它端内存降级）
 pub mod settings;
-// 条件分支指令 if/else-if/else 实机页（兄弟互斥显隐，折叠复用 hidden 通道；含 Repeater 行作用域）
+// 条件分支组件 Case/When/Else 实机页（组件式条件，解析期脱糖复用 hidden 通道；含 Repeater 行作用域）
 pub mod conditional_branch;
 // 键盘导航 / 声明式动作 / 无障碍 实机页（焦点链 Tab/Shift-Tab + 模态封闭归还 + Action 三消费 + 无障碍树读数，五处同步的 ⑤）
 pub mod focus_accessibility;

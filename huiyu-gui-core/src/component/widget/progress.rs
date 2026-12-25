@@ -230,7 +230,7 @@ impl Progress {
         let radius = Radius::new_with_same(Unit::Px(r));
 
         // 绘制轨道背景
-        let track_rect = Rectangle::new_with_radius(self.x as i32, bar_y as i32, self.width as i32, bar_height as i32, radius.clone());
+        let track_rect = Rectangle::new_with_radius(self.x as i32, bar_y as i32, self.width as i32, bar_height as i32, radius);
         let track_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));
@@ -280,7 +280,7 @@ impl Progress {
         let radius = Radius::new_with_same(Unit::Px(r));
 
         // 绘制轨道背景
-        let track_rect = Rectangle::new_with_radius(bar_x as i32, self.y as i32, bar_width as i32, self.height as i32, radius.clone());
+        let track_rect = Rectangle::new_with_radius(bar_x as i32, self.y as i32, bar_width as i32, self.height as i32, radius);
         let track_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, track_draw_attr)));

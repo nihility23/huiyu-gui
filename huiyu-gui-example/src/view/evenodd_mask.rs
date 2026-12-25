@@ -15,7 +15,7 @@
 //!   该 API 会把本视图登记为需全量渲染，回调结束后框架**自动**的 `render_dirty_window` 即清屏重画，
 //!   **无需**再手动 `request_redraw`；框选拖拽走 `update_all_canvases_incremental` + `damage_rects` 增量局部刷新。
 //! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排并投递一次重绘。
-//! 按钮文案与状态文本经 `{{}}` 属性绑定（回调后框架自动 `apply_attr_bindings` 推送）动态更新。
+//!   按钮文案与状态文本经 `{{}}` 属性绑定（回调后框架自动 `apply_attr_bindings` 推送）动态更新。
 //!
 //! 为何坚持全量重绘：底部状态 `Label` 无背景且 `Label::render` 只画字不清底，
 //! 增量路径沿用上一帧像素时新旧字形会同位叠印成乱码；`update_all_canvases` 触发的全量重绘每次清屏重画可彻底规避。
@@ -143,8 +143,8 @@ impl EvenOddMask {
     /// 脏区走增量重绘——演示 damage_rects + truncate_shapes：选区外的场景图元被逐图元剔除、不重画。
     #[callback]
     async fn on_canvas_drag(&mut self, event: &Event) {
-        if let Some((ax, ay)) = self.drag_anchor.get() {
-            if let Some((cx, cy)) = parse_xy(event) {
+        if let Some((ax, ay)) = self.drag_anchor.get()
+            && let Some((cx, cy)) = parse_xy(event) {
                 let new_rect = (ax.min(cx), ay.min(cy), ax.max(cx), ay.max(cy));
                 // 脏区带 = 上一帧选区 ∪ 本帧选区，确保擦除旧框与绘制新框都落在裁剪区内
                 let band = match self.select_rect.get() {
@@ -157,7 +157,6 @@ impl EvenOddMask {
                 self.select_rect.set(Some(new_rect));
                 self.repaint_partial(band);
             }
-        }
     }
 
     /// 画布 @mouseup：结束框选，清除锚点、汇报尺寸，并做一次全量重绘兜底——清除增量路径可能在

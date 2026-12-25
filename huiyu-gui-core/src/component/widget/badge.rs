@@ -162,15 +162,12 @@ impl Badge {
     ) {
         use crate::component::widget::label::Label;
         for (id, widget) in self.content_widgets.borrow().iter() {
-            if let Some(&bgs) = bg_map.get(id) {
-                if let Ok(mut w) = widget.lock() {
-                    if let Some(label) = w.as_any_mut().downcast_mut::<Label>() {
-                        if label.background_color.is_none() {
+            if let Some(&bgs) = bg_map.get(id)
+                && let Ok(mut w) = widget.lock()
+                    && let Some(label) = w.as_any_mut().downcast_mut::<Label>()
+                        && label.background_color.is_none() {
                             label.set_inherited_bg(Some(bgs));
                         }
-                    }
-                }
-            }
         }
     }
 
@@ -178,25 +175,22 @@ impl Badge {
     pub fn clear_inherited_bg(&mut self) {
         use crate::component::widget::label::Label;
         for (_, widget) in self.content_widgets.borrow().iter() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(label) = w.as_any_mut().downcast_mut::<Label>() {
-                    if label.background_color.is_none() {
+            if let Ok(mut w) = widget.lock()
+                && let Some(label) = w.as_any_mut().downcast_mut::<Label>()
+                    && label.background_color.is_none() {
                         label.set_inherited_bg(None);
                     }
-                }
-            }
         }
     }
 
     /// 按 component.id 查找内部子组件并设置属性（供 {{}} 绑定推送），命中返回 true
     pub fn set_child_attr(&mut self, child_id: u64, attr_name: &str, value: &str) -> bool {
         for (id, widget) in self.content_widgets.borrow().iter() {
-            if *id == child_id {
-                if let Ok(mut w) = widget.lock() {
+            if *id == child_id
+                && let Ok(mut w) = widget.lock() {
                     w.set_attr(attr_name, value);
                     return true;
                 }
-            }
         }
         false
     }
@@ -230,25 +224,21 @@ impl Badge {
             return false;
         }
         // show-zero 为 true 且 value 是数字 0 时隐藏标记（子组件仍照常渲染）
-        if self.show_zero {
-            if let Ok(v) = self.value.trim().parse::<f64>() {
-                if v == 0.0 {
+        if self.show_zero
+            && let Ok(v) = self.value.trim().parse::<f64>()
+                && v == 0.0 {
                     return false;
                 }
-            }
-        }
         true
     }
 
     /// 徽标核心显示文本（处理 max 溢出：数字超过 max 显示 "{max}+"；未设 max 则原样显示）
     fn core_text(&self) -> String {
-        if let Some(max) = self.max {
-            if let Ok(v) = self.value.trim().parse::<i64>() {
-                if v > max {
+        if let Some(max) = self.max
+            && let Ok(v) = self.value.trim().parse::<i64>()
+                && v > max {
                     return format!("{}+", max);
                 }
-            }
-        }
         self.value.clone()
     }
 
@@ -451,13 +441,11 @@ impl Badge {
     /// 转发点击到内部子组件：命中可点击的 Button 时置为按下态，返回该子组件 id
     pub fn handle_content_click(&mut self, mx: f32, my: f32) -> Option<u64> {
         for (id, widget) in self.content_widgets.borrow().iter() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    if btn.handle_press(mx, my) {
+            if let Ok(mut w) = widget.lock()
+                && let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && btn.handle_press(mx, my) {
                         return Some(*id);
                     }
-                }
-            }
         }
         None
     }
@@ -491,14 +479,12 @@ impl Badge {
     pub fn handle_content_mouse_release(&mut self) -> bool {
         let mut changed = false;
         for (_, widget) in self.content_widgets.borrow().iter() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    if btn.is_pressed {
+            if let Ok(mut w) = widget.lock()
+                && let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && btn.is_pressed {
                         btn.handle_release();
                         changed = true;
                     }
-                }
-            }
         }
         changed
     }
@@ -508,18 +494,16 @@ impl Badge {
         let mut changed = false;
         for (_, widget) in self.content_widgets.borrow().iter() {
             if let Ok(mut w) = widget.lock() {
-                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    if btn.is_hovered {
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && btn.is_hovered {
                         btn.is_hovered = false;
                         changed = true;
                     }
-                }
-                if let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>() {
-                    if label.is_hovered {
+                if let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>()
+                    && label.is_hovered {
                         label.is_hovered = false;
                         changed = true;
                     }
-                }
             }
         }
         changed
@@ -566,11 +550,10 @@ impl Widget for Badge {
             return Some((widget.clone(), (0.0, 0.0)));
         }
         for (_, widget) in children.iter() {
-            if let Ok(cw) = widget.lock() {
-                if let Some(found) = cw.dnd_inner_find(id) {
+            if let Ok(cw) = widget.lock()
+                && let Some(found) = cw.dnd_inner_find(id) {
                     return Some(found);
                 }
-            }
         }
         None
     }

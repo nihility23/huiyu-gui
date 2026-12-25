@@ -560,4 +560,30 @@ mod tests {
         assert!(form.children.iter().any(|i| i.tag == "FormItem" && i.attributes.contains_key("label-width")),
             "缓存命中的树同样应已下沉（命中分支拿到的是已下沉的缓存树）");
     }
+
+    /// 容器私有 `Style` 在缓存命中分支同样生效，且不泄漏到其他视图。
+    #[test]
+    fn private_style_survives_parse_cache_hit_without_leaking() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ui::style_sheet::clear_all();
+        clear_cache();
+        let content = r##"VLayout { Style { selector: "Button" background-color: "#777777" } Button {} }"##;
+        let (first, miss) = parse_layout_cached("ui/__test_private_style_hit", content);
+        assert!(!miss);
+        let bg = |nodes: &[Component]| {
+            find_tag(nodes, "Button")
+                .and_then(|b| b.attributes.get("background-color"))
+                .map(huiyu_gui_ui::tree::style::attr_value_repr)
+        };
+        assert_eq!(bg(&first).as_deref(), Some("#777777"));
+
+        let (cached, hit) = parse_layout_cached("ui/__test_private_style_hit", content);
+        assert!(hit);
+        assert_eq!(bg(&cached).as_deref(), Some("#777777"), "缓存命中应重放私有规则");
+
+        let (other, _) = parse_layout_cached("ui/__test_private_style_other", r#"VLayout { Button {} }"#);
+        assert_eq!(bg(&other), None, "私有规则不得泄漏到其他视图");
+        crate::ui::style_sheet::clear_all();
+        clear_cache();
+    }
 }

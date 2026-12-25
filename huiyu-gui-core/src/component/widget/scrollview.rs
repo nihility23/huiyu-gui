@@ -446,7 +446,7 @@ pub(crate) fn child_coat_may_skip(rect: (f32, f32, f32, f32), color: huiyu_gui_u
         None => false,
         Some(coat) => {
             let skip = coat.color == color
-                && !coat.painted.iter().any(|p| rects_overlap(&p, &rect));
+                && !coat.painted.iter().any(|p| rects_overlap(p, &rect));
             #[cfg(test)]
             CHILD_COAT_STATS.with(|c| c.set(c.get() + if skip { 1 } else { 1 << 32 }));
             coat.painted.push(rect);
@@ -747,11 +747,11 @@ pub enum InnerSelectOverlayReq {
 }
 
 /// 在模板树中按 id 递归查找组件节点（可变）
-fn find_component_mut<'a>(node: &'a mut Component, id: u64) -> Option<&'a mut Component> {
+fn find_component_mut(node: &mut Component, id: u64) -> Option<&mut Component> {
     if node.id == id {
         return Some(node);
     }
-    for child in node.children.iter_mut() {
+    for child in &mut node.children {
         if let found @ Some(_) = find_component_mut(child, id) {
             return found;
         }
@@ -1101,14 +1101,12 @@ impl ScrollView {
                 // 内层不会被登记，则运行期滚轮/触屏/程序 animate_scroll_to 激活后无人推进、动画
                 // 卡在第一帧。常驻登记后，是否需保持 LoadingTick 逐帧驱动交由 has_animation 递归判定，
                 // 空闲宿主（含无动画嵌套 SV）在 Web 端仍能关闭计时器。
-                if c.tag == "ScrollView" {
-                    if let Ok(w) = c.widget.lock() {
-                        if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                if c.tag == "ScrollView"
+                    && let Ok(w) = c.widget.lock()
+                        && let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
                             inner.ensure_content_widgets();
                             return true;
                         }
-                    }
-                }
                 // 嵌套 List/Tree/Table/TextArea/RichEditor：同样常驻登记于本容器 anim 集（与嵌套
                 // ScrollView 同构）。其滚动渐进/惯性唯一驱动源是宿主 tick_animations 递归；空闲时
                 // 是否需保持 LoadingTick 逐帧驱动交由 has_animation 按 scroll_anim_active 判定。
@@ -1116,13 +1114,11 @@ impl ScrollView {
                     || c.tag == "TextArea" || c.tag == "RichEditor" {
                     return true;
                 }
-                if c.tag == "Progress" {
-                    if let Ok(w) = c.widget.lock() {
-                        if let Some(p) = w.as_any().downcast_ref::<crate::component::widget::progress::Progress>() {
+                if c.tag == "Progress"
+                    && let Ok(w) = c.widget.lock()
+                        && let Some(p) = w.as_any().downcast_ref::<crate::component::widget::progress::Progress>() {
                             return p.indeterminate;
                         }
-                    }
-                }
                 false
             })
             .map(|c| (c.widget.clone(), c.template_id))
@@ -1130,7 +1126,7 @@ impl ScrollView {
         // 绑定名→(component_id, 静态矩形) 映射：供 PropertyAnimation 按 target 名解析动画目标，
         // 并记录基准矩形以便每帧把插值写入 anim_rects 覆盖渲染位置。
         let mut targets: HashMap<String, (u64, f32, f32, f32, f32)> = HashMap::new();
-        for c in cached.iter() {
+        for c in &cached {
             if let Some(name) = &c.binding_name {
                 targets.insert(name.clone(), (c.template_id, c.x, c.y, c.width, c.height));
             }
@@ -1275,13 +1271,11 @@ impl ScrollView {
     ) -> Option<f32> {
         use crate::component::widget::behavior_animation::read_source_value;
         // 本容器命中：直接读源控件采集量。
-        if let Some((cid, _, _, _, _)) = self.anim_targets.borrow().get(name).cloned() {
-            if let Some(wp) = self.cached_widget_map.borrow().get(&cid).cloned() {
-                if let Ok(g) = wp.lock() {
+        if let Some((cid, _, _, _, _)) = self.anim_targets.borrow().get(name).cloned()
+            && let Some(wp) = self.cached_widget_map.borrow().get(&cid).cloned()
+                && let Ok(g) = wp.lock() {
                     return Some(read_source_value(&**g, sp));
                 }
-            }
-        }
         // 穿透：递归内层 ScrollView（先确保其子件集合已构建，再在其作用域内查同名 binding）。
         let inners: Vec<WidgetPtr> = self
             .cached_widgets
@@ -1291,14 +1285,13 @@ impl ScrollView {
             .map(|c| c.widget.clone())
             .collect();
         for wp in inners {
-            if let Ok(g) = wp.lock() {
-                if let Some(inner) = g.as_any().downcast_ref::<ScrollView>() {
+            if let Ok(g) = wp.lock()
+                && let Some(inner) = g.as_any().downcast_ref::<ScrollView>() {
                     inner.ensure_content_widgets();
                     if let Some(v) = inner.read_source_by_binding(name, sp) {
                         return Some(v);
                     }
                 }
-            }
         }
         None
     }
@@ -1402,8 +1395,8 @@ impl ScrollView {
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
             // 否则 ScrollView 内容里的容器背景不会绘制（卡片背景"透明"），与 GridLayout 同源。
-            if self.container_has_visual(template) {
-                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+            if self.container_has_visual(template)
+                && let Some(w) = self.create_single_widget(template, x, y, width, height) {
                     widgets.push(CachedWidget {
                         template_id: template.id,
                         tag: template.tag.clone(),
@@ -1413,15 +1406,14 @@ impl ScrollView {
                         x, y, width, height,
                     });
                 }
-            }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_y, child_w, child_h, child) in child_positions {
                 widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
             // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
-            if self.container_has_visual(template) {
-                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+            if self.container_has_visual(template)
+                && let Some(w) = self.create_single_widget(template, x, y, width, height) {
                     widgets.push(CachedWidget {
                         template_id: template.id,
                         tag: template.tag.clone(),
@@ -1431,7 +1423,6 @@ impl ScrollView {
                         x, y, width, height,
                     });
                 }
-            }
             // 读取容器内边距，把子项排进 [x+pl, y+pt]、宽 (width-pl-pr) 的内容盒内，
             // 与主布局引擎 locate.rs 语义一致（此前内部布局忽略 padding，页面声明的
             // padding 在滚动容器内失效，内容紧贴左/上边缘）。
@@ -1461,8 +1452,8 @@ impl ScrollView {
             // ⇒ 一路掉到下面的叶子分支：只建容器自身 widget（背景/虚线边框照画），其页子件**一个都不建**
             // （桌面腿实测「StackLayout 一页都不渲染」的根因；`current` 的折叠语义本身没问题）。
             // 落位口径与主引擎 `locate::calculate_box_layout` 同源，见 [`layout_util::stack_child_positions`]。
-            if self.container_has_visual(template) {
-                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+            if self.container_has_visual(template)
+                && let Some(w) = self.create_single_widget(template, x, y, width, height) {
                     widgets.push(CachedWidget {
                         template_id: template.id,
                         tag: template.tag.clone(),
@@ -1472,7 +1463,6 @@ impl ScrollView {
                         x, y, width, height,
                     });
                 }
-            }
             let child_positions = self.calc_stack_child_positions(template, x, y, width, height);
             for (cx, cy, cw, ch, child) in child_positions {
                 widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
@@ -1566,13 +1556,11 @@ impl ScrollView {
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
                 // 嵌套 ScrollView：写入其 component.id，使内层滚动也能冒泡 @scroll
                 // （内层不在 registry 顶层，其 @scroll 回调按 component.id 注册，事件源须一致）。
-                if template.tag == "ScrollView" {
-                    if let Ok(mut sw) = w.lock() {
-                        if let Some(inner) = sw.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                if template.tag == "ScrollView"
+                    && let Ok(mut sw) = w.lock()
+                        && let Some(inner) = sw.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                             inner.self_id = template.id;
                         }
-                    }
-                }
                 let click_handler = template.attributes.get("@click")
                     .and_then(|v| match v {
                         AttrValue::String(s) => Some(s.clone()),
@@ -2071,59 +2059,53 @@ impl ScrollView {
             // Tooltip 内容层外观恒定（气泡在 Overlay 层），无需登记
             let mut visual_changed = false;
             if let Ok(mut w) = wp.lock() {
-                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                    if select.is_expanded {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>()
+                    && select.is_expanded {
                         select.is_expanded = false;
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 DatePicker：滚动时收起日历面板（Overlay 定锚屏幕坐标，不随内容滚动）
-                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                    if datepicker.is_expanded {
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>()
+                    && datepicker.is_expanded {
                         datepicker.is_expanded = false;
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 ColorPicker：滚动时收起调色面板（Overlay 定锚屏幕坐标，不随内容滚动）
-                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
-                    if cp.is_expanded {
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>()
+                    && cp.is_expanded {
                         cp.close_expanded();
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 Cascader：滚动时收起级联面板（Overlay 定锚屏幕坐标，不随内容滚动）
-                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
-                    if ca.is_expanded {
+                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>()
+                    && ca.is_expanded {
                         ca.close_expanded();
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 TreeSelect：滚动时收起下拉树面板（Overlay 定锚屏幕坐标，不随内容滚动）
-                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
-                    if ts.is_expanded {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>()
+                    && ts.is_expanded {
                         ts.close_expanded();
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 Dropdown：滚动时收起菜单面板（——Overlay 定锚屏幕坐标、
                 // 不随内容滚动，此前这条臂缺失，表现为滚走之后面板仍悬在原处、与触发器脱节，
                 // 且点击已滚出的行仍会派发 @command）。
                 // `hide()` 顺带清 hover 索引；它置的 `pending_visible_change` 在这里**取走丢弃**：
                 // 宿主因滚动收起不是用户主动折叠（口径同 Select/DatePicker 的静默收起），
                 // 留着则会在下一次点击时冒成一条迟到的 @visible-change。
-                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
-                    if dd.is_expanded {
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>()
+                    && dd.is_expanded {
                         dd.hide();
                         dd.take_pending_visible_change();
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
                 // 内部 Tooltip：气泡 Overlay 定锚屏幕坐标、不随内容滚动，滚动即注销；
                 // 未注册时 registry 侧 unregister 为无操作（不产生重绘标志）
                 if let Some(tip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
@@ -2131,12 +2113,11 @@ impl ScrollView {
                     should_unregister = true;
                 }
                 // 内部 Pagination：每页条数下拉 Overlay 定锚屏幕坐标、不随内容滚动，滚动即收起
-                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
-                    if pg.collapse_size_dropdown() {
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>()
+                    && pg.collapse_size_dropdown() {
                         should_unregister = true;
                         visual_changed = true;
                     }
-                }
             }
             if should_unregister {
                 let tid = self.template_id_of(&wp);
@@ -2397,8 +2378,8 @@ impl ScrollView {
         };
         if let Some(widget_ptr) = matched {
             // 嵌套 ScrollView：把滚轮转发给内层容器，传外层内容空间坐标 adjusted_y（内层再叠加自身偏移）
-            if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+            if let Ok(mut w) = widget_ptr.lock()
+                && let Some(inner) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     inner.viewport_width = 0.0;
                     let scrolled = inner.handle_content_wheel(mx, adjusted_y, delta);
                     // 内层滚动产生的 @scroll / 收起冒泡事件需继续上冒到外层，供 registry drain
@@ -2418,7 +2399,6 @@ impl ScrollView {
                     }
                     return scrolled;
                 }
-            }
             // 入参 delta 约定「正值=向下滚」，而 List/Tree/Table 的 scroll_by 约定「正值=向上」
             // （TextArea 的 scroll_y 随正值增大），故转发时需取反，否则内部组件滚轮方向相反。
             // 内部 List/Tree/Table/TextArea/RichEditor 的滚轮量共用宿主 ScrollView 的 scroll_speed
@@ -2439,8 +2419,8 @@ impl ScrollView {
                 }
                 // MouseArea 滚轮（QML onWheel）：命中区域即冒泡 @wheel（值 "x,y,delta"，
                 // delta 正值=向上，与顶层一致）。不消费滚动，外层仍照常滚动（与顶层互不影响）。
-                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
-                    if area.enabled
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>()
+                    && area.enabled
                         && mx >= area.x && mx <= area.x + area.width
                         && adjusted_y >= area.y && adjusted_y <= area.y + area.height
                     {
@@ -2452,7 +2432,6 @@ impl ScrollView {
                                 .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, up_delta)),
                         );
                     }
-                }
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     // 内层 List 滑块正被拖拽（触屏在滑块上合成滚轮）：吞增量但仍独占本次
                     // 滚轮，避免与 1:1 拖拽落位叠加致 2 倍速（与外层 is_thumb_dragging 门控同构）。
@@ -2488,16 +2467,12 @@ impl ScrollView {
                     // 上界按渲染缓存的 max_scroll 钳制（经 handle_wheel_scroll，只钳下界会文字消失）：
                     // 内容未溢出时返回 false 留给外层页面滚动；真有溢出（或动画待追及）才消费。
                     // 滑块正被拖拽时吞增量但仍独占（门控与内层 List 同构）。
-                    if textarea.is_scrollbar_dragging {
-                        inner_scrolled = true;
-                    } else if textarea.handle_wheel_scroll(delta * speed) {
+                    if textarea.is_scrollbar_dragging || textarea.handle_wheel_scroll(delta * speed) {
                         inner_scrolled = true;
                     }
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     // 同上：旧实现只钳下界无上界，现经 handle_wheel_scroll 用渲染缓存钳双界并汇入动画
-                    if rich.is_scrollbar_dragging {
-                        inner_scrolled = true;
-                    } else if rich.handle_wheel_scroll(delta * speed) {
+                    if rich.is_scrollbar_dragging || rich.handle_wheel_scroll(delta * speed) {
                         inner_scrolled = true;
                     }
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -2851,13 +2826,11 @@ impl ScrollView {
             if cx >= c.x && cx <= c.x + c.width && cy >= c.y && cy <= c.y + c.height {
                 ids.push(c.template_id);
                 // 嵌套 ScrollView：继续以屏幕坐标下钻（内层自带 viewport 判断与偏移换算）
-                if c.tag == "ScrollView" {
-                    if let Ok(w) = c.widget.lock() {
-                        if let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
+                if c.tag == "ScrollView"
+                    && let Ok(w) = c.widget.lock()
+                        && let Some(inner) = w.as_any().downcast_ref::<ScrollView>() {
                             ids.extend(inner.collect_context_menu_targets(mx, my));
                         }
-                    }
-                }
             }
         }
         ids
@@ -2885,8 +2858,8 @@ impl ScrollView {
 
         // 滚动条交互优先（命中整个滚动条独占列，体验更宽松）
         let sb_col_x = self.scrollbar_base_x() - SCROLLBAR_W;
-        if mx >= sb_col_x && mx <= sb_col_x + SCROLLBAR_W {
-            if let Some((_sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
+        if mx >= sb_col_x && mx <= sb_col_x + SCROLLBAR_W
+            && let Some((_sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
                 if my >= thumb_y && my <= thumb_y + thumb_h {
                     // 点击滑块 -> 开始拖拽
                     self.is_thumb_dragging = true;
@@ -2898,7 +2871,6 @@ impl ScrollView {
                     return Some(String::new());
                 }
             }
-        }
 
         self.ensure_content_widgets();
         // 命中前刷新布局并把 interactive_widgets 的矩形同步到权威 positions：若 ScrollView
@@ -2912,8 +2884,8 @@ impl ScrollView {
             let bar_top = self.y + self.height - SCROLLBAR_H;
             let track_w = self.inner_width();
             if my >= bar_top && my <= self.y + self.height
-                && mx >= self.x && mx <= self.x + track_w {
-                if let Some((thumb_x, thumb_w, _tx, _tw)) = self.scrollbar_geometry_x() {
+                && mx >= self.x && mx <= self.x + track_w
+                && let Some((thumb_x, thumb_w, _tx, _tw)) = self.scrollbar_geometry_x() {
                     if mx >= thumb_x && mx <= thumb_x + thumb_w {
                         // 点击横向滑块 -> 开始拖拽
                         self.is_thumb_dragging_x = true;
@@ -2924,7 +2896,6 @@ impl ScrollView {
                     }
                     return Some(String::new());
                 }
-            }
         }
 
         // 横向滚动：把屏幕 x 折算为内容空间 x（+scroll_offset_x），与 adjusted_y 同理。
@@ -2957,8 +2928,8 @@ impl ScrollView {
                 mx, my, adjusted_y, self.scroll_offset,
                 self.interactive_widgets.borrow().len(), candidates.join(", "));
         }
-        if let Some(widget_ptr) = matched {
-            if let Ok(mut w) = widget_ptr.lock() {
+        if let Some(widget_ptr) = matched
+            && let Ok(mut w) = widget_ptr.lock() {
                 // Canvas：命中画布矩形 → 派发 @mousedown（画布局部坐标 "x,y"），并登记为拖拽目标，
                 // 使随后移动经 handle_content_drag 转 @mousedrag、抬起经 handle_mouse_release 转 @mouseup。
                 // 与顶层 Canvas 交互语义一致，令 ScrollView 内的画布同样支持框选/平行尺等自定义交互。
@@ -2977,8 +2948,8 @@ impl ScrollView {
                 // MouseArea：命中区域矩形 → 派发 @mousedown（区域局部坐标），登记为拖拽目标
                 //（复用 dragging_canvas 槽位），使随后移动经 handle_content_drag 转 @mousedrag、
                 // 抬起经 handle_mouse_release 转 @mouseup + @click。与顶层 MouseArea 语义一致。
-                if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>() {
-                    if let Some((lx, ly)) = area.try_press(mx, adjusted_y) {
+                if let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>()
+                    && let Some((lx, ly)) = area.try_press(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
                         self.pending_events.borrow_mut().push(
                             crate::event::event::Event::new(crate::event::event::EventType::MouseDown, tid)
@@ -2988,7 +2959,6 @@ impl ScrollView {
                         *self.canvas_drag_last_at.borrow_mut() = None;
                         return Some(String::new());
                     }
-                }
                 // D2：Scene3D 轨道拖拽——按下命中视口且 orbit 开启即进入拖拽态（内容空间坐标，
                 // begin_orbit_drag 内部校验矩形命中）。随后移动/抬起经 find_drag_candidates
                 // 候选名单驱动的 handle_content_drag / handle_mouse_release；registry 在本方法
@@ -3066,12 +3036,11 @@ impl ScrollView {
                     }
                 }
                 // Carousel：命中左/右箭头或指示点即切换页；内容在其自身矩形内变化，登记脏子组件即可。
-                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
-                    if carousel.handle_click(mx, adjusted_y) {
+                if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>()
+                    && carousel.handle_click(mx, adjusted_y) {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                }
                 // 嵌套 ScrollView：把点击转发给内层滚动容器。传入外层内容空间坐标 adjusted_y
                 //（= 屏幕 my + 外层 scroll_offset），内层据此再叠加自身 scroll_offset 命中其子组件，
                 // 两层滚动偏移正确复合；并回收内层冒泡的事件/Overlay 请求。
@@ -3115,8 +3084,8 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
-                if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
-                    if collapse.handle_click(mx, adjusted_y).is_some() {
+                if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>()
+                    && collapse.handle_click(mx, adjusted_y).is_some() {
                         // 展开/收起改变布局：同步模板 expanded、失效缓存布局、强制整页重绘，
                         // 否则仅 mark_child_dirty 无法让邻项重排（下方内容需重排）。
                         self.sync_collapse_expanded(&widget_ptr, &*collapse);
@@ -3125,7 +3094,6 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                }
                 // 内部 Tab：命中表头切换标签页（切换后内容/高度可能变化，失效布局缓存并强制
                 // 整页重绘），命中内容区则把点击转发给页面内的交互组件——与顶层 Tab 派发一致。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -3392,8 +3360,8 @@ impl ScrollView {
                 }
                 // Input：设置焦点并根据点击位置定位光标（内容被包进 ScrollView 后，
                 // 事件由 ScrollView 转发，在此处理 focus/光标，否则点击无法聚焦、没有光标）
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if !input.is_disabled {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && !input.is_disabled {
                         if let Some(dir) = input.step_button_dir(mx, adjusted_y) {
                             // InputNumber：命中步进按钮则增减并冒泡 @input/@change（不抢占文本焦点）
                             let before = input.text.clone();
@@ -3434,10 +3402,9 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                }
                 // TextArea：设置焦点并开始拖拽选区（按下即定位光标，后续拖拽扩展选区）
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if !textarea.is_readonly {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && !textarea.is_readonly {
                         textarea.set_focused(true);
                         if textarea.resize_grip_hit(mx, adjusted_y) {
                             textarea.begin_resize(mx, adjusted_y);
@@ -3458,7 +3425,6 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                }
                 // RichEditor：工具栏命中（图片冒泡 @image / 其余应用样式）；内容区聚焦并拖拽选区
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     if let Some(idx) = rich.toolbar_hit(mx, adjusted_y) {
@@ -3519,8 +3485,8 @@ impl ScrollView {
                 }
                 // Link：命中链接文字 → 冒泡 @click（以 template_id 路由到注册的 handler），
                 // 与顶层 Link 点击语义一致；handle_click 内部已按 disabled 早退。
-                if let Some(link) = w.as_any_mut().downcast_mut::<crate::component::widget::link::Link>() {
-                    if link.handle_click(mx, adjusted_y) {
+                if let Some(link) = w.as_any_mut().downcast_mut::<crate::component::widget::link::Link>()
+                    && link.handle_click(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
                         if tid != 0 {
                             self.pending_events.borrow_mut().push(
@@ -3529,19 +3495,17 @@ impl ScrollView {
                         }
                         return Some(String::new());
                     }
-                }
                 // Badge：转发点击到内部子组件（如包裹的 Button），命中时以子组件
                 // component.id 冒泡 Click 事件——其 @click handler 已由
                 // register_badge_inner_bindings 按该 id 注册到 callback_handlers
-                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
-                    if let Some(child_id) = badge.handle_content_click(mx, adjusted_y) {
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>()
+                    && let Some(child_id) = badge.handle_content_click(mx, adjusted_y) {
                         self.pending_events.borrow_mut().push(
                             crate::event::event::Event::new(crate::event::event::EventType::Click, child_id),
                         );
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                }
                 // 内部 Select：点击切换展开，下拉 Overlay 由 ScrollView 冒泡给 registry 处理。
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     use crate::operation::clickable::Clickable;
@@ -3786,8 +3750,8 @@ impl ScrollView {
                     return Some(String::new());
                 }
                 // 内部 ToolBar：点击按钮冒泡 @click（source=组件 id、value=handler 名），并置按下态。
-                if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
-                    if let Some(idx) = tool_bar.handle_click(mx, adjusted_y) {
+                if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>()
+                    && let Some(idx) = tool_bar.handle_click(mx, adjusted_y) {
                         let handler = tool_bar.button_handler(idx);
                         self.mark_child_dirty(&widget_ptr);
                         if let Some(h) = handler {
@@ -3799,7 +3763,6 @@ impl ScrollView {
                         }
                         return Some(String::new());
                     }
-                }
                 // 内部 Upload：点击上传区域，组件自包含地调起原生图片选择器并载入缩略图；
                 // 标脏该子组件使增量渲染刷新其画面（+ 图标 → 缩略图）。
                 if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
@@ -3826,7 +3789,6 @@ impl ScrollView {
                     return Some(String::new());
                 }
             }
-        }
         None
     }
 
@@ -3903,8 +3865,8 @@ impl ScrollView {
         let drag_candidates = self.find_drag_candidates();
         for widget_ptr in &drag_candidates {
             if let Ok(mut w) = widget_ptr.lock() {
-                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
-                    if splitter.is_dragging {
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
+                    && splitter.is_dragging {
                         use crate::operation::hoverable::Hoverable;
                         let old_ratio = splitter.split_ratio;
                         splitter.handle_mouse_move(mx, adjusted_y);
@@ -3913,9 +3875,8 @@ impl ScrollView {
                         }
                         continue;
                     }
-                }
-                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                    if slider.is_dragging {
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                    && slider.is_dragging {
                         use crate::operation::hoverable::Hoverable;
                         let was_hovered = slider.is_hovered;
                         slider.handle_mouse_move(mx, adjusted_y);
@@ -3925,7 +3886,6 @@ impl ScrollView {
                         }
                         continue;
                     }
-                }
             }
         }
         if changed {
@@ -3950,9 +3910,9 @@ impl ScrollView {
 
         // 命中组件与上一个不同：先清除上一个的 hover（按钮/列表/树），只处理 1 个组件
         if let Some(old) = old_hover.as_ref() {
-            let same = matched.as_ref().map_or(false, |m| std::sync::Arc::ptr_eq(m, old));
-            if !same {
-                if let Ok(mut w) = old.lock() {
+            let same = matched.as_ref().is_some_and(|m| std::sync::Arc::ptr_eq(m, old));
+            if !same
+                && let Ok(mut w) = old.lock() {
                     if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
                         // 移出 Carousel：清除箭头/指示点高亮
                         if carousel.hover_prev || carousel.hover_next || carousel.hover_dot.is_some() {
@@ -4080,12 +4040,11 @@ impl ScrollView {
                         }
                     }
                 }
-            }
         }
 
         // 处理当前命中组件的 hover（最多 1 个组件加锁）
-        if let Some(m) = matched.as_ref() {
-            if let Ok(mut w) = m.lock() {
+        if let Some(m) = matched.as_ref()
+            && let Ok(mut w) = m.lock() {
                 if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
                     // Carousel hover：箭头/指示点高亮，状态变化时登记脏区
                     let before = (carousel.hover_prev, carousel.hover_next, carousel.hover_dot);
@@ -4287,7 +4246,6 @@ impl ScrollView {
                     }
                 }
             }
-        }
 
         // 通用悬停兜底：内容区里的 B 通道自定义组件不匹配上面两条内置 downcast 链
         //（清除链 + 命中链），`:hover` 的状态跃变只能由此代转——仅在「命中者与上一个 hover 不同」时
@@ -4296,24 +4254,20 @@ impl ScrollView {
         {
             let same_hover = matched
                 .as_ref()
-                .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
+                .is_some_and(|m| old_hover.as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(m, o)));
             if !same_hover {
-                if let Some(old) = old_hover.as_ref() {
-                    if let Ok(mut w) = old.lock() {
-                        if w.on_mouse_hover(false) {
+                if let Some(old) = old_hover.as_ref()
+                    && let Ok(mut w) = old.lock()
+                        && w.on_mouse_hover(false) {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
-                    }
-                }
-                if let Some(m) = matched.as_ref() {
-                    if let Ok(mut w) = m.lock() {
-                        if w.on_mouse_hover(true) {
+                if let Some(m) = matched.as_ref()
+                    && let Ok(mut w) = m.lock()
+                        && w.on_mouse_hover(true) {
                             changed = true;
                             self.mark_child_dirty(m);
                         }
-                    }
-                }
             }
         }
 
@@ -4323,12 +4277,12 @@ impl ScrollView {
         {
             let same_tip = matched
                 .as_ref()
-                .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
+                .is_some_and(|m| old_hover.as_ref().is_some_and(|o| std::sync::Arc::ptr_eq(m, o)));
             if !same_tip {
                 // 离开旧 Tooltip：注销其气泡 Overlay（未注册时 registry 侧为无操作）
-                if let Some(old) = old_hover.as_ref() {
-                    if let Ok(mut w) = old.lock() {
-                        if let Some(tip) =
+                if let Some(old) = old_hover.as_ref()
+                    && let Ok(mut w) = old.lock()
+                        && let Some(tip) =
                             w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
                         {
                             tip.hide();
@@ -4337,12 +4291,10 @@ impl ScrollView {
                                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
                             }
                         }
-                    }
-                }
                 // 进入新 Tooltip：创建并注册 Overlay 条目
-                if let Some(m) = matched.as_ref() {
-                    if let Ok(mut w) = m.lock() {
-                        if let Some(tip) =
+                if let Some(m) = matched.as_ref()
+                    && let Ok(mut w) = m.lock()
+                        && let Some(tip) =
                             w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
                         {
                             // 边界检测窗口尺寸用视口几何，避免默认 800x600 误裁剪。
@@ -4364,8 +4316,6 @@ impl ScrollView {
                                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(entry));
                             }
                         }
-                    }
-                }
             }
         }
 
@@ -4641,15 +4591,13 @@ impl ScrollView {
         };
         let mut changed = false;
         for wp in inner_buttons {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    if btn.is_pressed {
+            if let Ok(mut w) = wp.lock()
+                && let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && btn.is_pressed {
                         btn.handle_release();
                         self.mark_child_dirty(&wp);
                         changed = true;
                     }
-                }
-            }
         }
         changed
     }
@@ -4738,20 +4686,18 @@ impl ScrollView {
                     }
                     continue;
                 }
-                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                    if slider.is_dragging {
+                if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                    && slider.is_dragging {
                         use crate::operation::clickable::Clickable;
                         slider.handle_mouse_release();
                         any_released = true;
                     }
-                }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_dragging {
                         input.end_drag_selection();
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
-                }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_resizing {
                         let (nw, nh) = (textarea.width, textarea.height);
@@ -4795,12 +4741,11 @@ impl ScrollView {
                     continue;
                 }
                 // Tab：结束标签条溢出滚动条滑块拖拽（否则拖拽态永久残留）
-                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                    if tab.end_strip_drag() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
+                    && tab.end_strip_drag() {
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
-                }
                 // D2：Scene3D 轨道拖拽结束（抬起复位拖拽态并标脏，末帧姿态落入收集器）
                 #[cfg(feature = "3d")]
                 if let Some(s3d) = w.as_any_mut().downcast_mut::<crate::component::widget::scene3d::Scene3D>() {
@@ -4868,14 +4813,12 @@ impl ScrollView {
                 .collect()
         };
         for wp in badges {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
-                    if badge.handle_content_mouse_release() {
+            if let Ok(mut w) = wp.lock()
+                && let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>()
+                    && badge.handle_content_mouse_release() {
                         any_released = true;
                         self.mark_child_dirty(&wp);
                     }
-                }
-            }
         }
 
         // ToolBar 内部按钮按下态复位：点击按钮时 is_pressed 置位，需在释放时清除，
@@ -4885,15 +4828,13 @@ impl ScrollView {
             cw.iter().filter(|c| c.tag == "ToolBar").map(|c| c.widget.clone()).collect()
         };
         for wp in tool_bars {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
-                    if tool_bar.buttons.iter().any(|b| b.is_pressed) {
+            if let Ok(mut w) = wp.lock()
+                && let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>()
+                    && tool_bar.buttons.iter().any(|b| b.is_pressed) {
                         tool_bar.clear_pressed();
                         any_released = true;
                         self.mark_child_dirty(&wp);
                     }
-                }
-            }
         }
         // 内容区 Button 的按下态回收（与 Badge / ToolBar 的内部按钮同口径）。
         any_released |= self.clear_inner_button_pressed();
@@ -4910,12 +4851,11 @@ impl ScrollView {
                 cw.iter().map(|c| c.widget.clone()).collect()
             };
             for wp in inner_all {
-                if let Ok(mut w) = wp.lock() {
-                    if w.on_mouse_release(cx, cy) {
+                if let Ok(mut w) = wp.lock()
+                    && w.on_mouse_release(cx, cy) {
                         any_released = true;
                         self.mark_child_dirty(&wp);
                     }
-                }
             }
         }
         any_released
@@ -4942,11 +4882,11 @@ impl ScrollView {
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
             }).map(|c| c.widget.clone())
         };
-        if let Some(widget_ptr) = matched {
-            if let Ok(mut w) = widget_ptr.lock() {
+        if let Some(widget_ptr) = matched
+            && let Ok(mut w) = widget_ptr.lock() {
                 // MouseArea 双击（QML onDoubleClicked）：命中区域 → 冒泡 @doubleclick（局部坐标）
-                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>() {
-                    if area.enabled && area.accepts_left_press() {
+                if let Some(area) = w.as_any().downcast_ref::<crate::component::widget::mouse_area::MouseArea>()
+                    && area.enabled && area.accepts_left_press() {
                         let tid = self.template_id_of(&widget_ptr);
                         let lx = mx - area.x;
                         let ly = adjusted_y - area.y;
@@ -4956,7 +4896,6 @@ impl ScrollView {
                         );
                         return true;
                     }
-                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     table.handle_mouse_dbclick(mx, adjusted_y);
                     self.mark_child_dirty(&widget_ptr);
@@ -4964,7 +4903,6 @@ impl ScrollView {
                     return true;
                 }
             }
-        }
         false
     }
 
@@ -4979,13 +4917,11 @@ impl ScrollView {
                 .collect()
         };
         for (tid, wp) in tables {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if let Some((row, field, value)) = table.take_last_committed() {
+            if let Ok(mut w) = wp.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && let Some((row, field, value)) = table.take_last_committed() {
                         out.push((tid, row, field, value));
                     }
-                }
-            }
         }
         out
     }
@@ -5002,9 +4938,9 @@ impl ScrollView {
                 .collect()
         };
         for (tid, wp) in tables {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() {
+            if let Ok(mut w) = wp.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && table.is_editing() {
                         table.commit_edit();
                         if let Some((row, field, value)) = table.take_last_committed() {
                             out.push((tid, row, field, value));
@@ -5012,8 +4948,6 @@ impl ScrollView {
                         self.mark_child_dirty(&wp);
                         self.needs_full_redraw.set(true);
                     }
-                }
-            }
         }
         out
     }
@@ -5081,8 +5015,8 @@ impl ScrollView {
     pub fn handle_char_input(&mut self, c: char) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
         // 打字是高频连续输入，元素多时 O(n) 遍历会造成输入延迟。
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.insert_char(c);
@@ -5131,21 +5065,18 @@ impl ScrollView {
                     }
                 }
             }
-        }
         // 内部 Table 编辑态：把字符喂给正在编辑的单元格（Table 编辑不占用 focused_child）
         let tables: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
         };
         for wp in tables {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() && table.handle_edit_char(c) {
+            if let Ok(mut w) = wp.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && table.is_editing() && table.handle_edit_char(c) {
                         self.mark_child_dirty(&wp);
                         return true;
                     }
-                }
-            }
         }
         false
     }
@@ -5157,8 +5088,8 @@ impl ScrollView {
         // `focused_child`，若仍持有读借用再 `borrow_mut()` 会触发 RefCell 重入 panic，
         // 直接打死 UI 线程（表现为回车后整个界面卡死不再刷新）。
         let focused = self.focused_child.borrow().clone();
-        if let Some(wp) = focused.as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = focused.as_ref()
+            && let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         // 回车提交：冒泡 @confirm（event.value=当前文本）。
@@ -5190,13 +5121,11 @@ impl ScrollView {
                         }
                     }
                 } else if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
-                        if textarea.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
-                    }
+                    if textarea.is_focused
+                        && textarea.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
                 } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
-                        if rich.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
-                    }
+                    if rich.is_focused
+                        && rich.handle_key(key, mods) { self.mark_child_dirty(wp); return true; }
                 } else if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
                     if pg.is_jumper_focused() {
                         let before = pg.current;
@@ -5236,15 +5165,14 @@ impl ScrollView {
                     }
                 }
             }
-        }
         // 内部 Table 编辑态：Enter 提交 / Esc 取消 / Backspace·Delete 编辑单元格文本
         let tables: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
         };
         for wp in tables {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+            if let Ok(mut w) = wp.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() && table.handle_edit_key(key) {
                         self.mark_child_dirty(&wp);
                         self.needs_full_redraw.set(true);
@@ -5257,7 +5185,6 @@ impl ScrollView {
                         return true;
                     }
                 }
-            }
         }
         false
     }
@@ -5265,8 +5192,8 @@ impl ScrollView {
     /// 向内部聚焦的文本输入组件派发 keydown/keyup（冒泡到 pending_events，携带内部 template id）。
     /// 仅生成事件供回调，**不**改变文本内容。返回是否命中聚焦输入组件（供外层收集冒泡事件）。
     pub fn dispatch_key_event(&mut self, ty: crate::event::event::EventType, key: &str) -> bool {
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 let hit = if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     input.is_focused && !input.is_disabled
                 } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -5286,15 +5213,14 @@ impl ScrollView {
                     return true;
                 }
             }
-        }
         false
     }
 
     /// 转发 IME 预编辑到内容组件
     pub fn handle_ime_preedit(&mut self, text: &str) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         input.set_ime_preedit(Some(text.to_string()));
@@ -5321,15 +5247,14 @@ impl ScrollView {
                     }
                 }
             }
-        }
         false
     }
 
     /// 转发 IME 提交到内容组件
     pub fn handle_ime_commit(&mut self, text: &str) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
                         input.commit_ime_text(text);
@@ -5366,32 +5291,29 @@ impl ScrollView {
                     }
                 }
             }
-        }
         // 内部 Table 编辑态：把 IME 提交的文本逐字符喂给正在编辑的单元格
         let tables: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter().filter(|c| c.tag == "Table").map(|c| c.widget.clone()).collect()
         };
         for wp in tables {
-            if let Ok(mut w) = wp.lock() {
-                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    if table.is_editing() {
+            if let Ok(mut w) = wp.lock()
+                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+                    && table.is_editing() {
                         for ch in text.chars() {
                             table.handle_edit_char(ch);
                         }
                         self.mark_child_dirty(&wp);
                         return true;
                     }
-                }
-            }
         }
         false
     }
 
     /// 转发异步粘贴结果到内部处于 `paste_pending` 认领态的 Input/TextArea（只查聚焦缓存）
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 // Splitter：面板内输入焦点由其自持，粘贴回投沿链下钻
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     let hit = splitter.handle_paste_result(text.clone());
@@ -5404,24 +5326,19 @@ impl ScrollView {
                     }
                     return hit;
                 }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused && input.paste_pending {
-                        if input.apply_paste_result(text.clone()) {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused && input.paste_pending
+                        && input.apply_paste_result(text.clone()) {
                             self.mark_child_dirty(wp);
                             return true;
                         }
-                    }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused && textarea.paste_pending {
-                        if textarea.apply_paste_result(text) {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused && textarea.paste_pending
+                        && textarea.apply_paste_result(text) {
                             self.mark_child_dirty(wp);
                             return true;
                         }
-                    }
-                }
             }
-        }
         false
     }
 
@@ -5462,8 +5379,8 @@ impl ScrollView {
     /// 检查内容组件中是否有聚焦的输入控件
     pub fn has_focused_input(&self) -> bool {
         // 优化：只检查当前聚焦组件缓存（O(1)），避免对全部交互组件加锁遍历
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(w) = wp.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     return input.is_focused;
                 } else if let Some(textarea) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
@@ -5477,21 +5394,19 @@ impl ScrollView {
                     return splitter.has_focused_input();
                 }
             }
-        }
         false
     }
 
     /// 聚焦内容子组件的软键盘类型（1=单行 2=多行 3=数字 4=密码，0=无），供 registry 写入 ime_mode
     pub fn ime_mode(&self) -> u8 {
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(w) = wp.lock() {
                 // Splitter：软键盘类型取面板内聚焦子件的
                 if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
                     return splitter.ime_mode();
                 }
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
-        }
         0
     }
 
@@ -5536,14 +5451,13 @@ impl ScrollView {
         if tid == 0 {
             return;
         }
-        if let Some(template) = self.content_template.borrow_mut().as_mut() {
-            if let Some(node) = find_component_mut(template, tid) {
+        if let Some(template) = self.content_template.borrow_mut().as_mut()
+            && let Some(node) = find_component_mut(template, tid) {
                 for (i, item) in node.children.iter_mut().enumerate() {
                     let expanded = collapse.items.get(i).map(|it| it.is_expanded).unwrap_or(false);
                     item.attributes.insert("expanded".to_string(), AttrValue::Bool(expanded));
                 }
             }
-        }
     }
 
     /// 取出并清空内部 Select 的 Overlay 注册/注销请求（供 registry 派发后消费）
@@ -5560,32 +5474,28 @@ impl ScrollView {
             }
             if let Ok(mut w) = c.widget.lock() {
                 let mut changed = false;
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_focused {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_focused {
                         if input.is_number { input.normalize_number(); }
                         input.set_focused(false);
                         changed = true;
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_focused {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_focused {
                         textarea.set_focused(false);
                         changed = true;
                     }
-                }
-                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         rich.set_focused(false);
                         changed = true;
                     }
-                }
                 // Pagination 跳转框：其它输入获焦时释放其聚焦态（全局单一输入源）
-                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
-                    if pg.is_jumper_focused() {
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>()
+                    && pg.is_jumper_focused() {
                         pg.on_escape();
                         changed = true;
                     }
-                }
                 // Splitter：面板内输入焦点由其自持，其它输入获焦时需一并释放
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     if splitter.clear_input_focus() {
@@ -5628,21 +5538,16 @@ impl ScrollView {
                     if select.is_focused { select.is_focused = false; changed = true; }
                     if select.is_hovered { select.is_hovered = false; changed = true; }
                 }
-                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
-                    if datepicker.is_hovered { datepicker.is_hovered = false; changed = true; }
-                }
-                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
-                    if cp.is_hovered && !cp.is_expanded { cp.is_hovered = false; changed = true; }
-                }
-                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
-                    if ca.is_hovered && !ca.is_expanded { ca.is_hovered = false; changed = true; }
-                }
-                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
-                    if ts.is_hovered && !ts.is_expanded { ts.is_hovered = false; changed = true; }
-                }
-                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    if button.is_hovered { button.is_hovered = false; changed = true; }
-                }
+                if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>()
+                    && datepicker.is_hovered { datepicker.is_hovered = false; changed = true; }
+                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>()
+                    && cp.is_hovered && !cp.is_expanded { cp.is_hovered = false; changed = true; }
+                if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>()
+                    && ca.is_hovered && !ca.is_expanded { ca.is_hovered = false; changed = true; }
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>()
+                    && ts.is_hovered && !ts.is_expanded { ts.is_hovered = false; changed = true; }
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && button.is_hovered { button.is_hovered = false; changed = true; }
                 if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
                     // 跳转框聚焦/卡片悬停高亮随失焦清除（光标竖线需整页重绘擦除）
                     if pg.clear_interaction() {
@@ -5678,8 +5583,8 @@ impl ScrollView {
     /// 转发光标闪烁到内容组件
     pub fn tick_cursor(&self) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 let mut changed = false;
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if input.tick_cursor() {
@@ -5706,7 +5611,6 @@ impl ScrollView {
                     return true;
                 }
             }
-        }
         false
     }
 
@@ -5972,20 +5876,17 @@ impl ScrollView {
                     // tick_loading_widgets 的同名臂同款）；needs_full_redraw 把新值渲出来
                     // （ScrollView 的偏移变化判定会自动把该帧升级为 blit/全量路径）。
                     if let crate::component::widget::property_animation::AnimatableProperty::CustomAttr(ref attr_name) = pa.property {
-                        if advanced || running {
-                            if let Some(target_name) = pa.target.clone() {
+                        if (advanced || running)
+                            && let Some(target_name) = pa.target.clone() {
                                 let value = pa.current_value;
-                                if let Some((cid, ..)) = self.anim_targets.borrow().get(&target_name).cloned() {
-                                    if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned() {
-                                        if let Ok(mut tw) = tp.lock() {
+                                if let Some((cid, ..)) = self.anim_targets.borrow().get(&target_name).cloned()
+                                    && let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned()
+                                        && let Ok(mut tw) = tp.lock() {
                                             tw.set_attr(attr_name, &format!("{}", value));
                                         }
-                                    }
-                                }
                                 self.needs_full_redraw.set(true);
                                 repaint = true;
                             }
-                        }
                         if running {
                             keep = true;
                         }
@@ -6020,12 +5921,11 @@ impl ScrollView {
                         // 覆盖渲染矩形：render_template_content 命中时用动画位置绘制目标控件
                         self.anim_rects.borrow_mut().insert(cid, rect);
                         // 同步目标控件自身几何，使命中检测与内部绘制也读到动画值
-                        if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned() {
-                            if let Ok(mut tw) = tp.lock() {
+                        if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned()
+                            && let Ok(mut tw) = tp.lock() {
                                 tw.set_position(rect.0, rect.1);
                                 tw.set_size(rect.2, rect.3);
                             }
-                        }
                         self.needs_full_redraw.set(true);
                         repaint = true;
                     }
@@ -6053,11 +5953,10 @@ impl ScrollView {
                     };
                     if let Some((cid, rect)) = target_info {
                         self.anim_rects.borrow_mut().insert(cid, rect);
-                        if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned() {
-                            if let Ok(mut tw) = tp.lock() {
+                        if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned()
+                            && let Ok(mut tw) = tp.lock() {
                                 tw.set_position(rect.0, rect.1);
                             }
-                        }
                         self.needs_full_redraw.set(true);
                         repaint = true;
                     }
@@ -6175,8 +6074,8 @@ impl ScrollView {
     pub fn update_scroll_offsets(&self, render: &mut dyn Render) {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
         // 滚动条拖拽时每帧都会调用此方法，元素多时 O(n) 遍历是滚动卡顿主因之一。
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(mut w) = wp.lock() {
+        if let Some(wp) = self.focused_child.borrow().as_ref()
+            && let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         input.update_scroll_offset(render);
@@ -6185,13 +6084,11 @@ impl ScrollView {
                     if textarea.is_focused {
                         textarea.scroll_y = textarea.update_scroll(render);
                     }
-                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
-                    if rich.is_focused {
+                } else if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
+                    && rich.is_focused {
                         rich.scroll_y = rich.update_scroll(render);
                     }
-                }
             }
-        }
     }
 
     // ========== 模板辅助方法（与 Tab/List/Tree 一致） ==========
@@ -6484,7 +6381,7 @@ impl ScrollView {
         let n = children.len();
         let mut out = Vec::with_capacity(n + anchors.len());
         if n > 0 && columns > 0 {
-            let rows = (n + columns - 1) / columns;
+            let rows = n.div_ceil(columns);
             let avail_w = (width - pl - pr).max(0.0);
             let avail_h = (height - pt - pb).max(0.0);
             let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
@@ -6890,8 +6787,8 @@ impl ScrollView {
             } else {
                 false
             };
-            if let Some(widget_ptr) = cached_widget_map.get(&comp_id) {
-                if let Ok(mut widget) = widget_ptr.lock() {
+            if let Some(widget_ptr) = cached_widget_map.get(&comp_id)
+                && let Ok(mut widget) = widget_ptr.lock() {
                     // 只有 Label 能精确登记自己的真实绘制范围（背景条带宽度与实测文本宽
                     // 都在它自己手里）；其他子件可能画出布局矩形之外（徽标外溢、阴影、
                     // 图片、嵌套容器整块铺底），后续兄弟因此失去可靠的重叠判据，
@@ -6959,7 +6856,6 @@ impl ScrollView {
                     render_child_in_alpha(&**widget, render, comp_id);
                     widget.set_position(x, y);
                 }
-            }
         }
     }
 
@@ -7152,11 +7048,10 @@ impl Widget for ScrollView {
         }
         let children: Vec<WidgetPtr> = self.cached_widget_map.borrow().values().cloned().collect();
         for child in children {
-            if let Ok(cw) = child.lock() {
-                if let Some((w, (dx, dy))) = cw.dnd_inner_find(id) {
+            if let Ok(cw) = child.lock()
+                && let Some((w, (dx, dy))) = cw.dnd_inner_find(id) {
                     return Some((w, (dx + base.0, dy + base.1)));
                 }
-            }
         }
         None
     }
@@ -7192,11 +7087,10 @@ impl Widget for ScrollView {
     /// 喂给子件刷新 hover，故此处只读不判。无子件表态→不表态（容器自身无可调轴）。
     fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
         for (_id, widget) in self.inner_widget_entries() {
-            if let Ok(w) = widget.lock() {
-                if let Some(shape) = w.cursor_shape() {
+            if let Ok(w) = widget.lock()
+                && let Some(shape) = w.cursor_shape() {
                     return Some(shape);
                 }
-            }
         }
         None
     }
@@ -7481,8 +7375,8 @@ impl Widget for ScrollView {
                         let mut oy1 = vy;
                         let mut ox2 = cx + cw;
                         let mut oy2 = vy + ch;
-                        if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
-                            if let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
+                        if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>()
+                            && let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
                                 // overflow_rect 是**内容空间**坐标（徽标 `x/y` 恒为布局坐标），
                                 // 而这里的裁剪框是**屏幕空间**（`vy = cy - scroll_offset`）。
                                 // 直接把内容 y 混进屏幕 y 会让 clip 顶边在滚动后落回组件顶边，
@@ -7498,15 +7392,13 @@ impl Widget for ScrollView {
                                 ox2 += ext_r;
                                 oy2 += ext_b;
                             }
-                        }
                         // Slider 的 show-value 数值文本绘制在自身矩形右侧之外（x+width+6），
                         // 增量重绘若只裁剪自身矩形，数值区域会被 clip 掉、拖动后数字不变。
                         // 扩展裁剪区至数值标签右边界，令其随同滑块一起重绘。
-                        if let Some(slider) = w.as_any().downcast_ref::<crate::component::widget::slider::Slider>() {
-                            if slider.show_value {
+                        if let Some(slider) = w.as_any().downcast_ref::<crate::component::widget::slider::Slider>()
+                            && slider.show_value {
                                 ox2 = ox2.max(cx + cw + 44.0);
                             }
-                        }
                         let clip_top = oy1.max(self.y);
                         let clip_bottom = oy2.min(self.y + self.height);
                         let clip_h = (clip_bottom - clip_top).max(0.0);

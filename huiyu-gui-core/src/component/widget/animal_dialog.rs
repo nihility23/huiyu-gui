@@ -297,43 +297,43 @@ impl AnimalDialog {
         let x = self.x; let y = self.y;
         let title = self.title.clone();
         // §84 配色可覆写：把核心色带进 Overlay 闭包（默认即原内置深色方案）。
-        let bg_color = self.bg_color.clone();
-        let border_color = self.border_color.clone();
-        let title_color = self.title_color.clone();
-        let item_color = self.item_color.clone();
-        let accent_color = self.accent_color.clone();
+        let bg_color = self.bg_color;
+        let border_color = self.border_color;
+        let title_color = self.title_color;
+        let item_color = self.item_color;
+        let accent_color = self.accent_color;
         let animals: Vec<(String, char, String)> = self.animals.iter().map(|a| (a.name.clone(), a.icon, a.description.clone())).collect();
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn huiyu_gui_graphics::render::Render| {
             let mask_rect = Rectangle::new(0, 0, window_width as i32, window_height as i32);
             let mask_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 180))));
             render.draw_shape(Shape::Rectangle(ShapeAttr(mask_rect, mask_attr)));
             let dialog_rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
-            let dialog_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color.clone())));
+            let dialog_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, dialog_attr)));
             // 边框用可覆写色（原内置 80,80,90），2px
             let bw = 2;
-            let battr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color.clone())));
+            let battr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x as i32, y as i32, width as i32, bw), battr.clone())));
             render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x as i32, (y + height - bw as f32) as i32, width as i32, bw), battr.clone())));
             render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x as i32, y as i32, bw, height as i32), battr.clone())));
             render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new((x + width - bw as f32) as i32, y as i32, bw, height as i32), battr)));
             let title_text = Text::new((x + 10.0) as i32, (y + 22.0) as i32, title.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), 16.0));
-            let title_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color.clone())));
+            let title_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(title_color)));
             render.draw_shape(Shape::Text(ShapeAttr(title_text, title_attr)));
             for (i, (name, icon, _desc)) in animals.iter().enumerate() {
                 let item_y = y + 40.0 + (i as f32) * 40.0;
                 // 强调色用于奇数行淡底提示（原内置蓝色半透），保持默认观感
                 if i % 2 == 1 {
                     let hi = Rectangle::new(x as i32, item_y as i32, width as i32, 34);
-                    let mut c = accent_color.clone();
+                    let mut c = accent_color;
                     c.alpha = 40;
                     render.draw_shape(Shape::Rectangle(ShapeAttr(hi, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))))));
                 }
                 let icon_str = format!("{} {}", icon, name);
                 let item_text = Text::new((x + 20.0) as i32, (item_y + 25.0) as i32, icon_str)
                     .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
-                let item_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(item_color.clone())));
+                let item_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(item_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(item_text, item_attr)));
             }
         });

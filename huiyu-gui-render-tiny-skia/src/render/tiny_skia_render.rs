@@ -129,7 +129,7 @@ pub struct TinySkiaRender {
     /// 根视图未铺满的剩余区）不再在浅色主题下呈现黑底。
     clear_rgba: [u8; 4],
     /// 输出轻度锐化强度的定点值（`amount × 256`，0 = 关闭）。
-    /// 由 [`read_downscale_sharpen_k`] 从 `HYGUI_DOWNSCALE_SHARPEN` 初始化（缺省 0.4）；做成实例字段
+    /// 由 [`read_downscale_sharpen_k`] 从 `HYGUI_DOWNSCALE_SHARPEN` 初始化（缺省 0，显式开启）；做成实例字段
     /// 而非进程级 OnceLock，是为了单测能逐实例覆盖而不受并行测试互相污染。
     /// 仅在 100% DPI 原生 1.0× 档与降采样路径生效，高 DPI 原生档与最近邻放大档不锐化。
     downscale_sharpen_k: i32,
@@ -846,40 +846,37 @@ fn premultiply_cached(data: &Arc<Vec<u8>>, width: u32, height: u32) -> Arc<Vec<u
     // 免得跨锁作用域搬 Arc 触发移动分析噪声。
     let (hit, promote) = {
         let mut cache = PREMUL_CACHE.lock().unwrap();
-        match cache.iter().position(|e| e.ptr == ptr && e.width == width && e.height == height) {
-            Some(idx) => match &cache[idx].premul {
-                Some(p) => {
-                    let p = Arc::clone(p);
-                    // LRU touch：移到表尾，头部淘汰时留下的是更久没被画的。
-                    let e = cache.remove(idx);
-                    cache.push(e);
-                    (Some(p), false)
-                }
-                // 槽在、数据还没算：源若仍活着则本次晋升；已死说明地址被新图复用，
-                // 重置标记等第二次命中再晋升。
-                None => {
-                    if cache[idx].once.upgrade().is_some() {
-                        (None, true)
-                    } else {
-                        cache[idx].once = Arc::downgrade(data);
-                        (None, false)
-                    }
-                }
-            },
-            None => {
-                if cache.len() >= PREMUL_CACHE_CAP {
-                    cache.remove(0);
-                }
-                cache.push(PremulEntry {
-                    ptr,
-                    width,
-                    height,
-                    once: Arc::downgrade(data),
-                    src: None,
-                    premul: None,
-                });
-                (None, false)
+        if let Some(idx) = cache.iter().position(|e| e.ptr == ptr && e.width == width && e.height == height) { match &cache[idx].premul {
+            Some(p) => {
+                let p = Arc::clone(p);
+                // LRU touch：移到表尾，头部淘汰时留下的是更久没被画的。
+                let e = cache.remove(idx);
+                cache.push(e);
+                (Some(p), false)
             }
+            // 槽在、数据还没算：源若仍活着则本次晋升；已死说明地址被新图复用，
+            // 重置标记等第二次命中再晋升。
+            None => {
+                if cache[idx].once.upgrade().is_some() {
+                    (None, true)
+                } else {
+                    cache[idx].once = Arc::downgrade(data);
+                    (None, false)
+                }
+            }
+        } } else {
+            if cache.len() >= PREMUL_CACHE_CAP {
+                cache.remove(0);
+            }
+            cache.push(PremulEntry {
+                ptr,
+                width,
+                height,
+                once: Arc::downgrade(data),
+                src: None,
+                premul: None,
+            });
+            (None, false)
         }
     };
     if let Some(p) = hit {
@@ -1203,25 +1200,22 @@ fn lighten_light_text(bmp: &mut [u8], base: (u8, u8, u8), ss_n: usize) {
     }
 }
 
-/// 输出轻度锐化强度（0~1.5）→ 定点 `amount × 256`。
-/// **缺省 0.4**：越大边缘越陡，但超过 1.0 可能出现可见光晕；`0` = 不锐化基线。
-/// 由 `HYGUI_DOWNSCALE_SHARPEN` 覆盖，进程内只读一次（结果存进渲染器实例字段），
-/// 便于同页 A/B 而不必重编译。显式设 `=0` 即可完全退回基线。
+/// 输出轻度锐化强度（0~1.5）→ 定点 `amount × 256`，**缺省 0（关闭）**。
+/// 由 `HYGUI_DOWNSCALE_SHARPEN` 显式开启，进程内只读一次（结果存进渲染器实例字段），
+/// 便于同页 A/B 而不必重编译；越大边缘越陡，但超过 1.0 可能出现可见光晕。
 ///
-/// 为什么可以默认开 0.4：锐化只在 100% DPI 原生 1.0× 档与降采样路径生效，而
-/// 高 DPI 屏（scale>1 且不降采样）与最近邻放大档直接短路为 0，不会在 200% 主屏
-/// 叠 1.5× 超采样时付出整幅二次遍历的代价。低 DPI 屏只靠本旋钮即可让灰度反锯齿
-/// 字形变清晰，滚动帧只多约 2ms，不必付 2.25 倍像素的降采样代价——「清晰 + 流畅」
-/// 同时成立。若目标机器 CPU 很弱可用 `HYGUI_DOWNSCALE_SHARPEN=0` 退回基线。
+/// 为什么默认关闭：这是**全幅后处理** 3×3 USM，它会把裁剪盒 / 定宽线宽 / 选区高亮
+/// 内的颜色向盒外渗出 1 像素，与框架的「越盒像素一个都不变」「全量帧与增量帧逐像素
+/// 一致」契约冲突（Label 越盒裁剪、Table 线宽、Table 选区行带三条像素门禁即因此失败）。
+/// 需要在低 DPI 屏上换取更陡的字形边缘时，可显式设 `HYGUI_DOWNSCALE_SHARPEN=0.4`
+/// 开启（仅 100% DPI 原生 1.0× 与降采样档生效，高 DPI 原生档与最近邻放大档短路为 0）。
 fn read_downscale_sharpen_k() -> i32 {
     static CACHED: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
         let raw = huiyu_gui_common::knob::env_parsed::<f32>("HYGUI_DOWNSCALE_SHARPEN");
-        let v = raw.map(|x| x.clamp(0.0, 1.5)).unwrap_or(0.4);
+        let v = raw.map(|x| x.clamp(0.0, 1.5)).unwrap_or(0.0);
         if raw.is_some() {
             tracing::info!("HYGUI_DOWNSCALE_SHARPEN={v} 生效（输出轻度锐化：降采样与 1.0× 档均适用）");
-        } else {
-            tracing::info!("输出轻度锐化缺省 {v} 生效（仅 100% DPI 原生 1.0× 与降采样档；设 HYGUI_DOWNSCALE_SHARPEN=0 可关闭）");
         }
         (v * 256.0).round() as i32
     })
@@ -1373,8 +1367,8 @@ fn bounds_to_output_damage(
     }
     let ox0 = b.0 * out_w / pw;
     let oy0 = b.1 * out_h / ph;
-    let ox1 = ((b.2 * out_w) + pw - 1) / pw;
-    let oy1 = ((b.3 * out_h) + ph - 1) / ph;
+    let ox1 = (b.2 * out_w).div_ceil(pw);
+    let oy1 = (b.3 * out_h).div_ceil(ph);
     if ox1 <= ox0 || oy1 <= oy0 {
         return None;
     }
@@ -1643,7 +1637,7 @@ impl TinySkiaRender {
         {
             if let Ok(layers) = self.layers.read() {
                 for layer in layers.iter() {
-                    for shape in layer.shapes.iter() {
+                    for shape in &layer.shapes {
                         if profiling {
                             let t = Instant::now();
                             self.draw_one(shape);
@@ -1981,7 +1975,7 @@ impl TinySkiaRender {
         let mut shape_count = 0usize;
         let mut mix = PageMix::default();
         for layer in lr {
-            for shape in layer.shapes.iter() {
+            for shape in &layer.shapes {
                 shape_count += 1;
                 mix.add(shape);
             }
@@ -2005,7 +1999,7 @@ impl TinySkiaRender {
         if cull {
             let bh = band_h as i32;
             let full_h = self.height as i32;
-            for &(lo, hi) in spans.iter() {
+            for &(lo, hi) in &spans {
                 // 完全在画布外的图元不可能写到任何一条带（与带内剔除条件同判）
                 if hi <= 0 || lo >= full_h {
                     continue;
@@ -2080,8 +2074,8 @@ impl TinySkiaRender {
                         let b1 = y0.saturating_add(h as i32);
                         let mut drawn = 0usize;
                         let mut gidx = 0usize;
-                        for layer in lr.iter() {
-                            for shape in layer.shapes.iter() {
+                        for layer in lr {
+                            for shape in &layer.shapes {
                                 if cull {
                                     // 包围盒完全落在带外 ⇒ 该图元不可能写到本带的任何一行。
                                     // 剔除只减像素写入，不改被保留图元的绘制参数，故与全画逐位一致。
@@ -2381,23 +2375,20 @@ impl TinySkiaRender {
                 .faces()
                 .find(|face| !before.contains(&face.id))
                 .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
-            match actual {
-                Some(actual) => {
-                    tracing::debug!(
-                        "注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
-                        alias,
-                        path,
-                        actual
-                    );
-                    registered_path_family.insert(path, actual.clone());
-                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
-                }
-                None => tracing::warn!(
-                    "注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+            if let Some(actual) = actual {
+                tracing::debug!(
+                    "注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
                     alias,
-                    path
-                ),
-            }
+                    path,
+                    actual
+                );
+                registered_path_family.insert(path, actual.clone());
+                font_aliases.insert(alias.to_ascii_lowercase(), actual);
+            } else { tracing::warn!(
+                "注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                alias,
+                path
+            ) }
         }
         let font_system = FontSystem::new_with_locale_and_db_and_fallback(
             "zh-CN".to_string(),
@@ -2449,16 +2440,13 @@ impl TinySkiaRender {
             .into_iter()
             .find(|candidate| known_families.contains(*candidate))
             .map(|candidate| candidate.to_string());
-        match family_fallback.as_deref() {
-            Some(fallback) => tracing::debug!(
-                "字体族替身: 请求族不在库中时改用 '{}'（库内族名 {} 条）",
-                fallback,
-                known_families.len()
-            ),
-            None => tracing::debug!(
-                "字体库中无已知 CJK 族名，请求族照原样交给 cosmic-text 兜底（桌面通常无需替身）"
-            ),
-        }
+        if let Some(fallback) = family_fallback.as_deref() { tracing::debug!(
+            "字体族替身: 请求族不在库中时改用 '{}'（库内族名 {} 条）",
+            fallback,
+            known_families.len()
+        ) } else { tracing::debug!(
+            "字体库中无已知 CJK 族名，请求族照原样交给 cosmic-text 兜底（桌面通常无需替身）"
+        ) }
         let swash_cache = SwashCache::new();
 
         Self {
@@ -2738,8 +2726,8 @@ impl TinySkiaRender {
         // clip mask 的巨额开销——这正是大量矩形背景被 ScrollView 视口裁剪时每帧耗时数十毫秒
         // 的主因（实测：42 个被裁剪矩形约占单帧光栅化耗时的一半）。
         // 渐变端点仍按原始矩形包围盒计算，仅把填充范围裁到交集，颜色分布与原路径完全一致。
-        if !has_radius && draw_attr.stroke_attr.is_none() && draw_attr.transform.is_none() {
-            if let Some(fill_attr) = &draw_attr.fill_attr {
+        if !has_radius && draw_attr.stroke_attr.is_none() && draw_attr.transform.is_none()
+            && let Some(fill_attr) = &draw_attr.fill_attr {
                 let clip = draw_attr
                     .clip_mask
                     .as_ref()
@@ -2764,22 +2752,19 @@ impl TinySkiaRender {
                     .unwrap();
                 // 渐变不走 shader，直接逐像素算（整窗 135° 背景 43ms → 3.5ms）。
                 // 不满足前置条件（非整像素对齐 / 色标过密 / 退化方向）时原样交回 shader。
-                if let ColorStyle::Gradient(grad) = &fill_attr.color_style {
-                    if self.fill_linear_gradient(grad, bounds, rx, ry, rw, rh) {
+                if let ColorStyle::Gradient(grad) = &fill_attr.color_style
+                    && self.fill_linear_gradient(grad, bounds, rx, ry, rw, rh) {
                         return;
                     }
-                }
-                if let Some(paint) = self.paint_for(&fill_attr.color_style, bounds) {
-                    if let Some(dst) = tiny_skia::Rect::from_xywh(rx, ry, rw, rh) {
+                if let Some(paint) = self.paint_for(&fill_attr.color_style, bounds)
+                    && let Some(dst) = tiny_skia::Rect::from_xywh(rx, ry, rw, rh) {
                         self.pixmap
                             .write()
                             .unwrap()
                             .fill_rect(dst, &paint, self.scale_transform(), None);
                     }
-                }
                 return;
             }
-        }
 
         // 被视口切掉一侧的圆角卡片——切口落在直边上时可见区仍是圆角矩形，
         // 直接按裁剪后的几何直绘，省掉通用路径的 mask 建立与逐像素读改写。
@@ -3139,7 +3124,7 @@ impl TinySkiaRender {
         let mut path_builder = PathBuilder::new();
         let p = polygon.points.iter().next().unwrap();
         path_builder.move_to(p.x as f32, p.y as f32);
-        for p in polygon.points.iter() {
+        for p in &polygon.points {
             path_builder.line_to(p.x as f32, p.y as f32);
         }
         path_builder.close();
@@ -3152,7 +3137,7 @@ impl TinySkiaRender {
     fn draw_polyline(&self, polyline: &Polyline, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         let mut has_seg = false;
-        for sub in polyline.subpaths.iter() {
+        for sub in &polyline.subpaths {
             // 不足 2 点的子路径无法构成线段，跳过
             if sub.len() < 2 {
                 continue;
@@ -3268,8 +3253,8 @@ impl TinySkiaRender {
 
         // 零拷贝：直接从像素切片构造 PixmapRef（Pattern 只需借用其数据），避免每帧对
         // 整幅（摄像头/大图可达数 MB）做 pixels.to_vec() 的无谓堆分配与内存拷贝。
-        if let Some(src_ref) = tiny_skia::PixmapRef::from_bytes(pixels, img_data.width, img_data.height) {
-            if let Ok(mut pixmap) = self.pixmap.write() {
+        if let Some(src_ref) = tiny_skia::PixmapRef::from_bytes(pixels, img_data.width, img_data.height)
+            && let Ok(mut pixmap) = self.pixmap.write() {
                 let sf = self.scale_factor;
                 let img_w = img_data.width as f32;
                 let img_h = img_data.height as f32;
@@ -3365,7 +3350,6 @@ impl TinySkiaRender {
                 // 裁剪已折叠进 fill_rect（求交矩形），遮罩参数不再需要。
                 pixmap.fill_rect(fill_rect, &paint, self.scale_transform(), None);
             }
-        }
     }
 
     /// 文本填充色与它的缓存判别值（纯色以外的样式一律按黑色绘制，与旧行为一致）。
@@ -3557,61 +3541,58 @@ impl TinySkiaRender {
         // `Buffer::new + set_text + shape_until_scroll`，只重放缓存的字形任务。
         // 字形坐标口径与 cosmic-text 的 `Buffer::draw` 完全一致，见 [`TextLayout`]。
         let layout_key = self.text_layout_key(text, 0);
-        let (jobs, text_line_w, text_block_h) = match self.cached_text_layout(&layout_key) {
-            Some(layout) => (Arc::clone(&layout.jobs), layout.line_w, layout.block_h),
-            None => {
-                let (jobs, text_line_w, text_block_h) = {
-                    let mut font_system = self.font_system.lock().unwrap();
-                    let mut buffer = Buffer::new(&mut font_system, metrics);
-                    let mut buffer = buffer.borrow_with(&mut font_system);
+        let (jobs, text_line_w, text_block_h) = if let Some(layout) = self.cached_text_layout(&layout_key) { (Arc::clone(&layout.jobs), layout.line_w, layout.block_h) } else {
+            let (jobs, text_line_w, text_block_h) = {
+                let mut font_system = self.font_system.lock().unwrap();
+                let mut buffer = Buffer::new(&mut font_system, metrics);
+                let mut buffer = buffer.borrow_with(&mut font_system);
 
-                    // max_width 转为物理像素后再按超采样倍率放大（render 空间）
-                    let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
-                    buffer.set_size(max_width, None);
+                // max_width 转为物理像素后再按超采样倍率放大（render 空间）
+                let max_width = text.max_width.map(|w| w as f32 * self.scale_factor * ss);
+                buffer.set_size(max_width, None);
 
-                    // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
-                    let (style, flags) = self.style_attrs(text.font.style);
-                    let attrs = Attrs::new()
-                        .family(self.family_for(&text.font.family))
-                        .weight(map_weight(text.font.weight))
-                        .style(style)
-                        .cache_key_flags(flags);
-                    buffer.set_text(&text.content, &attrs, Shaping::Advanced);
-                    buffer.shape_until_scroll(true);
+                // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
+                let (style, flags) = self.style_attrs(text.font.style);
+                let attrs = Attrs::new()
+                    .family(self.family_for(&text.font.family))
+                    .weight(map_weight(text.font.weight))
+                    .style(style)
+                    .cache_key_flags(flags);
+                buffer.set_text(&text.content, &attrs, Shaping::Advanced);
+                buffer.shape_until_scroll(true);
 
-                    // 与实际光栅化同一布局量行宽/块高：字体族不同、多行、max_width 软换行
-                    // 都由此得到正确位图尺寸（旧实现只画一行会裁掉后续行）。
-                    let mut text_line_w = 0.0f32;
-                    let mut text_block_h = render_line_height;
-                    let mut jobs: Vec<GlyphJob> = Vec::new();
-                    for run in buffer.layout_runs() {
-                        if run.line_w > text_line_w {
-                            text_line_w = run.line_w;
-                        }
-                        let bottom = run.line_top + run.line_height;
-                        if bottom > text_block_h {
-                            text_block_h = bottom;
-                        }
-                        let line_y = run.line_y as i32;
-                        for glyph in run.glyphs.iter() {
-                            let pg = glyph.physical((0., 0.), 1.0);
-                            jobs.push(GlyphJob {
-                                cache_key: pg.cache_key,
-                                x: pg.x,
-                                y: line_y + pg.y,
-                            });
-                        }
+                // 与实际光栅化同一布局量行宽/块高：字体族不同、多行、max_width 软换行
+                // 都由此得到正确位图尺寸（旧实现只画一行会裁掉后续行）。
+                let mut text_line_w = 0.0f32;
+                let mut text_block_h = render_line_height;
+                let mut jobs: Vec<GlyphJob> = Vec::new();
+                for run in buffer.layout_runs() {
+                    if run.line_w > text_line_w {
+                        text_line_w = run.line_w;
                     }
-                    (jobs, text_line_w, text_block_h)
-                };
-                let jobs = Arc::new(jobs);
-                self.store_text_layout(layout_key, Arc::new(TextLayout {
-                    jobs: Arc::clone(&jobs),
-                    line_w: text_line_w,
-                    block_h: text_block_h,
-                }));
+                    let bottom = run.line_top + run.line_height;
+                    if bottom > text_block_h {
+                        text_block_h = bottom;
+                    }
+                    let line_y = run.line_y as i32;
+                    for glyph in run.glyphs {
+                        let pg = glyph.physical((0., 0.), 1.0);
+                        jobs.push(GlyphJob {
+                            cache_key: pg.cache_key,
+                            x: pg.x,
+                            y: line_y + pg.y,
+                        });
+                    }
+                }
                 (jobs, text_line_w, text_block_h)
-            }
+            };
+            let jobs = Arc::new(jobs);
+            self.store_text_layout(layout_key, Arc::new(TextLayout {
+                jobs: Arc::clone(&jobs),
+                line_w: text_line_w,
+                block_h: text_block_h,
+            }));
+            (jobs, text_line_w, text_block_h)
         };
 
         // 高分辨率临时位图（render 空间）：尺寸 = render 文本尺寸 + 两侧各 PAD×ss 余量
@@ -3836,7 +3817,7 @@ impl TinySkiaRender {
         let sf = self.scale_factor;
         let mut cache = self.text_bitmap_cache.lock().unwrap();
         for layer in layers {
-            for shape in layer.shapes.iter() {
+            for shape in &layer.shapes {
                 if cull {
                     spans.push(self.shape_device_y_span(shape, &cache, sf));
                 }
@@ -3847,17 +3828,14 @@ impl TinySkiaRender {
                 if snap.bitmaps.contains_key(&key) {
                     continue; // 同一帧内同段文本重复出现（列表同名列），只算一次
                 }
-                let bmp = match cache.get(&key) {
-                    Some(hit) => {
-                        perf::bump(&perf::TEXT_HIT);
-                        hit.clone()
-                    }
-                    None => {
-                        perf::bump(&perf::TEXT_MISS);
-                        let fresh = Arc::new(self.rasterize_text_bitmap(text, color));
-                        Self::cache_text_insert(&mut cache, key.clone(), fresh.clone());
-                        fresh
-                    }
+                let bmp = if let Some(hit) = cache.get(&key) {
+                    perf::bump(&perf::TEXT_HIT);
+                    hit.clone()
+                } else {
+                    perf::bump(&perf::TEXT_MISS);
+                    let fresh = Arc::new(self.rasterize_text_bitmap(text, color));
+                    Self::cache_text_insert(&mut cache, key.clone(), fresh.clone());
+                    fresh
                 };
                 snap.bitmaps.insert(key, bmp);
             }
@@ -3967,11 +3945,10 @@ impl TinySkiaRender {
                 if draw_y < 0 || (draw_y as u32) >= pixmap_height {
                     continue;
                 }
-                if let Some((_, clip_y1, _, clip_y2)) = clip_rect {
-                    if draw_y < *clip_y1 || draw_y >= *clip_y2 {
+                if let Some((_, clip_y1, _, clip_y2)) = clip_rect
+                    && (draw_y < *clip_y1 || draw_y >= *clip_y2) {
                         continue;
                     }
-                }
             }
             let dst_row_start = (draw_y as usize) * (pixmap_width as usize);
             let src_row_start = (by as usize) * (bmp_w as usize);
@@ -3981,11 +3958,10 @@ impl TinySkiaRender {
                     if draw_x < 0 || (draw_x as u32) >= pixmap_width {
                         continue;
                     }
-                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect {
-                        if draw_x < *clip_x1 || draw_x >= *clip_x2 {
+                    if let Some((clip_x1, _, clip_x2, _)) = clip_rect
+                        && (draw_x < *clip_x1 || draw_x >= *clip_x2) {
                             continue;
                         }
-                    }
                 }
                 let src_idx = (src_row_start + bx as usize) * 4;
                 let sa = cached.data[src_idx + 3];
@@ -4107,31 +4083,28 @@ impl TinySkiaRender {
                 } else {
                     // 主实例串行路径：保持本地 3 槽 LRU，行为完全不变。
                     let mut slots = self.clip_mask.lock().unwrap();
-                    let entry = match slots.iter().position(|c| c.key == key) {
-                        Some(pos) => {
-                            self.clip_mask_hits.fetch_add(1, Ordering::Relaxed);
-                            slots.remove(pos)
-                        }
-                        None => {
-                            self.clip_mask_misses.fetch_add(1, Ordering::Relaxed);
-                            if slots.len() >= CLIP_MASK_SLOTS {
-                                let mut c = slots.remove(0);
-                                let (ox, oy, ow, oh) = c.filled;
-                                clear_mask_region(&mut c.mask, ox, oy, ow, oh);
-                                c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                                c.key = key;
-                                c.filled = region;
-                                c
-                            } else {
-                                ClipMaskCache {
-                                    mask: {
-                                        let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
-                                        m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                                        m
-                                    },
-                                    key,
-                                    filled: region,
-                                }
+                    let entry = if let Some(pos) = slots.iter().position(|c| c.key == key) {
+                        self.clip_mask_hits.fetch_add(1, Ordering::Relaxed);
+                        slots.remove(pos)
+                    } else {
+                        self.clip_mask_misses.fetch_add(1, Ordering::Relaxed);
+                        if slots.len() >= CLIP_MASK_SLOTS {
+                            let mut c = slots.remove(0);
+                            let (ox, oy, ow, oh) = c.filled;
+                            clear_mask_region(&mut c.mask, ox, oy, ow, oh);
+                            c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                            c.key = key;
+                            c.filled = region;
+                            c
+                        } else {
+                            ClipMaskCache {
+                                mask: {
+                                    let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                                    m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                                    m
+                                },
+                                key,
+                                filled: region,
                             }
                         }
                     };
@@ -4590,11 +4563,10 @@ impl Render for TinySkiaRender {
             shape = shape.with_alpha(alpha);
         }
 
-        if let Ok(mut layers) = self.layers.write() {
-            if !layers.is_empty() {
+        if let Ok(mut layers) = self.layers.write()
+            && !layers.is_empty() {
                 layers[0].shapes.push(shape);
             }
-        }
     }
 
     fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
@@ -4658,8 +4630,8 @@ impl Render for TinySkiaRender {
         if was_identity {
             self.output_size = (width, height);
         }
-        if let Ok(mut pixmap) = self.pixmap.write() {
-            if let Some(mut next) = Pixmap::new(width, height) {
+        if let Ok(mut pixmap) = self.pixmap.write()
+            && let Some(mut next) = Pixmap::new(width, height) {
                 // 新面先整幅铺底色，再把新旧重叠区逐行拷回：旧内容原位保留，
                 // 新暴露的右/下条带是主题底色而非未初始化的黑（最大化过渡黑边修复）。
                 let [r, g, b, a] = self.clear_rgba;
@@ -4680,7 +4652,6 @@ impl Render for TinySkiaRender {
                 }
                 *pixmap = next;
             }
-        }
         // buffer 被重建，本帧需整幅拷贝 + 全量提交；画面像素虽仍有效（旧内容+底色），
         // 但保守标记不可复用，待本次提交后恢复。文本缓存不失效（缩放因子未变）。
         self.frame_reusable = false;
@@ -5029,7 +5000,7 @@ impl Render for TinySkiaRender {
         let canvas_area = pw as i64 * ph as i64;
         // 判据用并集包围盒而非逐矩形面积和：后者把重叠区重复计数，滚动重叠脏带时
         // 会虚高越过 60%，实际只改了窄窄一条却付整幅 swizzle 的代价。
-        let bbox_over = bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        let bbox_over = bounds.is_some_and(|b| bounds_area(b) > canvas_area * 6 / 10);
         // **C2** 「包围盒假全量」拆多矩形：包围盒越过 60% 但**真实并集**很小（例如左右两栏
         // 各一条窄滚动脏带、tooltip 在左上而光标在右下）时，旧策略要把整幅 12MB pixmap
         // 重排一遍。改走下面的逐矩形分支：只重排真正变过的像素、逐矩形提交。
@@ -5192,8 +5163,8 @@ impl Render for TinySkiaRender {
                         // 该取整口径对放大与降采样两个方向都成立。
                         let ox0 = rx * out_w / pw;
                         let oy0 = ry * out_h / ph;
-                        let ox1 = (((rx + rw) * out_w) + pw - 1) / pw;
-                        let oy1 = (((ry + rh) * out_h) + ph - 1) / ph;
+                        let ox1 = ((rx + rw) * out_w).div_ceil(pw);
+                        let oy1 = ((ry + rh) * out_h).div_ceil(ph);
                         if ox1 <= ox0 || oy1 <= oy0 {
                             continue;
                         }
@@ -5336,7 +5307,7 @@ impl Render for TinySkiaRender {
         // **C2**：本路径 `dst` 恒整幅拷（呈现层按全幅上传，属 §5「不做」清单），
         // 故 split 只收敛**提交矩形列表**，不省像素拷贝；仍登记 burden 以便与
         // `render_to_buffer` 的读数对齐、并为将来局部上传留出判据。
-        let bbox_over = bounds.map_or(false, |b| bounds_area(b) > canvas_area * 6 / 10);
+        let bbox_over = bounds.is_some_and(|b| bounds_area(b) > canvas_area * 6 / 10);
         let split = bbox_over
             && perf::K_DAMAGE_SPLIT.get()
             && !full
@@ -5406,19 +5377,13 @@ impl Render for TinySkiaRender {
         match self.take_frame_damage() {
             // 本帧无变化：交出空像素切片 + `Some(空)`，呈现层据此跳过提交。
             FrameDamage::Skip => sink(&[], self.width, self.height, Some(Vec::new())),
-            FrameDamage::Full => match self.pixmap.read() {
-                Ok(pix) => sink(pix.data(), self.width, self.height, None),
-                Err(_) => {
-                    tracing::error!("present_rgba: 读取 pixmap 失败");
-                    sink(&[], self.width, self.height, Some(Vec::new()));
-                }
+            FrameDamage::Full => if let Ok(pix) = self.pixmap.read() { sink(pix.data(), self.width, self.height, None) } else {
+                tracing::error!("present_rgba: 读取 pixmap 失败");
+                sink(&[], self.width, self.height, Some(Vec::new()));
             },
-            FrameDamage::Rects(rects) => match self.pixmap.read() {
-                Ok(pix) => sink(pix.data(), self.width, self.height, Some(rects)),
-                Err(_) => {
-                    tracing::error!("present_rgba: 读取 pixmap 失败");
-                    sink(&[], self.width, self.height, Some(Vec::new()));
-                }
+            FrameDamage::Rects(rects) => if let Ok(pix) = self.pixmap.read() { sink(pix.data(), self.width, self.height, Some(rects)) } else {
+                tracing::error!("present_rgba: 读取 pixmap 失败");
+                sink(&[], self.width, self.height, Some(Vec::new()));
             },
         }
         // 呈现完成后 pixmap 就是"上一帧画面"，保持原样不清空、不交换：
@@ -5557,8 +5522,8 @@ impl Render for TinySkiaRender {
 
     fn restore_background(&mut self) {
         // C2′：区域快照优先，只读借用（同一快照可在一帧内恢复多次）。
-        if let Ok(regions) = self.saved_background_regions.read() {
-            if let Some(snapshots) = regions.as_ref() {
+        if let Ok(regions) = self.saved_background_regions.read()
+            && let Some(snapshots) = regions.as_ref() {
                 if let Ok(mut pixmap) = self.pixmap.write() {
                     let stride = self.width as usize * 4;
                     let data = pixmap.data_mut();
@@ -5581,24 +5546,21 @@ impl Render for TinySkiaRender {
                 }
                 return;
             }
-        }
-        if let Ok(saved) = self.saved_background.read() {
-            if let Some(bg) = saved.as_ref() {
+        if let Ok(saved) = self.saved_background.read()
+            && let Some(bg) = saved.as_ref() {
                 if let Ok(mut pixmap) = self.pixmap.write() {
                     pixmap.data_mut().copy_from_slice(bg.data());
                 }
                 // 整幅恢复背景，画面全变，需全量提交
                 self.full_damage.store(true, Ordering::Relaxed);
             }
-        }
     }
 
     fn has_saved_background(&self) -> bool {
-        if let Ok(saved) = self.saved_background.read() {
-            if saved.is_some() {
+        if let Ok(saved) = self.saved_background.read()
+            && saved.is_some() {
                 return true;
             }
-        }
         self.saved_background_regions
             .read()
             .map(|r| r.is_some())
@@ -6357,7 +6319,7 @@ mod clip_mask_render_tests {
             ((0.0, 16.0, 16.0, 16.0), Color::rgb(0, 0, 255), (8, 24)),
             ((16.0, 16.0, 16.0, 16.0), Color::rgb(255, 255, 0), (24, 24)),
         ];
-        for &(clip, color, _) in clips.iter() {
+        for &(clip, color, _) in &clips {
             fill_clipped(&r, clip, color);
         }
         // 第一块再画一次：它的槽已被驱逐，必须重建遮罩且只影响自己的象限。
@@ -8134,7 +8096,7 @@ mod image_draw_perf_tests {
         // 新版：冷帧（预乘表空）→ 稳态（命中，取 5 帧最小）
         let mut r_new = TinySkiaRender::new(w, h);
         r_new.scale_factor = sf;
-        let draw_new = |r: &TinySkiaRender| { for img in imgs.iter() { r.draw_image_shape(img); } };
+        let draw_new = |r: &TinySkiaRender| { for img in &imgs { r.draw_image_shape(img); } };
         let cold = { let t = Instant::now(); draw_new(&r_new); t.elapsed().as_secs_f64() * 1e6 };
         let mut steady = f64::MAX;
         for _ in 0..5 { let t = Instant::now(); draw_new(&r_new); steady = steady.min(t.elapsed().as_secs_f64() * 1e6); }
@@ -8145,7 +8107,7 @@ mod image_draw_perf_tests {
         let mut old = f64::MAX;
         for _ in 0..5 {
             let t = Instant::now();
-            for img in imgs.iter() { old_path_draw_image(&r_old, img); }
+            for img in &imgs { old_path_draw_image(&r_old, img); }
             old = old.min(t.elapsed().as_secs_f64() * 1e6);
         }
 
@@ -8211,7 +8173,7 @@ mod damage_bounds_tests {
         let full = true;
         let use_full = full
             || rects.is_empty()
-            || bounds.map_or(false, |b| bounds_area(b) > 2400i64 * 1600 * 6 / 10);
+            || bounds.is_some_and(|b| bounds_area(b) > 2400i64 * 1600 * 6 / 10);
         assert!(use_full);
     }
 }
@@ -8271,7 +8233,7 @@ mod m101_ab {
             (0, 0, 0, 0),
         ];
         let mut mark = vec![0u8; pw * ph];
-        for &(x, y, w, h) in rects.iter() {
+        for &(x, y, w, h) in &rects {
             for py in y.max(0)..(y + h).min(ph as i32) {
                 for px in x.max(0)..(x + w).min(pw as i32) {
                     mark[py as usize * pw + px as usize] = 1;
@@ -8346,11 +8308,10 @@ mod m101_ab {
                 if p < 0 || p >= hi_canvas {
                     continue;
                 }
-                if let Some((c0, c1)) = clip {
-                    if p < c0 || p >= c1 {
+                if let Some((c0, c1)) = clip
+                    && (p < c0 || p >= c1) {
                         continue;
                     }
-                }
                 naive.push(k);
             }
             let want: Vec<i32> = (lo..hi).collect();
@@ -8418,7 +8379,7 @@ mod m101_ab {
 /// - 内容用 AA 路径逐带填充，经 `DrawAttr::clip_mask` 裁剪（条带补绘的裁剪边界正是
 ///   历史残影缺陷的落点）；
 /// - 每帧累积 `STEPS` 位移（含正负、大小、奇偶），逐字节对照参考实例。
-/// 负向对照：同一画面改用「无外扩的裸条带」补绘，打印超差数（不硬断言，供日志观察效果）。
+///   负向对照：同一画面改用「无外扩的裸条带」补绘，打印超差数（不硬断言，供日志观察效果）。
 #[cfg(test)]
 mod scroll_blit_roundtrip_tests {
     use super::*;

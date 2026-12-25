@@ -330,7 +330,7 @@ impl MenuBar {
             if it.checked {
                 need += 16.0;
             }
-            if it.submenu.as_ref().map_or(false, |s| !s.is_empty()) {
+            if it.submenu.as_ref().is_some_and(|s| !s.is_empty()) {
                 need += 16.0;
             }
             w = w.max(need);
@@ -395,8 +395,8 @@ impl MenuBar {
         }
 
         // 2. 级联二级面板命中（先判：其紧贴一级面板右侧，两者不重叠）
-        if let Some((sx, sy, sw, sh)) = self.sub_panel_rect() {
-            if mx >= sx && mx <= sx + sw && my >= sy && my <= sy + sh {
+        if let Some((sx, sy, sw, sh)) = self.sub_panel_rect()
+            && mx >= sx && mx <= sx + sw && my >= sy && my <= sy + sh {
                 let si = self.open_sub_index.unwrap();
                 let mi = self.open_menu_index.unwrap();
                 let subs = self.menus[mi].submenu.as_ref()
@@ -415,7 +415,6 @@ impl MenuBar {
                 }
                 return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
             }
-        }
 
         // 3. 一级下拉面板展开时，判断是否点击面板内
         if let Some((px, py, pw, ph)) = self.submenu_content_rect() {
@@ -426,7 +425,7 @@ impl MenuBar {
                 if idx < items.len() {
                     let item = &items[idx];
                     // 分支项（含子面板）：保持展开，重注册刷新悬停与级联状态
-                    if item.submenu.as_ref().map_or(false, |s| !s.is_empty()) {
+                    if item.submenu.as_ref().is_some_and(|s| !s.is_empty()) {
                         self.open_sub_index = Some(idx);
                         self.sub_hover_shared.store(-1, Ordering::Relaxed);
                         return MenuBarClickAction::Expand(self.create_overlay_entry(source_id));
@@ -454,7 +453,7 @@ impl MenuBar {
     /// - 滑过某个带子菜单的顶级菜单 → 展开/切换到该项（`Register`）；
     /// - 滑到下拉面板内 → 保持展开并更新子项悬停；
     /// - 指针离开菜单栏与面板 → 收起（`Unregister`）。
-    /// 返回 (菜单栏变化, 面板变化, Overlay 动作)。
+    ///   返回 (菜单栏变化, 面板变化, Overlay 动作)。
     pub fn handle_mouse_move(&mut self, mx: f32, my: f32, source_id: u64) -> (bool, bool, MenuBarHoverAction) {
         let screen_y = self.y - self.scroll_offset;
         let mut base_changed = false;
@@ -475,12 +474,12 @@ impl MenuBar {
         }
 
         // 是否落在当前展开面板（屏幕矩形）内
-        let over_panel = self.submenu_content_rect().map_or(false, |(px, py, pw, ph)| {
+        let over_panel = self.submenu_content_rect().is_some_and(|(px, py, pw, ph)| {
             let sy = py - self.scroll_offset;
             mx >= px && mx <= px + pw && my >= sy && my <= sy + ph
         });
         // 是否落在级联二级面板（屏幕矩形）内
-        let over_sub = self.sub_panel_rect().map_or(false, |(sx, sy, sw, sh)| {
+        let over_sub = self.sub_panel_rect().is_some_and(|(sx, sy, sw, sh)| {
             let sy = sy - self.scroll_offset;
             mx >= sx && mx <= sx + sw && my >= sy && my <= sy + sh
         });
@@ -500,7 +499,7 @@ impl MenuBar {
                 .menus
                 .get(i)
                 .and_then(|m| m.submenu.as_ref())
-                .map_or(false, |s| !s.is_empty());
+                .is_some_and(|s| !s.is_empty());
             if has_submenu {
                 if self.open_menu_index != Some(i) {
                     self.open_menu_by_hover(i);
@@ -658,7 +657,7 @@ impl MenuBar {
             Box::new(move |mx: f32, my: f32| -> bool {
                 let in_panel = mx >= px && mx <= px + pw && my >= py && my <= py + ph;
                 let in_bar = mx >= bx && mx <= bx + bw && my >= by && my <= by + bh;
-                let in_sub = sub_rect_for_click.map_or(false, |(sx, sy, sw, sh)| {
+                let in_sub = sub_rect_for_click.is_some_and(|(sx, sy, sw, sh)| {
                     mx >= sx && mx <= sx + sw && my >= sy && my <= sy + sh
                 });
                 in_panel || in_bar || in_sub
@@ -692,7 +691,7 @@ impl MenuBar {
         let menu_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(pal.panel_bg.clone()),
+                color_style: ColorStyle::Color(pal.panel_bg),
             }),
             clip_mask: None,
             transform: None,
@@ -700,7 +699,7 @@ impl MenuBar {
         render.draw_shape(Shape::Rectangle(ShapeAttr(menu_rect, menu_draw_attr)));
 
         let border_width = 1.0;
-        let border_color = pal.panel_border.clone();
+        let border_color = pal.panel_border;
         let border_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
@@ -727,7 +726,7 @@ impl MenuBar {
                 let sep_draw_attr = DrawAttr {
                     stroke_attr: None,
                     fill_attr: Some(FillAttr {
-                        color_style: ColorStyle::Color(pal.separator.clone()),
+                        color_style: ColorStyle::Color(pal.separator),
                     }),
                     clip_mask: None,
                     transform: None,
@@ -742,7 +741,7 @@ impl MenuBar {
                 let item_draw_attr = DrawAttr {
                     stroke_attr: None,
                     fill_attr: Some(FillAttr {
-                        color_style: ColorStyle::Color(pal.item_hover_bg.clone()),
+                        color_style: ColorStyle::Color(pal.item_hover_bg),
                     }),
                     clip_mask: None,
                     transform: None,
@@ -751,16 +750,16 @@ impl MenuBar {
             }
 
             let text_color = if item.enabled {
-                pal.item_text.clone()
+                pal.item_text
             } else {
-                pal.item_disabled_text.clone()
+                pal.item_disabled_text
             };
             // 勾选前缀（DSL checked:true）：项文字前画 ✓ 标记，文本右移 16px
             let mut text_x = x + 10.0;
             if item.checked {
                 let cy = item_y + item_height / 2.0;
                 crate::common::icon_draw::draw_check(
-                    render, x + 6.0, cy - 6.0, 12.0, 1.8, pal.item_text.clone(),
+                    render, x + 6.0, cy - 6.0, 12.0, 1.8, pal.item_text,
                 );
                 text_x += 16.0;
             }
@@ -773,16 +772,16 @@ impl MenuBar {
                 let shortcut_x = x + menu_width - render.get_text_width(shortcut, 12.0) - 10.0;
                 let shortcut_text = Text::new(shortcut_x as i32, (item_y + (item_height - 14.0) / 2.0) as i32, shortcut.clone())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
-                let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.shortcut_text.clone())));
+                let shortcut_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.shortcut_text)));
                 render.draw_shape(Shape::Text(ShapeAttr(shortcut_text, shortcut_draw_attr)));
             }
 
             // 级联分支项右侧箭头（几何右向 chevron，提示悬停展开子面板）
-            if item.submenu.as_ref().map_or(false, |s| !s.is_empty()) {
+            if item.submenu.as_ref().is_some_and(|s| !s.is_empty()) {
                 let acx = x + menu_width - 16.0;
                 let acy = item_y + item_height / 2.0;
                 crate::common::icon_draw::draw_chevron(
-                    render, acx, acy, 3.5, 4.0, 1.6, pal.shortcut_text.clone(), b'r',
+                    render, acx, acy, 3.5, 4.0, 1.6, pal.shortcut_text, b'r',
                 );
             }
         }
@@ -795,7 +794,7 @@ impl MenuBar {
         let bg_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(pal.bar_bg.clone()),
+                color_style: ColorStyle::Color(pal.bar_bg),
             }),
             clip_mask: None,
             transform: None,
@@ -810,9 +809,9 @@ impl MenuBar {
 
             let menu_rect = Rectangle::new(x_offset as i32, self.y as i32, menu_width as i32, self.height as i32);
             let menu_color = if is_open || is_hovered {
-                pal.bar_hover_bg.clone()
+                pal.bar_hover_bg
             } else {
-                pal.bar_bg.clone()
+                pal.bar_bg
             };
             let menu_draw_attr = DrawAttr {
                 stroke_attr: None,
@@ -827,7 +826,7 @@ impl MenuBar {
             // 文字左内边距 = item_padding/2，垂直按字号居中。
             let text = Text::new((x_offset + self.item_padding / 2.0) as i32, (self.y + (self.height - self.font_size) / 2.0) as i32, menu.label.clone())
                 .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.bar_text.clone())));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pal.bar_text)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
 
             x_offset += menu_width;
@@ -837,7 +836,7 @@ impl MenuBar {
         let bottom_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(pal.bottom_line.clone()),
+                color_style: ColorStyle::Color(pal.bottom_line),
             }),
             clip_mask: None,
             transform: None,

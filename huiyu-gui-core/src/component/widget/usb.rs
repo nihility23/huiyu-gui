@@ -357,11 +357,10 @@ mod watch {
 
     pub(super) fn set_listener(listener: Option<UsbHotplugListener>) -> bool {
         // 先停旧监听（重复注册以最后一次为准）
-        if let Ok(mut guard) = WATCHER.lock() {
-            if let Some(old) = guard.take() {
+        if let Ok(mut guard) = WATCHER.lock()
+            && let Some(old) = guard.take() {
                 old.stop.store(true, Ordering::SeqCst);
             }
-        }
         let Some(listener) = listener else {
             return true;
         };
@@ -390,7 +389,7 @@ mod watch {
                         .into_iter()
                         .map(|d| (d.id.clone(), d))
                         .collect();
-                    for (id, device) in now.iter() {
+                    for (id, device) in &now {
                         if !last.contains_key(id) {
                             listener(&UsbHotplugEvent {
                                 connected: true,
@@ -398,7 +397,7 @@ mod watch {
                             });
                         }
                     }
-                    for (id, device) in last.iter() {
+                    for (id, device) in &last {
                         if !now.contains_key(id) {
                             listener(&UsbHotplugEvent {
                                 connected: false,

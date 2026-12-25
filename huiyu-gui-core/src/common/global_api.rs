@@ -171,9 +171,9 @@ pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 /// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（把这条写死）：登记完成后，任何窗口的任何内容
 /// 界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有四道口（优先级由高到低）：
 /// - **运行期按页即时显隐**：[`set_persistent_visible`]——唯一「调用即见效」
-/// 的口，压过下面三层，按「窗 × 页」持久登记；
+///   的口，压过下面三层，按「窗 × 页」持久登记；
 /// - **页面自述（静态首选）**：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`）——解析时
-/// 自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
+///   自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
 /// - **运行期整窗**：[`set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
 /// - **运行期名单**：[`retain_persistent_on`] / [`exclude_persistent_on`]（进程级、逐字匹配，见下）。
 ///
@@ -384,7 +384,7 @@ where
 /// 互等 ⇒ 死锁（表现为两个页面一起卡住，不是崩溃）。两条规避任选其一：
 /// - **单向依赖**：约定只由「发起方」写「接收方」，接收方不回写发起方；
 /// - **只投递意图**：改不动就退化成 [`request_view_update`] + 对端 `on_update` 里自己消费
-/// （该路径全程不取对端锁，天然无环）。
+///   （该路径全程不取对端锁，天然无环）。
 ///
 /// 返回值：闭包的产出原样交出；三种失败原因见 [`ViewAccessError`]。改完模型**不会**自动
 /// 回灌视图——视图重绘由调用方按需要 [`request_data_sync`] / [`request_view_update`] 触发
@@ -1503,14 +1503,14 @@ pub fn request_data_sync_fields(view_id: ViewId, fields: &[&str]) {
 /// 与 [`with_view_mut`] 的分工（两者互补，不是二选一）：
 /// - 知道自己要改对端哪几行、且对端模型可达 ⇒ [`with_view_mut`] 直接写模型（不绕 `on_update`）；
 /// - 只想让对端「自己重新算一遍」（分页位置、远端时间戳、缓存过期）⇒ 本函数，
-/// 全程**不取对端视图锁**，天然没有 [`with_view_mut`] 那条锁环风险。
+///   全程**不取对端视图锁**，天然没有 [`with_view_mut`] 那条锁环风险。
 ///
 /// 边界（必须知道，否则又会变成新的静默失效）：
 /// - 视图必须仍挂在一个**存活窗口**上；已随窗口销毁、或本身就是常驻层这类无窗视图 ⇒ 消息无处投递；
 /// - `on_update` 跑的是对端自己的逻辑，本函数只保证「会去调」，不保证「改了什么」；
 /// - 需要顺带回灌集合绑定的，回调里再调 [`request_data_sync`]（`on_update` 里调它**是有效的**，
-/// 因为那已处在泵之外的一条独立 await 上——但**不要**在 `on_update` 里直接 `sync_view_data`，
-/// 那会去 try_lock 自己正持着的那把视图锁，静默空操作，见 [`WidgetFactory::on_dirty_update`] 注释）。
+///   因为那已处在泵之外的一条独立 await 上——但**不要**在 `on_update` 里直接 `sync_view_data`，
+///   那会去 try_lock 自己正持着的那把视图锁，静默空操作，见 [`WidgetFactory::on_dirty_update`] 注释）。
 ///
 /// 返回 `false` = 该 `view_id` 已不在全局视图注册表里（视图销毁 / id 记错）。
 /// 注意这**不代表** `on_update` 一定跑成——是否真执行还取决于窗口存活与渲染让路，
@@ -2298,7 +2298,7 @@ pub async fn write_file(target: &str, bytes: &[u8]) -> Result<(), String> {
 ///
 /// - **桌面**：读真实文件系统（`pick_file` 返回的绝对路径直接可用），读不到再回落动态资源表；
 /// - **Web / Android / iOS**：`pick_file` 返回的是字节已注册进动态资源表的 `picked://...`，
-/// 本接口即从该表取回；传真实路径会得 `Err`（沙箱内根本读不到），文案会说明这一点。
+///   本接口即从该表取回；传真实路径会得 `Err`（沙箱内根本读不到），文案会说明这一点。
 ///
 /// 文本导入（CSV / JSON / 配置）请用 [`read_text`]，它带 UTF-8 解码失败的可处置提示。
 pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
@@ -2558,13 +2558,12 @@ pub async fn set_layout_direction(id: &str, direction: &str) -> bool {
 ///
 /// - `w`：文本自然宽（单行即整段估算宽；无 padding/margin ⇒ 纯文本估算宽）。
 /// - `h`：`multiline: true` 时按 `max_width` 折行估行数（`max_lines > 0` 再截断）× 行高；
-/// 否则单行高（约 `font-size`）。
+///   否则单行高（约 `font-size`）。
 ///
 /// **口径边界（务必诚实）**：这是**布局侧估算**、非渲染侧真实字形 shaping。cosmic-text 真机排版宽度
 /// 与 1em/0.75em 启发式存在差异，折行数可能相差 ±1 行，故本 API 面向「`wrap_content` 尺寸调试 /
 /// 自绘预排」，**不承诺与光栅像素逐位相等**。需要与渲染完全同源的度量请走渲染上下文
 /// （`Render::get_text_width`）。
-
 pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f32) {
     use huiyu_gui_ui::tree::locate::content_size_with_context;
     use huiyu_gui_ui::tree::tokenizer::AttrValue;
@@ -2641,9 +2640,9 @@ pub fn cancel_reports_dropped() -> u64 {
 /// 边界：
 /// - **release 无效**（编译出常量 0），它不是生产开关；
 /// - 一次性的，且仅当主线程已进入 `incremental-render` 档时才被消费（泵侧的同一渲染
-/// 调用不消费），否则忙等会落在 ui-loop 上、只验出「泵停摆」；
+///   调用不消费），否则忙等会落在 ui-loop 上、只验出「泵停摆」；
 /// - 忙等会真的把主线程按住，`HYGUI_RENDER_DEADLOCK_MS` 超阈后看门狗会 dump 并（若开启）
-/// 取消回调——这正是要读的读数。
+///   取消回调——这正是要读的读数。
 pub fn request_render_hang(ms: u64) {
     crate::app::main_phase::request_render_hang(ms)
 }
@@ -2759,6 +2758,8 @@ mod i18n_facade_tests {
         i18n::set_locale("");
     }
 
+    // 测试串行锁：故意跨 await 持有以隔离进程级 i18n 全局状态，所有用例按同一顺序获取，不构成死锁
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn set_locale_replays_tr_bindings_across_views_without_rebuild() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

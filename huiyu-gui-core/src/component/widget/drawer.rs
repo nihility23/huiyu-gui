@@ -186,8 +186,8 @@ impl Drawer {
         if let Ok(mut w) = wp.lock() {
             use crate::operation::clickable::Clickable;
             // Input：聚焦并按点击位置定位光标
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if !input.is_disabled {
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && !input.is_disabled {
                     if let Some(dir) = input.step_button_dir(mx, my) {
                         let before = input.text.clone();
                         input.apply_step(dir);
@@ -209,16 +209,14 @@ impl Drawer {
                     }
                     return true;
                 }
-            }
             // TextArea：聚焦并开始拖拽选区
-            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if !textarea.is_readonly {
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && !textarea.is_readonly {
                     textarea.set_focused(true);
                     textarea.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());
                     return true;
                 }
-            }
             // Button：置按下态并以 @click handler 名冒泡（value=handler，走事件 value 兜底路由）
             if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                 btn.is_pressed = true;
@@ -260,14 +258,13 @@ impl Drawer {
                 return true;
             }
             // Slider：按下定位并冒泡 @change
-            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
-                if slider.handle_mouse_click(mx, my) {
+            if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>()
+                && slider.handle_mouse_click(mx, my) {
                     self.pending_events.push(
                         Event::new(EventType::Change, cid).with_value(slider.event_value()),
                     );
                     return true;
                 }
-            }
             // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误关闭）
             return true;
         }
@@ -277,21 +274,19 @@ impl Drawer {
     pub fn handle_mouse_release(&mut self) {
         self.is_pressed = false;
         // 内容子组件的按下态复位（Button 按住高亮 / Input 选区拖拽 / Slider 拖拽）
-        for dc in self.content_children.iter() {
+        for dc in &self.content_children {
             if let Ok(mut w) = dc.widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     btn.is_pressed = false;
                 }
-                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                    if input.is_dragging {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                    && input.is_dragging {
                         input.end_drag_selection();
                     }
-                }
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                    if textarea.is_dragging {
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                    && textarea.is_dragging {
                         textarea.end_drag_selection();
                     }
-                }
             }
         }
     }
@@ -439,7 +434,7 @@ impl Drawer {
     /// Drawer 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
     /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
     /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
-    /// 记录相对面板原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
+    ///   记录相对面板原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
     ///
     /// 参数由「子件切片」改为**宿主节点**：隐式竖排本身就是一个流式容器，它的
     /// `gravity`/`justify-content` 声明只写在宿主身上，口径同
@@ -644,7 +639,7 @@ impl Drawer {
     pub fn position_children(&mut self) {
         let ox = self.x;
         let oy = self.y;
-        for dc in self.content_children.iter_mut() {
+        for dc in &mut self.content_children {
             let ax = ox + dc.base_x;
             let ay = oy + dc.base_y;
             if let Ok(mut w) = dc.widget.lock() {
@@ -686,12 +681,11 @@ impl Drawer {
 
     /// 清除除 `keep` 外所有内容子组件的输入焦点（同一时刻只有一个输入源）
     fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) {
-        for dc in self.content_children.iter() {
-            if let Some(k) = keep {
-                if std::sync::Arc::ptr_eq(&k, &dc.widget) {
+        for dc in &self.content_children {
+            if let Some(k) = keep
+                && std::sync::Arc::ptr_eq(k, &dc.widget) {
                     continue;
                 }
-            }
             if let Ok(mut w) = dc.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && input.is_number {
@@ -732,8 +726,8 @@ impl Drawer {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     if c == '\n' || c == '\r' {
                         ta.insert_newline();
                     } else {
@@ -746,7 +740,6 @@ impl Drawer {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -780,11 +773,10 @@ impl Drawer {
                         return true;
                     }
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     return ta.handle_key(key, mods);
                 }
-            }
         }
         false
     }
@@ -801,12 +793,11 @@ impl Drawer {
                     input.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused {
                     ta.set_ime_preedit(Some(text.to_string()));
                     return true;
                 }
-            }
         }
         false
     }
@@ -829,8 +820,8 @@ impl Drawer {
                     }
                     return true;
                 }
-            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused && !ta.is_readonly {
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused && !ta.is_readonly {
                     ta.commit_ime_text(text);
                     if cid != 0 {
                         self.pending_events.push(
@@ -839,7 +830,6 @@ impl Drawer {
                     }
                     return true;
                 }
-            }
         }
         false
     }
@@ -880,11 +870,10 @@ impl Drawer {
         if !self.is_visible {
             return 0;
         }
-        if let Some(wp) = self.focused_child_ptr() {
-            if let Ok(w) = wp.lock() {
+        if let Some(wp) = self.focused_child_ptr()
+            && let Ok(w) = wp.lock() {
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
-        }
         0
     }
 
@@ -895,12 +884,10 @@ impl Drawer {
             None => return false,
         };
         if let Ok(mut w) = wp.lock() {
-            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
-                if input.is_focused { return input.tick_cursor(); }
-            }
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
-                if ta.is_focused { return ta.tick_cursor(); }
-            }
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                && input.is_focused { return input.tick_cursor(); }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
+                && ta.is_focused { return ta.tick_cursor(); }
         }
         false
     }
@@ -963,7 +950,7 @@ impl Widget for Drawer {
     /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
-        for dc in self.content_children.iter() {
+        for dc in &self.content_children {
             if crate::component::widget::focus_util::is_focusable_tag(&dc.tag) {
                 ids.push(dc.id);
             }
@@ -1024,12 +1011,11 @@ impl Widget for Drawer {
         if let Some(dc) = self.content_children.iter().find(|dc| dc.id == id) {
             return Some((dc.widget.clone(), (0.0, 0.0)));
         }
-        for dc in self.content_children.iter() {
-            if let Ok(cw) = dc.widget.lock() {
-                if let Some(found) = cw.dnd_inner_find(id) {
+        for dc in &self.content_children {
+            if let Ok(cw) = dc.widget.lock()
+                && let Some(found) = cw.dnd_inner_find(id) {
                     return Some(found);
                 }
-            }
         }
         None
     }

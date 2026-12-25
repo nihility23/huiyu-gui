@@ -284,10 +284,9 @@ fn try_parse_video_stbl(data: &[u8], stbl: &BoxHdr, mdhd: &Option<BoxHdr>) -> Op
     // stco / co64：每个 chunk 的数据偏移
     let chunk_offsets = if let Some(co64) = find_child(data, stbl, "co64") {
         parse_stco(data, &co64, true)
-    } else if let Some(stco) = find_child(data, stbl, "stco") {
-        parse_stco(data, &stco, false)
     } else {
-        return None;
+        let stco = find_child(data, stbl, "stco")?;
+        parse_stco(data, &stco, false)
     };
 
     // stsc：sample → chunk 归属，并据此累加出每个 sample 的文件偏移
@@ -686,10 +685,9 @@ fn try_parse_audio_stbl(data: &[u8], stbl: &BoxHdr) -> Option<AudioTrack> {
     }
     let chunk_offsets = if let Some(c) = find_child(data, stbl, "co64") {
         parse_stco(data, &c, true)
-    } else if let Some(c) = find_child(data, stbl, "stco") {
-        parse_stco(data, &c, false)
     } else {
-        return None;
+        let c = find_child(data, stbl, "stco")?;
+        parse_stco(data, &c, false)
     };
     let stsc = find_child(data, stbl, "stsc")?;
     let offsets = parse_sample_offsets(data, &stsc, &chunk_offsets, &sizes)?;

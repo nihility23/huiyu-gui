@@ -230,13 +230,11 @@ fn key_from_token(tok: &str, lower: &str) -> ShortcutKey {
     if tok.chars().count() == 1 {
         return ShortcutKey::Char(lower.chars().next().unwrap_or(' '));
     }
-    if let Some(rest) = lower.strip_prefix('f') {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-            if let Ok(n) = rest.parse::<u8>() {
+    if let Some(rest) = lower.strip_prefix('f')
+        && !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+            && let Ok(n) = rest.parse::<u8>() {
                 return ShortcutKey::F(n);
             }
-        }
-    }
     let named = match lower {
         "enter" | "return" => "Enter",
         "tab" => "Tab",

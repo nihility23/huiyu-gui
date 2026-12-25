@@ -141,7 +141,7 @@ impl ToolBar {
 
     /// 清除所有按钮的按下态（鼠标释放时调用）
     pub fn clear_pressed(&mut self) {
-        for b in self.buttons.iter_mut() {
+        for b in &mut self.buttons {
             b.is_pressed = false;
         }
     }
@@ -160,7 +160,7 @@ impl ToolBar {
 
     /// 清除所有按钮悬停/按下态（鼠标移出工具栏时调用）
     pub fn clear_states(&mut self) {
-        for btn in self.buttons.iter_mut() {
+        for btn in &mut self.buttons {
             btn.is_hovered = false;
             btn.is_pressed = false;
         }

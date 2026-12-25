@@ -165,7 +165,7 @@ pub(crate) fn polygon_path(polygon: &Polygon) -> Option<BezPath> {
     pb.move_to(Point::new(first.x as f64, first.y as f64));
     // 与 tiny-skia 后端一致：对全部点（含首点）各发一次 line_to，闭合语义由
     // close_path 补齐，重复的首点不会产生可见差异。
-    for p in polygon.points.iter() {
+    for p in &polygon.points {
         pb.line_to(Point::new(p.x as f64, p.y as f64));
     }
     pb.close_path();
@@ -176,7 +176,7 @@ pub(crate) fn polygon_path(polygon: &Polygon) -> Option<BezPath> {
 pub(crate) fn polyline_path(polyline: &Polyline) -> Option<BezPath> {
     let mut pb = BezPath::new();
     let mut has_segment = false;
-    for sub in polyline.subpaths.iter() {
+    for sub in &polyline.subpaths {
         if sub.len() < 2 {
             continue;
         }

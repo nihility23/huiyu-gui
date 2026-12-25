@@ -161,13 +161,11 @@ impl Notification {
         }
 
         // 检查是否需要开始淡出
-        if !self.is_fading_out && self.duration_ms > 0 {
-            if let Some(show_time) = self.show_time {
-                if Instant::now() >= show_time + Duration::from_millis(self.duration_ms) {
+        if !self.is_fading_out && self.duration_ms > 0
+            && let Some(show_time) = self.show_time
+                && Instant::now() >= show_time + Duration::from_millis(self.duration_ms) {
                     self.start_fade_out();
                 }
-            }
-        }
 
         // 更新淡出动画
         if self.is_fading_out {

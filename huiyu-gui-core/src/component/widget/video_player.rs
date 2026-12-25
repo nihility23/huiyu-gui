@@ -842,11 +842,10 @@ fn restart(pb: &mut Playback) {
         _ => None,
     };
     let mut dec = Decoder::new();
-    if let Some(bytes) = &avcc {
-        if let Some((_, sps_pps)) = parse_avc_config(bytes) {
+    if let Some(bytes) = &avcc
+        && let Some((_, sps_pps)) = parse_avc_config(bytes) {
             let _ = dec.decode(&sps_pps);
         }
-    }
     pb.decoder = Some(dec);
     if let Some(p) = &pb.player {
         let _ = p.try_seek(Duration::ZERO);
@@ -897,7 +896,7 @@ fn decode_mjpeg_rgba(payload: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         // 灰度（1 通道/像素）：复制到 RGB。
         n if n == npix => {
             let mut buf = Vec::with_capacity(npix * 4);
-            for &g in rgb.iter() {
+            for &g in &rgb {
                 buf.extend_from_slice(&[g, g, g, 255]);
             }
             buf
@@ -931,13 +930,11 @@ fn feed_one(pb: &mut Playback) -> bool {
             }
             let au = avcc_to_annexb(&data[start..end], ls);
             pb.pending_pts.push_back(sample.pts);
-            if let Some(dec) = &mut pb.decoder {
-                if let Ok(Some(frame)) = dec.decode(&au) {
-                    if let Some(pts) = pb.pending_pts.pop_front() {
+            if let Some(dec) = &mut pb.decoder
+                && let Ok(Some(frame)) = dec.decode(&au)
+                    && let Some(pts) = pb.pending_pts.pop_front() {
                         insert_reorder(&mut pb.reorder, &mut pb.end_pts, pts, Decoded::H264(Arc::new(frame)));
                     }
-                }
-            }
             true
         }
         Mode::Flv { samples, length_size, .. } => {
@@ -952,13 +949,11 @@ fn feed_one(pb: &mut Playback) -> bool {
             let au = avcc_to_annexb(&samples[pb.feed_idx].data, ls);
             pb.feed_idx += 1;
             pb.pending_pts.push_back(pts);
-            if let Some(dec) = &mut pb.decoder {
-                if let Ok(Some(frame)) = dec.decode(&au) {
-                    if let Some(pts) = pb.pending_pts.pop_front() {
+            if let Some(dec) = &mut pb.decoder
+                && let Ok(Some(frame)) = dec.decode(&au)
+                    && let Some(pts) = pb.pending_pts.pop_front() {
                         insert_reorder(&mut pb.reorder, &mut pb.end_pts, pts, Decoded::H264(Arc::new(frame)));
                     }
-                }
-            }
             true
         }
         Mode::Raw { nals, fps } => {
@@ -974,12 +969,11 @@ fn feed_one(pb: &mut Playback) -> bool {
             let au = nal.au.clone();
             if slice {
                 let pts = (pb.emitted as f64 * (1_000_000.0 / fps)) as i64;
-                if let Some(dec) = &mut pb.decoder {
-                    if let Ok(Some(frame)) = dec.decode(&au) {
+                if let Some(dec) = &mut pb.decoder
+                    && let Ok(Some(frame)) = dec.decode(&au) {
                         pb.emitted += 1;
                         insert_reorder(&mut pb.reorder, &mut pb.end_pts, pts, Decoded::H264(Arc::new(frame)));
                     }
-                }
             } else if let Some(dec) = &mut pb.decoder {
                 let _ = dec.decode(&au);
             }
@@ -1061,8 +1055,8 @@ fn present_frame(shared: &Arc<Mutex<VideoShared>>, decoded: &Decoded) {
     // 帧率由解码节拍 + vsync 决定，不再受 33ms tick 压顶。
     // 视频帧 alpha 恒 255（yuv420_to_rgba / vp9_frame_to_rgba 生成），预乘 == 原值。
     let layer = shared.lock().unwrap().stream_layer.clone();
-    if let Some(layer) = layer {
-        if layer.push_frame(&rgba, width, height) {
+    if let Some(layer) = layer
+        && layer.push_frame(&rgba, width, height) {
             let mut s = shared.lock().unwrap();
             s.frame_seq += 1;
             s.frame = Some(VideoFrame { rgba, width, height });
@@ -1072,7 +1066,6 @@ fn present_frame(shared: &Arc<Mutex<VideoShared>>, decoded: &Decoded) {
             return;
         }
         // 层被拒（尺寸非法/已释放）：静默回落 UI 光栅。
-    }
 
     let mut s = shared.lock().unwrap();
     s.frame_seq += 1;
@@ -1250,25 +1243,23 @@ mod tests {
 
         for (i, (pts, decoded)) in frames.iter().enumerate() {
             // 首/尾几帧为淡入/淡出黑场，额外 dump 中间帧以校验色彩转换链路。
-            if i < 3 || i == frames.len() / 2 || i == frames.len() - 1 {
-                if let Decoded::Vp9(f) = decoded {
-                    if let Some(rgba) = vp9_frame_to_rgba(f) {
+            if (i < 3 || i == frames.len() / 2 || i == frames.len() - 1)
+                && let Decoded::Vp9(f) = decoded
+                    && let Some(rgba) = vp9_frame_to_rgba(f) {
                         let path = out_dir.join(format!("engine_f{i:03}_pts{pts}.png"));
                         if let Some(im) = image::RgbaImage::from_raw(f.width, f.height, rgba) {
                             im.save(&path).unwrap();
                             println!("dumped {} {}x{}", path.display(), f.width, f.height);
                         }
                     }
-                }
-            }
         }
         assert!(!frames.is_empty(), "VP9 应经 rusty_vp9 至少解出一帧");
     }
 
     /// MJPEG 引擎路径 headless dump（`#[ignore]`）：验证自写 `mkv_demux` 抽取 V_MJPEG 轨
     /// + `rusty_jpeg` 逐帧无状态解码出帧链路（**已解绑 oximedia**，默认无 feature 构建即可出帧）。
-    /// 前置：`huiyu-gui-example/assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_mjpeg.mkv`（单 MJPEG 视频轨）。
-    /// 运行：cargo test -p huiyu-gui-core dump_mjpeg -- --nocapture --ignored
+    ///   前置：`huiyu-gui-example/assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_mjpeg.mkv`（单 MJPEG 视频轨）。
+    ///   运行：cargo test -p huiyu-gui-core dump_mjpeg -- --nocapture --ignored
     #[test]
     #[ignore]
     fn dump_mjpeg() {

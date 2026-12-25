@@ -155,10 +155,9 @@ impl Widget for GaugeWidget {
         let fill_w = (self.width * ratio) as i32;
         let bar = self
             .pressed_color
-            .clone()
             .filter(|_| self.pressed)
-            .or_else(|| self.hover_color.clone().filter(|_| self.hovered))
-            .unwrap_or_else(|| self.bar_color.clone());
+            .or_else(|| self.hover_color.filter(|_| self.hovered))
+            .unwrap_or_else(|| self.bar_color);
         if fill_w > 0 {
             let fill = Rectangle::new(self.x as i32, (mid_y - 8.0) as i32, fill_w, 16);
             let fill_attr =

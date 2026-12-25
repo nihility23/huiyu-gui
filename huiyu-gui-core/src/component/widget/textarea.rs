@@ -291,9 +291,8 @@ impl TextArea {
         if self.selection_start.is_some() && self.selection_end.is_some() {
             self.delete_selection();
         }
-        if let Some(max) = self.maxlength {
-            if self.text.chars().count() >= max { return; }
-        }
+        if let Some(max) = self.maxlength
+            && self.text.chars().count() >= max { return; }
         let byte_idx = self.char_index_to_byte(self.cursor);
         self.text.insert(byte_idx, c);
         self.cursor += 1;
@@ -1224,13 +1223,12 @@ impl TextArea {
         }
         self.is_dragging = false;
         let selected = self.get_selected_text();
-        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
-            if start == end {
+        if let (Some(start), Some(end)) = (self.selection_start, self.selection_end)
+            && start == end {
                 self.selection_start = None;
                 self.selection_end = None;
                 return None;
             }
-        }
         selected
     }
 
@@ -1744,7 +1742,7 @@ impl Widget for TextArea {
                 let lines = self.get_lines();
                 let mut global_offset = 0usize; // 当前逻辑行首字符的全局 char 索引
                 let mut wrapped_idx = 0usize;   // 当前可视行（换行后）索引
-                for line in lines.iter() {
+                for line in &lines {
                     let line_len = line.chars().count();
                     let line_start = global_offset;
                     let line_end = global_offset + line_len; // 不含换行符

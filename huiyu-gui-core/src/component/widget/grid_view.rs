@@ -239,13 +239,13 @@ impl GridView {
     /// 漏掉这一步会表现为「筛完还剩一段拖得动的空白」「点亮一条不存在的数据」。
     fn clamp_after_row_change(&mut self) {
         let cells = self.effective_cell_count();
-        if self.selected_index.map_or(false, |i| i >= self.item_count) {
+        if self.selected_index.is_some_and(|i| i >= self.item_count) {
             self.selected_index = None;
         }
-        if self.hovered_index.map_or(false, |i| i >= cells) {
+        if self.hovered_index.is_some_and(|i| i >= cells) {
             self.hovered_index = None;
         }
-        if self.pending_press.map_or(false, |(i, _, _)| i >= cells) {
+        if self.pending_press.is_some_and(|(i, _, _)| i >= cells) {
             self.pending_press = None;
         }
         let max = self.get_max_scroll_offset();
@@ -505,11 +505,10 @@ impl GridView {
                 break;
             }
             let resolved = self.resolve_cell_text(&text, idx);
-            if let Ok(v) = resolved.trim().trim_end_matches("px").trim().parse::<f32>() {
-                if v.is_finite() && v > 0.0 {
+            if let Ok(v) = resolved.trim().trim_end_matches("px").trim().parse::<f32>()
+                && v.is_finite() && v > 0.0 {
                     best = Some(best.map_or(v, |b: f32| b.max(v)));
                 }
-            }
         }
         best.unwrap_or(base).max(0.0)
     }
@@ -518,11 +517,10 @@ impl GridView {
     fn row_tops_arc(&self) -> Arc<Vec<f32>> {
         let cols = self.column_count();
         let cells = self.effective_cell_count();
-        if let Some((c, w, n, tops)) = self.row_tops_cache.borrow().as_ref() {
-            if *c == cols && *w == self.width && *n == cells {
+        if let Some((c, w, n, tops)) = self.row_tops_cache.borrow().as_ref()
+            && *c == cols && *w == self.width && *n == cells {
                 return Arc::clone(tops);
             }
-        }
         let rows = cells.div_ceil(cols);
         let gap = self.cell_gap.max(0.0);
         let base = self.base_cell_height().max(0.0);
@@ -652,9 +650,9 @@ impl GridView {
             let tops = self.row_tops_arc();
             let rows = tops.len().saturating_sub(1);
             let rel = my - self.y + self.scroll_offset;
-            match row_index_at_var(&tops, rel, rows) {
-                Some(r) => r as f32,
-                None => return None,
+            {
+                let r = row_index_at_var(&tops, rel, rows)?;
+                r as f32
             }
         } else {
             let pitch = self.row_pitch();
@@ -909,7 +907,7 @@ impl GridView {
 
         // 判据 1：循环上界取自基座，区间外的单元一次都不访问。
         let cells = self.visible_cells();
-        for index in cells.iter() {
+        for index in &cells {
             let (cx, cy, cw, ch) = self.cell_rect(index);
             let is_hovered = self.hovered_index == Some(index);
             let is_selected = self.selected_index == Some(index);
@@ -1136,7 +1134,7 @@ impl GridView {
                     AttrValue::String(s) | AttrValue::Interpolation(s) => Some(s.as_str()),
                     _ => None,
                 })
-                .map(Elide::from_str)
+                .map(Elide::from_dsl)
                 .unwrap_or(Elide::None);
             let lines = text_overflow::wrap_and_elide(render, &text, font_size, w, max_lines, mode);
             // 行高与 Label::effective_line_height 同源：显式 `line-height` 优先，否则 font_size + 4。
@@ -1221,12 +1219,11 @@ impl GridView {
         // （advice §64：与 List 同口径，否则带 `name` 字段的行在网格里仍取不到自己）。
         result = List::resolve_field_vars(&result, index, &self.data);
         result = List::resolve_dollar_fields(&result, index, &self.data);
-        if let Some(item) = self.data.get(index) {
-            if item.get_value("name").is_none() {
+        if let Some(item) = self.data.get(index)
+            && item.get_value("name").is_none() {
                 let display = item.display_value();
                 result = result.replace("$name", &display).replace("{{name}}", &display);
             }
-        }
         result
     }
 }

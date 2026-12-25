@@ -264,7 +264,7 @@ impl HostState {
                 let _ = ready_tx.send(None);
 
                 // 为每个请求创建一个新的 Player 并回交（包进中立的 AudioPlayer）。
-                for reply in req_rx.iter() {
+                for reply in &req_rx {
                     let player = Arc::new(AudioPlayer {
                         inner: Arc::new(rodio::Player::connect_new(&mixer)),
                     });
@@ -340,8 +340,8 @@ mod tests {
         let frames = samples.len() / ch as usize;
         let secs = frames as f64 / rate as f64;
         eprintln!("AAC 解码: channels={ch} rate={rate} frames={frames} 时长={secs:.2}s");
-        assert!(ch >= 1 && ch <= 8, "声道数异常: {ch}");
-        assert!(rate >= 8000 && rate <= 96000, "采样率异常: {rate}");
+        assert!((1..=8).contains(&ch), "声道数异常: {ch}");
+        assert!((8000..=96000).contains(&rate), "采样率异常: {rate}");
         // 源音轨 ~46.6s：至少应解出绝大部分（阈值 40s，容错边缘丢帧）
         assert!(secs > 40.0, "解码时长过短({secs:.2}s)，疑似提前终止");
     }

@@ -12,3 +12,9 @@ target
 # slidep PPT 工具本地缓存
 .slidep/
 *.js
+*.bmp
+*.xlsx
+.sheet-materials
+.gui-test
+output
+reports

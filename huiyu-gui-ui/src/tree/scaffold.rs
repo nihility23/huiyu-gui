@@ -123,11 +123,10 @@ impl ViewModelScaffold {
                 TokKind::Template => fields_in_braces(&t.text, &mut fields),
                 TokKind::Word => {
                     // $field 约定
-                    if let Some(rest) = t.text.strip_prefix('$') {
-                        if let Some(id) = leading_ident(rest) {
+                    if let Some(rest) = t.text.strip_prefix('$')
+                        && let Some(id) = leading_ident(rest) {
                             fields.insert(id);
                         }
-                    }
                 }
                 _ => {}
             }
@@ -176,27 +175,24 @@ fn gather_callbacks(node: &UiNode, out: &mut BTreeSet<String>) {
     for it in &node.items {
         match it {
             Item::Attr(a) => {
-                if a.name().starts_with("on-") {
-                    if let Some(v) = a.value.first() {
+                if a.name().starts_with("on-")
+                    && let Some(v) = a.value.first() {
                         let name = v.text.trim().trim_matches('"').trim_matches('\'').trim_start_matches('@').to_string();
                         if !name.is_empty() && leading_ident(&name).is_some() {
                             out.insert(name);
                         }
                     }
-                }
             }
             Item::Pseudo(p) => {
                 for sub in &p.items {
-                    if let Item::Attr(a) = sub {
-                        if a.name().starts_with("on-") {
-                            if let Some(v) = a.value.first() {
+                    if let Item::Attr(a) = sub
+                        && a.name().starts_with("on-")
+                            && let Some(v) = a.value.first() {
                                 let name = v.text.trim().trim_matches('"').trim_matches('\'').trim_start_matches('@').to_string();
                                 if !name.is_empty() && leading_ident(&name).is_some() {
                                     out.insert(name);
                                 }
                             }
-                        }
-                    }
                 }
             }
             Item::Child(c) => gather_callbacks(c, out),

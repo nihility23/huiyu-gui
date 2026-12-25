@@ -212,11 +212,10 @@ pub fn marquee_select(groups: &[MarqueeGroup], band: (f32, f32, f32, f32)) -> Op
     let mut best_key = (0usize, 0usize);
     for group in groups {
         // 规则 1：容器被橡皮筋整个罩住 → 选容器本身（其所在的上层组会含它），不下钻到子件组。
-        if let Some(container) = group.container {
-            if contains(band, container) {
+        if let Some(container) = group.container
+            && contains(band, container) {
                 continue;
             }
-        }
         let hits: Vec<usize> = group
             .children
             .iter()
@@ -1714,9 +1713,9 @@ mod tests {
     /// token），故 `parse → serialize` 对含运算符/引号/逗号的表达式同样逐字节还原；表达式写法
     /// 一旦在往返中被重新 tokenize 或重排空格，本条即失配——那正是「设计器存盘把好页面改坏」的
     /// 事故形态，只看代码看不出来。
-    /// 条件分支指令取样纳入 `conditional_branch.ui`：`if` / `else-if` / `else` 作为普通属性名
-    /// `name: value` 由通用词法按原样键捕获（`else-if` 连字符与 `min-width` 同类），故 parse→serialize
-    /// 仍 diff-free；一旦这三关键字在往返中被误当保留字重排或丢弃，本条即失配。
+    /// 条件分支组件取样纳入 `conditional_branch.ui`：`Case` / `When` / `Else` 作为普通标签名、
+    /// `condition: {{...}}` 作为普通属性键由通用词法按原文捕获，故 parse→serialize
+    /// 仍 diff-free；一旦这些标签或属性在往返中被误当保留字重排或丢弃，本条即失配。
     #[test]
     fn d3_full_flow_roundtrip_is_lossless() {
         for name in ["button.ui", "form.ui", "binding_expression.ui", "conditional_branch.ui"] {

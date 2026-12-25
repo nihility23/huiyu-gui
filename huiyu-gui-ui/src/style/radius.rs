@@ -1,7 +1,6 @@
 //! 圆角半径模块
 //! 
 /// 定义四角圆角半径的数据结构，用于实现圆角矩形等效果。
-
 use crate::style::unit::Unit;
 
 /// 圆角半径结构体
@@ -9,6 +8,7 @@ use crate::style::unit::Unit;
 /// 分别存储四个角的圆角半径值，
 /// 用于创建圆角矩形和圆角边框。
 #[derive(Debug,Copy, Clone, PartialEq)]
+#[derive(Default)]
 pub struct Radius{
     /// 左上角圆角半径
     pub top_left: Unit,
@@ -20,16 +20,6 @@ pub struct Radius{
     pub bottom_right: Unit,
 }
 
-impl Default for Radius{
-    fn default() -> Radius{
-        Radius{
-            top_left: Unit::default(),
-            top_right: Unit::default(),
-            bottom_left: Unit::default(),
-            bottom_right: Unit::default(),
-        }
-    }
-}
 impl Radius{
     pub fn new(top_left: Unit, top_right: Unit, bottom_left: Unit, bottom_right: Unit) -> Self{
         Self{

@@ -115,7 +115,7 @@ fn is_asset_noise_dir(name: &str) -> bool {
 /// 两种受支持的布局（见 [`crate_asset_roots`]）：
 /// 1. workspace 根的直接子目录即成员 crate：`<root>/<member>/assets/`（历史口径）；
 /// 2. 成员 crate 再收进一层分组目录：`<root>/crates/<member>/assets/`（本项目布局）。
-/// 分组目录用 [`CRATE_GROUP_DIRS`] 白名单识别，且只探一层，保持「一次惰性发现、之后不再扫盘」。
+///    分组目录用 [`CRATE_GROUP_DIRS`] 白名单识别，且只探一层，保持「一次惰性发现、之后不再扫盘」。
 fn collect_asset_roots_at(base: &Path, roots: &mut Vec<PathBuf>) -> bool {
     let Ok(rd) = std::fs::read_dir(base) else { return false };
     let mut found = false;
@@ -135,8 +135,8 @@ fn collect_asset_roots_at(base: &Path, roots: &mut Vec<PathBuf>) -> bool {
             continue;
         }
         // 布局 2：分组目录下一级的成员 crate 自带 assets/
-        if CRATE_GROUP_DIRS.contains(&name.as_str()) {
-            if let Ok(inner) = std::fs::read_dir(&sub) {
+        if CRATE_GROUP_DIRS.contains(&name.as_str())
+            && let Ok(inner) = std::fs::read_dir(&sub) {
                 for member in inner.flatten() {
                     let member = member.path();
                     let Some(mn) = member.file_name().and_then(|s| s.to_str()) else { continue };
@@ -149,7 +149,6 @@ fn collect_asset_roots_at(base: &Path, roots: &mut Vec<PathBuf>) -> bool {
                     }
                 }
             }
-        }
     }
     found
 }

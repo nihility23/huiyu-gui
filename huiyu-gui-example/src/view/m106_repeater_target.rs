@@ -271,7 +271,7 @@ mod tests {
     fn m106_target_page_shape_clears_the_incremental_gate() {
         let view = global_api::create_view("ui/ac/m106_repeater_target").expect("view not registered");
         let ui = view.get_ui_content();
-        let tree = parse_layout(&ui);
+        let tree = parse_layout(ui);
 
         // ① 全页恰有一个 Repeater：多于一个时闸门按「顶层 Repeater 变化数」判，本轮只放行一个。
         let mut repeaters = Vec::new();

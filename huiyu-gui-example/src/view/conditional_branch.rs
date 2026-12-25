@@ -1,24 +1,24 @@
-//! 条件分支指令演示页（`if` / `else-if` / `else`，兄弟互斥显隐的语法糖）
+//! 条件分支组件演示页（`Case` / `When` / `Else`，以组件形式提供条件）
 //!
-//! 本页演示新增的**条件分支指令**：在 `.ui` 里给**连续兄弟组件**标注 `if` / `else-if` / `else`，
-//! 框架在建窗注册时把一条条件链折叠成各分支的 `hidden: {{表达式}}`（见
-//! `WidgetFactory::transform_conditional_branches`），命中语义交给运行期既有 `hidden` 通道
+//! 本页演示**条件分支组件**：在 `.ui` 的 `Case` 容器里按序写 `When { condition: {{...}} ... }` 与
+//! 可选 `Else { ... }`，框架在解析期把结构节点脱糖为各分支的 `hidden: {{表达式}}`（见
+//! `huiyu_gui_ui::tree::case_when::fold_case_when`），命中语义交给运行期既有 `hidden` 通道
 //! （布局绑定 → `eval_binding_expr` 解析 → 重排 → `is_hidden_component` 级联截断）。因此：
 //! 求值为真的**第一个**分支照常构建，其余分支整棵子树**不建件、不占位、不渲染、不响应事件**。
 //! **不新写第二个求值器**——复用  的单一求值出口。
 //!
 //! 五个演示分区（对应计划）：
-//! 1. **三分支互斥**：`if / else-if / else` 随 `mode` 切换，恰一支可见。
-//! 2. **无 else · 全不命中即全隐**：只写 `if / else-if`，都不满足时两块都不显示。
-//! 3. **Repeater 行作用域**：委托模板里的 `if / else` 按**每行** `done` 字段独立显隐
+//! 1. **三分支互斥**：`Case` + 两个 `When` + `Else` 随 `mode` 切换，恰一支可见。
+//! 2. **无 Else · 全不命中即全隐**：只写 `When`，都不满足时两块都不显示。
+//! 3. **Repeater 行作用域**：委托模板里的 `Case / When / Else` 按**每行** `done` 字段独立显隐
 //!    （行字段能整条解出 ⇒ 按行烘成字面，见 `repeater::bake_hidden_expression`）。
-//! 4. **嵌套容器内 if/else**：分支落在一个 `VLayout`（含子树）与一个 `Label` 之间，验证级联整棵子树。
+//! 4. **嵌套容器内 Case/When/Else**：分支落在一个 `VLayout`（含子树）与一个 `Label` 之间，验证级联整棵子树。
 //! 5. **短路与失败容错**：条件 `show && (100 / denom >= 0)` —— `show=false` 时 `&&` **短路**、
 //!    除法式子根本不参与（不炸）；`show=true, denom=0` 时除法**失败** ⇒ 去重诊断 + 该件的
 //!    `hidden` **保持原值不翻面**（定案 A 的属性级冻结，故可能出现「命中支仍可见」），
 //!    **绝不整块消失、绝不 panic**。
 //!
-//! 已知边界：`if` 加在 `Badge` 根上不生效（`is_hidden_component` 对 Badge 的 `hidden` 有自有语义）；
+//! 已知边界：`hidden` 加在 `Badge` 根上有自有语义（`is_hidden_component` 不走常规显隐截断）；
 //! List/Tree/Table 的**虚拟化行**行作用域条件属 Phase 2，本页只覆盖 Repeater（Phase 1）。
 //!
 //! 根为 `VLayout`（非 `Window`）：进入本页为原地替换，「← 返回首页」走
@@ -29,7 +29,7 @@ use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 
 /// Repeater 行作用域演示数据项：`done` 为 `"true"` / `"false"` 文本，委托模板里的
-/// `if: {{done}}` / `else: true` 折叠出的 `hidden` 表达式按**当前行**的 `done` 求值。
+/// `When { condition: {{done}} }` / `Else` 折叠出的 `hidden` 表达式按**当前行**的 `done` 求值。
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct CondRow {
     #[key]
@@ -45,14 +45,14 @@ impl CondRow {
     }
 }
 
-/// 条件分支指令演示视图模型。
+/// 条件分支组件演示视图模型。
 #[view("ui/ac/conditional_branch.ui")]
 pub struct ConditionalBranchDemo {
     /// ① 三分支互斥的模式值：0=模式A / 1=模式B / 其余=兜底 else
     pub mode: i32,
     /// ② 分数：驱动「无 else 全不命中」（>90 优秀 / >60 及格 / 其余两块都隐）
     pub score: i32,
-    /// ④ 嵌套开关：驱动容器内 `if / else` 两套子树
+    /// ④ 嵌套开关：驱动容器内 `Case / When / Else` 两套子树
     pub nested: bool,
     /// ⑤ 短路守卫位：false 时 `&&` 短路、除法不参与
     pub show: bool,
@@ -127,14 +127,14 @@ impl ConditionalBranchDemo {
     /// 翻转所有行的 done，演示各行按**自身**字段独立重算显隐（行作用域反应式）
     #[callback]
     async fn flip_rows(&mut self) {
-        for r in self.rows.iter_mut() {
+        for r in &mut self.rows {
             r.done = if r.done == "true" { "false".to_string() } else { "true".to_string() };
         }
         let done_cnt = self.rows.iter().filter(|r| r.done == "true").count();
         self.status = format!("③ 已翻转各行完成状态：现 {} 行为『已完成』", done_cnt);
     }
 
-    // ===== ④ 嵌套容器内 if/else =====
+    // ===== ④ 嵌套容器内 Case/When/Else =====
 
     /// 切换 nested，展开块与收起块互斥显隐（其中展开块是一整棵子树）
     #[callback]
@@ -171,7 +171,7 @@ impl ConditionalBranchDemo {
 mod tests {
     use huiyu_gui::core::common::global_api;
 
-    /// 门禁侧钉子：本页必须真的把 `if/else-if/else` 写进 `.ui`，且五个分区各有落点，
+    /// 门禁侧钉子：本页必须真的把 `Case`/`When`/`Else` 写进 `.ui`，且五个分区各有落点，
     /// 控制回调齐备；根为 VLayout（原地进入/返回）。
     #[test]
     fn conditional_branch_view_is_registered_and_layout_root() {
@@ -180,16 +180,17 @@ mod tests {
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "conditional_branch empty content");
         assert!(!global_api::check_ui_is_window_root("ui/ac/conditional_branch"));
-        // 三种指令关键字都在页面里出现
-        assert!(ui.contains("if: {{mode == 0}}"), "missing if directive");
-        assert!(ui.contains("else-if: {{mode == 1}}"), "missing else-if directive");
-        assert!(ui.contains("else: true"), "missing else directive");
-        // ② 无 else 段：两处阈值条件
-        assert!(ui.contains("if: {{score > 90}}"), "missing score>90 branch");
-        assert!(ui.contains("else-if: {{score > 60}}"), "missing score>60 branch");
+        // 三种组件标签都在页面里出现
+        assert!(ui.contains("Case {"), "missing Case container");
+        assert!(ui.contains("When { condition: {{mode == 0}}"), "missing mode==0 When");
+        assert!(ui.contains("When { condition: {{mode == 1}}"), "missing mode==1 When");
+        assert!(ui.contains("Else {"), "missing Else branch");
+        // ② 无 Else 段：两处阈值条件
+        assert!(ui.contains("When { condition: {{score > 90}}"), "missing score>90 branch");
+        assert!(ui.contains("When { condition: {{score > 60}}"), "missing score>60 branch");
         // ③ Repeater 行作用域
         assert!(ui.contains("model: {{rows}}"), "missing repeater model");
-        assert!(ui.contains("if: {{done}}"), "missing row-scope if");
+        assert!(ui.contains("When { condition: {{done}}"), "missing row-scope When");
         // ⑤ 短路 / 失败容错表达式
         assert!(ui.contains("{{show && (100 / denom >= 0)}}"), "missing short-circuit condition");
         for h in [

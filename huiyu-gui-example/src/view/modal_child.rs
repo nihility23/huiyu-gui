@@ -31,10 +31,7 @@ fn dump_button_rects(tag: &str, ids: &[&str]) {
         let hit = global_api::with_widget_by_id::<Button, _>(id, |b| {
             got = Some((b.x, b.y, b.width, b.height));
         });
-        match (hit, got) {
-            (true, Some((x, y, w, h))) => debug!("[{tag}] rect id={id} x={x} y={y} w={w} h={h}"),
-            _ => debug!("[{tag}] rect id={id} MISS"),
-        }
+        if let (true, Some((x, y, w, h))) = (hit, got) { debug!("[{tag}] rect id={id} x={x} y={y} w={w} h={h}") } else { debug!("[{tag}] rect id={id} MISS") }
     }
 }
 

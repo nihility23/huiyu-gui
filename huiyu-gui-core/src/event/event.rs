@@ -271,7 +271,7 @@ impl EventType {
     /// 
     /// # 返回值
     /// 返回对应的 EventType 枚举值，如果字符串不匹配则返回 None
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn from_dsl(s: &str) -> Option<Self> {
         match s {
             "click" => Some(EventType::Click),
             "contextmenu" => Some(EventType::ContextMenu),
@@ -396,7 +396,7 @@ pub struct Event {
 impl Clone for Event {
     fn clone(&self) -> Self {
         Self {
-            event_type: self.event_type.clone(),
+            event_type: self.event_type,
             widget_id: self.widget_id,
             value: self.value.clone(),
             old_value: self.old_value.clone(),

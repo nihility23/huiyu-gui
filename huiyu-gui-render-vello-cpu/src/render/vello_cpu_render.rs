@@ -465,23 +465,20 @@ impl VelloCpuRender {
                 .faces()
                 .find(|face| !before.contains(&face.id))
                 .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
-            match actual {
-                Some(actual) => {
-                    tracing::debug!(
-                        "vello-cpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
-                        alias,
-                        path,
-                        actual
-                    );
-                    registered_path_family.insert(path, actual.clone());
-                    font_aliases.insert(alias.to_ascii_lowercase(), actual);
-                }
-                None => tracing::warn!(
-                    "vello-cpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+            if let Some(actual) = actual {
+                tracing::debug!(
+                    "vello-cpu: 注册字体 '{}' 已加载（路径 {}，实际族名 '{}'）",
                     alias,
-                    path
-                ),
-            }
+                    path,
+                    actual
+                );
+                registered_path_family.insert(path, actual.clone());
+                font_aliases.insert(alias.to_ascii_lowercase(), actual);
+            } else { tracing::warn!(
+                "vello-cpu: 注册字体 '{}'（路径 {}）未在字体库中产生新字面，已忽略",
+                alias,
+                path
+            ) }
         }
         let font_system = FontSystem::new_with_locale_and_db_and_fallback(
             "zh-CN".to_string(),
@@ -512,16 +509,13 @@ impl VelloCpuRender {
             .into_iter()
             .find(|candidate| known_families.contains(*candidate))
             .map(|candidate| candidate.to_string());
-        match family_fallback.as_deref() {
-            Some(fallback) => tracing::debug!(
-                "vello-cpu: 字体族替身 '{}'（库内族名 {} 条）",
-                fallback,
-                known_families.len()
-            ),
-            None => tracing::debug!(
-                "vello-cpu: 字体库中无已知 CJK 族名，请求族照原样交给 cosmic-text 兜底"
-            ),
-        }
+        if let Some(fallback) = family_fallback.as_deref() { tracing::debug!(
+            "vello-cpu: 字体族替身 '{}'（库内族名 {} 条）",
+            fallback,
+            known_families.len()
+        ) } else { tracing::debug!(
+            "vello-cpu: 字体库中无已知 CJK 族名，请求族照原样交给 cosmic-text 兜底"
+        ) }
 
         Self {
             width,
@@ -1089,11 +1083,10 @@ impl VelloCpuRender {
             .clip_mask
             .as_ref()
             .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
-        if let Some((_, _, cw, ch)) = clip {
-            if cw <= 0.0 || ch <= 0.0 {
+        if let Some((_, _, cw, ch)) = clip
+            && (cw <= 0.0 || ch <= 0.0) {
                 return;
             }
-        }
 
         // 脏区：包围盒（含用户变换后取轴对齐外接盒）+ 描边宽度外扩 + 1px AA 余量，再与裁剪求交。
         let (bx, by, bw, bh) = match attr.transform {
@@ -1180,8 +1173,8 @@ impl VelloCpuRender {
 
         ctx.set_transform(device);
 
-        if let Some(fill_attr) = &draw_attr.fill_attr {
-            if let Some(paint) = paint::paint_for(&fill_attr.color_style, bounds) {
+        if let Some(fill_attr) = &draw_attr.fill_attr
+            && let Some(paint) = paint::paint_for(&fill_attr.color_style, bounds) {
                 ctx.reset_paint_transform();
                 ctx.set_fill_rule(if even_odd {
                     Fill::EvenOdd
@@ -1191,10 +1184,9 @@ impl VelloCpuRender {
                 ctx.set_paint(paint);
                 ctx.fill_path(path);
             }
-        }
-        if let Some(stroke_attr) = &draw_attr.stroke_attr {
-            if stroke_attr.line_width > 0 {
-                if let Some(paint) = paint::paint_for(&stroke_attr.color_style, bounds) {
+        if let Some(stroke_attr) = &draw_attr.stroke_attr
+            && stroke_attr.line_width > 0
+                && let Some(paint) = paint::paint_for(&stroke_attr.color_style, bounds) {
                     ctx.reset_paint_transform();
                     ctx.set_paint(paint);
                     // 线宽在**局部（逻辑）空间**：由变换统一放大，与 tiny-skia 传 width +
@@ -1202,8 +1194,6 @@ impl VelloCpuRender {
                     ctx.set_stroke(KurboStroke::new(stroke_attr.line_width as f64));
                     ctx.stroke_path(path);
                 }
-            }
-        }
 
         if clipped {
             ctx.pop_clip();
@@ -1224,11 +1214,10 @@ impl VelloCpuRender {
             .clip
             .as_ref()
             .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
-        if let Some((_, _, cw, ch)) = clip {
-            if cw <= 0.0 || ch <= 0.0 {
+        if let Some((_, _, cw, ch)) = clip
+            && (cw <= 0.0 || ch <= 0.0) {
                 return;
             }
-        }
         let Some(rows) = self.damage_rows(img.dst_x, img.dst_y, img.dst_w, img.dst_h, clip) else {
             return;
         };
@@ -1339,11 +1328,10 @@ impl VelloCpuRender {
             // 是两张不同的预乘位图，共用缓存会互相污染（255 时恒为原图，与改造前同一路径）。
             img.alpha,
         );
-        if let Ok(cache) = self.image_cache.lock() {
-            if let Some((_, pixmap)) = cache.get(&key) {
+        if let Ok(cache) = self.image_cache.lock()
+            && let Some((_, pixmap)) = cache.get(&key) {
                 return Some(Arc::clone(pixmap));
             }
-        }
         // 源数据已标注预乘时直接建图，否则由 `from_parts` 就地预乘一次（结果入缓存）。
         let metadata = PixelMetadata::new(
             if img.premultiplied {
@@ -1525,11 +1513,10 @@ impl VelloCpuRender {
             italic,
             family.map(|s| s.to_string()),
         );
-        if let Ok(cache) = self.text_width_cache.lock() {
-            if let Some(&w) = cache.get(&cache_key) {
+        if let Ok(cache) = self.text_width_cache.lock()
+            && let Some(&w) = cache.get(&cache_key) {
                 return w;
             }
-        }
 
         let size = if font_size.is_finite() && font_size > 0.0 {
             font_size
@@ -1591,11 +1578,10 @@ impl VelloCpuRender {
             Some(text.font.family.clone()),
             text.max_width,
         );
-        if let Ok(cache) = self.text_layout_cache.lock() {
-            if let Some(hit) = cache.get(&key) {
+        if let Ok(cache) = self.text_layout_cache.lock()
+            && let Some(hit) = cache.get(&key) {
                 return Arc::clone(hit);
             }
-        }
         let laid = Arc::new(self.layout_text(text));
         if let Ok(mut cache) = self.text_layout_cache.lock() {
             if cache.len() >= TEXT_LAYOUT_CACHE_CAP {
@@ -1612,11 +1598,10 @@ impl VelloCpuRender {
     /// （0.3），两者类型不通，只能按字节重建。字面字节在 `Database` 里是借用视图，故这里做
     /// 一次拷贝并按 `fontdb::ID` 缓存——同一字面只拷一次。
     fn font_data_for(&self, id: fontdb::ID) -> Option<peniko::FontData> {
-        if let Ok(cache) = self.font_data_cache.lock() {
-            if let Some(hit) = cache.get(&id) {
+        if let Ok(cache) = self.font_data_cache.lock()
+            && let Some(hit) = cache.get(&id) {
                 return hit.clone();
             }
-        }
         let data = {
             let font_system = match self.font_system.lock() {
                 Ok(g) => g,
@@ -1679,7 +1664,7 @@ impl VelloCpuRender {
                 if run.line_y > last_baseline {
                     last_baseline = run.line_y;
                 }
-                for glyph in run.glyphs.iter() {
+                for glyph in run.glyphs {
                     let item = Glyph {
                         id: glyph.glyph_id as u32,
                         x: glyph.x + glyph.font_size * glyph.x_offset,
@@ -1734,11 +1719,10 @@ impl VelloCpuRender {
             .clip_mask
             .as_ref()
             .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
-        if let Some((_, _, cw, ch)) = clip {
-            if cw <= 0.0 || ch <= 0.0 {
+        if let Some((_, _, cw, ch)) = clip
+            && (cw <= 0.0 || ch <= 0.0) {
                 return;
             }
-        }
 
         let laid = self.laid_text_cached(&text);
         let Some(rows) =

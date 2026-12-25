@@ -48,7 +48,7 @@ pub enum TooltipDirection {
 
 impl TooltipDirection {
     /// 从字符串解析方向
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_dsl(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "top" => TooltipDirection::Top,
             "top-left" | "tl" => TooltipDirection::TopLeft,
@@ -593,7 +593,7 @@ fn render_bubble(render: &mut dyn Render, p: &BubblePlan, alpha: u8) {
             let stroke = DrawAttr::new().stroke_attr(StrokeAttr::new()
                 .line_width((bw as u32).max(1))
                 .color_style(ColorStyle::Color(bc)));
-            for (start, end) in shape.sides.iter() {
+            for (start, end) in &shape.sides {
                 let l = Line {
                     p1: Point::new(start.0 as i32, start.1 as i32),
                     p2: Point::new(end.0 as i32, end.1 as i32),
@@ -671,7 +671,7 @@ impl Widget for Tooltip {
         let v = value.trim();
         match attr_name {
             "text" => self.text = value.to_string(),
-            "direction" => self.direction = D::from_str(value),
+            "direction" => self.direction = D::from_dsl(value),
             "delay" => {
                 if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.delay_ms = f.max(0.0) as u64; }
             }
