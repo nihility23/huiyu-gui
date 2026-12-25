@@ -132,8 +132,10 @@ pub struct Input {
     /// 边框圆角半径
     pub border_radius: f32,
     /// 悬停状态的背景颜色（可选）
+    #[bind("hover-bg-color")]
     pub hover_bg_color: Option<String>,
     /// 悬停状态的边框颜色（可选）
+    #[bind("hover-border-color")]
     pub hover_border_color: Option<String>,
     /// 是否为密码模式（文本渲染为圆点）
     #[bind("password")]

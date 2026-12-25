@@ -31,7 +31,9 @@ Style { selector: ".skin-card-title" color: "var(--text)" }
 Style { selector: ".skin-card-desc" color: "var(--text-muted)" }
 Style { selector: ".skin-muted" color: "var(--text-muted)" }
 Style { selector: ".skin-primary-btn" background-color: "var(--primary)" border-color: "var(--primary)" color: "var(--on-primary)" hover-background-color: "var(--primary-hover)" hover-border-color: "var(--primary-hover)" pressed-background-color: "var(--primary-pressed)" pressed-border-color: "var(--primary-pressed)" }
-Style { selector: ".skin-secondary-btn" background-color: "var(--primary-light)" border-color: "var(--primary-border)" color: "var(--primary)" hover-background-color: "var(--primary-light)" hover-border-color: "var(--primary)" hover-color: "var(--primary-pressed)" pressed-background-color: "var(--primary-light)" pressed-border-color: "var(--primary-pressed)" pressed-color: "var(--primary-pressed)" }
+# 与原型 `.card:hover .enter` 对齐：悬浮进入按钮时整体变实心主色 + 白字，
+# 而非仅边框/文字变色（配合 launcher.ui 的 hovered_index 绑定，卡片内任意处悬浮一致）。
+Style { selector: ".skin-secondary-btn" background-color: "var(--primary-light)" border-color: "var(--primary-border)" color: "var(--primary)" hover-background-color: "var(--primary)" hover-border-color: "var(--primary)" hover-color: "#ffffff" pressed-background-color: "var(--primary-pressed)" pressed-border-color: "var(--primary-pressed)" pressed-color: "#ffffff" }
 Style { selector: ".skin-accent" color: "var(--primary)" }
 Style { selector: ".skin-accent-bg" background-color: "var(--primary)" }
 Style { selector: ".skin-accent-soft" background-color: "var(--primary-light)" }
@@ -48,3 +50,13 @@ Style { selector: ".skin-panel-card" background-color: "var(--panel-card)" borde
 Style { selector: ".skin-panel-text" color: "var(--panel-text)" }
 Style { selector: ".skin-scrollbar" background-color: "var(--scrollbar)" }
 Style { selector: ".skin-chart-primary" colors: "var(--chart-primary)" }
+# 全部组件示例页：侧栏 / 分组标题 / 磁贴 / 提示条语义角色（对齐参考 HTML 选中态与主题底色）
+Style { selector: ".skin-sidebar" background-color: "var(--sidebar-bg)" }
+Style { selector: ".skin-side-label" color: "var(--side-muted)" }
+Style { selector: ".skin-side-text" color: "var(--side-text)" }
+Style { selector: ".skin-side-hover" background-color: "var(--sidebar-hover)" }
+Style { selector: ".skin-side-active" background-color: "var(--tile-bg)" border-color: "var(--tile-border)" color: "var(--primary-pressed)" }
+Style { selector: ".skin-title-strong" color: "var(--title-strong)" }
+Style { selector: ".skin-tile" background-color: "var(--tile-bg)" border-color: "var(--tile-border)" border-width: 1px color: "var(--tile-text)" hover-background-color: "var(--primary-light)" hover-border-color: "var(--primary-border)" hover-color: "var(--primary-pressed)" }
+Style { selector: ".skin-toast" background-color: "var(--toast-bg)" color: "var(--on-primary)" }
+Style { selector: ".skin-back-btn" background-color: "var(--tile-bg)" border-color: "var(--primary-border)" border-width: 1px color: "var(--primary-pressed)" hover-background-color: "var(--tile-bg)" hover-border-color: "var(--primary)" hover-color: "var(--primary-pressed)" }

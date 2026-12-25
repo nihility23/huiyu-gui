@@ -122,6 +122,7 @@ pub struct Select {
     #[bind(skip)]
     is_pressed: bool,
     pub background_color: Option<ColorStyle>,
+    #[bind("hover-bg-color")]
     pub hover_bg_color: Option<String>,
     pub border_radius: f32,
     pub border_width: Option<f32>,

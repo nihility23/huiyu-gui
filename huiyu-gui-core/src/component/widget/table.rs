@@ -6315,6 +6315,10 @@ impl Widget for Table {
             "elide" => {
                 self.elide = value.trim().to_string();
             }
+            // 换肤重放经 `set_widget_attr` 下发伪类运行期键（见 style::PSEUDO_STYLE_PROPS），
+            // 不接这两臂会让表的 hover/clicked 底色停在首次建件时的旧皮肤色。
+            "hover-bg-color" => self.hover_bg_color = Some(value.to_string()),
+            "clicked-bg-color" => self.clicked_bg_color = Some(value.to_string()),
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
     }

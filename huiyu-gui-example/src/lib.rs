@@ -103,6 +103,7 @@ mod theme_switch_tests {
 
     #[test]
     fn three_skins_switch_theme_and_style_tokens_together() {
+        let _g = crate::skin_store::tests::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         skin_store::register_themes();
         for skin in ALL {
             skin_store::apply_without_persist(skin);

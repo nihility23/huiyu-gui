@@ -2976,6 +2976,15 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             translate_result(&mut child_result, dx, dy);
         }
 
+        // 负值 margin-left / margin-top：通用 `get_margins` 会把负 margin 夹到 0（其它布局
+        // 的常规口径不变），网格子件借负 margin 做「悬浮上浮 2px」这类微位移时，在此单独
+        // 平移整棵子树。正值仍由 `locate_component` 内 `get_margins` 处理，避免双重位移。
+        let shift_x = get_attr_as_float(child, "margin-left", 0.0).min(0.0);
+        let shift_y = get_attr_as_float(child, "margin-top", 0.0).min(0.0);
+        if shift_x != 0.0 || shift_y != 0.0 {
+            translate_result(&mut child_result, shift_x, shift_y);
+        }
+
         results.push(child_result);
         grid_index += 1;
     }
@@ -3804,6 +3813,58 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
         // 不是这里的估算）。归入 else（取子件最大值）分支与摆放侧一致：
         // `calculate_children_layout` 的泛化流式主体对非流容器父件走**水平流**，
         // Loader 与之同源 ⇒ 盒尺寸按「最宽/最高子件」估，不会算出比内容更小的盒。
+        // 网格自高必须按「行数 × 各行最高子件 + 行间 space + 上下 padding」展开，不能沿用
+        // 通用容器臂的「子件最大值」：后者对 `GridLayout { columns: 3, height: wrap_content }`
+        // 只量到单行高度（再被 .max(50) 兜到 50），均分给 3 行就把声明 42px 的磁贴压成 10px
+        // （ScrollView 内部布局与主引擎同源于本测量出口，两边一起修好）。
+        "GridLayout" if dimension == "height" => {
+            let (pl, pt, pr, pb) = get_padding(component);
+            let extra_h = pt + pb + _borders.1 + _borders.3;
+            let space = get_attr_as_float(component, "space", 0.0)
+                .max(get_attr_as_float(component, "gap", 0.0))
+                .max(get_attr_as_float(component, "spacing", 0.0));
+            let children: Vec<&Component> = component.children.iter()
+                .filter(|c| {
+                    !is_floating_component(&c.tag)
+                        && !is_hidden_component(c)
+                        && !is_repeater_anchor_component(c)
+                        && !is_structural_tag(&c.tag)
+                })
+                .collect();
+            let n = children.len();
+            if n == 0 {
+                return extra_h.max(50.0);
+            }
+            let columns = get_attr_as_float(component, "columns", 0.0)
+                .max(get_attr_as_float(component, "cols", 0.0)) as usize;
+            let rows_attr = get_attr_as_float(component, "rows", 0.0) as usize;
+            let cols = if columns > 0 {
+                columns
+            } else if rows_attr > 0 {
+                n.div_ceil(rows_attr)
+            } else {
+                n
+            };
+            let rows = if rows_attr > 0 { rows_attr } else { n.div_ceil(cols) };
+            let inner_w = (available_width - pl - pr - _borders.0 - _borders.2).max(0.0);
+            let cell_w = ((inner_w - space * (cols.saturating_sub(1)) as f32) / cols as f32).max(0.0);
+            let row_h = get_attr_as_float(component, "row-height", 0.0);
+            if row_h > 0.0 {
+                return (row_h * rows as f32 + space * rows.saturating_sub(1) as f32 + extra_h).max(0.0);
+            }
+            let mut row_heights = vec![0.0f32; rows];
+            for (i, child) in children.iter().enumerate() {
+                let r = i / cols;
+                if r < rows {
+                    row_heights[r] = row_heights[r]
+                        .max(wrap_child_extent(child, "height", cell_w, available_height));
+                }
+            }
+            let total: f32 = row_heights.iter().sum::<f32>()
+                + space * rows.saturating_sub(1) as f32
+                + extra_h;
+            total.max(50.0)
+        }
         // `Layout` 与 VLayout/HLayout 同族，累加方向由 `flow_is_vertical` 统一判定。
         "Layout" | "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "Loader" => {
             // 内容尺寸必须与真实定位路径(calculate_children_layout)一致：
@@ -6393,6 +6454,65 @@ Window {
         let leaf = &box_node.children[0];
         assert!(approx_eq(leaf.width, 220.0), "min-width 应夹到 220，got {}", leaf.width);
         assert!(approx_eq(leaf.height, 20.0), "max-height 应夹到 20，got {}", leaf.height);
+    }
+
+    /// 网格子件的负 margin-top 做整子树微位移（如启动中心卡片悬浮上浮 2px），
+    /// 正值仍由通用 get_margins 处理，不产生双重位移。
+    #[test]
+    fn grid_child_negative_margin_top_shifts_up_without_resizing() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    GridLayout {
+        width: 400
+        height: 200
+        columns: 2
+        FrameLayout { width: match_parent height: match_parent margin-top: -2 }
+        FrameLayout { width: match_parent height: match_parent margin-top: 4 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let grid = &layouts[0].children[0];
+        let lifted = &grid.children[0];
+        let inset = &grid.children[1];
+        assert!(approx_eq(lifted.y, grid.y - 2.0), "负 margin-top 应上浮 2px，got y={}", lifted.y);
+        assert!(approx_eq(lifted.height, grid.height), "负 margin 不应改变尺寸，got {}", lifted.height);
+        assert!(approx_eq(inset.y, grid.y + 4.0), "正 margin-top 应内缩 4px且不双重位移，got y={}", inset.y);
+    }
+
+    /// `height: wrap_content` 的网格按行数 × 行高展开，不能把多行磁贴压成 10px。
+    #[test]
+    fn grid_wrap_content_height_expands_by_rows() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        width: 600
+        height: wrap_content
+        GridLayout {
+            width: match_parent
+            height: wrap_content
+            columns: 3
+            space: 10
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+            Button { width: match_parent height: 42 }
+        }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let grid = &layouts[0].children[0].children[0];
+        // 3 行 × 42 + 2 条 10px 行间缝 = 146
+        assert!(approx_eq(grid.height, 146.0), "网格自高应为 3×42+2×10=146，got {}", grid.height);
+        assert!(approx_eq(grid.children[0].height, 42.0), "磁贴高度应为 42，got {}", grid.children[0].height);
     }
 
     /// 网格（GridLayout）：单元格内的子件同样被约束夹取。

@@ -339,28 +339,40 @@ pub struct Button {
     #[bind("size")]
     pub btn_size: String,
     /// 悬停状态的背景颜色（可选）
+    #[bind("hover-bg-color")]
     pub hover_bg_color: Option<String>,
     /// 悬停状态的边框颜色（可选）
+    #[bind("hover-border-color")]
     pub hover_border_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
+    #[bind("hover-text-color")]
     pub hover_text_color: Option<String>,
     /// 点击锁定态（clicked）的背景颜色（可选）
+    #[bind("clicked-bg-color")]
     pub clicked_bg_color: Option<String>,
     /// 点击锁定态（clicked）的边框颜色（可选）
+    #[bind("clicked-border-color")]
     pub clicked_border_color: Option<String>,
     /// 点击锁定态（clicked）的文本颜色（可选）
+    #[bind("clicked-text-color")]
     pub clicked_text_color: Option<String>,
     /// 按下态（pressed）的背景颜色（可选）
+    #[bind("pressed-bg-color")]
     pub pressed_bg_color: Option<String>,
     /// 按下态（pressed）的边框颜色（可选）
+    #[bind("pressed-border-color")]
     pub pressed_border_color: Option<String>,
     /// 按下态（pressed）的文本颜色（可选）
+    #[bind("pressed-text-color")]
     pub pressed_text_color: Option<String>,
     /// 选中态（active）的背景颜色（可选，纯色或渐变字符串）
+    #[bind("active-bg-color")]
     pub active_bg_color: Option<String>,
     /// 选中态（active）的边框颜色（可选）
+    #[bind("active-border-color")]
     pub active_border_color: Option<String>,
     /// 选中态（active）的文本颜色（可选）
+    #[bind("active-text-color")]
     pub active_text_color: Option<String>,
     /// 选中态（active）左侧竖条指示器颜色（可选；`active_bar_width>0` 时生效）
     pub active_bar_color: Option<String>,
@@ -1067,6 +1079,24 @@ mod tests {
         assert_eq!(b.padding_top, 4.0);
         assert!(b.set_bound_attr("padding-bottom", "6px"));
         assert_eq!(b.padding_bottom, 6.0);
+    }
+
+    /// 换肤重放经 `set_widget_attr` 下发伪类运行期键（style::PSEUDO_STYLE_PROPS 的第 4 列）。
+    /// 未给这些字段加 `#[bind]` 时，切换主题只会重建静态底色，Button 的 `:hover` 色仍停在
+    /// 首次建件时的旧皮肤色——实测「切完主题后悬浮进入按钮不整体变色」即此根因。
+    #[test]
+    fn pseudo_class_style_attrs_replay_at_runtime() {
+        use crate::component::widget::widget_trait::Widget;
+
+        let mut b = Button::new(0.0, 0.0, 100.0, 30.0, "进入 →");
+        b.set_attr("hover-bg-color", "#2f6fed");
+        b.set_attr("hover-border-color", "#2f6fed");
+        b.set_attr("hover-text-color", "#ffffff");
+        assert_eq!(b.hover_bg_color.as_deref(), Some("#2f6fed"));
+        assert_eq!(b.hover_border_color.as_deref(), Some("#2f6fed"));
+        assert_eq!(b.hover_text_color.as_deref(), Some("#ffffff"));
+        b.set_attr("pressed-bg-color", "#1d56d0");
+        assert_eq!(b.pressed_bg_color.as_deref(), Some("#1d56d0"));
     }
 
     /// DSL **静态腿**（经 `create_widget` 工厂臂）：Button 臂此前从未读过 `h-align`/`v-align`，

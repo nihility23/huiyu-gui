@@ -168,6 +168,12 @@ pub fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
 pub fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
     match component.attributes.get(key) {
         Some(AttrValue::Bool(b)) => Some(*b),
+        // 兼容 DSL 布尔字面量与字符串写法（与 widget_trait::get_attr_bool / MouseArea::set_attr 同口径）
+        Some(AttrValue::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }

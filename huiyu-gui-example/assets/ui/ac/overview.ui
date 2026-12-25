@@ -1,126 +1,130 @@
 ﻿# 片段：总览 Overview —— 按功能分组展示全部组件，点击任意条目 = 联动左侧菜单（切右侧内容 + 高亮该项）
+# 视觉对齐参考 HTML：分组标题带蓝色竖条 + 英文副标，3 列磁贴网格，active 态由视图字段
+# active_tile 驱动（蓝框 + 浅蓝底 + 蓝字 + 圆点），hover 态由 .skin-tile 伪类提供。
 VLayout {
     width: match_parent
     height: wrap_content
-    space: 14px
+    space: 20px
     padding: 28px
-    Label { class: "skin-text" text: "欢迎来到全部组件示例" font-size: 26px font-weight: bold width: match_parent height: 40px }
-    Label { class: "skin-muted" text: "本页面汇集框架 DSL 支持的全部可视组件，按功能分组。点击任意条目即可联动左侧菜单：右侧切换到该组件演示，左侧同步高亮。" font-size: 15px width: match_parent height: wrap_content }
+
+    # ===== 引导文案 =====
+    VLayout { width: match_parent height: wrap_content space: 8px
+        Label { class: "skin-title-strong" text: "欢迎来到全部组件示例" font-size: 23px font-weight: bold width: match_parent height: 34px }
+        Label { class: "skin-muted" text: "本页面汇总框架 DSL 支持的全部可视组件，按功能分组。点击任意条目即可联动左侧菜单 · 右侧切换到该组件演示，左侧同步高亮。"
+            font-size: 12.5px width: match_parent height: wrap_content }
+    }
 
     # ===== 基础组件 =====
-    Label { class: "skin-accent" text: "基础组件" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "按钮 Button" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "标签 Label" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "链接 Link" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "基础组件" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Basic" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "图片 Image" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "二维码/条码 QrCode" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "徽标 Badge" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-    }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "分隔/分栏 Divider/Splitter" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "按钮 Button" ? "● 按钮 Button" : "按钮 Button"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "按钮 Button" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "按钮 Button" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "按钮 Button" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "标签 Label" ? "● 标签 Label" : "标签 Label"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "标签 Label" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "标签 Label" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "标签 Label" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "链接 Link" ? "● 链接 Link" : "链接 Link"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "链接 Link" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "链接 Link" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "链接 Link" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "图片 Image" ? "● 图片 Image" : "图片 Image"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "图片 Image" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "图片 Image" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "图片 Image" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "二维码/条码 QrCode" ? "● 二维码/条码 QrCode" : "二维码/条码 QrCode"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "二维码/条码 QrCode" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "二维码/条码 QrCode" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "二维码/条码 QrCode" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "徽标 Badge" ? "● 徽标 Badge" : "徽标 Badge"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "徽标 Badge" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "徽标 Badge" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "徽标 Badge" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "分隔/分栏 Divider/Splitter" ? "● 分隔/分栏 Divider/Splitter" : "分隔/分栏 Divider/Splitter"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "分隔/分栏 Divider/Splitter" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "分隔/分栏 Divider/Splitter" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "分隔/分栏 Divider/Splitter" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 表单控件 =====
-    Label { class: "skin-accent" text: "表单控件" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "输入框 Input" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "多行文本 TextArea" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "选择控件 Check/Switch/Radio" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "表单控件" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Form" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "下拉选择 Select" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "滑块 Slider" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "日期/日历 DatePicker" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-    }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "颜色选择 ColorPicker" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "级联选择 Cascader" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "输入框 Input" ? "● 输入框 Input" : "输入框 Input"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "输入框 Input" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "输入框 Input" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "输入框 Input" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "多行文本 TextArea" ? "● 多行文本 TextArea" : "多行文本 TextArea"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "多行文本 TextArea" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "多行文本 TextArea" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "多行文本 TextArea" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "选择控件 Check/Switch/Radio" ? "● 选择控件 Check/Switch/Radio" : "选择控件 Check/Switch/Radio"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "选择控件 Check/Switch/Radio" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "选择控件 Check/Switch/Radio" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "选择控件 Check/Switch/Radio" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "下拉选择 Select" ? "● 下拉选择 Select" : "下拉选择 Select"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "下拉选择 Select" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "下拉选择 Select" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "下拉选择 Select" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "滑块 Slider" ? "● 滑块 Slider" : "滑块 Slider"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "滑块 Slider" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "滑块 Slider" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "滑块 Slider" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "日期/日历 DatePicker" ? "● 日期/日历 DatePicker" : "日期/日历 DatePicker"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "日期/日历 DatePicker" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "日期/日历 DatePicker" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "日期/日历 DatePicker" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "颜色选择 ColorPicker" ? "● 颜色选择 ColorPicker" : "颜色选择 ColorPicker"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "颜色选择 ColorPicker" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "颜色选择 ColorPicker" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "颜色选择 ColorPicker" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "级联选择 Cascader" ? "● 级联选择 Cascader" : "级联选择 Cascader"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "级联选择 Cascader" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "级联选择 Cascader" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "级联选择 Cascader" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 布局容器 =====
-    Label { class: "skin-accent" text: "布局容器" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "网格布局 GridLayout" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "折叠面板 Collapse" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "标签页 Tab" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "布局容器" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Layout" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "嵌套滚动 ScrollView" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "曲面 Surface" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "遮罩 Mask" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "网格布局 GridLayout" ? "● 网格布局 GridLayout" : "网格布局 GridLayout"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "网格布局 GridLayout" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "网格布局 GridLayout" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "网格布局 GridLayout" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "折叠面板 Collapse" ? "● 折叠面板 Collapse" : "折叠面板 Collapse"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "折叠面板 Collapse" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "折叠面板 Collapse" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "折叠面板 Collapse" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "标签页 Tab" ? "● 标签页 Tab" : "标签页 Tab"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "标签页 Tab" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "标签页 Tab" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "标签页 Tab" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "嵌套滚动 ScrollView" ? "● 嵌套滚动 ScrollView" : "嵌套滚动 ScrollView"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "嵌套滚动 ScrollView" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "嵌套滚动 ScrollView" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "嵌套滚动 ScrollView" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "曲面 Surface" ? "● 曲面 Surface" : "曲面 Surface"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "曲面 Surface" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "曲面 Surface" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "曲面 Surface" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "遮罩 Mask" ? "● 遮罩 Mask" : "遮罩 Mask"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "遮罩 Mask" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "遮罩 Mask" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "遮罩 Mask" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 数据展示 =====
-    Label { class: "skin-accent" text: "数据展示" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "列表与树 List/Tree" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "表格 Table" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "图表 Chart" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "数据展示" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Data" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "进度与加载 Progress/Loading" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "分页 Pagination" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "列表与树 List/Tree" ? "● 列表与树 List/Tree" : "列表与树 List/Tree"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "列表与树 List/Tree" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "列表与树 List/Tree" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "列表与树 List/Tree" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "表格 Table" ? "● 表格 Table" : "表格 Table"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "表格 Table" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "表格 Table" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "表格 Table" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "图表 Chart" ? "● 图表 Chart" : "图表 Chart"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "图表 Chart" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "图表 Chart" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "图表 Chart" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "进度与加载 Progress/Loading" ? "● 进度与加载 Progress/Loading" : "进度与加载 Progress/Loading"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "进度与加载 Progress/Loading" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "进度与加载 Progress/Loading" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "进度与加载 Progress/Loading" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "分页 Pagination" ? "● 分页 Pagination" : "分页 Pagination"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "分页 Pagination" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "分页 Pagination" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "分页 Pagination" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 反馈浮层 =====
-    Label { class: "skin-accent" text: "反馈浮层" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "弹窗与通知 Dialog/Popup" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "文字提示 Tooltip" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "专用对话框 Dialogs" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "反馈浮层" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Feedback" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "右键菜单 ContextMenu" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "侧滑抽屉 Drawer" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "弹窗与通知 Dialog/Popup" ? "● 弹窗与通知 Dialog/Popup" : "弹窗与通知 Dialog/Popup"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "弹窗与通知 Dialog/Popup" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "弹窗与通知 Dialog/Popup" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "弹窗与通知 Dialog/Popup" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "文字提示 Tooltip" ? "● 文字提示 Tooltip" : "文字提示 Tooltip"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "文字提示 Tooltip" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "文字提示 Tooltip" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "文字提示 Tooltip" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "专用对话框 Dialogs" ? "● 专用对话框 Dialogs" : "专用对话框 Dialogs"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "专用对话框 Dialogs" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "专用对话框 Dialogs" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "专用对话框 Dialogs" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "右键菜单 ContextMenu" ? "● 右键菜单 ContextMenu" : "右键菜单 ContextMenu"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "右键菜单 ContextMenu" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "右键菜单 ContextMenu" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "右键菜单 ContextMenu" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "侧滑抽屉 Drawer" ? "● 侧滑抽屉 Drawer" : "侧滑抽屉 Drawer"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "侧滑抽屉 Drawer" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "侧滑抽屉 Drawer" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "侧滑抽屉 Drawer" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 多媒体动画 =====
-    Label { class: "skin-accent" text: "多媒体动画" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "画布 Canvas" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "轮播 Carousel" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "音视频 Audio/Video" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "多媒体动画" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Media" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "动画 Animation" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "画布 Canvas" ? "● 画布 Canvas" : "画布 Canvas"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "画布 Canvas" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "画布 Canvas" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "画布 Canvas" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "轮播 Carousel" ? "● 轮播 Carousel" : "轮播 Carousel"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "轮播 Carousel" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "轮播 Carousel" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "轮播 Carousel" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "音视频 Audio/Video" ? "● 音视频 Audio/Video" : "音视频 Audio/Video"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "音视频 Audio/Video" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "音视频 Audio/Video" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "音视频 Audio/Video" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "动画 Animation" ? "● 动画 Animation" : "动画 Animation"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "动画 Animation" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "动画 Animation" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "动画 Animation" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 导航交互 =====
-    Label { class: "skin-accent" text: "导航交互" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "表单 Form" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "面包屑/步骤条 Breadcrumb/Steps" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "菜单/工具栏 Menu/Tool" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "导航交互" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "Navigation" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
     }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "上传 Upload" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "键盘事件 Keyboard" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
-        Button { class: "skin-secondary-btn" text: "下拉树选择 TreeSelect" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "表单 Form" ? "● 表单 Form" : "表单 Form"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "表单 Form" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "表单 Form" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "表单 Form" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "面包屑/步骤条 Breadcrumb/Steps" ? "● 面包屑/步骤条 Breadcrumb/Steps" : "面包屑/步骤条 Breadcrumb/Steps"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "面包屑/步骤条 Breadcrumb/Steps" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "面包屑/步骤条 Breadcrumb/Steps" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "面包屑/步骤条 Breadcrumb/Steps" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "菜单/工具栏 Menu/Tool" ? "● 菜单/工具栏 Menu/Tool" : "菜单/工具栏 Menu/Tool"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "菜单/工具栏 Menu/Tool" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "菜单/工具栏 Menu/Tool" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "菜单/工具栏 Menu/Tool" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "上传 Upload" ? "● 上传 Upload" : "上传 Upload"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "上传 Upload" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "上传 Upload" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "上传 Upload" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "键盘事件 Keyboard" ? "● 键盘事件 Keyboard" : "键盘事件 Keyboard"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "键盘事件 Keyboard" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "键盘事件 Keyboard" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "键盘事件 Keyboard" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
+        Button { class: "skin-tile" text: {{active_tile == "下拉树选择 TreeSelect" ? "● 下拉树选择 TreeSelect" : "下拉树选择 TreeSelect"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "下拉树选择 TreeSelect" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "下拉树选择 TreeSelect" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "下拉树选择 TreeSelect" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 
     # ===== 三维渲染 =====
-    Label { class: "skin-accent" text: "三维渲染" font-size: 16px font-weight: bold width: match_parent height: 28px }
-    HLayout {
-        width: match_parent height: wrap_content space: 10px
-        Button { class: "skin-secondary-btn" text: "三维场景 Scene3D" width: 210px height: 38px border-radius: 6px @click: "on_overview_jump" }
+    HLayout { width: match_parent height: 18px space: 8px v-align: center
+        BoxLayout { width: 3px height: 13px background-color: "var(--primary)" }
+        Label { class: "skin-accent" text: "三维渲染" font-size: 12.5px font-weight: bold width: wrap_content height: match_parent v-align: center }
+        Label { class: "skin-side-label" text: "3D" font-size: 10.5px width: wrap_content height: match_parent v-align: center }
+    }
+    GridLayout { width: match_parent height: wrap_content columns: 3 space: 10px
+        Button { class: "skin-tile" text: {{active_tile == "三维场景 Scene3D" ? "● 三维场景 Scene3D" : "三维场景 Scene3D"}} width: match_parent height: 42px border-radius: 10px font-size: 12.5px background-color: {{active_tile == "三维场景 Scene3D" ? "var(--primary-light)" : "var(--tile-bg)"}} border-color: {{active_tile == "三维场景 Scene3D" ? "var(--primary)" : "var(--tile-border)"}} color: {{active_tile == "三维场景 Scene3D" ? "var(--primary-pressed)" : "var(--tile-text)"}} @click: "on_overview_jump" }
     }
 }

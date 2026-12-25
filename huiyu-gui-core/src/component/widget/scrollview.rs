@@ -639,6 +639,10 @@ pub struct ScrollView {
     /// 由 registry 在派发点击后 drain 并合入事件队列。
     pending_events: RefCell<Vec<crate::event::event::Event>>,
 
+    /// 内容区当前命中的 `hover-enabled` MouseArea 的 component_id（仿顶层 widget_trait 的同名状态机）。
+    /// 用于派发 @mouseenter / @mouseleave，使 ScrollView 内的 MouseArea 悬停信号与顶层一致。
+    mouse_area_hover: Cell<Option<u64>>,
+
     /// 内容区内部需要每帧驱动的动画子组件（Loading 旋转 / 不确定态 Progress /
     /// Carousel 自动播放 / SpriteAnimation / PropertyAnimation / FrameAnimation）。
     /// 这些组件不在 registry 顶层 widgets 中，registry 的 tick_loading_widgets 遍历不到，
@@ -801,6 +805,7 @@ impl ScrollView {
             needs_full_redraw: Cell::new(false),
             pending_overlay: RefCell::new(Vec::new()),
             pending_events: RefCell::new(Vec::new()),
+            mouse_area_hover: Cell::new(None),
             anim_children: RefCell::new(Vec::new()),
             anim_targets: RefCell::new(HashMap::new()),
             anim_rects: RefCell::new(HashMap::new()),
@@ -1140,6 +1145,13 @@ impl ScrollView {
         *self.drag_candidates.borrow_mut() = None;
         *self.dirty_children.borrow_mut() = Vec::new();
         *self.hover_widget.borrow_mut() = None;
+        // 内容件缓存重建（如回调尾部的 sync_view_data 增量重注）会把 hover 追踪清零；
+        // 必须先给旧 MouseArea 补发 @mouseleave，否则视图级 hovered_index 永远停在最后
+        // 悬停的卡片上（「进入 →」按钮与卡片背景卡在悬停态）。
+        if let Some(old) = self.mouse_area_hover.take() {
+            self.pending_events.borrow_mut().push(
+                crate::event::event::Event::new(crate::event::event::EventType::MouseLeave, old));
+        }
         *self.focused_child.borrow_mut() = None;
     }
 
@@ -1808,6 +1820,8 @@ impl ScrollView {
             "RadioGroup" | "Input" | "InputNumber" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
+            // MouseArea：内容区透明覆盖层，需进入交互集合以捕获按下/单击/悬停进入离开
+            "MouseArea" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
             "MenuBar" | "ToolBar" |
             // Dropdown：触发按钮点击展开/收起菜单面板（Overlay 冒泡）
@@ -2906,12 +2920,18 @@ impl ScrollView {
         // 避免对全部交互组件逐一 lock() + 多次 downcast（元素多时点击延迟明显）。
         let matched: Option<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
-            cw.iter().find(|c| {
+            let hit = |c: &&crate::component::widget::scrollview::CachedWidget| {
                 // interactive_widgets 已按可交互能力预筛（含 Canvas 等能力驱动组件），
                 // 此处不再重复 is_interactive_tag 门控，否则能力驱动组件会被排除。
                 mx >= c.x && mx <= c.x + c.width
                     && adjusted_y >= c.y && adjusted_y <= c.y + c.height
-            }).map(|c| c.widget.clone())
+            };
+            // 与顶层 widget_trait 同口径：透明 MouseArea 覆盖层命中时**优先于**同矩形内
+            // 声明在前的底层 Button/Label（z 序更低）。否则整卡覆盖的 MouseArea 会被
+            // 「进入 →」按钮截走点击，而该按钮本身没有 @click → 点击进入无反应。
+            cw.iter().rev().find(|c| c.tag == "MouseArea" && hit(c))
+                .or_else(|| cw.iter().find(|c| hit(c)))
+                .map(|c| c.widget.clone())
         };
         // 诊断日志：未命中任何交互组件时记录鼠标/坐标/交互列表，方便定位 hit-test 错位
         if matched.is_none() && self.is_inside(mx, my) {
@@ -3847,9 +3867,39 @@ impl ScrollView {
                     }
                     *self.hover_widget.borrow_mut() = None;
                 }
-                return inner_reset;
+                // 鼠标移出容器：内置 Button 的 :hover / :pressed 也须就地复位，
+                // 否则「进入 →」等自绘按钮会永久停在悬停实心态（鼠标已移到顶栏）。
+                let mut btn_reset = false;
+                if let Ok(mut w) = old.lock()
+                    && let Some(btn) =
+                        w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>()
+                    && (btn.is_hovered || btn.is_pressed)
+                {
+                    btn.is_hovered = false;
+                    btn.is_pressed = false;
+                    self.mark_child_dirty(old);
+                    btn_reset = true;
+                }
+                *self.hover_widget.borrow_mut() = None;
+                // 鼠标移出容器时同样要给内容区 hover-enabled 的 MouseArea 补发 @mouseleave，
+                // 否则卡片悬浮态（上浮 2px / 边框与按钮变色）会永久卡在最后一个卡片上。
+                let hover_left = if let Some(old) = self.mouse_area_hover.take() {
+                    self.pending_events.borrow_mut().push(
+                        crate::event::event::Event::new(crate::event::event::EventType::MouseLeave, old));
+                    true
+                } else {
+                    false
+                };
+                return was_tip || inner_reset || btn_reset || hover_left;
             }
-            return false;
+            let hover_left = if let Some(old) = self.mouse_area_hover.take() {
+                self.pending_events.borrow_mut().push(
+                    crate::event::event::Event::new(crate::event::event::EventType::MouseLeave, old));
+                true
+            } else {
+                false
+            };
+            return hover_left;
         }
         // 与点击一致：先用当前几何刷新布局（几何未变时 prepare_layout 会早退，开销可忽略），
         // 确保 hover 命中矩形与绘制位置对齐，避免高亮/命中串到上一个组件。
@@ -4316,6 +4366,48 @@ impl ScrollView {
                                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(entry));
                             }
                         }
+            }
+        }
+
+        // MouseArea 悬停进入/离开（与顶层 widget_trait 同口径）：内容区里的 transparent
+        // 覆盖层同样支持 `hover-enabled` + @mouseenter/@mouseleave，供卡片悬浮反馈使用。
+        {
+            let mut now_hover: Option<u64> = None;
+            let mut now_local: Option<(f32, f32)> = None;
+            {
+                let cw = self.interactive_widgets.borrow();
+                for c in cw.iter() {
+                    if c.tag != "MouseArea"
+                        || !(mx >= c.x && mx <= c.x + c.width && adjusted_y >= c.y && adjusted_y <= c.y + c.height) {
+                        continue;
+                    }
+                    if let Ok(mut w) = c.widget.lock()
+                        && let Some(area) = w.as_any_mut().downcast_mut::<crate::component::widget::mouse_area::MouseArea>()
+                        && area.hover_active() {
+                            if let Some((lx, ly)) = area.try_hover(mx, adjusted_y) {
+                                now_hover = Some(c.template_id);
+                                now_local = Some((lx, ly));
+                            }
+                            break;
+                        }
+                }
+            }
+            let prev = self.mouse_area_hover.get();
+            if prev != now_hover {
+                if let Some(old) = prev {
+                    self.pending_events.borrow_mut().push(
+                        crate::event::event::Event::new(crate::event::event::EventType::MouseLeave, old));
+                }
+                if let Some(cur) = now_hover {
+                    self.pending_events.borrow_mut().push(
+                        crate::event::event::Event::new(crate::event::event::EventType::MouseEnter, cur));
+                }
+                self.mouse_area_hover.set(now_hover);
+            }
+            if let (Some(cur), Some((lx, ly))) = (now_hover, now_local) {
+                self.pending_events.borrow_mut().push(
+                    crate::event::event::Event::new(crate::event::event::EventType::MouseMove, cur)
+                        .with_value(format!("{:.1},{:.1}", lx, ly)));
             }
         }
 
@@ -5412,10 +5504,39 @@ impl ScrollView {
 
     /// 标记某个子组件需要重绘（用于局部重绘：内容区其余像素复用上一帧）
     pub fn mark_child_dirty(&self, child: &WidgetPtr) {
+        // 容器类内层件（FrameLayout 卡片/目录行）在 cached_widgets 中还有独立子件
+        // （Image/Label/Button），且局部重绘只重画该容器自身矩形：它会把盖住的子件刷成空白
+        // （悬浮目录行变灰空条、快速划过侧栏留下大片空白）。凡脏件矩形内嵌有其它缓存件，
+        // 退回整容器全量重绘以保证子件一并恢复。
+        if self.cached_widget_has_inner_children(child) {
+            self.needs_full_redraw.set(true);
+        }
         let mut dirty = self.dirty_children.borrow_mut();
         if !dirty.iter().any(|w| std::sync::Arc::ptr_eq(w, child)) {
             dirty.push(std::sync::Arc::clone(child));
         }
+    }
+
+    /// 脏件是否为「内含独立缓存子件」的容器（局部重绘会抹掉这些子件）。
+    fn cached_widget_has_inner_children(&self, child: &WidgetPtr) -> bool {
+        let cws = self.cached_widgets.borrow();
+        // cached_widgets 按绘制顺序（父先于子）排列：只把排在脏件之后、且中心落在其
+        // 矩形内部的缓存件视为子件，避免把外层容器的中心误判成叶子件的子件。
+        let Some((me_idx, me)) = cws.iter().enumerate().find(|(_, c)| std::sync::Arc::ptr_eq(&c.widget, child)) else {
+            return false;
+        };
+        if me.width <= 1.0 || me.height <= 1.0 {
+            return false;
+        }
+        let (mx, my, mw, mh) = (me.x, me.y, me.width, me.height);
+        cws.iter().skip(me_idx + 1).any(|c| {
+            if c.width <= 0.0 || c.height <= 0.0 {
+                return false;
+            }
+            let px = c.x + c.width * 0.5;
+            let py = c.y + c.height * 0.5;
+            px > mx + 0.5 && px < mx + mw - 0.5 && py > my + 0.5 && py < my + mh - 0.5
+        })
     }
 
     /// 把内容里的 `target` 登记为局部重绘目标；`target` 不属于本容器时返回 false。
@@ -6389,8 +6510,15 @@ impl ScrollView {
             for (i, child) in children.iter().enumerate() {
                 let r = i / columns;
                 let c = i % columns;
-                let cx = x + pl + (c as f32) * (cell_w + space);
-                let cy = y + pt + (r as f32) * (cell_h + space);
+                let mut cx = x + pl + (c as f32) * (cell_w + space);
+                let mut cy = y + pt + (r as f32) * (cell_h + space);
+                // 负 margin-left / margin-top：与主布局 `locate::calculate_grid_layout` 同源，
+                // 网格子件借负 margin 做「悬浮上浮 2px」这类微位移时平移整棵子树；
+                // 正值仍由通用 margin 通道处理，避免双重位移。
+                let shift_x = layout_util::attr_px(child, "margin-left").unwrap_or(0.0).min(0.0);
+                let shift_y = layout_util::attr_px(child, "margin-top").unwrap_or(0.0).min(0.0);
+                cx += shift_x;
+                cy += shift_y;
                 out.push((cx, cy, cell_w, cell_h, *child));
             }
         }
@@ -6859,6 +6987,17 @@ impl ScrollView {
         }
     }
 
+    /// 滚动条滑块 / 轨道颜色：取当前皮肤 `var(--scrollbar)` token，随换肤同步。
+    /// 无 token 时回落到既有固定灰，保证未注册色板的宿主逐像素不变。
+    fn scrollbar_colors() -> (Color, Color) {
+        let thumb = crate::ui::style_sheet::style_tokens()
+            .get("scrollbar")
+            .and_then(|v| crate::ui::builder::parse_color(v))
+            .unwrap_or_else(|| Color::rgb(120, 120, 130));
+        let track = Color::rgba(thumb.red, thumb.green, thumb.blue, 70);
+        (thumb, track)
+    }
+
     /// 渲染滚动条（在"外挂"到窗口最右边缘的独占列内局部清除并重绘，不影响内容）
     fn render_scrollbar(&self, render: &mut dyn Render) {
         // 退化几何（面板被收起成 0px / 尚未参与布局）不画独占列：此时这一列不属于本容器，
@@ -6884,14 +7023,15 @@ impl ScrollView {
             let track_y = (self.y + 2.0) as i32;
             let track_h = (self.height - 4.0) as i32;
             let sb_w = (SCROLLBAR_W - SCROLLBAR_PAD * 2.0) as i32;
+            let (thumb_color, track_color) = Self::scrollbar_colors();
             let track_rect = Rectangle::new(sb_x as i32, track_y, sb_w, track_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color))))));
             // 滑块坐标/尺寸 round 而非截断：与 offset 的取整/吸附节奏一致，快滑时不再
             // 在「截断小数尾巴攒一步再跳」的错峰里拖内容一条。
             let thumb_rect = Rectangle::new(sb_x as i32, thumb_y.round() as i32, sb_w, thumb_h.round() as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(thumb_color))))));
         } else {
             // 内容未溢出：不显示滚动条。此列已被 inner_width 预留（内容/背景只画到 inner_w），
             // 若沿用 clear_rect 会把它清成透明，露出与容器不同的底色带。改为用容器同色铺满，
@@ -6908,12 +7048,13 @@ impl ScrollView {
             let bar_top = self.y + self.height - SCROLLBAR_H;
             let sb_h = (SCROLLBAR_H - SCROLLBAR_PAD * 2.0) as i32;
             let track_y = (bar_top + SCROLLBAR_PAD) as i32;
+            let (thumb_color, track_color) = Self::scrollbar_colors();
             let track_rect = Rectangle::new(track_x as i32, track_y, track_w as i32, sb_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(80, 80, 90, 80)))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color))))));
             let thumb_rect = Rectangle::new(thumb_x.round() as i32, track_y, thumb_w.round() as i32, sb_h);
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(120, 120, 130)))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(thumb_color))))));
         }
     }
 
@@ -6939,12 +7080,13 @@ impl ScrollView {
             .scrollbar_geometry_x()
             .map(|(tx, tw, kx, kw)| (tx.round() as i32, tw.round() as i32, kx as i32, kw as i32));
         format!(
-            "{}|{}|{}|{:?}|{:?}",
+            "{}|{}|{}|{:?}|{:?}|{}",
             self.scrollbar_base_x() as i32,
             self.y as i32,
             self.height as i32,
             geom,
             geom_x,
+            crate::ui::style_sheet::style_tokens_version(),
         )
     }
 
@@ -7956,6 +8098,24 @@ mod container_padding_parity_tests {
         single.children.push(cell());
         let pos = sv.calc_grid_child_positions(&single, 0.0, 0.0, 240.0, 100.0);
         assert_eq!((pos[0].0, pos[0].1, pos[0].2, pos[0].3), (10.0, 10.0, 110.0, 80.0));
+    }
+
+    /// 主布局 `locate::calculate_grid_layout` 支持负 margin 微位移（启动中心卡片悬浮上浮 2px），
+    /// ScrollView 自绘网格必须与它同源，否则 `margin-top: -2` 在滚动内容里被静默吃掉。
+    #[test]
+    fn grid_in_scrollview_applies_negative_margin_shift() {
+        let sv = ScrollView::new(0.0, 0.0, 240.0, 100.0);
+        let mut grid = box_with("GridLayout", &[("columns", px(2.0))]);
+        let hovered = box_with("FrameLayout", &[
+            ("margin-top", px(-2.0)),
+            ("margin-left", px(-3.0)),
+        ]);
+        let normal = box_with("FrameLayout", &[]);
+        grid.children.push(hovered);
+        grid.children.push(normal);
+        let pos = sv.calc_grid_child_positions(&grid, 0.0, 0.0, 240.0, 100.0);
+        assert_eq!((pos[0].0, pos[0].1), (-3.0, -2.0), "负 margin 直接平移整棵子树");
+        assert_eq!((pos[1].0, pos[1].1), (120.0, 0.0), "相邻格落位不受影响");
     }
 }
 
@@ -9146,6 +9306,38 @@ mod inner_attr_dirty_tests {
         // 确有变化：必须登记脏子件
         assert!(sv.set_inner_widget_attr_marked(8101, "text", "新2", true));
         assert!(sv.dirty_children.borrow().iter().any(|c| std::sync::Arc::ptr_eq(c, &inner)));
+        assert!(!sv.needs_full_redraw.get(), "叶子件标脏不应退回整容器全量重绘");
+    }
+
+    /// 容器内层件（FrameLayout 目录行/卡片）标脏时，局部重绘只画容器自身会把独立缓存的子件
+    /// （Image/Label/Button）擦成空白；必须退回整容器全量重绘。
+    #[test]
+    fn dirty_container_with_inner_children_forces_full_redraw() {
+        let mut row = Component::new("FrameLayout".to_string());
+        row.id = 8200;
+        row.attributes.insert("width".to_string(), AttrValue::Number(180.0, Some("px".into())));
+        row.attributes.insert("height".to_string(), AttrValue::Number(33.0, Some("px".into())));
+        row.attributes.insert("background-color".to_string(), AttrValue::String("#f8fafd".into()));
+        let mut txt = Component::new("Label".to_string());
+        txt.id = 8201;
+        txt.attributes.insert("text".to_string(), AttrValue::String("总览 Overview".into()));
+        txt.attributes.insert("width".to_string(), AttrValue::Number(120.0, Some("px".into())));
+        txt.attributes.insert("height".to_string(), AttrValue::Number(20.0, Some("px".into())));
+        row.children.push(txt);
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8199;
+        root.children.push(row);
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+        let row_w = sv.find_widget_by_id(8200).expect("FrameLayout 应已建件");
+        let label_w = sv.find_widget_by_id(8201).expect("内层 Label 应已建件");
+
+        // 叶子件标脏不触发全量；容器件标脏必须触发全量以保住内层图标与文字。
+        sv.mark_child_dirty(&label_w);
+        assert!(!sv.needs_full_redraw.get(), "叶子件局部重绘不应触发全量");
+        sv.mark_child_dirty(&row_w);
+        assert!(sv.needs_full_redraw.get(), "含独立子件的容器标脏必须退回全量重绘");
     }
 }
 
@@ -9345,6 +9537,23 @@ mod inner_button_release_tests {
             "Tab 嵌套路径也必须清 pressed，否则浅蓝底残留"
         );
     }
+
+    /// 鼠标从卡片按钮直接移到顶栏（越过 ScrollView 边界）时，必须复位内层 Button 的
+    /// `:hover`，否则「进入 →」按钮会永久停在实心主色悬停态。
+    #[test]
+    fn moving_out_of_scrollview_clears_inner_button_hover() {
+        let mut sv = sv_with_button();
+        let inner = sv.find_widget_by_id(BTN_ID).expect("内容模板里的 Button 应已建件");
+        let (cx, cy) = inner.lock().unwrap().get_position();
+        assert!(sv.handle_content_mouse_move(cx + 8.0, cy + 8.0));
+        assert!(inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_hovered,
+            "移入按钮应置 hover（前置事实）");
+
+        assert!(sv.handle_content_mouse_move(-10.0, 20.0),
+            "移出容器须回报状态变化以便重绘");
+        assert!(!inner.lock().unwrap().as_any().downcast_ref::<Button>().unwrap().is_hovered,
+            "移出 ScrollView 后内层 Button 的 :hover 必须清除");
+    }
 }
 
 // ======================== 滚轮透传回归 ========================
@@ -9428,5 +9637,140 @@ mod inner_wheel_bubble_tests {
         );
         let offset = ptr.lock().unwrap().as_any().downcast_ref::<Table>().unwrap().scroll_offset_y;
         assert!(offset > 0.5, "内层 Table 自身应滚动：offset={offset}");
+    }
+
+    /// 内容区 `hover-enabled` MouseArea 需与顶层 widget_trait 同口径派发
+    /// @mouseenter / @mouseleave，供启动中心卡片整卡悬浮反馈使用。
+    #[test]
+    fn inner_mouse_area_dispatches_mouse_enter_and_leave() {
+        let mut area = Component::new("MouseArea".to_string());
+        area.id = 8401;
+        area.attributes.insert("width".to_string(), AttrValue::Number(100.0, Some("px".into())));
+        area.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".into())));
+        area.attributes.insert("hover-enabled".to_string(), AttrValue::Bool(true));
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8400;
+        root.children.push(area);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root.clone()));
+        assert!(sv.is_interactive_tag("MouseArea"));
+        // 生产路径在首帧 render 时已建好内容缓存；单测直接触发一次确保几何就位。
+        sv.ensure_content_widgets();
+
+        sv.handle_content_mouse_move(40.0, 20.0);
+        let events = sv.take_pending_events();
+        assert!(events.iter().any(|e| e.event_type == crate::event::event::EventType::MouseEnter && e.widget_id == 8401),
+            "进入 MouseArea 应派发 MouseEnter: {events:?}");
+
+        sv.handle_content_mouse_move(40.0, 20.0);
+        assert!(!sv.take_pending_events().iter().any(|e| e.event_type == crate::event::event::EventType::MouseEnter),
+            "同一区域内移动不得重复派发 MouseEnter");
+
+        sv.handle_content_mouse_move(250.0, 150.0);
+        let events = sv.take_pending_events();
+        assert!(events.iter().any(|e| e.event_type == crate::event::event::EventType::MouseLeave && e.widget_id == 8401),
+            "离开 MouseArea 应派发 MouseLeave: {events:?}");
+
+        // 再进入 MouseArea 后直接移出 ScrollView 容器：早退分支也必须补发 MouseLeave，
+        // 否则悬浮态（启动页卡片上浮/变色）会卡在最后悬停的卡片上。
+        sv.handle_content_mouse_move(40.0, 20.0);
+        let _ = sv.take_pending_events();
+        sv.handle_content_mouse_move(-10.0, 20.0);
+        let events = sv.take_pending_events();
+        assert!(events.iter().any(|e| e.event_type == crate::event::event::EventType::MouseLeave && e.widget_id == 8401),
+            "移出 ScrollView 容器应补发 MouseLeave: {events:?}");
+
+        // 内容件缓存重建（回调尾部 sync_view_data 增量重注会走同一条 ensure_content_widgets）
+        // 清零 hover 追踪时，也必须给旧 MouseArea 补发 @mouseleave，否则 hovered_index 卡死。
+        sv.set_content_template(Some(root.clone()));
+        sv.ensure_content_widgets();
+        assert!(sv.take_pending_events().is_empty(), "重建前无悬停不应凭空产生事件");
+        sv.handle_content_mouse_move(40.0, 20.0);
+        let _ = sv.take_pending_events();
+        sv.set_content_template(Some(root.clone()));
+        sv.ensure_content_widgets();
+        let events = sv.take_pending_events();
+        assert!(events.iter().any(|e| e.event_type == crate::event::event::EventType::MouseLeave && e.widget_id == 8401),
+            "重建内容缓存应补发 MouseLeave: {events:?}");
+    }
+
+    /// 仅用于点击命中单测的空渲染器。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 整卡覆盖的透明 MouseArea 声明在「进入 →」Button 之后（z 序更高）：
+    /// 落在两者重叠区的按下必须命中 MouseArea，不得被 Button 截走。
+    #[test]
+    fn inner_mouse_area_takes_press_over_declared_earlier_button() {
+        let mut btn = Component::new("Button".to_string());
+        btn.id = 8501;
+        btn.attributes.insert("width".to_string(), AttrValue::Number(100.0, Some("px".into())));
+        btn.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".into())));
+        btn.attributes.insert("@click".to_string(), AttrValue::String("on_button".into()));
+        let mut area = Component::new("MouseArea".to_string());
+        area.id = 8502;
+        area.attributes.insert("width".to_string(), AttrValue::Number(100.0, Some("px".into())));
+        area.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".into())));
+        area.attributes.insert("@click".to_string(), AttrValue::String("on_card".into()));
+        let mut root = Component::new("FrameLayout".to_string());
+        root.id = 8500;
+        root.children.push(btn);
+        root.children.push(area);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+        sv.ensure_content_widgets();
+        let dnd = std::collections::HashSet::new();
+        sv.handle_content_click(40.0, 20.0, &dnd, &mut NoopRender);
+        let drag = sv.dragging_canvas.borrow().clone().expect("应命中 MouseArea 并登记为抬起目标");
+        assert_eq!(drag.0, 8502, "MouseArea 应优先于同矩形的 Button 命中");
+    }
+}
+
+#[cfg(test)]
+mod scrollbar_theme_tests {
+    use super::*;
+
+    /// 滚动条滑块/轨道随 `var(--scrollbar)` token 变色，签名也随 token 版本变化以触发重绘。
+    #[test]
+    fn scrollbar_colors_follow_style_tokens() {
+        let _serial = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::set_style_tokens(
+            [("scrollbar".into(), "#a9c4f2".into())].into_iter().collect(),
+        );
+        let (thumb, track) = ScrollView::scrollbar_colors();
+        assert_eq!((thumb.red, thumb.green, thumb.blue), (0xa9, 0xc4, 0xf2));
+        assert_eq!((track.red, track.green, track.blue), (0xa9, 0xc4, 0xf2));
+        let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        let sig_blue = sv.scrollbar_signature();
+
+        crate::ui::style_sheet::set_style_tokens(
+            [("scrollbar".into(), "#bba9ee".into())].into_iter().collect(),
+        );
+        let (thumb2, _) = ScrollView::scrollbar_colors();
+        assert_eq!((thumb2.red, thumb2.green, thumb2.blue), (0xbb, 0xa9, 0xee));
+        assert_ne!(sv.scrollbar_signature(), sig_blue, "换肤后须重绘滚动条装饰");
+        crate::ui::style_sheet::set_style_tokens(saved);
     }
 }

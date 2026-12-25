@@ -1760,6 +1760,16 @@ impl Widget for List {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 换肤重放经 `set_widget_attr` 下发伪类运行期键（见 style::PSEUDO_STYLE_PROPS）；
+        // 不接这两臂会让列表的 hover/clicked 底色停在首次建件时的旧皮肤色。
+        match attr_name {
+            "hover-bg-color" => self.hover_bg_color = Some(value.to_string()),
+            "clicked-bg-color" => self.clicked_bg_color = Some(value.to_string()),
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+
     // =====  运行期态自述：命令式行集跨整树重建存活 =====
 
     fn runtime_state_snapshot(

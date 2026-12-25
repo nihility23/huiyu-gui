@@ -1,6 +1,19 @@
-# 换肤选择器内容（三套强调主色预览，仿 ecg-mis/common/skin_dialog.ui）。
-# 由 launcher.ui 主题条 HLayout 内联；点击经 skin_store::apply 同时切换命名 Theme 与 Style token。
-Label { text: "主题：" font-size: 14px class: "skin-text" width: wrap_content height: wrap_content }
-Button { text: "默认蓝" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "skin_blue" }
-Button { text: "护眼绿" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #18A058 border-width: 0 border-radius: 6px @click: "skin_green" }
-Button { text: "典雅紫" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #7C5CE0 border-width: 0 border-radius: 6px @click: "skin_purple" }
+# 换肤选择器内容（三套主题色板预览，对齐组件示例参考 HTML 的激活环与 ✓ 标记）。
+# 由组件库顶栏 HLayout 内联；点击经 skin_store::apply 同时切换命名 Theme 与 Style token。
+# active_skin 为视图级字段（0=默认蓝 / 1=护眼绿 / 2=典雅紫），驱动激活态白环 + 主题色外隔离环 + ✓ 后缀。
+Label { text: "主题：" class: "skin-muted" font-size: 12px width: wrap_content height: wrap_content background-color: transparent }
+FrameLayout {
+    width: 82px height: 33px padding: 2px border-radius: 10px
+    background-color: {{active_skin == 0 ? "#b9d2ff" : "transparent"}}
+    Button { text: {{active_skin == 0 ? "默认蓝 ✓" : "默认蓝"}} width: match_parent height: match_parent font-size: 11.5px font-weight: bold color: #ffffff background-color: #2f6fed border-width: 2px border-color: {{active_skin == 0 ? "#ffffff" : "#2f6fed"}} border-radius: 8px @click: "skin_blue" }
+}
+FrameLayout {
+    width: 82px height: 33px padding: 2px border-radius: 10px
+    background-color: {{active_skin == 1 ? "#a6e3c8" : "transparent"}}
+    Button { text: {{active_skin == 1 ? "护眼绿 ✓" : "护眼绿"}} width: match_parent height: match_parent font-size: 11.5px font-weight: bold color: #ffffff background-color: #0f9d6e border-width: 2px border-color: {{active_skin == 1 ? "#ffffff" : "#0f9d6e"}} border-radius: 8px @click: "skin_green" }
+}
+FrameLayout {
+    width: 82px height: 33px padding: 2px border-radius: 10px
+    background-color: {{active_skin == 2 ? "#d3c0fc" : "transparent"}}
+    Button { text: {{active_skin == 2 ? "典雅紫 ✓" : "典雅紫"}} width: match_parent height: match_parent font-size: 11.5px font-weight: bold color: #ffffff background-color: #7a4fe8 border-width: 2px border-color: {{active_skin == 2 ? "#ffffff" : "#7a4fe8"}} border-radius: 8px @click: "skin_purple" }
+}

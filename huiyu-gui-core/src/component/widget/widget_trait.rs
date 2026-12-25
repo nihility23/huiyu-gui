@@ -22310,9 +22310,18 @@ fn get_attr_url(component: &Component, key: &str) -> Option<String> {
     }
 }
 
+/// 建件期布尔属性读取：兼容 DSL 布尔 `hover-enabled: true` 与字符串 `hover-enabled: "true"`
+/// 两种写法（与 [`video_stream_attr`] / `MouseArea::set_attr` 同口径）。
+/// 静态属性只认 `AttrValue::Bool` 会让字符串写法在建件期静默失效（实测启动中心卡片
+/// 悬停信号从不触发），故此处统一收口。
 fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
     match component.attributes.get(key) {
         Some(AttrValue::Bool(b)) => Some(*b),
+        Some(AttrValue::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
         _ => None,
     }
 }

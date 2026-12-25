@@ -378,8 +378,10 @@ pub struct Label {
     /// 鼠标是否悬停在标签上
     pub is_hovered: bool,
     /// 悬停状态的背景颜色（可选）
+    #[bind("hover-bg-color")]
     pub hover_bg_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
+    #[bind("hover-text-color")]
     pub hover_color: Option<String>,
     /// 上一帧背景矩形实际绘制宽度（内部可变）：动态文本变短时用于擦除上一帧更长文字
     /// 残留在更右侧的像素，避免增量重绘后出现重影。仅缓存最近一帧宽度，不单调增长。

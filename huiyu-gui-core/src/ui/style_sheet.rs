@@ -11,10 +11,11 @@
 
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 use huiyu_gui_ui::tree::style::{
-    apply_styles_with_tokens, capture_inline_styles, extract_style_blocks, InlineStyleSnapshot,
+    apply_styles_with_tokens, capture_inline_styles, expand_inline_style_tokens, extract_style_blocks, InlineStyleSnapshot,
     StyleRule, StyleTokens,
 };
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
@@ -57,6 +58,19 @@ static ACTIVE_GROUP: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(Non
 
 /// 运行期样式 token 表（`var(--name)` 的实际取值），由宿主皮肤色板注册。
 static STYLE_TOKENS: Lazy<RwLock<StyleTokens>> = Lazy::new(|| RwLock::new(StyleTokens::new()));
+
+/// token 表版本号：每次 [`set_style_tokens`] 真正替换色板时自增。
+///
+/// `{{}}` 绑定表达式里可以写 `var(--token)`（如侧栏选中竖条的
+/// `{{side_active == index ? "var(--primary)" : "transparent"}}`）。最小绑定重放按「字段值变没变」
+/// 跳过未变字段，若 token 换了而字段没换，这些绑定就不会被重新求值，活件停在旧皮肤色。
+/// 视图的求值快照据此版本号作废旧 token 绑定，见 `ViewInfo::ensure_attr_index`。
+static STYLE_TOKENS_VERSION: AtomicU64 = AtomicU64::new(1);
+
+/// 当前 token 表版本号（供绑定重放判断是否需要作废旧求值快照）。
+pub fn style_tokens_version() -> u64 {
+    STYLE_TOKENS_VERSION.load(Ordering::Relaxed)
+}
 
 /// 判断一个 `Style` 块是否声明为私有。
 ///
@@ -226,12 +240,15 @@ fn apply_private_scoped(
 pub fn apply_to_tree(components: &mut [Component]) {
     let rules = STYLE_RULES.read().unwrap().clone();
     let private = PRIVATE_RULES.read().unwrap().clone();
+    let tokens = STYLE_TOKENS.read().unwrap().clone();
     if rules.is_empty() && private.is_empty() {
+        // 没有 Style 块时也要展开 inline 的 `var(--token)`：业务 .ui（如 path_animation.ui）
+        // 可直接写 `background-color: "var(--primary)"`，早退会让控件拿到字面量而解析失败。
+        expand_inline_style_tokens(components, &tokens);
         return;
     }
     let active = ACTIVE_GROUP.read().unwrap().clone();
     let snap = INLINE_STYLES.read().unwrap().clone();
-    let tokens = STYLE_TOKENS.read().unwrap().clone();
 
     if !rules.is_empty() {
         apply_styles_with_tokens(components, &rules, active.as_deref(), &snap, &tokens);
@@ -307,8 +324,11 @@ pub fn set_style_tokens(tokens: StyleTokens) -> bool {
             return false;
         }
         *current = tokens;
+        STYLE_TOKENS_VERSION.fetch_add(1, Ordering::Relaxed);
     }
     crate::ui::widget_factory::WidgetFactory::reapply_styles_to_live_views();
+    // 含 `var(--token)` 的 `{{}}` 绑定同样要随换肤重求值：字段没变但 token 变了。
+    crate::ui::widget_factory::WidgetFactory::invalidate_token_binding_stamps();
     // 分页 / 表格图标等自绘组件不走 DSL Style 规则重放，但会在 render() 里读 token；
     // 即使本轮没有任何声明式属性变化，也要请一次全量重绘，否则切肤后它们停在旧像素。
     crate::ui::widget_factory::WidgetFactory::request_full_render_for_all_views();
@@ -360,6 +380,32 @@ mod tests {
             Some("#409EFF"),
             "got {:?}",
             b.attributes.get("background-color")
+        );
+        clear_all();
+    }
+
+    /// 没有 Style 块时 `apply_to_tree` 仍须展开 inline `var(--token)`。
+    /// 对应 `path_animation.ui` 的移动块按钮：它不 Include 任何 Style，
+    /// 早退会让 `background-color: "var(--primary)"` 以字面量下发、解析失败变白底白字。
+    #[test]
+    fn apply_to_tree_without_style_rules_expands_inline_tokens() {
+        let _g = super::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        set_style_tokens(
+            [("primary".into(), "#7a4fe8".into()), ("surface".into(), "#ffffff".into())]
+                .into_iter()
+                .collect(),
+        );
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r#"VLayout { Button { background-color: "var(--primary)" color: "var(--surface)" } }"#,
+        );
+        capture_inline(&c);
+        apply_to_tree(&mut c);
+        let b = &c[0].children[0];
+        assert_eq!(bg(b).as_deref(), Some("#7a4fe8"));
+        assert_eq!(
+            b.attributes.get("color").map(huiyu_gui_ui::tree::style::attr_value_repr).as_deref(),
+            Some("#ffffff")
         );
         clear_all();
     }
@@ -480,6 +526,7 @@ mod tests {
     /// 容器私有规则按「根 id + 路径」隔离，同结构的其他 `.ui` 树不得命中。
     #[test]
     fn container_private_style_does_not_leak_across_views() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         clear_all();
         let dsl = r##"
             VLayout { Style { selector: "Button" background-color: "#555555" } Button {} }

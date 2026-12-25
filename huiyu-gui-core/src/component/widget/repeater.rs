@@ -290,12 +290,24 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
         // 条件分支组件折叠出的 `hidden: {{表达式}}`（见 `case_when::fold_case_when`）：
         // 引用的字段全部能按当前行数据 / `index` 解出 ⇒ 就地按行求值烘成字面串（`"true"`/`"false"` 等），
         // 此后不再是绑定，交 `is_hidden_component` 的 `attr_bool` 直接消费；有任一字段解不出（如条件绑
-        // 视图字段）⇒ 原样保留 `Expression`，交视图级布局绑定兜底（与 `Interpolation` 未命中同口径）。
-        // **仅作用于 `hidden`**：不改动其余属性上 `Expression` 的既有（视图绑定）行为，保持最小侵入。
+        // 视图字段）⇒ 落到下方通用 `Expression` 臂做局部烘值，交视图级布局绑定兜底。
         AttrValue::Expression(e) if key == "hidden" => {
-            let baked = bake_hidden_expression(e.as_str(), item, index);
-            if let Some(s) = baked {
+            if let Some(s) = bake_hidden_expression(e.as_str(), item, index) {
                 *v = AttrValue::String(s);
+            }
+        }
+        // 其余属性上的 `{{表达式}}`：默认保持原样交视图级绑定（零回归）；仅当表达式引用了
+        // Repeater 行内变量 `index`（语义上必属行作用域、不可能来自视图模型）时做局部烘值——
+        // 把 `index` 与能在本行解出的字段烘成字面量，未命中的视图字段原样保留。
+        // 于是单份委托模板可写 `{{hovered_index == index ? -2 : 0}}`，同时读行下标与视图状态，
+        // 无需为每行手写模板或引入第二套求值器。
+        AttrValue::Expression(e)
+            if huiyu_gui_ui::tree::interp::field_names(e)
+                .is_some_and(|names| names.iter().any(|n| n == "index")) =>
+        {
+            let baked = bake_expression_partial(e, item, index);
+            if baked != *e {
+                *v = AttrValue::Expression(baked);
             }
         }
         AttrValue::Template(t) => {
@@ -437,6 +449,39 @@ fn bake_hidden_expression(expr: &str, item: &dyn ListItemData, index: usize) -> 
         .map(|val| val.to_string())
 }
 
+/// 表达式原文（无 `{{}}` 包裹）内逐标识符局部烘值：命中 `index` / 项字段者替换为字面量，
+/// 未命中者（视图级字段）原样保留，引号内文本不动。
+fn bake_expression_partial(expr: &str, item: &dyn ListItemData, index: usize) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let bytes = expr.as_bytes();
+    let mut in_str = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            in_str = !in_str;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if !in_str && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &expr[start..i];
+            match resolve_token(ident, item, index) {
+                Some(val) => out.push_str(&val),
+                None => out.push_str(ident),
+            }
+            continue;
+        }
+        let ch = expr[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// 文本内逐 `{{token}}` 替换：命中 index/项字段者内联，未命中者原样保留标记。
 fn bake_text(text: &str, item: &dyn ListItemData, index: usize) -> String {
     let bytes = text.as_bytes();
@@ -546,6 +591,22 @@ mod tests {
         bake_component(&mut label, &it, 7);
         assert!(
             matches!(label.attributes.get("text"), Some(AttrValue::String(s)) if s == "序号 7 · 李四")
+        );
+    }
+
+    #[test]
+    fn bake_expression_bakes_row_fields_and_keeps_view_fields() {
+        let mut card = node("BoxLayout");
+        card.attributes.insert(
+            "margin-top".into(),
+            AttrValue::Expression("hovered_index == index ? -2 : 0".into()),
+        );
+        let it = item(&[("idx", "3")]);
+        bake_component(&mut card, &it, 3);
+        assert!(
+            matches!(card.attributes.get("margin-top"), Some(AttrValue::Expression(s)) if s == "hovered_index == 3 ? -2 : 0"),
+            "行变量 index 应烘成字面量、视图字段 hovered_index 保留绑定形态，实得 {:?}",
+            card.attributes.get("margin-top")
         );
     }
 

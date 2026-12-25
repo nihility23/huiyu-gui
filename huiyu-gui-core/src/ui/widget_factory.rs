@@ -460,6 +460,8 @@ pub struct ViewInfo {
     ///
     /// 默认 `false` ⇒ 新建视图 / 搬表之后都会在下一次最小重放前重建（自愈优先于省事）。
     pub(crate) attr_index_ready: bool,
+    ///  上次重建绑定索引时的 `style_tokens_version()`（换肤时用于作废旧 token 绑定快照）。
+    pub(crate) token_stamp: u64,
     ///  **增量建件（M106·C）的烘值指纹账**：`widget_id → 上次推给该件的字面属性集`。
     ///
     /// 为何必须跨轮存下来：`survivor` 的实例从头到尾没被销毁，要判断“这轮的重烘是不是白付”，
@@ -554,6 +556,7 @@ impl ViewInfo {
             bound_scalar_fields: HashSet::new(),
             field_stamp: HashMap::new(),
             attr_index_ready: false,
+            token_stamp: crate::ui::style_sheet::style_tokens_version(),
             baked_fingerprints: HashMap::new(),
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
@@ -613,6 +616,22 @@ impl ViewInfo {
     /// 3. 重建即清空 `field_stamp`：绑定集变了，旧快照不可复用——尤其「新增一条绑定」的情形，
     ///    沿用旧快照会把这条新绑定判成「字段没变」而永不推送。
     pub(crate) fn ensure_attr_index(&mut self) {
+        let version = crate::ui::style_sheet::style_tokens_version();
+        if version != self.token_stamp {
+            // 换肤替换了 token 表：`{{}}` 表达式中 `var(--token)` 的取值随之改变，
+            // 即使它引用的字段（如 `side_active`）没变，最小重放也必须重新求值这些绑定，
+            // 否则侧栏选中竖条 / 隔离环这类只依赖选中索引的绑定会停在旧主题色。
+            let token_fields: Vec<String> = self
+                .field_attrs
+                .iter()
+                .filter(|(_, bs)| bs.iter().any(|b| b.expr.contains("var(--")))
+                .map(|(field, _)| field.clone())
+                .collect();
+            for field in token_fields {
+                self.field_stamp.remove(&field);
+            }
+            self.token_stamp = version;
+        }
         if self.attr_index_ready {
             return;
         }
@@ -646,6 +665,7 @@ impl ViewInfo {
             }
         }
         self.bound_scalar_fields = self.field_attrs.keys().cloned().collect();
+        self.token_stamp = version;
         self.attr_index_ready = true;
     }
 
@@ -742,6 +762,7 @@ impl Clone for ViewInfo {
             bound_scalar_fields: self.bound_scalar_fields.clone(),
             field_stamp: self.field_stamp.clone(),
             attr_index_ready: self.attr_index_ready,
+            token_stamp: self.token_stamp,
             // 烘值指纹账同理随克隆沿用：`widget_registry` 是 `Arc` 共享的同一件表，
             // 本表描述的是那批**活体实例**推过的值，与视图快照是否被拷过无关。
             baked_fingerprints: self.baked_fingerprints.clone(),
@@ -2793,6 +2814,26 @@ impl WidgetFactory {
                 reg.set_widget_attr(id, widget_key, &val);
             }
             reg.request_full_render();
+        }
+    }
+
+    /// 换肤时作废所有含 `var(--token)` 绑定的求值快照（不动视图数据锁，可与重放同帧调用）。
+    ///
+    /// 最小绑定重放按「字段值变没变」跳过未变字段；像侧栏选中竖条
+    /// `{{side_active == index ? "var(--primary)" : "transparent"}}` 这类绑定只依赖
+    /// `side_active`，换肤时该字段没变 ⇒ 不清快照就不会重新求值，活件停在旧皮肤色。
+    pub(crate) fn invalidate_token_binding_stamps() {
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        for view in view_registry.views.values_mut() {
+            let token_fields: Vec<String> = view
+                .field_attrs
+                .iter()
+                .filter(|(_, bs)| bs.iter().any(|b| b.expr.contains("var(--")))
+                .map(|(field, _)| field.clone())
+                .collect();
+            for field in token_fields {
+                view.field_stamp.remove(&field);
+            }
         }
     }
 
@@ -6082,6 +6123,10 @@ impl WidgetFactory {
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                // 热重载整页重建后必须重新回灌 Repeater 数据（cards / themes 等），
+                // 否则只有锚点、没有展开项，表现为「一改 .ui 就白屏/只剩标题」。
+                // 与 start_view 首帧注册入口同口径：统一走 sync_view_data，不使用简化同步循环。
+                Self::sync_view_data(view_id).await;
                 // 回灌本次 .ui 摘出的状态机/隐式动画声明（与两个注册入口的 `set_state_declarations` 同责）：
                 // 重建复用同一 registry 实例、`clear()` 又刻意保留该字段，故不在此覆盖就会继续跑改前的旧声明。
                 {
@@ -6173,6 +6218,9 @@ impl WidgetFactory {
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                // 热重载整页重建后必须重新回灌 Repeater 数据（cards / themes 等），
+                // 否则只有锚点、没有展开项，表现为「一改 .ui 就白屏/只剩标题」。
+                rt.block_on(Self::sync_view_data(view_id));
                 // 回灌本次 .ui 摘出的状态机/隐式动画声明（与两个注册入口的 `set_state_declarations` 同责）：
                 // 重建复用同一 registry 实例、`clear()` 又刻意保留该字段，故不在此覆盖就会继续跑改前的旧声明。
                 {
@@ -8368,16 +8416,35 @@ impl WidgetFactory {
     /// 本函数取代了 `apply_attr_bindings` 的内联字节扫描与旧的 `eval_layout_expr`（已删）两份
     /// 重复实现——同一套语义此前要维护两处，是「改一处漏一处」的温床（立项理由）。
     fn eval_binding_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
-        if !expr.contains("{{") {
-            return view.get_field(expr);
+        let out = if !expr.contains("{{") {
+            view.get_field(expr)?
+        } else {
+            let get = |name: &str| -> Option<String> { view.get_field(name) };
+            let (out, diag) = huiyu_gui_ui::tree::interp::render_template(expr, &get);
+            if let Some(d) = diag {
+                huiyu_gui_ui::tree::interp::warn_diag_once(expr, &d);
+                return None;
+            }
+            out
+        };
+        // 动态表达式（如 hover/active 条件切换主题色）的结果可能含 `var(--token)`：
+        // 与解析期 inline 样式同口径按当前 token 表展开，避免把字面 `"var(--x)"` 下发给
+        // `set_widget_attr` 导致颜色/边框解析失败、悬浮看起来“不变色”。
+        Some(Self::resolve_expr_style_tokens(&out))
+    }
+
+    /// 仅展开作为样式值出现的 `var(--token)`（纯 token 或以逗号分隔的色表），
+    /// 普通文本/路径不受影响；复用样式表唯一展开口径 `resolve_style_value`。
+    fn resolve_expr_style_tokens(value: &str) -> String {
+        if !value.contains("var(--") {
+            return value.to_string();
         }
-        let get = |name: &str| -> Option<String> { view.get_field(name) };
-        let (out, diag) = huiyu_gui_ui::tree::interp::render_template(expr, &get);
-        if let Some(d) = diag {
-            huiyu_gui_ui::tree::interp::warn_diag_once(expr, &d);
-            return None;
-        }
-        Some(out)
+        let tokens = crate::ui::style_sheet::style_tokens();
+        let resolved = huiyu_gui_ui::tree::style::resolve_style_value(
+            &AttrValue::String(value.to_string()),
+            &tokens,
+        );
+        huiyu_gui_ui::tree::style::attr_value_repr(&resolved)
     }
 
     ///  **布局重排的前置门**：直接复用 B2 算出的「被绑定引用的字段有没有变」，
@@ -10474,6 +10541,12 @@ impl WidgetFactory {
             // `if/else` 条件链同理不折叠。与注册入口同口径——二者皆为纯属性变换、不摘节点，
             // 故不涉及 layout_results 锁步，可安全放进本 catch_unwind 闭包。
             WidgetFactory::fold_stack_layouts(&mut children);
+            // 动态片段同样要抓 inline 快照 + 应用全局 Style / 展开 `var(--token)`：
+            // 此前直接把 parse_layout 的原始树塞进插槽，导致片段里的 inline token
+            // （如 path_animation.ui 移动块的 `var(--primary)`）与 class 语义样式全部不生效，
+            // 且换肤重放也缺 inline 基线。与主链路 parse_layout_cached 同口径。
+            crate::ui::style_sheet::capture_inline(&children);
+            crate::ui::style_sheet::apply_to_tree(&mut children);
             children
         })) { children } else {
             let head: String = content_ui.chars().take(160).collect();
@@ -14816,6 +14889,75 @@ mod min_replay_tests {
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
     }
 
+    /// 换肤时 token 变了、但绑定引用的字段没变，最小重放也必须重新求值含 `var(--token)` 的绑定。
+    ///
+    /// 对应「全部组件」侧栏选中竖条 `{{side_active == index ? "var(--primary)" : "transparent"}}`
+    /// 与隔离环 `border-color`：切蓝/绿/紫主题时 `side_active` 不变，若沿用字段求值快照跳过，
+    /// 竖条与隔离环就会停在旧主题色，而只有文字色（表达式还引用了 `side_hover`）跟着变。
+    #[tokio::test]
+    async fn token_change_replays_bindings_whose_fields_did_not_change() {
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        let _serial = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap();
+        let mut registry = WidgetRegistry::new();
+        registry.insert(301, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "bar")) as Box<dyn Widget>)));
+        let widget_registry = Arc::new(Mutex::new(registry));
+        let field_map: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(
+            [("side_active".to_string(), "0".to_string())].into_iter().collect(),
+        ));
+        let view_id = next_test_view_id();
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(Box::new(MapView {
+            fields: field_map.clone(),
+            dirty: None,
+            cleared: Arc::new(Mutex::new(Vec::new())),
+            auto: Arc::new(Mutex::new(Vec::new())),
+            committed: Arc::new(Mutex::new(0)),
+            fp_names: &[],
+        }) as Box<dyn View>));
+        let attr_map: HashMap<u64, Vec<(String, String)>> = HashMap::from([(
+            301,
+            vec![(
+                "background-color".to_string(),
+                "{{side_active == 0 ? \"var(--primary)\" : \"transparent\"}}".to_string(),
+            )],
+        )]);
+        let info = ViewInfo::new(
+            view_id,
+            "MapView".to_string(),
+            format!("ui/__test_token_{view_id}"),
+            Vec::new(),
+            Vec::new(),
+            widget_registry.clone(),
+        )
+        .with_view_data(Some(view_ref), HashMap::new(), HashMap::new(), Vec::new(), attr_map);
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        crate::ui::style_sheet::set_style_tokens(
+            [("primary".to_string(), "#2f6fed".to_string())].into_iter().collect(),
+        );
+        assert_eq!(WidgetFactory::apply_attr_bindings_min(view_id).await.calls, 1);
+        assert_eq!(
+            WidgetFactory::apply_attr_bindings_min(view_id).await.calls, 0,
+            "字段与 token 均未变时应跳过"
+        );
+
+        crate::ui::style_sheet::set_style_tokens(
+            [("primary".to_string(), "#7a4fe8".to_string())].into_iter().collect(),
+        );
+        let replay = WidgetFactory::apply_attr_bindings_min(view_id).await;
+        assert_eq!(replay.calls, 1, "换肤后即使 side_active 没变，含 var(--primary) 的绑定也必须重推");
+        let ptr = widget_registry.lock().unwrap().get(301).unwrap();
+        let w = ptr.lock().unwrap();
+        let label = w.as_any().downcast_ref::<Label>().unwrap();
+        assert!(
+            matches!(label.background_color, Some(ColorStyle::Color(c)) if c.red == 0x7a && c.green == 0x4f && c.blue == 0xe8),
+            "活件底色必须追上新 token：{:?}",
+            label.background_color
+        );
+        drop(w);
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+        crate::ui::style_sheet::set_style_tokens(HashMap::new());
+    }
+
     /// **advice §8.1 回归③**：用户没碰过的框不参与 widget→model 反写。
     ///
     /// 否则一次点击就能让陈旧框把回调刚写的模型字段盖回旧值（框与模型双双停在旧值，
@@ -18223,6 +18365,7 @@ mod button_inherited_bg_tests {
     /// 否则顶栏导航按钮仍用旧皮肤色铺底/擦除，真机表现为「紫底顶栏夹蓝条」。
     #[test]
     fn style_token_replay_refreshes_inherited_button_bg() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
         let saved = crate::ui::style_sheet::style_tokens();
         let mut blue = std::collections::HashMap::new();
@@ -18270,6 +18413,7 @@ mod button_inherited_bg_tests {
     /// 真机表现为「蓝底顶栏夹紫块 + 选中页签残留绿底」。
     #[test]
     fn skin_token_replay_updates_baked_bar_and_active_pseudo_colors() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
         let saved_tokens = crate::ui::style_sheet::style_tokens();
         let mut green = std::collections::HashMap::new();
@@ -18344,6 +18488,7 @@ mod button_inherited_bg_tests {
     /// 否则 Pagination / Table 图标等直读 token 的自绘组件会停在旧像素。
     #[test]
     fn style_tokens_contract_requests_full_render_without_declarative_changes() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = SKIN_REPLAY_TEST_LOCK.lock().unwrap();
         let saved_tokens = crate::ui::style_sheet::style_tokens();
         let mut tokens = std::collections::HashMap::new();
@@ -21050,5 +21195,31 @@ mod start_view_repeater_registration_tests {
         labels(&tree, &mut texts);
         assert_eq!(texts, ["甲", "乙", "丙"], "建窗首帧必须把委托模板按数据展开并烘值");
         WidgetFactory::unregister_view(view_id).await;
+    }
+}
+
+#[cfg(test)]
+mod expr_style_token_tests {
+    use super::*;
+
+    /// 运行期 `{{}}` 条件表达式返回 `var(--token)` 时须按当前 token 表展开，
+    /// 否则 `set_widget_attr` 收到字面量 `var(--x)`，卡片 hover/active 看起来不变色。
+    #[test]
+    fn dynamic_binding_expr_expands_var_token() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = crate::ui::style_sheet::style_tokens();
+        let mut tokens = saved.clone();
+        tokens.insert("__binding_expr_probe".into(), "#2f6fed".into());
+        crate::ui::style_sheet::set_style_tokens(tokens);
+        assert_eq!(
+            WidgetFactory::resolve_expr_style_tokens("var(--__binding_expr_probe)"),
+            "#2f6fed"
+        );
+        assert_eq!(
+            WidgetFactory::resolve_expr_style_tokens("var(--__binding_expr_probe), #ffffff"),
+            "#2f6fed,#ffffff"
+        );
+        assert_eq!(WidgetFactory::resolve_expr_style_tokens("按钮 Button"), "按钮 Button");
+        crate::ui::style_sheet::set_style_tokens(saved);
     }
 }

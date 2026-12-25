@@ -46,6 +46,20 @@ impl ComponentItem {
     }
 }
 
+/// 左侧组件目录 Repeater 行数据：`idx` 供 @click/@mouseenter 反查索引，
+/// `value` 为分类标题，`icon` 为资产图路径（与参考 HTML 的彩色线性图标对齐）。
+#[derive(Clone, Debug, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct SideItem {
+    pub idx: i32,
+    pub value: String,
+    pub icon: String,
+}
+impl SideItem {
+    pub fn new(idx: usize, base: &ComponentItem) -> SideItem {
+        SideItem { idx: idx as i32, value: base.value.clone(), icon: base.icon.clone() }
+    }
+}
+
 /// Select 下拉选项
 ///
 /// `#[disabled]` 标记的字段由 `SelectOption` 派生宏读入，使绑定型下拉可逐项指定可用性
@@ -353,11 +367,37 @@ const PAGED_TABLE_ID: &str = "ac_paged_table";
 /// `set_selected_row` / `clear_selected_row` 命令式入口。
 const TABLE_SELECT_ID: &str = "ac_selected_table";
 
+/// 总览页分组磁贴标题清单（与 assets/ui/ac/overview.ui 一一对应）：
+/// 侧栏选中某项时据此同步点亮总览中的同名磁贴（蓝框 + 浅蓝底 + 圆点）。
+const OVERVIEW_TITLES: &[&str] = &[
+    "按钮 Button", "标签 Label", "链接 Link", "图片 Image", "二维码/条码 QrCode",
+    "徽标 Badge", "分隔/分栏 Divider/Splitter", "输入框 Input", "多行文本 TextArea",
+    "选择控件 Check/Switch/Radio", "下拉选择 Select", "滑块 Slider",
+    "日期/日历 DatePicker", "颜色选择 ColorPicker", "级联选择 Cascader",
+    "网格布局 GridLayout", "折叠面板 Collapse", "标签页 Tab", "嵌套滚动 ScrollView",
+    "曲面 Surface", "遮罩 Mask", "列表与树 List/Tree", "表格 Table", "图表 Chart",
+    "进度与加载 Progress/Loading", "分页 Pagination", "弹窗与通知 Dialog/Popup",
+    "文字提示 Tooltip", "专用对话框 Dialogs", "右键菜单 ContextMenu", "侧滑抽屉 Drawer",
+    "画布 Canvas", "轮播 Carousel", "音视频 Audio/Video", "动画 Animation",
+    "表单 Form", "面包屑/步骤条 Breadcrumb/Steps", "菜单/工具栏 Menu/Tool",
+    "上传 Upload", "键盘事件 Keyboard", "下拉树选择 TreeSelect", "三维场景 Scene3D",
+];
+
 /// 全部组件示例视图模型
 #[view("ui/ac/all_components.ui")]
 pub struct AllComponents {
     /// 左侧分类导航数据（顺序须与 `PAGES` 一致）
     pub categories: Vec<ComponentItem>,
+    /// 左侧组件目录 Repeater 行数据（由 categories 派生，带 idx 供事件反查）
+    pub side_items: Vec<SideItem>,
+    /// 当前选中的侧栏下标（驱动白底 + 蓝竖条 + 蓝框 + 蓝字）
+    pub side_active: i32,
+    /// 当前悬浮的侧栏下标（驱动浅灰悬停底）
+    pub side_hover: i32,
+    /// 总览页当前高亮磁贴标题（与侧栏选中态联动）
+    pub active_tile: String,
+    /// 当前激活的主题胶囊下标（0=蓝 / 1=绿 / 2=紫，驱动白环与 ✓）
+    pub active_skin: i32,
     /// Select 演示选项
     pub options: Vec<AcOption>,
     /// 表单「性别」下拉选项
@@ -608,6 +648,16 @@ impl AllComponents {
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
+        self.side_items = self.categories.iter().enumerate()
+            .map(|(i, c)| SideItem::new(i, c)).collect();
+        self.side_active = 0;
+        self.side_hover = -1;
+        self.active_tile = String::new();
+        self.active_skin = match skin_store::current() {
+            Skin::Blue => 0,
+            Skin::Green => 1,
+            Skin::Purple => 2,
+        };
 
         // Select 选项
         self.options.push(AcOption::new("1", "选项 A"));
@@ -942,10 +992,34 @@ impl AllComponents {
         self.apply_category(index);
     }
 
-    /// 总览页条目点选：按钮文字（=分类标题）经 item_data 传入，据此在 categories 中
-    /// 定位对应索引，再复用 apply_category —— 与点击左侧菜单效果完全一致：切右侧内容 + 高亮左侧项。
+    /// 左侧组件目录 Repeater 的整卡点击：经 idx 反查当前行下标，复用 apply_category。
+    #[callback]
+    async fn on_select_side_item(&mut self, event: &Event) {
+        if let Some(idx) = global_api::repeater_item_field(event.widget_id, "idx")
+            && let Ok(i) = idx.parse::<usize>() {
+                self.apply_category(i);
+            }
+    }
+
+    /// 组件目录项悬停进入/离开：驱动 `side_hover` 的浅灰悬停底色。
+    #[callback]
+    async fn side_enter(&mut self, event: &Event) {
+        if let Some(idx) = global_api::repeater_item_field(event.widget_id, "idx")
+            && let Ok(i) = idx.parse::<i32>() {
+                self.side_hover = i;
+            }
+    }
+
+    #[callback]
+    async fn side_leave(&mut self, _event: &Event) {
+        self.side_hover = -1;
+    }
+
+    /// 总览页条目点选：按钮文字（=分类标题，选中态可能带 `● ` 前缀）经 item_data 传入，
+    /// 据此在 categories 中定位对应索引，再复用 apply_category —— 与点击左侧菜单效果完全一致。
     #[callback]
     async fn on_overview_jump(&mut self, title: String) {
+        let title = title.strip_prefix("● ").unwrap_or(&title);
         debug!("[AllComponents] overview jump -> {:?}", title);
         if let Some(idx) = self.categories.iter().position(|c| c.value == title) {
             self.apply_category(idx);
@@ -995,23 +1069,20 @@ impl AllComponents {
                 "ui/ac/ac_text_overflow" => self.refresh_text_overflow_measure(),
                 _ => {}
             }
+            // 同步侧栏选中态与总览页高亮磁贴（若该分类在总览里有磁贴，则同步点亮圆点）
+            self.side_active = index as i32;
+            let title = self.categories.get(index).map(|c| c.value.clone()).unwrap_or_default();
+            self.active_tile = if OVERVIEW_TITLES.contains(&title.as_str()) { title } else { String::new() };
             global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
-            // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
-            global_api::with_list_by_id("ac_category_list", |list| {
-                list.set_selected_index(index);
-            });
         }
     }
 
     /// 首次渲染：content_slot 的首帧默认内容已由 `Include` 内联「总览」片段（编译期展开烤入），
-    /// 首屏即完整呈现，**无需**再 `update_region` 换入总览（旧写法此处调 apply_category(0) 会异步整槽
-    /// 重建、先空白后跳出，正是要消除的闪烁）。此处仅需把左侧分类列表高亮同步到第 0 项，与内联内容一致。
+    /// 首屏即完整呈现，**无需**再 `update_region` 换入总览；侧栏高亮由 `side_active` 的声明式绑定驱动。
     async fn on_render(&mut self) {
         if !self.overview_booted {
             self.overview_booted = true;
-            global_api::with_list_by_id("ac_category_list", |list| {
-                list.set_selected_index(0);
-            });
+            self.side_active = 0;
         }
     }
 
@@ -1025,16 +1096,19 @@ impl AllComponents {
     /// 顶栏换肤条（与启动中心共用 common/theme_switch_bar.ui）：三套皮肤色板即时切换。
     #[callback]
     pub async fn skin_blue(&mut self) {
+        self.active_skin = 0;
         skin_store::apply(Skin::Blue);
     }
 
     #[callback]
     pub async fn skin_green(&mut self) {
+        self.active_skin = 1;
         skin_store::apply(Skin::Green);
     }
 
     #[callback]
     pub async fn skin_purple(&mut self) {
+        self.active_skin = 2;
         skin_store::apply(Skin::Purple);
     }
 

@@ -58,7 +58,7 @@ pub struct SkinPalette {
     pub bar_gradient: &'static str,
     /// 次级顶栏底色
     pub header_bg: &'static str,
-    /// 组件库标题栏渐变
+    /// 组件库标题栏渐变（顶栏浅色主题渐变）
     pub header_gradient: &'static str,
     /// 卡片 / 内容区底色
     pub surface: &'static str,
@@ -72,6 +72,24 @@ pub struct SkinPalette {
     pub text_muted: &'static str,
     /// 滚动条滑块色
     pub scrollbar: &'static str,
+    /// 组件目录侧栏底色
+    pub sidebar_bg: &'static str,
+    /// 组件目录项悬停底色
+    pub sidebar_hover: &'static str,
+    /// 目录项/磁贴默认底色
+    pub tile_bg: &'static str,
+    /// 目录项/磁贴描边
+    pub tile_border: &'static str,
+    /// 目录分组小标签与英文副标题色
+    pub side_muted: &'static str,
+    /// 目录项默认文字色
+    pub side_text: &'static str,
+    /// 顶栏主标题深色
+    pub title_strong: &'static str,
+    /// 组件磁贴默认文字色
+    pub tile_text: &'static str,
+    /// 底部提示条底色
+    pub toast_bg: &'static str,
     // ---- 强调主色 ----
     pub primary: &'static str,
     pub primary_hover: &'static str,
@@ -109,6 +127,15 @@ impl SkinPalette {
             ("text".into(), self.text.into()),
             ("text-muted".into(), self.text_muted.into()),
             ("scrollbar".into(), self.scrollbar.into()),
+            ("sidebar-bg".into(), self.sidebar_bg.into()),
+            ("sidebar-hover".into(), self.sidebar_hover.into()),
+            ("tile-bg".into(), self.tile_bg.into()),
+            ("tile-border".into(), self.tile_border.into()),
+            ("side-muted".into(), self.side_muted.into()),
+            ("side-text".into(), self.side_text.into()),
+            ("title-strong".into(), self.title_strong.into()),
+            ("tile-text".into(), self.tile_text.into()),
+            ("toast-bg".into(), self.toast_bg.into()),
             ("primary".into(), self.primary.into()),
             ("primary-hover".into(), self.primary_hover.into()),
             ("primary-pressed".into(), self.primary_pressed.into()),
@@ -165,11 +192,15 @@ impl Skin {
                 bar_bg: "#1e5eb8",
                 bar_gradient: "linear-gradient(135deg, #eaf2fb 0%, #f3f0fb 60%, #eaf6f6 100%)",
                 header_bg: "#ffffff",
-                header_gradient: "linear-gradient(90deg, #dbeafe 0%, #d9e6fb 50%, #e0e7ff 100%)",
-                surface: "#ffffff", surface_alt: "#f6f9fe", border: "#e4e7ed",
-                text: "#303133", text_muted: "#909399", scrollbar: "#c0c4cc",
-                primary: "#409EFF", primary_hover: "#66b1ff", primary_pressed: "#337ecc",
-                primary_light: "#ecf5ff", primary_border: "#79bbff", on_primary: "#ffffff",
+                header_gradient: "linear-gradient(100deg, #e9f1ff, #f2f7ff)",
+                surface: "#fbfcfe", surface_alt: "#f6f9fe", border: "#e4e7ed",
+                text: "#303133", text_muted: "#909399", scrollbar: "#a9c4f2",
+                sidebar_bg: "#f8fafd", sidebar_hover: "#eef2f8",
+                tile_bg: "#ffffff", tile_border: "#e2e9f3",
+                side_muted: "#a2adbd", side_text: "#5b677b",
+                title_strong: "#152238", tile_text: "#3c4a61", toast_bg: "#1e293b",
+                primary: "#2f6fed", primary_hover: "#4a8df5", primary_pressed: "#1d56d0",
+                primary_light: "#eef5ff", primary_border: "#cfe0ff", on_primary: "#ffffff",
                 success: "#17a673", success_light: "#e8f6ee",
                 warning: "#E6A23C", warning_light: "#fdf6ec",
                 danger: "#F56C6C", danger_light: "#fef0f0",
@@ -181,11 +212,15 @@ impl Skin {
                 bar_bg: "#1b7a4b",
                 bar_gradient: "linear-gradient(135deg, #eaf7f0 0%, #f2f8f5 60%, #eaf6f6 100%)",
                 header_bg: "#ffffff",
-                header_gradient: "linear-gradient(90deg, #d9f2e4 0%, #dff6ea 50%, #e8f7ef 100%)",
-                surface: "#ffffff", surface_alt: "#f3faf6", border: "#dcebe2",
-                text: "#303133", text_muted: "#8a9c92", scrollbar: "#b8d5c4",
-                primary: "#18A058", primary_hover: "#3fbf7f", primary_pressed: "#138249",
-                primary_light: "#e8f7ef", primary_border: "#73cba0", on_primary: "#ffffff",
+                header_gradient: "linear-gradient(100deg, #e6f7ef, #f1fbf6)",
+                surface: "#fafdfb", surface_alt: "#f3faf6", border: "#dcebe2",
+                text: "#303133", text_muted: "#8a9c92", scrollbar: "#9fd5b9",
+                sidebar_bg: "#f8fafd", sidebar_hover: "#eef2f8",
+                tile_bg: "#ffffff", tile_border: "#e2e9f3",
+                side_muted: "#a2adbd", side_text: "#5b677b",
+                title_strong: "#152238", tile_text: "#3c4a61", toast_bg: "#1e293b",
+                primary: "#0f9d6e", primary_hover: "#22b884", primary_pressed: "#0a7f56",
+                primary_light: "#eaf9f2", primary_border: "#c2ebd8", on_primary: "#ffffff",
                 success: "#17a673", success_light: "#e8f6ee",
                 warning: "#E6A23C", warning_light: "#fdf6ec",
                 danger: "#D9534F", danger_light: "#fdf0ef",
@@ -197,11 +232,15 @@ impl Skin {
                 bar_bg: "#5b42aa",
                 bar_gradient: "linear-gradient(135deg, #f1edff 0%, #f7f3fd 60%, #f5f0fb 100%)",
                 header_bg: "#ffffff",
-                header_gradient: "linear-gradient(90deg, #e8e0ff 0%, #efe8ff 50%, #f2edff 100%)",
-                surface: "#ffffff", surface_alt: "#f7f4ff", border: "#e6dff5",
-                text: "#303133", text_muted: "#948ca8", scrollbar: "#c9bde8",
-                primary: "#7C5CE0", primary_hover: "#9d84ea", primary_pressed: "#6345c4",
-                primary_light: "#f2edff", primary_border: "#b5a1ee", on_primary: "#ffffff",
+                header_gradient: "linear-gradient(100deg, #f0ebff, #f8f5ff)",
+                surface: "#fcfbfe", surface_alt: "#f7f4ff", border: "#e6dff5",
+                text: "#303133", text_muted: "#948ca8", scrollbar: "#bba9ee",
+                sidebar_bg: "#f8fafd", sidebar_hover: "#eef2f8",
+                tile_bg: "#ffffff", tile_border: "#e2e9f3",
+                side_muted: "#a2adbd", side_text: "#5b677b",
+                title_strong: "#152238", tile_text: "#3c4a61", toast_bg: "#1e293b",
+                primary: "#7a4fe8", primary_hover: "#9169f0", primary_pressed: "#6336d1",
+                primary_light: "#f3efff", primary_border: "#ddd2fc", on_primary: "#ffffff",
                 success: "#17a673", success_light: "#e8f6ee",
                 warning: "#E6A23C", warning_light: "#fdf6ec",
                 danger: "#E0528C", danger_light: "#fdf0f6",
@@ -359,8 +398,11 @@ mod imp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// 三套皮肤单测共用 style_sheet 全局 token / theme 表，串行执行避免并行踩踏。
+    pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn skin_names_and_palettes_are_distinct() {
@@ -376,6 +418,7 @@ mod tests {
 
     #[test]
     fn register_themes_covers_all_skins_with_distinct_primary() {
+        let _g = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         register_themes();
         let mut primaries = std::collections::HashSet::new();
         for skin in ALL {
@@ -495,6 +538,93 @@ mod tests {
             ".skin-icon-danger", ".skin-panel", ".skin-panel-card", ".skin-panel-text",
         ] {
             assert!(styles.contains(&format!("selector: \"{class}\"")), "缺少语义角色规则 {class}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod path_animation_token_tests {
+    #[test]
+    fn path_animation_inline_tokens_are_expanded_without_style_rules() {
+        let _g = super::tests::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        super::apply_without_persist(super::Skin::Purple);
+        let content = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui/ac/path_animation.ui"),
+        ).unwrap();
+        let (comps, _) = huiyu_gui::core::ui::parse_cache::parse_layout_cached("ui/ac/path_animation", &content);
+        fn find_button<'a>(c: &'a [huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component]) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
+            c.iter().find(|x| x.tag == "Button").or_else(|| c.iter().find_map(|x| find_button(&x.children)))
+        }
+        let ball = find_button(&comps).expect("path_animation 应有 Button");
+        let bg = ball.attributes.get("background-color").map(huiyu_gui::huiyu_gui_ui::tree::style::attr_value_repr);
+        assert_eq!(bg.as_deref(), Some("#7a4fe8"), "无 Style 块的页面 inline var(--primary) 也须展开: {bg:?}");
+    }
+}
+
+#[cfg(test)]
+mod all_ui_token_audit {
+    use huiyu_gui::huiyu_gui_ui::tree::style::{
+        attr_value_repr, expand_inline_style_tokens, ALL_STYLE_PROPS,
+    };
+
+    /// 全量 UI 门禁：每个 .ui 的 inline 样式属性（含伪类）里不得残留未展开的 `var(--token)`。
+    /// 覆盖主链路与 `update_region` 动态片段两条装载路径——此前无 Style 块的页面与
+    /// 动态装载的片段页会停在字面量 token（如 path_animation 移动块白底白字）。
+    #[test]
+    fn no_unexpanded_inline_style_tokens_across_all_ui() {
+        let _g = super::tests::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let tokens = super::Skin::Blue.palette().tokens();
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui");
+        fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() { visit(&p, out); }
+                else if p.extension().and_then(|s| s.to_str()) == Some("ui") { out.push(p); }
+            }
+        }
+        let mut files = Vec::new();
+        visit(&ui_dir, &mut files);
+        assert!(files.len() > 100, "应扫描全量 UI 文件");
+        for path in &files {
+            let content = std::fs::read_to_string(path).unwrap();
+            for raw in [false, true] {
+                let mut comps = huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&content);
+                if raw {
+                    // 模拟 update_region：不抓 Style 块，直接对整棵原始树展开 inline。
+                    expand_inline_style_tokens(&mut comps, &tokens);
+                } else {
+                    let mut snap = huiyu_gui::huiyu_gui_ui::tree::style::InlineStyleSnapshot::new();
+                    huiyu_gui::huiyu_gui_ui::tree::style::capture_inline_styles(&comps, &mut snap);
+                    // 不调用 extract_dsl_styles，避免污染进程级全局 Style 规则表。
+                    huiyu_gui::huiyu_gui_ui::tree::style::apply_styles_with_tokens(
+                        &mut comps, &[], None, &snap, &tokens,
+                    );
+                }
+                fn check(comps: &[huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component], path: &std::path::Path, raw: bool) {
+                    for c in comps {
+                        if c.tag == "Style" { continue; }
+                        for key in ALL_STYLE_PROPS {
+                            if let Some(v) = c.attributes.get(*key) {
+                                let s = attr_value_repr(v);
+                                // `{{}}` 绑定表达式中的 `var(--token)` 由运行期 eval_binding_expr 展开。
+                                if s.contains("{{") { continue; }
+                                assert!(!s.contains("var(--"),
+                                    "{} (raw={}) 的 {} 仍有未展开 token: {}", path.display(), raw, key, s);
+                            }
+                        }
+                        for map in [&c.hover_attributes, &c.pressed_attributes, &c.clicked_attributes, &c.active_attributes] {
+                            for (k, v) in map {
+                                let s = attr_value_repr(v);
+                                if s.contains("{{") { continue; }
+                                assert!(!s.contains("var(--"),
+                                    "{} (raw={}) 的伪类 {} 仍有未展开 token: {}", path.display(), raw, k, s);
+                            }
+                        }
+                        check(&c.children, path, raw);
+                    }
+                }
+                check(&comps, path, raw);
+            }
         }
     }
 }

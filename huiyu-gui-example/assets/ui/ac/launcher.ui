@@ -20,18 +20,22 @@ Window {
     min-height: 600px
     background-color: "var(--page)"
 
+    # 显式承接页面底色：start_view 建窗时 WindowDefinition.components 只含 Window 的子节点，
+    # Window 自身的 background-color 不参与子树继承底色链；此处补一份同色种子，
+    # 使标题/副标题/主题条等无显式底色的 Label 继承页面色而非主题 surface(白)，不压白块。
     VLayout {
         width: match_parent
         height: match_parent
         space: 0
+        background-color: "var(--page)"
 
         # ===== 顶部品牌头：徽标 + 标题 + 副标题 =====
         HLayout {
             width: match_parent
             height: 102px
             space: 16px
-            padding-left: 24px
-            padding-right: 24px
+            padding-left: 32px
+            padding-right: 32px
             v-align: center
             BoxLayout {
                 width: 54px
@@ -40,7 +44,7 @@ Window {
                 background-color: "var(--bar-bg)"
                 h-align: center
                 v-align: center
-                Label { class: "skin-text" text: "H" font-size: 26px font-weight: bold width: wrap_content height: wrap_content }
+                Label { text: "H" color: #ffffff font-size: 26px font-weight: bold width: wrap_content height: wrap_content }
             }
             VLayout {
                 width: 0
@@ -59,8 +63,8 @@ Window {
             width: match_parent
             height: 62px
             space: 12px
-            padding-left: 24px
-            padding-right: 24px
+            padding-left: 32px
+            padding-right: 32px
             v-align: center
             Label { class: "skin-text" text: "主题：" font-size: 13px width: wrap_content height: wrap_content }
             HLayout {
@@ -71,17 +75,27 @@ Window {
                 v-align: center
                 Repeater {
                     model: {{themes}}
-                    Button {
-                        text: {{label}}
-                        width: 96px
-                        height: 32px
-                        font-size: 12px
-                        font-weight: bold
-                        color: #ffffff
-                        background-color: {{bg}}
-                        border-width: 0
-                        border-radius: 9px
-                        @click: "switch_theme_item"
+                    # 激活态隔离环：外层 FrameLayout 画主题色外环，内层 Button 画 2px 白色内环，
+                    # 对齐参考 HTML .theme-btn.active 的双层 box-shadow（✓ 在文案右侧）。
+                    FrameLayout {
+                        width: 92px
+                        height: 40px
+                        padding: 4px
+                        border-radius: 12px
+                        background-color: {{active_skin == index ? ring : "transparent"}}
+                        Button {
+                            text: {{label}}
+                            width: match_parent
+                            height: match_parent
+                            font-size: 12px
+                            font-weight: bold
+                            color: #ffffff
+                            background-color: {{bg}}
+                            border-width: {{active_skin == index ? 2 : 0}}
+                            border-color: #ffffff
+                            border-radius: 9px
+                            @click: "switch_theme_item"
+                        }
                     }
                 }
             }
@@ -100,9 +114,10 @@ Window {
                 width: match_parent
                 height: wrap_content
                 space: 0
-                padding-left: 24px
-                padding-right: 24px
-                padding-bottom: 24px
+                padding-left: 32px
+                padding-right: 32px
+                padding-top: 12px
+                padding-bottom: 32px
 
                 GridLayout {
                     width: match_parent
@@ -112,10 +127,19 @@ Window {
 
                     Repeater {
                         model: {{cards}}
-                        VLayout {
+                        # FrameLayout 叠放：视觉卡片在下，透明 MouseArea 在上捕获整卡悬停与点击。
+                        # 注意：ScrollView 内部内容树把 BoxLayout 当作 HLayout 横向排布，
+                        # 只有 FrameLayout/StackLayout 才走叠放族（`layout_util::is_stack_family`），
+                        # 故此处必须用 FrameLayout 才能让 MouseArea 与卡片同矩形重叠。
+                        # hovered_index 为视图级字段，idx 由 Repeater 按行烘值——表达式随行局部烘值后，
+                        # 单份委托模板即可实现「悬浮整卡上浮 2px + 边框变色 + 进入按钮加深」。
+                        FrameLayout {
                             class: "skin-card"
                             width: match_parent
                             height: match_parent
+                            margin-top: {{hovered_index == index ? -2 : 0}}
+                            background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}}
+                            border-color: {{hovered_index == index ? "var(--primary-border)" : "var(--border)"}}
                             border-radius: 12px
 
                             # 内层承担 12px 内容留白：外层卡片本体正好占满单元格，与 CSS border-box 卡片一致
@@ -130,18 +154,21 @@ Window {
                                     height: 30px
                                     space: 8px
                                     v-align: center
-                                    BoxLayout {
+                                    # 图标用 FrameLayout（叠放族）+ Label 铺满自身居中：
+                                    # ScrollView 自绘内容树把 BoxLayout 当 HLayout 横向流，
+                                    # 只消费 v-align 交叉轴、不消费 h-align，导致 wrap_content 字块贴左。
+                                    FrameLayout {
                                         width: 30px
                                         height: 30px
                                         border-radius: 9px
                                         background-color: {{glyph_bg}}
-                                        h-align: center
-                                        v-align: center
-                                        Label { text: {{glyph}} font-size: 14px font-weight: bold color: {{glyph_fg}} width: wrap_content height: wrap_content }
+                                        # Label 必须透明底：否则铺满 30×30 的同色方角底色
+                                        # 会把容器 border-radius: 9px 的圆角盖成直角
+                                        Label { text: {{glyph}} font-size: 14px font-weight: bold color: {{glyph_fg}} background-color: transparent width: match_parent height: match_parent h-align: center v-align: center }
                                     }
-                                    Label { class: "skin-card-title" text: {{title}} font-size: 13px font-weight: bold width: 0 height: 20px weight: 1 }
+                                    Label { class: "skin-card-title" text: {{title}} font-size: 13px font-weight: bold background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}} width: 0 height: 20px weight: 1 }
                                 }
-                                Label { class: "skin-card-desc" text: {{desc}} font-size: 11px width: match_parent height: 42px multiline: true }
+                                Label { class: "skin-card-desc" text: {{desc}} font-size: 11px background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}} width: match_parent height: 42px multiline: true }
                                 VLayout { width: match_parent height: 0 weight: 1 }
                                 Button {
                                     class: "skin-secondary-btn"
@@ -151,8 +178,20 @@ Window {
                                     font-size: 11px
                                     border-width: 1px
                                     border-radius: 8px
-                                    @click: "goto_card"
+                                    background-color: {{hovered_index == index ? "var(--primary)" : "var(--primary-light)"}}
+                                    border-color: {{hovered_index == index ? "var(--primary)" : "var(--primary-border)"}}
+                                    color: {{hovered_index == index ? "#ffffff" : "var(--primary)"}}
                                 }
+                            }
+
+                            # 整卡悬停/点击捕获层（声明在后 = z 序更高）
+                            MouseArea {
+                                width: match_parent
+                                height: match_parent
+                                hover-enabled: true
+                                @click: "goto_card"
+                                @mouseenter: "card_enter"
+                                @mouseleave: "card_leave"
                             }
                         }
                     }

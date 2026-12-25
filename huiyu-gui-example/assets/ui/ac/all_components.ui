@@ -13,50 +13,52 @@ VLayout { class: "skin-page"
     # 只要窗口在前台收到按键都会进入 on_global_key（event.value=组合编码）。
     @globalkeydown: "on_global_key"
 
-    # ===== 顶部标题栏 =====
+    # ===== 顶部标题栏（浅色主题渐变 + 主题胶囊 + 返回首页）=====
     HLayout { class: "skin-header"
         width: match_parent
-        height: 56px
-        space: 6px
+        height: 58px
+        space: 12px
         v-align: center
-        padding-left: 16px
-        Label {
-            class: "skin-text"
-            text: "全部组件示例 All Components"
-            font-size: 18px
-            font-weight: bold
+        padding-left: 22px
+        padding-right: 20px
+        HLayout {
             width: wrap_content
             height: match_parent
+            space: 6px
             v-align: center
             background-color: transparent
+            Label { class: "skin-title-strong" text: "全部组件示例"
+                font-size: 15.5px font-weight: bold width: wrap_content height: match_parent v-align: center background-color: transparent }
+            Label { class: "skin-muted" text: "All Components"
+                font-size: 13.5px width: wrap_content height: match_parent v-align: center background-color: transparent }
         }
         Label {
             class: "skin-muted"
             text: "左侧选择组件分类 · 右侧区域展示对应组件并可交互（局部子树刷新）"
-            font-size: 13px
+            font-size: 12px
             width: 0
             height: match_parent
             weight: 1
             v-align: center
             background-color: transparent
         }
-        # 换肤条与启动中心共用，进入组件库后同样可随时切换三套皮肤
+        # 换肤条：三套主题胶囊，active_skin 驱动激活白环与 ✓ 标记
         HLayout {
             width: wrap_content
             height: match_parent
             space: 8px
             v-align: center
+            background-color: transparent
             Include { src: "../common/theme_switch_bar.ui" }
         }
-        Button { class: "skin-secondary-btn"
+        Button { class: "skin-back-btn"
             text: "← 返回首页"
             width: wrap_content
-            height: 34px
-            font-size: 14px
-            border-width: 0
-            border-radius: 6px
+            height: 29px
+            font-size: 11.5px
+            font-weight: bold
+            border-radius: 8px
             @click: "goto_examples_home"
-
         }
     }
     Divider { class: "skin-divider"
@@ -67,37 +69,79 @@ VLayout { class: "skin-page"
         thickness: 1px
     }
 
-    # ===== 主体：左侧分类列表 + 右侧内容插槽 =====
+    # ===== 主体：左侧组件目录（Repeater 数据驱动选中态）+ 右侧内容插槽 =====
     HLayout {
         width: match_parent
         height: 0
         weight: 1
         space: 0
 
-        # 左侧：组件分类列表（点击回调 on_select_category → update_region 切换右侧内容）
-        List { class: "skin-surface-alt"
-            id: "ac_category_list"
-            width: 220px
+        # 左侧：组件目录。Repeater 按行烘值 index，side_active / side_hover 驱动
+        # 选中白底 + 左侧蓝色竖条 + 蓝框 + 蓝字，与参考 HTML 的 .side-item.active 一致。
+        VLayout { class: "skin-sidebar"
+            width: 212px
             height: match_parent
-            data: {{categories}}
-            @click: "on_select_category"
-            ListItemLayout {
-                HLayout {
-                    height: 44px
+            space: 0
+            HLayout { width: match_parent height: 32px padding-left: 20px v-align: center
+                Label { class: "skin-side-label" text: "组件目录" font-size: 11px width: match_parent height: wrap_content }
+            }
+            ScrollView { class: "skin-sidebar"
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 0
+                VLayout {
                     width: match_parent
-                    padding-left: 16px
-                    v-align: center
-                    Image {
-                        src: "{{icon}}"
-                        width: 28px
-                        height: match_parent
-                    }
-                    Label { class: "skin-text"
-                        text: $name
-                        font-size: 15px
-                        width: match_parent
-                        height: match_parent
-                        v-align: center
+                    height: wrap_content
+                    space: 2px
+                    padding-left: 10px
+                    padding-right: 10px
+                    padding-bottom: 14px
+                    Repeater {
+                        model: {{side_items}}
+                        # FrameLayout 叠放：ScrollView 内容树中 BoxLayout 走 HLayout 横排，
+                        # 只有 FrameLayout/StackLayout 是叠放族，才能让 MouseArea 覆盖整行。
+                        FrameLayout {
+                            width: match_parent
+                            height: 33px
+                            margin-top: 1px
+                            background-color: {{side_active == index ? "var(--tile-bg)" : (side_hover == index ? "var(--sidebar-hover)" : "var(--sidebar-bg)")}}
+                            border-width: 1px
+                            # 选中态 1px 主题淡隔离环（对齐原型 .side-item.active 的外环）
+                            border-color: {{side_active == index ? "var(--primary-border)" : "var(--sidebar-bg)"}}
+                            border-radius: 8px
+                            # 左侧 3px 主题竖条：负 margin 越过 10px 内边距贴到侧栏最左缘
+                            # （对齐原型 .side-item.active::before left:-10px; top:7px; bottom:7px）
+                            BoxLayout { width: 3px height: 19px
+                                margin-left: -10px
+                                h-align: left
+                                v-align: center
+                                background-color: {{side_active == index ? "var(--primary)" : "transparent"}} }
+                            HLayout {
+                                width: match_parent
+                                height: match_parent
+                                space: 9px
+                                padding-left: 20px
+                                padding-right: 8px
+                                v-align: center
+                                Image { src: "{{icon}}" width: 16px height: 16px }
+                                Label { text: "{{value}}" font-size: 12px
+                                    width: 0 height: match_parent weight: 1 v-align: center
+                                    # 必须显式透明：否则构建期沿祖先链继承到侧栏纯色底，
+                                    # 会把父 FrameLayout 的 hover/选中背景刷掉一大半
+                                    background-color: transparent
+                                    font-weight: {{side_active == index ? "bold" : "normal"}}
+                                    color: {{side_active == index ? "var(--primary-pressed)" : (side_hover == index ? "var(--title-strong)" : "var(--side-text)")}} }
+                            }
+                            MouseArea {
+                                width: match_parent
+                                height: match_parent
+                                hover-enabled: true
+                                @click: "on_select_side_item"
+                                @mouseenter: "side_enter"
+                                @mouseleave: "side_leave"
+                            }
+                        }
                     }
                 }
             }
@@ -112,7 +156,7 @@ VLayout { class: "skin-page"
             height: match_parent
             weight: 1
             border-left-width: 1
-            border-left-color: #e4e7ed
+            border-left-color: "var(--tile-border)"
             @scroll: "on_content_scroll"
             Include { src: "overview.ui" }
         }

@@ -1773,6 +1773,7 @@ mod tests {
     /// 分页强调色从运行期 token 表读取，换肤后立即生效；未注册 token 时回落到默认蓝。
     #[test]
     fn pagination_colors_follow_skin_tokens() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let saved = crate::ui::style_sheet::style_tokens();
         let base = PgColors::resolve();
         assert_eq!(base.primary, crate::theme::get_theme().primary_color, "无 token 时回落主题主色");

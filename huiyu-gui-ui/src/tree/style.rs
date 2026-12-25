@@ -78,6 +78,39 @@ pub fn parse_token_ref(s: &str) -> Option<&str> {
     Some(name)
 }
 
+/// 把字符串中出现的每一处 `var(--token)` 展开为 token 表里的实际值；未命中时原样保留。
+///
+/// 除纯 token / 逗号色表外，还要覆盖 `linear-gradient(to right, #F56C6C, var(--primary))`
+/// 这类「token 嵌在复合颜色串内部」的写法（button.ui 渐变边框即此形态）。
+pub fn expand_token_refs(s: &str, tokens: &StyleTokens) -> String {
+    if !s.contains("var(--") {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("var(--") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        // 从 `var(--` 起找到第一个 `)`，解析 token 名并查表。
+        let Some(end) = after.find(')') else {
+            out.push_str(after);
+            rest = "";
+            break;
+        };
+        let expr = &after[..=end];
+        if let Some(name) = parse_token_ref(expr)
+            && let Some(value) = tokens.get(name)
+        {
+            out.push_str(value);
+        } else {
+            out.push_str(expr);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 把 `AttrValue` 中的 `var(--token)` 展开为 token 表里的实际值；未命中时原样保留。
 pub fn resolve_style_value(v: &AttrValue, tokens: &StyleTokens) -> AttrValue {
     let replace = |s: &str| -> Option<AttrValue> {
@@ -94,23 +127,70 @@ pub fn resolve_style_value(v: &AttrValue, tokens: &StyleTokens) -> AttrValue {
             if let Some(resolved) = replace(s) {
                 return resolved;
             }
-            if s.contains(',') && s.contains("var(--") {
-                // Chart 的 colors 逗号色表：逐项展开 token，其余系列色保持原样。
-                let parts: Vec<String> = s
-                    .split(',')
-                    .map(|p| replace(p.trim()).map(|v| attr_value_repr(&v)).unwrap_or_else(|| p.trim().to_string()))
-                    .collect();
-                return AttrValue::String(parts.join(","));
+            if s.contains("var(--") {
+                // Chart 的 colors 逗号色表：逐项展开并 trim，保持既有紧凑格式；
+                // linear-gradient(...) 等复合颜色串则逐处展开并保留原始空白。
+                if s.contains(',') && !s.contains("gradient(") {
+                    let parts: Vec<String> = s
+                        .split(',')
+                        .map(|p| {
+                            let p = p.trim();
+                            replace(p).map(|v| attr_value_repr(&v)).unwrap_or_else(|| expand_token_refs(p, tokens))
+                        })
+                        .collect();
+                    return AttrValue::String(parts.join(","));
+                }
+                return AttrValue::String(expand_token_refs(s, tokens));
             }
         }
         AttrValue::Border(w, style, color) => {
             if let Some(resolved) = replace(&attr_value_repr(color)) {
                 return AttrValue::Border(w.clone(), style.clone(), Box::new(resolved));
             }
+            let expanded = expand_token_refs(&attr_value_repr(color), tokens);
+            if expanded != attr_value_repr(color) {
+                return AttrValue::Border(
+                    w.clone(),
+                    style.clone(),
+                    Box::new(if expanded.starts_with('#') {
+                        AttrValue::Color(expanded)
+                    } else {
+                        AttrValue::String(expanded)
+                    }),
+                );
+            }
         }
         _ => {}
     }
     v.clone()
+}
+
+/// 仅展开组件树上 inline 样式属性里的 `var(--token)`（含伪类属性桶），不增删任何键。
+///
+/// `apply_to_tree` 在没有 `Style` 块时早退；但业务 `.ui` 仍可能直接在 inline 写
+/// `background-color: "var(--primary)"` 这类 token（如 `path_animation.ui` 的移动块按钮）。
+/// 若跳过展开，控件收到字面量 `var(--primary)` 会解析颜色失败、落到默认白底白字。
+/// 本函数只做就地展开，不碰快照、不删除未命中的键，故对 Repeater 展开出的动态节点同样安全。
+pub fn expand_inline_style_tokens(components: &mut [Component], tokens: &StyleTokens) {
+    if tokens.is_empty() {
+        return;
+    }
+    for comp in components {
+        for key in STYLE_PROPS {
+            if let Some(v) = comp.attributes.get(*key) {
+                let resolved = resolve_style_value(v, tokens);
+                comp.attributes.insert((*key).to_string(), resolved);
+            }
+        }
+        for (_, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+            let map = pseudo_map_mut(comp, bucket);
+            if let Some(v) = map.get(*inner) {
+                let resolved = resolve_style_value(v, tokens);
+                map.insert((*inner).to_string(), resolved);
+            }
+        }
+        expand_inline_style_tokens(&mut comp.children, tokens);
+    }
 }
 
 /// 把已按新皮肤烘好的组件模板属性同步到活模板（保留 `text` / `id` / `@click` 等非样式字段）。
@@ -543,6 +623,22 @@ fn apply_styles_rec(
         keys.extend(winners.iter().map(|(k, _)| snap_key(k)));
         keys.sort_unstable();
         keys.dedup();
+        // 运行期 `{{}}` 绑定（插值 / 表达式 / 模板）由视图模型驱动，class Style 规则**永不可覆盖**。
+        // Repeater 展开出的合成节点不在 INLINE_STYLES 快照里（快照抓的是解析期母版），
+        // 换肤重放时若仅按快照还原，这些节点的 hover/active 绑定会被规则冲成静态色，
+        // 表现为「切主题后悬浮卡片边框/按钮背景不变色」。先扣下当前绑定形态，循环后无条件回灌。
+        let mut live_bindings: Vec<(String, String, AttrValue)> = Vec::new();
+        for key in &keys {
+            let (bucket, inner) = PSEUDO_STYLE_PROPS
+                .iter()
+                .find(|(style_key, _, _, _)| snap_key(style_key) == *key)
+                .map(|(_, bucket, inner, _)| (*bucket, *inner))
+                .unwrap_or(("", key.as_str()));
+            if let Some(v) = pseudo_map(comp, bucket).get(inner)
+                && matches!(v, AttrValue::Interpolation(_) | AttrValue::Expression(_) | AttrValue::Template(_)) {
+                    live_bindings.push((bucket.to_string(), inner.to_string(), v.clone()));
+                }
+        }
         for key in keys {
             let (bucket, inner) = PSEUDO_STYLE_PROPS
                 .iter()
@@ -562,6 +658,9 @@ fn apply_styles_rec(
             if let Some((_, v)) = winners.iter().find(|(wk, _)| snap_key(wk) == key) {
                 pseudo_map_mut(comp, bucket).insert(inner.to_string(), v.clone());
             }
+        }
+        for (bucket, inner, v) in live_bindings {
+            pseudo_map_mut(comp, &bucket).insert(inner, v);
         }
         let mut next_ancestors = Vec::with_capacity(ancestors.len() + 1);
         next_ancestors.push(Ancestor::of(comp));
@@ -589,6 +688,46 @@ mod tests {
         );
     }
 
+    /// 无 Style 块时 inline `var(--token)` 也必须展开（path_animation.ui 移动块按钮契约）。
+    #[test]
+    fn expand_inline_style_tokens_resolves_with_no_style_rules() {
+        let mut comps = parse_layout(
+            r#"VLayout { background-color: "var(--surface-alt)"
+                Button { background-color: "var(--primary)" color: "var(--surface)"
+                    :hover { background-color: "var(--primary-pressed)" } } }"#,
+        );
+        let tokens = StyleTokens::from([
+            ("surface-alt".into(), "#f8fafd".into()),
+            ("primary".into(), "#7a4fe8".into()),
+            ("surface".into(), "#ffffff".into()),
+            ("primary-pressed".into(), "#6336d1".into()),
+        ]);
+        expand_inline_style_tokens(&mut comps, &tokens);
+        assert_eq!(
+            comps[0].attributes.get("background-color").map(attr_value_repr).as_deref(),
+            Some("#f8fafd")
+        );
+        let b = &comps[0].children[0];
+        assert_eq!(
+            b.attributes.get("background-color").map(attr_value_repr).as_deref(),
+            Some("#7a4fe8")
+        );
+        assert_eq!(
+            b.attributes.get("color").map(attr_value_repr).as_deref(),
+            Some("#ffffff")
+        );
+        assert_eq!(
+            b.hover_attributes.get("background-color").map(attr_value_repr).as_deref(),
+            Some("#6336d1")
+        );
+        assert_eq!(b.attributes.get("text"), None, "只展开样式属性，不增删其它键");
+        // 渐变串中嵌 token 也要展开（button.ui 渐变边框）。
+        assert_eq!(
+            expand_token_refs("linear-gradient(to right, #F56C6C, var(--primary))", &tokens),
+            "linear-gradient(to right, #F56C6C, #7a4fe8)"
+        );
+    }
+
     fn parse_rules(dsl: &str) -> (Vec<Component>, Vec<StyleRule>) {
         let mut comps = parse_layout(dsl);
         let rules = extract_style_blocks(&mut comps, 0);
@@ -604,6 +743,35 @@ mod tests {
             Some(AttrValue::String(s)) | Some(AttrValue::Color(s)) => Some(s.as_str()),
             _ => None,
         }
+    }
+
+    /// 换肤重放不得冲掉运行期 `{{}}` 绑定，尤其是不在 inline 快照里的 Repeater 合成节点：
+    /// 卡片 hover 的 `border-color` / 按钮 `background-color` 一旦被 class 规则覆盖成静态色，
+    /// 切主题后悬浮就再也不会整体变色。
+    #[test]
+    fn style_replay_preserves_binding_attrs_without_inline_snapshot() {
+        let (mut t, r) = parse_rules(r##"
+            Style { selector: ".skin-card" background-color: "#ffffff" border-color: "#eeeeee" }
+            Style { selector: ".skin-btn" background-color: "#eef5ff" color: "#2f6fed" }
+            FrameLayout {
+                class: "skin-card"
+                background-color: {{hovered_index == 0 ? "#f6f9fe" : "#fbfcfe"}}
+                border-color: {{hovered_index == 0 ? "#cfe0ff" : "#e4e7ed"}}
+                Button {
+                    class: "skin-btn"
+                    background-color: {{hovered_index == 0 ? "#2f6fed" : "#eef5ff"}}
+                    color: {{hovered_index == 0 ? "#ffffff" : "#2f6fed"}}
+                }
+            }
+        "##);
+        // 空快照模拟 Repeater 展开的合成节点（无解析期 inline 存档）
+        apply_styles_with_tokens(&mut t, &r, None, &InlineStyleSnapshot::new(), &StyleTokens::new());
+        let card = &t[0];
+        let btn = &card.children[0];
+        assert!(matches!(card.attributes.get("background-color"), Some(AttrValue::Expression(_))));
+        assert!(matches!(card.attributes.get("border-color"), Some(AttrValue::Expression(s)) if s.contains("hovered_index")));
+        assert!(matches!(btn.attributes.get("background-color"), Some(AttrValue::Expression(s)) if s.contains("#2f6fed")));
+        assert!(matches!(btn.attributes.get("color"), Some(AttrValue::Expression(_))));
     }
 
     /// 金标 20+ 例：逐条对应 `documents/zh/style.md` 的「金标 20 例」表。

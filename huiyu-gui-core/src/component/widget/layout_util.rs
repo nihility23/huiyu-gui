@@ -260,7 +260,12 @@ where
         let (cw, ch) = clamp_size(child, cw, ch, content_w, content_h);
         let cx = start_x + h_shift(child, container, "left", content_w, cw);
         let cy = start_y + v_shift(child, container, "top", content_h, ch);
-        out.push((cx, cy, cw, ch, child));
+        // 负 margin-left / margin-top：与主引擎 `locate::calculate_box_layout` 同源，
+        // 叠放族子件可借负 margin 越过容器内边距（如把选中态 3px 竖条贴到侧栏最左缘）。
+        // 正值仍由通用 margin 通道处理，避免双重位移。
+        let shift_x = attr_px(child, "margin-left").unwrap_or(0.0).min(0.0);
+        let shift_y = attr_px(child, "margin-top").unwrap_or(0.0).min(0.0);
+        out.push((cx + shift_x, cy + shift_y, cw, ch, child));
     }
     out
 }
@@ -453,5 +458,23 @@ mod tests {
         assert_eq!((min_w, min_h, max_w, max_h), (300.0, 40.0, 180.0, f32::INFINITY));
         let (w, h) = clamp_size(&c, 250.0, 10.0, 0.0, 0.0);
         assert_eq!((w, h), (180.0, 40.0), "非法组合按 max 优先；min-height 生效");
+    }
+
+    /// 叠放族负 margin 与主引擎 `locate::calculate_box_layout` 同源：
+    /// 用于把选中态 3px 竖条从行内推到侧栏最左缘，正值不参与以免双重位移。
+    #[test]
+    fn stack_child_positions_applies_negative_margin_shift() {
+        let mut stack = comp("FrameLayout");
+        num(&mut stack, "padding-left", 10.0);
+        let mut bar = comp("BoxLayout");
+        num(&mut bar, "width", 3.0);
+        num(&mut bar, "height", 19.0);
+        num(&mut bar, "margin-left", -10.0);
+        num(&mut bar, "margin-top", -3.0);
+        stack.children.push(bar);
+        let natural = |kid: &Component, _cw: f32| attr_px(kid, "height").unwrap_or(40.0);
+        let placed = stack_child_positions(&stack, 0.0, 100.0, 200.0, 33.0, natural);
+        assert_eq!((placed[0].0, placed[0].1), (0.0, 97.0));
+        assert_eq!((placed[0].2, placed[0].3), (3.0, 19.0));
     }
 }

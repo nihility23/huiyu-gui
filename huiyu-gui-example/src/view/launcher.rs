@@ -44,11 +44,13 @@ const GREEN: usize = 5;
 const SLATE: usize = 6;
 
 /// 示例入口卡片项：字段对应 launcher.ui 委托模板中的 `{{glyph}}` / `{{title}}` /
-/// `{{desc}}` / `{{glyph_bg}}` / `{{glyph_fg}}` / `{{target}}`。
+/// `{{desc}}` / `{{glyph_bg}}` / `{{glyph_fg}}` / `{{target}}` / `{{idx}}`。
 #[derive(Clone, Debug, Default, FieldAccessor)]
 pub struct LauncherCard {
     #[key]
     pub id: u64,
+    /// 行下标（0 起），与视图级 `hovered_index` 比较以驱动整卡悬浮反馈
+    pub idx: i32,
     pub glyph: String,
     pub title: String,
     pub desc: String,
@@ -57,7 +59,8 @@ pub struct LauncherCard {
     pub target: String,
 }
 
-/// 主题按钮项：字段对应主题条 Repeater 委托中的 `{{label}}` / `{{bg}}` / `{{skin}}`。
+/// 主题按钮项：字段对应主题条 Repeater 委托中的 `{{label}}` / `{{bg}}` / `{{skin}}` /
+/// `{{active}}` / `{{ring}}`（激活态白色内环 + 主题色外隔离环）。
 #[derive(Clone, Debug, Default, FieldAccessor)]
 pub struct ThemeItem {
     #[key]
@@ -65,6 +68,8 @@ pub struct ThemeItem {
     pub label: String,
     pub bg: String,
     pub skin: String,
+    pub active: i32,
+    pub ring: String,
 }
 
 /// 全部示例入口的静态清单：`(字形, 标题, 描述, 色板索引, 目标视图)`。
@@ -112,6 +117,7 @@ fn seed_cards() -> Vec<LauncherCard> {
         let (glyph_bg, glyph_fg) = GLYPH_PALETTE[*palette];
         LauncherCard {
             id: i as u64 + 1,
+            idx: i as i32,
             glyph: (*glyph).into(),
             title: (*title).into(),
             desc: (*desc).into(),
@@ -122,20 +128,33 @@ fn seed_cards() -> Vec<LauncherCard> {
     }).collect()
 }
 
-/// 主题按钮数据源；当前皮肤在文案前加 `✓`，与参考 HTML 的激活态一致。
+/// 皮肤序号，供视图级 `active_skin == index` 表达式驱动主题按钮激活环。
+fn skin_index(skin: Skin) -> i32 {
+    match skin {
+        Skin::Blue => 0,
+        Skin::Green => 1,
+        Skin::Purple => 2,
+    }
+}
+
+/// 主题按钮数据源；当前皮肤在文案后加 `✓` 并带激活隔离环，与参考 HTML 的激活态一致。
 fn seed_themes(active: Skin) -> Vec<ThemeItem> {
     [Skin::Blue, Skin::Green, Skin::Purple].iter().enumerate().map(|(i, skin)| {
-        let bg = match skin {
-            Skin::Blue => "#2f6fed",
-            Skin::Green => "#0f9d6e",
-            Skin::Purple => "#7a4fe8",
+        // ring 作为表达式分支的字面量参与行烘值，故自带双引号（表达式不接受裸 `#`）。
+        let (bg, ring) = match skin {
+            Skin::Blue => ("#2f6fed", "\"#b9d2ff\""),
+            Skin::Green => ("#0f9d6e", "\"#a6e3c8\""),
+            Skin::Purple => ("#7a4fe8", "\"#d3c0fc\""),
         };
-        let tick = if *skin == active { "✓ " } else { "" };
+        let is_active = *skin == active;
+        let tick = if is_active { " ✓" } else { "" };
         ThemeItem {
             id: i as u64 + 1,
-            label: format!("{tick}{}", skin.label()),
+            label: format!("{}{tick}", skin.label()),
             bg: bg.into(),
             skin: skin.name().into(),
+            active: if is_active { 1 } else { 0 },
+            ring: ring.into(),
         }
     }).collect()
 }
@@ -161,6 +180,10 @@ pub struct Launcher {
     pub cards: Vec<LauncherCard>,
     /// 主题条 Repeater 数据源（含当前皮肤 ✓ 标记）
     pub themes: Vec<ThemeItem>,
+    /// 当前皮肤序号（0=默认蓝 / 1=护眼绿 / 2=典雅紫），驱动主题按钮激活隔离环
+    pub active_skin: i32,
+    /// 当前悬浮卡片行下标（-1 = 无悬浮）：驱动整卡上浮 2px、边框变色与「进入」按钮加深
+    pub hovered_index: i32,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -169,9 +192,11 @@ impl Launcher {
     async fn on_create(&mut self) {
         self.cards = seed_cards();
         self.themes = seed_themes(skin_store::current());
+        self.active_skin = skin_index(skin_store::current());
+        self.hovered_index = -1;
     }
 
-    /// 卡片「进入 →」按钮 `@click`：反查被点项的目标视图名，单一回调驱动全部示例入口。
+    /// 卡片「进入 →」`@click`：反查被点项的目标视图名，单一回调驱动全部示例入口。
     #[callback]
     async fn goto_card(&mut self, event: &Event) {
         let widget_id = event.widget_id;
@@ -181,19 +206,35 @@ impl Launcher {
         }
     }
 
+    /// 整卡 `@mouseenter`：反查行下标，触发悬浮态重放（上浮 2px + 边框/按钮变色）。
+    #[callback]
+    async fn card_enter(&mut self, event: &Event) {
+        if let Some(idx) = global_api::repeater_item_field(event.widget_id, "idx")
+            && let Ok(i) = idx.parse::<i32>() {
+                self.hovered_index = i;
+            }
+    }
+
+    /// 整卡 `@mouseleave`：离开时清除悬浮态。
+    #[callback]
+    async fn card_leave(&mut self, _event: &Event) {
+        self.hovered_index = -1;
+    }
+
     /// 主题条按钮 `@click`：反查 `skin` 字段并切换皮肤，同时刷新 ✓ 激活标记。
     #[callback]
     async fn switch_theme_item(&mut self, event: &Event) {
         if let Some(skin) = global_api::repeater_item_field(event.widget_id, "skin") {
             switch_theme(&skin);
+            self.active_skin = skin_index(skin_store::current());
             self.themes = seed_themes(skin_store::current());
         }
     }
 
     // 换肤演示兼容回调（供 Include common/theme_switch_bar.ui 的页面沿用同一入口）
-    #[callback] pub async fn skin_blue(&mut self) { switch_theme("blue"); self.themes = seed_themes(Skin::Blue); }
-    #[callback] pub async fn skin_green(&mut self) { switch_theme("green"); self.themes = seed_themes(Skin::Green); }
-    #[callback] pub async fn skin_purple(&mut self) { switch_theme("purple"); self.themes = seed_themes(Skin::Purple); }
+    #[callback] pub async fn skin_blue(&mut self) { switch_theme("blue"); self.active_skin = 0; self.themes = seed_themes(Skin::Blue); }
+    #[callback] pub async fn skin_green(&mut self) { switch_theme("green"); self.active_skin = 1; self.themes = seed_themes(Skin::Green); }
+    #[callback] pub async fn skin_purple(&mut self) { switch_theme("purple"); self.active_skin = 2; self.themes = seed_themes(Skin::Purple); }
 }
 
 #[cfg(test)]
@@ -239,9 +280,12 @@ mod tests {
     fn theme_seed_marks_only_active_skin() {
         let themes = seed_themes(Skin::Blue);
         assert_eq!(themes.len(), 3);
-        assert_eq!(themes[0].label, "✓ 默认蓝");
+        assert_eq!(themes[0].label, "默认蓝 ✓");
+        assert_eq!(themes[0].active, 1);
         assert_eq!(themes[1].label, "护眼绿");
+        assert_eq!(themes[1].active, 0);
         assert_eq!(themes[2].label, "典雅紫");
+        assert_eq!(themes[2].active, 0);
         assert_eq!(themes[0].skin, "blue");
     }
 
@@ -292,7 +336,7 @@ mod tests {
         let first = &grid_r.children[0];
         assert!((first.x - grid_r.x).abs() < 1.0, "首卡应贴网格左缘");
         assert!((first.y - grid_r.y).abs() < 1.0, "首卡应贴网格上缘");
-        assert!((first.width - 195.3).abs() < 1.0, "单卡宽应约 195.3，实得 {}", first.width);
+        assert!((first.width - 192.67).abs() < 1.0, "单卡宽应约 192.67（外边距 32px），实得 {}", first.width);
         assert!((first.height - 154.0).abs() < 1.0, "单卡高应约 154，实得 {}", first.height);
         // 6 列 × 5 行无越界：最右下卡片仍落在网格盒内
         let last = &grid_r.children[29];

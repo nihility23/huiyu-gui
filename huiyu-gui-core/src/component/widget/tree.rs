@@ -3365,6 +3365,9 @@ impl Widget for Tree {
             "filter-text" | "search-keyword" => self.set_search_keyword(value),
             "search-match-key" => self.set_search_match_key(parse_flag(value)),
             "searchable" => self.set_searchable(parse_flag(value)),
+            // 换肤重放经 `set_widget_attr` 下发伪类运行期键；不接则树的悬停/点击底色停在旧皮肤。
+            "hover-bg-color" => self.hover_bg_color = Some(value.to_string()),
+            "clicked-bg-color" => self.clicked_bg_color = Some(value.to_string()),
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
     }
