@@ -435,7 +435,7 @@ fn parse_layout_number(s: &str) -> Option<AttrValue> {
 /// `Expression` 交视图绑定兜底）。**必须整条可解才烘**：只解析出部分字段就烘，会把未命中的
 /// 视图字段当空值混进行作用域结果，产出一个错误的显隐值。求值口径与视图级完全同源（同一个
 /// `interp::eval`），此处只是把字段闭包换成「按行取值的 `resolve_token`」。
-fn bake_hidden_expression(expr: &str, item: &dyn ListItemData, index: usize) -> Option<String> {
+pub(crate) fn bake_hidden_expression(expr: &str, item: &dyn ListItemData, index: usize) -> Option<String> {
     let ast = huiyu_gui_ui::tree::interp::ast_of(expr).ok()?;
     let mut fields = Vec::new();
     huiyu_gui_ui::tree::interp::fields_of(&ast, &mut fields);

@@ -9805,11 +9805,35 @@ impl WidgetFactory {
                     }
 
                     // 3. 从骨架 clone + 烘当前项值（遇内层 Repeater 自动止步）→ 注入节点。
+                    //    `Case/When/Else` 折叠（或用户显式 `hidden`）落在 Repeater 锚点上时，
+                    //    注入项是锚点的**兄弟**而不是子节点，不会继承锚点显隐；故先把锚点
+                    //    `hidden` 同口径叠加到每条注入顶层节点，再走 `bake_component`——
+                    //    行作用域字段就地烘成字面值，视图作用域表达式保留交布局绑定重放。
+                    let anchor_hidden = Self::repeater_anchor_hidden(&children[idx]);
+                    // 内层 Repeater 的锚点 hidden 来自**外层行作用域**（如外层模板的 Case/When 折叠），
+                    // 必须按外层当前项求值；若误用内层 item 烘，外层字段解不出会留下未解析表达式，
+                    // 交视图绑定后必然求值失败⇒内层展开项该隐不隐。
+                    let anchor_hidden = if matches!(source, ItemSource::Outer(_))
+                        && let Some((outer_rid, outer_idx)) = enclosing
+                        && let Some(h) = anchor_hidden.as_deref()
+                        && h != "true" && h != "false"
+                    {
+                        items_log
+                            .get(&outer_rid)
+                            .and_then(|v| v.get(outer_idx))
+                            .and_then(|outer| repeater_mod::bake_hidden_expression(h, outer.as_ref(), outer_idx))
+                            .or(anchor_hidden)
+                    } else {
+                        anchor_hidden
+                    };
                     let mut injected: Vec<Component> = Vec::new();
                     for (i, slot) in new_slots.iter().enumerate() {
                         let item = &items[i];
                         for node in slot {
                             let mut baked = node.clone();
+                            if let Some(h) = &anchor_hidden {
+                                Self::combine_hidden_text(&mut baked, h);
+                            }
                             repeater_mod::bake_component(&mut baked, item.as_ref(), i);
                             injected.push(baked);
                         }
@@ -9902,6 +9926,43 @@ impl WidgetFactory {
                 items_log,
             );
             idx += 1;
+        }
+    }
+
+    /// 读 Repeater 锚点的 `hidden` 并归一成可叠加的表达式文本（恒隐为 `"true"`，不隐为 `None`）。
+    /// 锚点自身不参与布局、仅作为模板持有者，但 `Case/When/Else` 折叠或用户显式 `hidden`
+    /// 会落在这里；注入项是它的兄弟，必须显式继承这份显隐约束。
+    fn repeater_anchor_hidden(anchor: &Component) -> Option<String> {
+        match anchor.attributes.get("hidden") {
+            Some(AttrValue::Bool(true)) => Some("true".to_string()),
+            Some(AttrValue::Bool(false)) => None,
+            Some(AttrValue::String(s)) if s == "true" => Some("true".to_string()),
+            Some(AttrValue::String(s)) if s == "false" => None,
+            Some(AttrValue::Expression(e)) => Some(e.clone()),
+            Some(AttrValue::Interpolation(f)) => Some(f.clone()),
+            _ => None,
+        }
+    }
+
+    /// 把锚点 `hidden` 表达式叠加到注入顶层节点：与 `case_when::apply_hidden` 同口径，
+    /// 节点自身已有 `hidden` 时按「原条件 || 锚点条件」合并，不覆盖业务自己的显隐约束。
+    fn combine_hidden_text(node: &mut Component, hidden_src: &str) {
+        if hidden_src == "true" {
+            node.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+            return;
+        }
+        if hidden_src == "false" {
+            return;
+        }
+        match node.attributes.get("hidden") {
+            Some(AttrValue::Bool(true)) => {}
+            Some(AttrValue::Expression(existing)) => {
+                let combined = format!("({existing}) || ({hidden_src})");
+                node.attributes.insert("hidden".to_string(), AttrValue::Expression(combined));
+            }
+            _ => {
+                node.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src.to_string()));
+            }
         }
     }
 
@@ -21221,5 +21282,253 @@ mod expr_style_token_tests {
         );
         assert_eq!(WidgetFactory::resolve_expr_style_tokens("按钮 Button"), "按钮 Button");
         crate::ui::style_sheet::set_style_tokens(saved);
+    }
+}
+
+/// `Repeater` 与 `Case/When/Else` 互相内嵌、以及内嵌任意已登记组件时的兼容性校验。
+#[cfg(test)]
+mod nesting_compatibility_tests {
+    use super::*;
+    use crate::component::widget::list::ListItemData;
+    use crate::ui::view::View;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct NestingView { show: Arc<AtomicBool>, rows: &'static [&'static str] }
+    impl CallbackHandler for NestingView {}
+    impl View for NestingView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__nesting_probe" }
+        fn get_field(&self, name: &str) -> Option<String> {
+            (name == "show").then(|| self.show.load(Ordering::SeqCst).to_string())
+        }
+        fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+            (name == "rows").then(|| self.rows.iter().map(|s| Box::new(s.to_string()) as Box<dyn ListItemData>).collect())
+        }
+    }
+
+    const CASE_DIRECT_REPEATER_DSL: &str = r#"VLayout { width: 300px height: 200px
+        Case {
+            When { condition: {{show}}
+                Repeater { model: {{rows}} Label { text: {{value}} width: match_parent height: 20px } }
+            }
+            Else { Label { text: "ELSE_ONLY" width: match_parent height: 20px } }
+        }
+    }"#;
+
+    async fn register_case_direct_repeater(show: bool) -> (ViewId, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(show));
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(CASE_DIRECT_REPEATER_DSL);
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 300, 200);
+        let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(Box::new(NestingView {
+            show: flag.clone(), rows: &["甲", "乙"],
+        }) as Box<dyn View>));
+        let view_id = WidgetFactory::register_view_with_components_and_view_ref(
+            "NestingCaseRepeater".into(), "ui/__nesting_probe".into(), components, layouts, Some(view_ref),
+        ).await;
+        (view_id, flag)
+    }
+
+    fn collect_labels(nodes: &[Component], out: &mut Vec<String>) {
+        for n in nodes {
+            if huiyu_gui_ui::tree::locate::is_hidden_component(n) {
+                continue;
+            }
+            if n.tag == "Label"
+                && let Some(AttrValue::String(s)) = n.attributes.get("text") {
+                    out.push(s.clone());
+                }
+            collect_labels(&n.children, out);
+        }
+    }
+
+    fn visible_labels(view_id: ViewId) -> Vec<String> {
+        let tree = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().components.clone();
+        let mut labels = Vec::new();
+        collect_labels(&tree, &mut labels);
+        labels
+    }
+
+    /// 全量已登记组件在 `Case/When/Else` 分支与 `Repeater` 模板中均可解析且不丢节点。
+    #[test]
+    fn every_registered_tag_parses_inside_case_and_repeater() {
+        let structural = ["Case", "When", "Else", "Style", "Action", "VisualState", "VisualStateTransition", "ImplicitAnimation"];
+        for tag in crate::catalog::registered_tags() {
+            if structural.contains(&tag) { continue; }
+            let case_dsl = format!(
+                "VLayout {{ Case {{ When {{ condition: {{{{flag}}}} {} {{}} }} Else {{ {} {{}} }} }} }}",
+                tag, tag
+            );
+            let comps = huiyu_gui_ui::tree::tokenizer::parse_layout(&case_dsl);
+            assert_eq!(comps[0].children.len(), 2, "Case 折叠后 {tag} 分支节点不应丢失");
+            assert_eq!(comps[0].children[0].tag, tag);
+            assert_eq!(comps[0].children[1].tag, tag);
+            assert!(comps[0].children[0].attributes.contains_key("hidden"));
+            assert!(comps[0].children[1].attributes.contains_key("hidden"));
+
+            let rep_dsl = format!("VLayout {{ Repeater {{ model: {{{{rows}}}} {} {{}} }} }}", tag);
+            let comps = huiyu_gui_ui::tree::tokenizer::parse_layout(&rep_dsl);
+            assert_eq!(comps[0].children[0].children.len(), 1, "Repeater 模板内 {tag} 不应丢失");
+            assert_eq!(comps[0].children[0].children[0].tag, tag);
+        }
+    }
+
+    /// `Case` 分支**直接**内嵌 `Repeater`：条件不成立时展开项必须随锚点一起隐藏。
+    #[tokio::test]
+    async fn case_branch_direct_repeater_hidden_when_condition_false() {
+        let (view_id, _) = register_case_direct_repeater(false).await;
+        assert_eq!(visible_labels(view_id), ["ELSE_ONLY"], "show=false 时 Repeater 展开项不得显示");
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    /// `Case` 分支直接内嵌 `Repeater`：条件成立时展开项正常显示，Else 分支隐藏。
+    #[tokio::test]
+    async fn case_branch_direct_repeater_visible_when_condition_true() {
+        let (view_id, _) = register_case_direct_repeater(true).await;
+        assert_eq!(visible_labels(view_id), ["甲", "乙"], "show=true 时应只显示 Repeater 展开项");
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    /// `Case` 分支直接内嵌 `Repeater`：视图字段翻转后展开项显隐随条件切换。
+    #[tokio::test]
+    async fn case_direct_repeater_follows_view_field_toggle() {
+        let (view_id, flag) = register_case_direct_repeater(false).await;
+        assert_eq!(visible_labels(view_id), ["ELSE_ONLY"]);
+        flag.store(true, Ordering::SeqCst);
+        WidgetFactory::sync_view_data_for(view_id, &["show".into()]).await;
+        WidgetFactory::apply_layout_bindings(view_id).await;
+        assert_eq!(visible_labels(view_id), ["甲", "乙"], "show 翻转为 true 后 Repeater 展开项应显示");
+        flag.store(false, Ordering::SeqCst);
+        WidgetFactory::sync_view_data_for(view_id, &["show".into()]).await;
+        WidgetFactory::apply_layout_bindings(view_id).await;
+        assert_eq!(visible_labels(view_id), ["ELSE_ONLY"], "show 翻回 false 后 Repeater 展开项应重新隐藏");
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    struct RichRow { name: &'static str, done: bool, tags: &'static [&'static str] }
+    impl ListItemData for RichRow {
+        fn get_value(&self, field: &str) -> Option<String> {
+            match field {
+                "name" => Some(self.name.to_string()),
+                "done" => Some(self.done.to_string()),
+                _ => None,
+            }
+        }
+        fn display_value(&self) -> String { self.name.to_string() }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.name.to_string()) }
+        fn clone_box(&self) -> Box<dyn ListItemData> {
+            Box::new(RichRow { name: self.name, done: self.done, tags: self.tags })
+        }
+        fn get_field_items(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+            (name == "tags").then(|| self.tags.iter().map(|s| Box::new(s.to_string()) as Box<dyn ListItemData>).collect())
+        }
+    }
+
+    struct RichView;
+    impl CallbackHandler for RichView {}
+    impl View for RichView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__nesting_rich" }
+        fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+            (name == "rows").then(|| vec![
+                Box::new(RichRow { name: "A", done: true, tags: &["a1", "a2"] }) as Box<dyn ListItemData>,
+                Box::new(RichRow { name: "B", done: false, tags: &["b1"] }) as Box<dyn ListItemData>,
+            ])
+        }
+    }
+
+    /// `Repeater` 模板内嵌任意组件 + `Case/When/Else` + 嵌套 `Repeater`，
+    /// 真实展开后行作用域互斥分支、内层 Repeater 与 `@click` 回调均须生效。
+    #[tokio::test]
+    async fn repeater_template_embeds_case_nested_repeater_and_arbitrary_widgets() {
+        let dsl = r#"VLayout { width: 400px height: 600px
+            Repeater { model: {{rows}}
+                VLayout { width: match_parent height: wrap_content
+                    Button { text: {{name}} @click: "on_row_click" width: 100px height: 30px }
+                    Input { text: {{name}} width: 100px height: 30px }
+                    Select { width: 100px height: 30px }
+                    Slider { width: 100px height: 20px }
+                    ScrollView { width: match_parent height: 60px Label { text: `滚动 {{name}}` } }
+                    Case {
+                        When { condition: {{done}} Label { text: "DONE" width: 100px height: 20px } }
+                        Else { Label { text: "UNDONE" width: 100px height: 20px } }
+                    }
+                    Case {
+                        When { condition: {{done}}
+                            Repeater { model: {{tags}} Label { text: {{value}} width: 100px height: 20px } }
+                        }
+                    }
+                }
+            }
+        }"#;
+        let components = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, 400, 600);
+        let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(Box::new(RichView) as Box<dyn View>));
+        let view_id = WidgetFactory::register_view_with_components_and_view_ref(
+            "NestingRichRepeater".into(), "ui/__nesting_rich".into(), components, layouts, Some(view_ref),
+        ).await;
+        let tree = VIEW_REGISTRY.read().unwrap().get(view_id).unwrap().components.clone();
+        let mut labels = Vec::new();
+        collect_labels(&tree, &mut labels);
+        assert!(labels.contains(&"DONE".to_string()), "A 行 done=true 应显示 DONE");
+        assert!(labels.contains(&"UNDONE".to_string()), "B 行 done=false 应显示 UNDONE");
+        assert!(labels.contains(&"a1".to_string()) && labels.contains(&"a2".to_string()),
+            "A 行内层 Repeater 应展开 tags，实际: {labels:?}");
+        assert!(!labels.contains(&"b1".to_string()), "B 行 done=false 时内层 Repeater 不得展开");
+        let view_info = VIEW_REGISTRY.read().unwrap();
+        let handlers = &view_info.get(view_id).unwrap().callback_handlers;
+        assert!(handlers.values().any(|h| h == "on_row_click"), "模板内 Button 的 @click 须登记到回调表");
+        drop(view_info);
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    /// `Case/When` 分支内嵌任意组件（含 `ScrollView` / `Tab` 等宿主自持子件组件）时，
+    /// 折叠出的 `hidden` 须全部进 `layout_bindings`，`@click` / `options` 绑定不丢。
+    #[test]
+    fn case_branch_hosts_arbitrary_widgets_and_routes_hidden_bindings() {
+        let dsl = r#"VLayout { width: 400px height: 400px
+            Case {
+                When { condition: {{mode == 0}}
+                    Button { text: "A" @click: "on_a" width: 80px height: 30px }
+                    Input { text: {{name}} width: 80px height: 30px }
+                    Select { options: {{opts}} width: 80px height: 30px }
+                    Slider { width: 80px height: 20px }
+                    Checkbox { text: "C" width: 80px height: 20px }
+                    ScrollView { width: 200px height: 100px
+                        Case { When { condition: {{mode == 0}} Label { text: "IN_SV" width: 80px height: 20px } } }
+                    }
+                    Tab { width: 200px height: 100px TabPage { title: "T" Label { text: "IN_TAB" } } }
+                }
+                Else { Label { text: "OTHER" width: 80px height: 20px } }
+            }
+        }"#;
+        let comps = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&comps, 400, 400);
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+        assert_eq!(comps[0].children.len(), 8, "Case 折叠后所有分支子节点应平铺保留");
+        for child in &comps[0].children {
+            assert!(
+                layout_bindings.get(&child.id).is_some_and(|v| v.iter().any(|(k, _)| k == "hidden")),
+                "分支子节点 {} 的 hidden 应登记进 layout_bindings",
+                child.tag
+            );
+        }
+        let sv_inner_hidden = comps[0].children[5].children[0].id;
+        assert!(
+            layout_bindings.get(&sv_inner_hidden).is_some_and(|v| v.iter().any(|(k, _)| k == "hidden")),
+            "ScrollView 内层 Case 折叠出的 hidden 也应进 layout_bindings"
+        );
+        assert!(callback_handlers.values().any(|h| h == "on_a"));
+        assert!(options_bindings.iter().any(|(f, _)| f == "opts"));
     }
 }
