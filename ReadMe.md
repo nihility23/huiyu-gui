@@ -4,9 +4,9 @@
 
 ![Huiyu GUI — 跨平台原生自绘 GUI 框架](docs/assets/cover.png)
 
-**10 秒交互演示：三套主题换肤 · 全部组件示例 · 左侧目录滚动 · 代表组件 · 更多示例**
+**12 秒交互演示：三套主题换肤 · 全部组件示例 · 左侧目录滚动 · 代表组件**
 
-![Huiyu GUI 10 秒交互演示](docs/assets/demo.gif)
+![Huiyu GUI 12 秒交互演示](docs/assets/demo.gif)
 
 [▶ 下载高清演示视频（MP4）](docs/assets/demo.mp4)
 
