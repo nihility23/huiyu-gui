@@ -40,6 +40,10 @@ use winit::event_loop::{ControlFlow, EventLoop};
 /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
 /// 自 core 的 `Application::exec()` native 分支逐行迁入，逻辑不变。
 pub fn run() {
+    // Git Bash / MSYS 环境规整（仅 Windows + sys-webview）：必须在任何子线程与 WebView2 创建之前完成。
+    #[cfg(all(windows, feature = "sys-webview"))]
+    webview::sanitize_msys_env();
+
     // macOS 渲染线程死锁修复：登记当前（winit 主）线程 id，供 core 判定「几何 getter 可否实时调
     // winit」。UI 消息循环线程随后从本线程 spawn 出去，据此识别为非主线程，渲染路径改走缓存几何，
     // 避免持窗口锁时 `inner_size()` dispatch 回本线程、与本线程争锁死锁（见 core window.rs on_main_thread）。
