@@ -188,8 +188,24 @@ cargo run -p huiyu-gui-example
 
 ## 注意事项
 
-- **Html / WebView 网页展示不出来，或进入 Html 页时窗口卡住**：
-  - Windows 桌面端依赖系统 **WebView2 Runtime**（Win10/11 通常已预装；若缺失请从微软官网安装 Microsoft Edge WebView2 Runtime）。未开启 `webview` feature 时 Html 只显示占位底色，属预期降级。
-  - 请从 **IDE / PowerShell / cmd** 启动，避免从 **Git Bash 或受限沙箱工具链** 启动。实测这类进程树会静默拦截 Chromium 的 renderer 子进程：WebView2 的 browser 进程能起来，但 renderer 始终不创建，网页空白，同时 wry 等待初始化脚本回调会阻塞主线程，表现为整窗卡死。
-  - 框架已内置 **10 秒创建超时保护**：超时后自动中止创建，界面恢复响应并提示「网页加载失败：WebView 创建超时或系统 WebView 不可用」；同一组件在重新进入页面前不会反复重试。看到该提示时，优先换用 IDE / PowerShell / cmd 启动，并检查 WebView2 Runtime 是否正常。
-  - Web（wasm）端 Html 降级为 `<iframe>`，若目标站点设了 CSP `frame-ancestors`（如百度）会拒绝被嵌入而显示空白，属预期行为，可换成允许嵌入的地址验证。
+### Html / WebView 网页显示不出来，或进入 Html 页时窗口卡住
+
+**原因**：Windows 桌面端 Html 由系统 WebView2 渲染，属于多进程架构。若宿主进程链不允许 Chromium 创建 `renderer` 子进程（常见于 Git Bash、受限沙箱终端，或 EDR / DLP / WDAC 拦截），WebView2 的 browser 进程能起来但网页不会加载，wry 等待初始化回调会阻塞主线程，表现为空白或整窗卡死。这通常是启动环境/安全策略限制，而非框架代码或 WebView2 缺失。
+
+**解决办法（按顺序尝试）**：
+
+1. **换允许的启动链（最常见、最有效）**：从 **IDE 的 Run 配置 / PowerShell / cmd** 启动，不要用 Git Bash 或带沙箱的终端工具。
+   ```powershell
+   cargo run -p huiyu-gui-example
+   ```
+   或运行已构建的可执行文件：`.\target\debug\huiyu-gui-example.exe`。
+2. **确认 WebView2 Runtime 已安装**：Win10/11 通常预装；若缺失，从微软官网安装 Microsoft Edge WebView2 Runtime（Evergreen）。
+3. **放行 WebView2 子进程**：若仍空白，在安全软件/沙箱策略中允许 `msedgewebview2.exe` 及其子进程（renderer、gpu-process、utility/network、crashpad-handler），**不要向这些进程注入 DLL**；保留 WebView2 运行时目录的默认 ACL 与 LowIL 标记，以及应用用户数据文件夹（`<exe>.exe.WebView2`）的默认 ACL（LowIL / AppContainer 进程需能读取执行运行时、写入该文件夹）。
+4. **不要以 SYSTEM / Windows 服务运行**：WebView2 不支持 Session 0，须在登录用户的交互会话中以标准用户权限运行。
+5. **确认 `webview` feature 已开启**：未开启时 Html 只显示占位底色，属预期降级。
+
+**验证是否修好**：在任务管理器中查看 `huiyu-gui-example.exe` 下是否出现带 `--type=renderer` 参数的 `msedgewebview2.exe` 子进程；有则网页可正常渲染。也可查看事件查看器（应用程序/系统日志）中 WDAC、AppLocker、受控文件夹访问或 DLP 的拦截记录，以及 `<exe>.exe.WebView2\EBWebView\Crashpad\reports\` 下的崩溃转储。
+
+**兜底保护**：框架内置 **10 秒创建超时**，受限环境下最多停顿 10 秒即中止创建、恢复响应，并提示「网页加载失败：WebView 创建超时或系统 WebView 不可用」；同一组件在重新进入页面前不会反复重试。看到该提示时，按上述 1～4 项排查启动环境。
+
+**Web（wasm）端说明**：Html 降级为 `<iframe>`，目标站点若设了 CSP `frame-ancestors`（如百度）会拒绝嵌入而显示空白，属预期行为，可换成允许嵌入的地址验证。

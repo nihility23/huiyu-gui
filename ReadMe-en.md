@@ -188,8 +188,24 @@ Applications only depend on the facade crate `huiyu-gui`; the framework is split
 
 ## Caveats
 
-- **Html / WebView fails to display, or the window freezes when entering the Html page:**
-  - Windows desktop relies on the system **WebView2 Runtime** (preinstalled on most Win10/11 systems; install Microsoft Edge WebView2 Runtime from Microsoft if missing). Without the `webview` Cargo feature, Html degrades to a placeholder color block as expected.
-  - Launch from an **IDE / PowerShell / cmd**, not from **Git Bash or a restricted sandbox toolchain**. Such process trees have been observed to silently block Chromium's renderer child process: the WebView2 browser process starts, but no renderer is ever created, leaving the page blank and blocking the UI thread while wry waits for its initialization-script callback.
-  - A built-in **10-second creation watchdog** aborts the wait, restores UI responsiveness, and reports "网页加载失败：WebView 创建超时或系统 WebView 不可用" (page load failed: WebView creation timed out or system WebView unavailable); the component will not retry until the page is re-entered. If you see this message, relaunch from an IDE / PowerShell / cmd and verify the WebView2 Runtime.
-  - On Web (wasm), Html degrades to an `<iframe>`; sites with a CSP `frame-ancestors` policy (e.g. Baidu) refuse embedding and appear blank. Use an embeddable URL to verify.
+### Html / WebView fails to display, or the window freezes when entering the Html page
+
+**Cause**: On Windows desktop, Html is rendered by the system WebView2, which uses a multi-process architecture. If the host process tree prevents Chromium from launching its `renderer` child process (common with Git Bash, restricted sandbox terminals, or EDR / DLP / WDAC blocking), the WebView2 browser process starts but no page loads; wry's wait for its initialization callback blocks the UI thread, resulting in a blank area or a frozen window. This is usually a launch-environment / security-policy restriction, not a framework bug or a missing WebView2 installation.
+
+**How to fix (try in order)**:
+
+1. **Use an allowed launch chain (most common fix)**: launch from an **IDE Run configuration / PowerShell / cmd**, not from Git Bash or a sandboxed terminal.
+   ```powershell
+   cargo run -p huiyu-gui-example
+   ```
+   or run the built executable: `.\target\debug\huiyu-gui-example.exe`.
+2. **Verify the WebView2 Runtime is installed**: preinstalled on most Win10/11 systems; otherwise install Microsoft Edge WebView2 Runtime (Evergreen) from Microsoft.
+3. **Allow WebView2 child processes**: if still blank, allow `msedgewebview2.exe` and its child processes (renderer, gpu-process, utility/network, crashpad-handler) in your security/sandbox policy, and **do not inject DLLs** into them. Preserve default ACLs and the LowIL label on the WebView2 Runtime folder, and default ACLs on the app user data folder (`<exe>.exe.WebView2`) so LowIL / AppContainer processes can read/execute the runtime and write to that folder.
+4. **Do not run as SYSTEM / Windows Service**: WebView2 does not support Session 0; run as a standard user in an interactive logged-in session.
+5. **Verify the `webview` Cargo feature is enabled**: without it, Html degrades to a placeholder color block as expected.
+
+**How to verify**: in Task Manager, check whether an `msedgewebview2.exe` child process with `--type=renderer` appears under `huiyu-gui-example.exe`; if so, web pages render normally. Also check Event Viewer (Application / System logs) for WDAC, AppLocker, Controlled Folder Access, or DLP blocks, and crash dumps under `<exe>.exe.WebView2\EBWebView\Crashpad\reports\`.
+
+**Fallback protection**: a built-in **10-second creation watchdog** aborts the wait, restores UI responsiveness, and reports "网页加载失败：WebView 创建超时或系统 WebView 不可用" (page load failed: WebView creation timed out or system WebView unavailable); the component will not retry until the page is re-entered. If you see this message, follow steps 1–4 above.
+
+**Web (wasm) note**: Html degrades to an `<iframe>`; sites with a CSP `frame-ancestors` policy (e.g. Baidu) refuse embedding and appear blank. Use an embeddable URL to verify.
