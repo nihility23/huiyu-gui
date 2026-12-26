@@ -4,9 +4,9 @@
 
 ![Huiyu GUI — Cross-platform native self-drawn GUI framework](docs/assets/cover.png)
 
-**12-second interactive demo: theme switching · all components · catalog scrolling · featured components**
+**27-second interactive demo: theme switching · component catalog · live Slider / CheckBox / Tab / Table / pagination interaction**
 
-![Huiyu GUI 12-second interactive demo](docs/assets/demo.gif)
+![Huiyu GUI 27-second interactive demo](docs/assets/demo.gif)
 
 [▶ Download HD demo video (MP4)](docs/assets/demo.mp4)
 
