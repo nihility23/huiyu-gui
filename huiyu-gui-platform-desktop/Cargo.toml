@@ -36,12 +36,13 @@ ctor = { workspace = true }
 raw-window-handle = { workspace = true }
 # 系统 WebView（Html 组件）后端：仅当 "sys-webview" 开启时引入 wry。
 # WebView 创建/操作均在主线程完成（WebView2 要求 controller 与父窗口同 UI 线程），
-# parent 直接用 winit `Window`（其自身 impl `HasWindowHandle`），无需再单独引入 windows / raw-window-handle。
+# parent 直接用 winit `Window`（其自身 impl `HasWindowHandle`），无需再单独引入 raw-window-handle。
 wry = { workspace = true, optional = true }
 
+# Windows 专用：WebView 创建看门狗（向 UI 线程投递 WM_QUIT 以中止 wry 内部无超时的消息泵等待）。
+# 仅在 "sys-webview" 开启时使用；windows 0.62 已被 wry 拉入依赖图，此处只补 feature，不新增版本。
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
-webview2-com = "0.39"
 
 # N5 修复：macOS 前台激活需直接调 AppKit 的 NSApplication。用 objc2 0.6 / objc2-app-kit 0.3
 # ——该组合已被 arboard / rfd / wry 拉入依赖图（复用现成副本，不新增版本），且 0.6 顶层导出

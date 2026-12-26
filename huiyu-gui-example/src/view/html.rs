@@ -190,6 +190,10 @@ impl HtmlView {
     #[callback]
     async fn on_web_load(&mut self, state: String) {
         debug!("[HtmlView] @load state={}", state);
+        if state == "error" {
+            // 创建失败/超时：界面保持可用，给出可读提示（网页区域维持占位底色）。
+            self.status_label = "网页加载失败：WebView 创建超时或系统 WebView 不可用".to_string();
+        }
         self.event_log = format!("@load：页面加载 {}", state);
     }
 

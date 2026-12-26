@@ -39,19 +39,20 @@ VLayout {
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
-    # ===== 网页叠加区：本地 HTML 文件，由平台侧 webview 渲染并定位到此矩形 =====
-    # url 非空即走 URL/本地 html 路径（相对路径从 exe 目录逐级上溯查找）；id 即 webview 句柄，供回调按名驱动。
+    # ===== 网页叠加区：外链 URL，由平台侧 webview 渲染并定位到此矩形 =====
+    # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
     # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略 / external=系统浏览器）。
     # @load/@navigate/@titlechange/@message/@evalresult/@historystate：webview 原生侧回投的 DSL 事件回调。
-    # 默认加载随示例附带的 assets/html/demo.html：离线可用，且包含 #title、第二页链接与
-    # window.ipc.postMessage，使「改标题 / 导航历史 / JS→Rust 消息」等按钮均有真页面可演示。
+    # 注意：示例用百度展示真实站点——桌面 / Android / iOS 走原生 WebView，正常显示；
+    # Web 端（wasm）落成 <iframe>，百度设 CSP frame-ancestors 拒绝第三方嵌入（Console 报
+    # "Framing ... violates ... frame-ancestors"），该区域空白属预期，可临时换成允许被嵌的地址。
     Html {
         id: "demo_web"
         width: match_parent
         height: 0
         weight: 1
         background-color: #f5f5f5
-        url: "assets/html/demo.html"
+        url: "https://www.baidu.com"
         new-window: "same"
         @load: "on_web_load"
         @navigate: "on_navigate"

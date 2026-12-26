@@ -160,6 +160,10 @@ pub fn run() {
         executor,
         pending_files: Vec::new(),
         pending_pos: None,
+        #[cfg(feature = "sys-webview")]
+        webviews: std::collections::HashMap::new(),
+        #[cfg(feature = "sys-webview")]
+        creating: std::collections::HashSet::new(),
     };
     event_loop.run_app(&mut desktop).unwrap();
 }

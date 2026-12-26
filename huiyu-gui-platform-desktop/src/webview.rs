@@ -24,55 +24,16 @@
 //! 叠加模型：webview 恒在最上层，不参与软件画布的裁剪/滚动/z-order，只按 Html 组件矩形整块叠加。
 //! 逻辑像素坐标经窗口 `scale_factor` 换算成物理像素喂给 `WebView::set_bounds`。
 
-#[cfg(not(windows))]
-use std::cell::RefCell;
-#[cfg(not(windows))]
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window as WinitWindow;
 
-use huiyu_gui_core::app::app::{Application, HtmlCommand, UserEvent};
-#[cfg(not(windows))]
-use huiyu_gui_core::app::app::{HtmlEventKind, HtmlEventMsg};
+use huiyu_gui_core::app::app::{Application, HtmlCommand, HtmlEventKind, HtmlEventMsg, UserEvent};
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
-
-/// Windows 侧由独立 STA 线程建立 WebView2 并重挂到 winit 窗口，彻底隔离 wry 嵌套消息泵。
-#[cfg(windows)]
-#[path = "webview_win.rs"]
-pub mod win_worker;
-#[cfg(windows)]
-pub use win_worker::{close_window_webviews, handle_command};
-
-#[cfg(not(windows))]
-struct WebViewState {
-    webviews: HashMap<(u64, String), (wry::WebView, HtmlContent)>,
-}
-
-#[cfg(not(windows))]
-thread_local! {
-    static STATE: RefCell<WebViewState> = RefCell::new(WebViewState {
-        webviews: HashMap::new(),
-    });
-}
-
-#[cfg(not(windows))]
-pub fn is_creating() -> bool { false }
-
-#[cfg(not(windows))]
-pub fn close_window_webviews(window_id: u64) {
-    STATE.with(|s| s.borrow_mut().webviews.retain(|(wid, _), _| *wid != window_id));
-}
-
-#[cfg(not(windows))]
-pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
-    STATE.with(|slot| {
-        let mut st = slot.borrow_mut();
-        let webviews = &mut st.webviews;
-        apply_html_command_inner(app, webviews, cmd);
-    });
-}
 
 /// 注入 core 能力槽的桌面 `WebviewOps` 实现：发射后不管地把指令投递回主线程。
 pub struct DesktopWebview {
@@ -258,6 +219,95 @@ fn percent_encode_segment(seg: &str) -> String {
     out
 }
 
+/// WebView 创建看门狗时限（毫秒）。正常机器上创建约需百余毫秒到数秒；超过时限仍未返回，即视为
+/// WebView2 在当前环境不可用（例如受限进程树里 Chromium 拉不起 renderer 子进程），中止创建以保住 UI 线程。
+const CREATE_TIMEOUT_MS: u64 = 10_000;
+
+/// 看门狗共享状态 `(done, fired)`：`done` ＝ 创建调用已返回；`fired` ＝ 看门狗已投递 `WM_QUIT`。
+/// 两项同受一把锁保护，使「是否已完成」与「是否已投递」的判定原子化——不会出现看门狗已投递、
+/// 主线程却以为未投递，从而把 `WM_QUIT` 漏给 winit 事件循环当成退出请求。
+type WatchState = (bool, bool);
+
+/// 启动创建看门狗（Windows）。
+///
+/// 背景：wry 0.57 在 Windows 上 `build_as_child` 内部有三处同步等待（创建环境、创建 controller、
+/// 注册初始化脚本），全部经 `webview2_com::wait_with_pump`——一个**无超时**的 `GetMessageA` 循环，
+/// 期间 winit 事件循环得不到控制权（窗口不重绘、不响应），若回调迟迟不来即整窗卡死。
+/// 该循环唯一的退出路径是取到 `WM_QUIT`（返回 `TaskCanceled`）。故此处另起线程：到时限仍未完成就向
+/// UI 线程投递一条 `WM_QUIT`，让等待中断、`build_as_child` 返回错误，由调用方按创建失败处理。
+///
+/// 该 `WM_QUIT` 会被等待循环自己取走（`GetMessage` 会移除消息），不会传入 winit；万一竞态下有残留，
+/// 由 [`disarm_create_watchdog`] 清除。非 Windows 平台 wry 无此阻塞模型，返回 `None`。
+#[cfg(windows)]
+fn arm_create_watchdog() -> Option<Arc<Mutex<WatchState>>> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+    let state = Arc::new(Mutex::new((false, false)));
+    let shared = Arc::clone(&state);
+    // 目标线程即当前线程（本函数只在 UI 线程的创建分支里调用）。
+    let thread_id = unsafe { GetCurrentThreadId() };
+    std::thread::Builder::new()
+        .name("huiyu-webview-watchdog".into())
+        .spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(CREATE_TIMEOUT_MS);
+            // 分段轮询：创建提前完成则立刻退出，不空等到时限。
+            while Instant::now() < deadline {
+                if lock_watch(&shared).0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut guard = lock_watch(&shared);
+            if !guard.0 {
+                guard.1 = true;
+                unsafe {
+                    let _ = PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+            }
+        })
+        .ok()?;
+    Some(state)
+}
+
+/// 创建调用返回后调用：标记完成；返回看门狗是否投递过 `WM_QUIT`（＝本次创建已超时）。
+/// 若投递过，清掉消息队列中可能残留的那一条，避免被 winit 事件循环当成退出请求而关闭应用。
+#[cfg(windows)]
+fn disarm_create_watchdog(watch: Option<Arc<Mutex<WatchState>>>) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_QUIT};
+
+    let Some(watch) = watch else { return false };
+    let fired = {
+        let mut guard = lock_watch(&watch);
+        guard.0 = true;
+        guard.1
+    };
+    if fired {
+        let mut msg = MSG::default();
+        unsafe {
+            let _ = PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE);
+        }
+    }
+    fired
+}
+
+/// 取看门狗状态锁；锁中毒（持锁期间 panic，实际不会发生）时仍取出内部值，避免创建路径二次 panic。
+#[cfg(windows)]
+fn lock_watch(watch: &Mutex<WatchState>) -> std::sync::MutexGuard<'_, WatchState> {
+    watch.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(not(windows))]
+fn arm_create_watchdog() -> Option<Arc<Mutex<WatchState>>> {
+    None
+}
+
+#[cfg(not(windows))]
+fn disarm_create_watchdog(_watch: Option<Arc<Mutex<WatchState>>>) -> bool {
+    false
+}
+
 /// 取指定窗口 id 对应的 winit 窗口句柄快照（Arc clone 后即释放 windows/窗口锁）。
 ///
 /// 主线程回调为同步上下文，用 `blocking_read` 桥接 tokio 异步 `RwLock`（与 handler 的
@@ -275,13 +325,15 @@ fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>
 /// 除显隐/执行 JS/改边界为只读借用外， Upsert（创建/更新 last）与 Close（销毁）需可变访问表本身。
 ///
 /// ⚠ Upsert 的创建分支会调用 `build_as_child`，其内部 `wait_with_pump` 在本线程泵消息时**可能**
-/// 重入 `DesktopApp::user_event` 的 HtmlOp 分支（同 key 的重复 Upsert）。历史上未观察到实际挂死
-/// （上一版本的卡死被证实为 tokenizer panic 所致），故暂不加重入锁；若真机复现，再引入
-/// `HashSet<(u64,String)>` 的 `creating` 集合，配合 `WEBVIEWS.with` 只瞬时借用即可。
-#[cfg(not(windows))]
-fn apply_html_command_inner(
+/// 重入 `DesktopApp::user_event` 的 HtmlOp 分支（同 key 的重复 Upsert），故以 `creating` 集合做重入守卫。
+/// 该等待没有超时：WebView2 回调不来（如 renderer 子进程被环境拦截）时 UI 线程会永久卡死——真机已复现。
+/// 现由 [`arm_create_watchdog`] 兜底：超过 [`CREATE_TIMEOUT_MS`] 即中止创建并回投 `@load("error")`。
+/// 超时的句柄**保留在 `creating` 中作熔断**：后续整树 re-sync 的重复 Upsert 直接跳过，不会每次再卡一个时限；
+/// 句柄被关闭或窗口销毁时清除，重新进入页面即重新尝试。
+pub fn apply_html_command(
     app: &Application,
     webviews: &mut HashMap<(u64, String), (wry::WebView, HtmlContent)>,
+    creating: &mut HashSet<(u64, String)>,
     cmd: HtmlCommand,
 ) {
     match cmd {
@@ -320,6 +372,11 @@ fn apply_html_command_inner(
                 let _ = webview.set_bounds(rect);
             } else {
                 // 不存在：作为 winit 窗口的子窗口创建（同线程 parent，WebView2 合法）。
+                // 重入守卫（#10）：build_as_child 内部泵 Win32 消息时可能重入 DesktopApp::user_event
+                // 的同 key Upsert；若已在创建中则直接返回，避免重复创建。
+                if !creating.insert(key.clone()) {
+                    return;
+                }
                 let mut builder = wry::WebViewBuilder::new().with_bounds(rect);
                 builder = match &content {
                     HtmlContent::Url(u) => builder.with_url(to_wry_url(u)),
@@ -398,13 +455,28 @@ fn apply_html_command_inner(
                         wry::NewWindowResponse::Deny
                     });
                 }
-                match builder.build_as_child(&*arc_win) {
+                // 看门狗兜底：build_as_child 内部等待无超时，到时限由看门狗投递 WM_QUIT 中止。
+                let watchdog = arm_create_watchdog();
+                let built = builder.build_as_child(&*arc_win);
+                let timed_out = disarm_create_watchdog(watchdog);
+                match built {
                     Ok(webview) => {
                         webviews.insert(key.clone(), (webview, content));
+                        creating.remove(&key);
                     }
                     Err(e) => {
                         // #9：创建失败除日志外，回投 @load("error") 供业务侧感知（占位底色仍作为默认提示）。
-                        tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e);
+                        if timed_out {
+                            tracing::warn!(
+                                "wry build_as_child 超过 {} ms 未完成，已中止（handle={}）：{}",
+                                CREATE_TIMEOUT_MS,
+                                handle,
+                                e
+                            );
+                        } else {
+                            tracing::warn!("wry build_as_child 失败（handle={}）：{}", handle, e);
+                            creating.remove(&key);
+                        }
                         if let Some(proxy) = app.event_loop_proxy.as_ref() {
                             let _ = proxy.send_event(UserEvent::HtmlEvent(HtmlEventMsg {
                                 window_id,
@@ -412,6 +484,7 @@ fn apply_html_command_inner(
                                 kind: HtmlEventKind::Load("error".to_string()),
                             }));
                         }
+                        // 超时分支不从 creating 移除：见函数文档的熔断说明。
                     }
                 }
             }
@@ -452,7 +525,9 @@ fn apply_html_command_inner(
         }
         HtmlCommand::Close { handle, window_id } => {
             // remove → drop WebView → 原生子窗口随之销毁，防泄漏。
-            webviews.remove(&(window_id, handle));
+            webviews.remove(&(window_id, handle.clone()));
+            // 同时解除该句柄的重入守卫/超时熔断，使其后可重新创建。
+            creating.remove(&(window_id, handle));
         }
         HtmlCommand::Navigate { handle, window_id, url } => {
             // 页面内 target=_blank 链接被 new_window_req_handler 拦下后转此：在当前 webview 内导航（不动矩形）。

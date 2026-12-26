@@ -199,14 +199,15 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 # 依赖 raw-window-handle 0.6（与 winit 0.30 的 window_handle() 同源），
 # build(&winit_window) 直接把网页作为父窗口的子窗口叠加层。
 wry = "0.57"
-# wry/webview2 依赖 windows 0.62；桌面 webview worker 线程直接复用同主版本，与 wry 内部
-# 的 HWND/CoInitializeEx/消息泵类型同源（避免多版本 windows crate 并存）。
+# wry/webview2 依赖 windows 0.62；桌面 Html 后端的创建看门狗直接复用同主版本，与 wry 内部
+# 的 HWND/消息泵类型同源（避免多版本 windows crate 并存）。
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
+    # 仅供 WebView 创建看门狗取当前线程 id（PostThreadMessageW 投递 WM_QUIT 需）；winit 已启用同一 feature。
+    "Win32_System_Threading",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
-    "Win32_Graphics_Gdi",
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"

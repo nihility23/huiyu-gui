@@ -225,7 +225,16 @@ pub(crate) struct DesktopApp {
     /// 本批拖放的落点（客户区逻辑坐标）。在**本批首个** `DroppedFile` 到达时经
     /// [`os_drop_cursor_pos`] 实时抓取，派发时优先用它，见该函数注释。
     pub(crate) pending_pos: Option<Pos>,
-    // WebView 表与创建守卫已移入 `webview::win_worker`（Windows 独立 STA 线程）。
+    /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
+    /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
+    /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) webviews: std::collections::HashMap<(u64, String), (wry::WebView, huiyu_gui_core::platform::HtmlContent)>,
+    /// Upsert 创建分支的重入守卫集合（#10）：`build_as_child` 内部泵 Win32 消息时可能重入本壳
+    /// `user_event` 的同 key Upsert；若该 `(window_id, handle)` 正在创建中则直接跳过，避免重复建窗。
+    /// 创建超时被中止的句柄也留存于此作熔断（避免每次 re-sync 重复超时），见 `webview::apply_html_command`。
+    #[cfg(feature = "sys-webview")]
+    pub(crate) creating: std::collections::HashSet<(u64, String)>,
 }
 
 /// 加载起始视图：解析 UI 布局、注册视图、解析多窗口定义
@@ -600,7 +609,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // 锁序：取表写锁前不持任何锁；blocking_write 只等泵侧的瞬时读锁。
             UserEvent::DestroyWindow(window_id) => {
                 #[cfg(feature = "sys-webview")]
-                crate::webview::close_window_webviews(window_id);
+                self.webviews.retain(|(wid, _), _| *wid != window_id);
+                // 该窗名下句柄的创建守卫/超时熔断一并清除。
+                #[cfg(feature = "sys-webview")]
+                self.creating.retain(|(wid, _)| *wid != window_id);
                 let empty = {
                     let mut windows = app.windows.blocking_write();
                     windows.remove(&window_id);
@@ -689,7 +701,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
             UserEvent::HtmlOp(cmd) => {
                 #[cfg(feature = "sys-webview")]
-                crate::webview::handle_command(app, cmd);
+                crate::webview::apply_html_command(app, &mut self.webviews, &mut self.creating, cmd);
                 #[cfg(not(feature = "sys-webview"))]
                 { let _ = cmd; }
             }
