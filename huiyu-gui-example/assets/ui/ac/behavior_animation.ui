@@ -12,7 +12,7 @@
 #   ⑤ 任意数值属性（区间范围值泛化）：滑块 value 驱动卡片 border-radius（0→28），target-property 支持任意数值属性名
 VLayout {
     width: match_parent
-    height: match_parent
+    height: wrap_content
     space: 12px
     padding: 20px
 

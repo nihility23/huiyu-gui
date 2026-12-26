@@ -9,11 +9,11 @@ VLayout {
     padding: 24px
 
     # 控制条：① 绑定档切页
-    HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-        Label { text: "叠放 StackLayout · current 只渲染当前页（懒渲染）" font-size: 15px font-weight: bold color: "var(--text)" width: wrap_content height: wrap_content }
-        Label { text: "① current = {{sl_page}}" font-size: 13px color: "var(--text)" width: wrap_content height: wrap_content }
-        Button { text: "◀ 上一页" width: 92px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_prev_page" }
-        Button { text: "下一页 ▶" width: 92px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_next_page" }
+    HLayout { width: match_parent height: wrap_content space: 8px v-align: center
+        Label { text: "StackLayout · current 只渲染当前页" font-size: 14px font-weight: bold color: "var(--text)" width: wrap_content height: wrap_content }
+        Label { text: `① current = {{sl_page}}` font-size: 13px color: "var(--text)" width: wrap_content height: wrap_content }
+        Button { text: "◀ 上一页" width: 84px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_prev_page" }
+        Button { text: "下一页 ▶" width: 84px height: 34px font-size: 14px color: "var(--surface)" background-color: "var(--primary)" border-width: 0 border-radius: 6px :hover { background-color: "var(--primary-hover)" } @click: "sl_next_page" }
     }
     Label { text: "非当前页不建控件、不占位、不进渲染 ⇒ 切走的页瞬时状态（输入态等）丢失" font-size: 12px color: "var(--text-muted)" width: match_parent height: wrap_content multiline: true }
 
@@ -21,7 +21,7 @@ VLayout {
     VLayout {
         width: match_parent height: wrap_content space: 6px padding: 12px
         background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
-        Label { text: "① 绑定档 current: {{sl_page}} —— 随 page 反应式切页，只渲染当前页" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
+        Label { text: `① 绑定档 current: {{sl_page}} —— 随 page 反应式切页，只渲染当前页` font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content }
         StackLayout {
             width: match_parent
             height: 120px

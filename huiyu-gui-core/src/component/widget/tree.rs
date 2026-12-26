@@ -1994,8 +1994,9 @@ impl Tree {
     /// 解析模板文本中的变量插值（支持数据项字段值）
     /// 支持 $index/$key/$name 与 {{field_name}} 从 TreeItemData::get_value 获取字段值
     fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, node_data: &dyn TreeItemData) -> String {
-        // 行模板里写 `{{...}}` 时告警一次（不改写文本，保持兼容），引导改用 `$field`/`$row.field`。
-        super::list::warn_braces_in_row_template(&self.id, text);
+        // Tree 行模板原生支持 `{{field}}` 字段插值（见下方 while 循环），
+        // 不套用 List 的「引导改用 `$field`」告警；否则 `{{badge}}` / `id={{id}}`
+        // 这类正确写法会被误报成「构建期可能被视图级绑定消费掉」。
         let mut result = text.to_string();
         result = result.replace("$index", &index.to_string());
         result = result.replace("{{index}}", &index.to_string());

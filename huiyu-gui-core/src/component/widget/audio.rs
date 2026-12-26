@@ -289,17 +289,7 @@ impl Widget for Audio {
     }
 }
 
-/// 读取音频文件字节：原路径 → 可执行文件目录。
+/// 读取音频文件字节：统一走全局 [`AssetProvider`]，与 Image/Video 的资源根回退口径一致。
 fn read_audio_bytes(path: &str) -> Option<Vec<u8>> {
-    if let Ok(b) = std::fs::read(path) {
-        return Some(b);
-    }
-    let p = std::path::Path::new(path);
-    if !p.is_absolute()
-        && let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-                && let Ok(b) = std::fs::read(dir.join(path)) {
-                    return Some(b);
-                }
-    None
+    huiyu_gui_common::asset::global_provider().load(path).ok()
 }

@@ -3183,6 +3183,8 @@ dependencies = [
  "raw-window-handle",
  "tokio",
  "tracing",
+ "webview2-com",
+ "windows",
  "winit",
  "wry",
 ]

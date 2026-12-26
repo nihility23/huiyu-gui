@@ -496,21 +496,12 @@ fn parse_bool(v: &str) -> bool {
     matches!(v.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on" | "")
 }
 
-/// 读取媒体文件字节：依次尝试原路径、可执行文件目录、当前目录。
+/// 读取媒体文件字节：统一走全局 [`AssetProvider`]，与 Image/Loader 的资源根回退口径一致
+/// （原路径 → exe 目录上溯 → 工作区各成员 crate 的 `assets/` 根 → 动态资源表）。
 /// 仅原生目标（Web 走内嵌资源 + 原生 `<video>` 叠加，不经此路径）。
 #[cfg(not(target_arch = "wasm32"))]
 fn read_media_bytes(path: &str) -> Option<Vec<u8>> {
-    if let Ok(b) = std::fs::read(path) {
-        return Some(b);
-    }
-    let p = std::path::Path::new(path);
-    if !p.is_absolute()
-        && let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-                && let Ok(b) = std::fs::read(dir.join(path)) {
-                    return Some(b);
-                }
-    None
+    huiyu_gui_common::asset::global_provider().load(path).ok()
 }
 
 #[cfg(test)]

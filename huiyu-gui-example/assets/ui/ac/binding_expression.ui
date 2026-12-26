@@ -105,8 +105,8 @@ VLayout {
                 text: {{panel > 480 ? "宽面板" : "窄面板"}}
                 color: {{ok ? "#1f2329" : "#F56C6C"}}
                 font-size: 12px
-                width: match_parent
-                height: match_parent
+                width: 96px
+                height: 34px
                 h-align: center
                 v-align: center
             }

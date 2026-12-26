@@ -4611,8 +4611,11 @@ impl Render for TinySkiaRender {
         self.frame_reusable = false;
         // 尺寸变化：buffer 也被重建，必须整幅拷贝+全量提交
         self.full_damage.store(true, Ordering::Relaxed);
-        // 尺寸变化，丢弃旧尺寸的 mask 缓存
+        // 尺寸变化，丢弃旧尺寸的 mask 缓存（含跨带共享注册表：其条目按 (clip, band_y0)
+        // 索引而未带画布尺寸，若不随 resize 清空，旧尺寸 mask 会被带实例命中并建立到新
+        // pixmap 上，触发 tiny-skia「Pixmap and Mask are expected to have the same size」）。
         self.clip_mask.lock().unwrap().clear();
+        self.clip_registry.lock().unwrap().entries.clear();
         // DPI/尺寸变化时文本宽度缓存失效
         self.text_width_cache.lock().unwrap().clear();
     }
@@ -4657,6 +4660,7 @@ impl Render for TinySkiaRender {
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
         self.clip_mask.lock().unwrap().clear();
+        self.clip_registry.lock().unwrap().entries.clear();
     }
 
     fn set_scale_factor(&mut self, scale_factor: f32) {

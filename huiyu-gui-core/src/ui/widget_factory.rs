@@ -1360,7 +1360,16 @@ impl WidgetFactory {
                 .value
                 .as_ref()
                 .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
+                .and_then(|s| {
+                    // 浮层关闭（Dialog/Drawer/Popup 等）以 `Event::new(Click, id).with_value("close")`
+                    // 携带「关闭原因」，并另发语义化 @close；该值是原因枚举而非业务 handler 名。
+                    // 若 `(widget_id, Click)` 无路由，不得把它当 handler 查找并误报「回调无人处理」。
+                    if s == "close" && routed.is_none() {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    }
+                })
         } else {
             None
         };
@@ -4557,7 +4566,10 @@ impl WidgetFactory {
             
             let mut widget_registry = view_info.widget_registry.lock().unwrap();
             widget_registry.set_window_size(win_w, win_h);
-            
+            // 拖拽中因绑定文本变化触发整树重建时，clear() 会清掉在途拖拽目标与悬停区域；
+            // 先抓快照，建完新树后按 id 回注，保住 @mouseup 并抑制重复 @mouseenter。
+            let mouse_session = widget_registry.snapshot_mouse_session();
+
             let select_states = widget_registry.get_all_select_states();
             let select_multi_states = widget_registry.get_all_select_multi_states();
             let select_options = widget_registry.get_all_select_options();
@@ -4877,6 +4889,10 @@ impl WidgetFactory {
             // 仍不该与绑定下发抢顺序；② 在 `restore_data_tab_pages` 之后——选中索引要钳到回填好的
             // 页集；③ 在 Splitter 边界回注之后——折叠标志与折叠后的边界须同帧到位，否则箭头指反。
             widget_registry.apply_runtime_states(runtime_states);
+
+            // 回注在途鼠标会话（含 MouseArea 的 is_pressed/is_dragging/contains_mouse 运行态），
+            // 使拖拽中途的整树重建不打断「按下 → 拖拽 → 抬起」链路。
+            widget_registry.restore_mouse_session(mouse_session);
 
             // 回注 Video 运行期播放态：必须在整树重建（新实例已按 DSL 默认 src 建好）之后，
             // 据抓取的实际源重载真流 + seek 续播 + 恢复播放态，杜绝最大化后视频黑屏/音频中断。
@@ -10590,7 +10606,7 @@ impl WidgetFactory {
         //    （如把 `}` 误写成 `}}` → InterpolationEnd）即可命中，故在此兜住：记 error、原树不动、返回 false。
         //    安全性：parse_layout 只读入参 &str 并产出 owned Vec（组件 id 走原子计数器），无跨线程可变
         //    状态会被中途 panic 污染；且此处尚未取得任何锁，不会遗留写锁。
-        let new_children: Vec<Component> = if let Ok(children) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut new_children: Vec<Component> = if let Ok(children) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut children = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
             // 片段内可能自带 `Component{}` 定义（提取注册）与自定义 tag 使用（展开）。
             // 与主链路同口径：先提取再展开。expand/instantiate 只读全局注册表 + owned 数据，
@@ -10617,6 +10633,12 @@ impl WidgetFactory {
             );
             return false;
         };
+
+        // 动态片段同样可能声明 VisualState/VisualStateTransition/ImplicitAnimation：
+        // 与主视图注册期同口径，先按片段单独 locate 再锁步摘除三类结构标签，避免它们作为
+        // 「未知组件标签」建件，并让声明能并入本视图的 WidgetRegistry 驱动状态跃变/隐式补间。
+        let mut fragment_layouts = huiyu_gui_ui::tree::locate::locate(&new_children);
+        let collected_states = WidgetFactory::collect_state_declarations(&mut new_children, &mut fragment_layouts);
 
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         let view_info = match view_registry.get_mut(view_id) {
@@ -10720,6 +10742,8 @@ impl WidgetFactory {
         {
             let widget_registry = view_info.widget_registry.clone();
             let mut reg = widget_registry.lock().unwrap();
+            // 回灌本次片段摘出的状态机/隐式动画声明，并剪掉旧子树宿主的声明（主视图声明保留）。
+            reg.merge_state_declarations(&removed_ids, collected_states);
             let mut reverse = HashMap::new();
             // 局部重建同样为插槽子树算出继承底色：以插槽节点自身底色为种子（parent_ctx=None，
             // 插槽通常是自带底色的独立区域，如 ScrollView），使片段内无显式底色的 Label 不再铺白。

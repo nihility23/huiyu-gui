@@ -19,7 +19,7 @@
 //! - `event-throttle`：高频 `@mousedrag`/`@mousemove` 前缘节流间隔（毫秒，默认 `0`=不节流）。
 //! - 可选 `background-color`/`border-*`（默认为空 → 完全透明，仅用于调试可视化命中区域）。
 
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{RuntimeState, Widget};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -117,6 +117,15 @@ impl MouseArea {
     }
 }
 
+/// 整树重建时搬运的 MouseArea 交互态：拖拽中回调改绑定文本会触发 `build_widgets_for_view_sync`，
+/// 若新实例从 `is_pressed=false` 起步，则随后的 `MouseUp` 找不到拖拽目标、`@mouseup` 丢失，
+/// 且悬停态复位会重复派发 `@mouseenter`。
+pub struct MouseAreaRuntimeState {
+    pub contains_mouse: bool,
+    pub is_pressed: bool,
+    pub is_dragging: bool,
+}
+
 impl Widget for MouseArea {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
@@ -175,6 +184,26 @@ impl Widget for MouseArea {
             "accepted-buttons" => self.accepted_buttons = value.to_string(),
             "event-throttle" => self.event_throttle_ms = value.parse::<u64>().unwrap_or(0),
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+
+    fn runtime_state_snapshot(&self, _bound_attrs: &[String]) -> Option<RuntimeState> {
+        if self.contains_mouse || self.is_pressed || self.is_dragging {
+            Some(Box::new(MouseAreaRuntimeState {
+                contains_mouse: self.contains_mouse,
+                is_pressed: self.is_pressed,
+                is_dragging: self.is_dragging,
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn restore_runtime_state(&mut self, state: RuntimeState) {
+        if let Some(s) = state.downcast_ref::<MouseAreaRuntimeState>() {
+            self.contains_mouse = s.contains_mouse;
+            self.is_pressed = s.is_pressed;
+            self.is_dragging = s.is_dragging;
         }
     }
 }

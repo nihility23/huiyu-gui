@@ -206,6 +206,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"

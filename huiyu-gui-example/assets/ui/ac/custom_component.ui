@@ -75,12 +75,12 @@ VLayout {
     HLayout {
         width: match_parent
         height: 52px
-        space: 10px
-        padding-left: 24px
-        padding-right: 24px
+        space: 6px
+        padding-left: 12px
+        padding-right: 12px
         v-align: center
         background-color: #ffffff
-        Label { text: "模型字段 score：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: "score：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
         Button { text: "−10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_down" }
         Button { text: "+10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_up" }
         Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "score_reset" }
@@ -89,9 +89,9 @@ VLayout {
         # 下两个按钮验证「非数值属性」与「动画开关」也能经 set_attr 运行期重放
         Button { text: "形状：圆/方" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_shape" }
         Button { text: "波动：开/关" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_wave" }
-        Label { text: `shape = {{shape}}  speed = {{speed}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
-        Label { text: "｜点任意 Gauge 自身：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
-        Label { text: `gauge_clicks = {{gauge_clicks}}` font-size: 13px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content }
+        Label { text: `shape={{shape}} speed={{speed}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: "｜点 Gauge：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: `点击 {{gauge_clicks}}` font-size: 13px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
@@ -150,13 +150,13 @@ VLayout {
             HLayout {
                 width: match_parent
                 height: wrap_content
-                space: 16px
+                space: 10px
                 h-align: center
 
                 # 实例 1：progress/shape/wave-speed 三项走运行期绑定 → WaterRipple::set_attr
                 WaterRipple {
-                    width: 150px
-                    height: 150px
+                    width: 140px
+                    height: 140px
                     progress: {{score}}
                     shape: {{shape}}
                     wave-speed: {{speed}}
@@ -171,8 +171,8 @@ VLayout {
 
                 # 实例 2：全静态属性（方形档由工厂自读），只联动 score
                 WaterRipple {
-                    width: 130px
-                    height: 130px
+                    width: 125px
+                    height: 125px
                     progress: 45
                     shape: "square"
                     wave-density: 3.5

@@ -21,7 +21,7 @@ VLayout {
     # —— ① VisualState 折叠卡片（base = collapsed · 命名态 expanded） ——
     VLayout {
         id: sm_card_host
-        width: match_parent height: 80px
+        width: match_parent height: 100px
         space: 6px padding: 12px
         background-color: "var(--surface)" border: 1px solid #dcdfe6 border-radius: 10px
 
@@ -34,7 +34,7 @@ VLayout {
         VisualStateTransition { property: "height" duration: 300 easing: "ease-in-out" }
         VisualStateTransition { property: "background-color" duration: 300 easing: "ease-in-out" }
 
-        Label { text: "① VisualState 折叠卡片：base=collapsed（80px 白）↔ expanded（200px 淡蓝）" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content multiline: true }
+        Label { text: "① VisualState 折叠卡片：base=collapsed（100px 白）↔ expanded（200px 淡蓝）" font-size: 14px font-weight: bold color: "var(--text)" width: match_parent height: wrap_content multiline: true }
         Label { text: "两条 VisualStateTransition 分别给 height 与 background-color 起 300ms ease-in-out 补间（from=当前值 → to=覆盖值）。点上方「切换 expanded」观察颜色过渡；卡片背景色变即跃变生效——height 变化在父 VLayout 内的观感以实机为准。" font-size: 12px color: "var(--text)" width: match_parent height: wrap_content multiline: true }
     }
 
@@ -54,7 +54,7 @@ VLayout {
     # —— ③ V5 绑定优先诊断（状态覆盖与 {{}} 绑定争同一属性） ——
     VLayout {
         id: sm_conflict_host
-        width: match_parent height: 90px
+        width: match_parent height: 104px
         space: 6px padding: 12px
         background-color: {{sm_conflict_bg}} border: 1px solid #dcdfe6 border-radius: 10px
 

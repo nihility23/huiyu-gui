@@ -52,7 +52,7 @@ VLayout {
         Button { text: "追加一项" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "append_item" }
         Button { text: "移除末项" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "remove_last" }
         Button { text: "重置为 3 项" width: 108px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reset_items" }
-        Label { text: "（当前 {{item_count}} 项）" font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: `（当前 {{item_count}} 项）` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
@@ -115,7 +115,7 @@ VLayout {
 
             # ===== 嵌套 Repeater 演示：外层逐组、内层逐项（任意深度） =====
             Label {
-                text: "嵌套：外层 Repeater 绑定 groups（每组一个卡片），卡片内再放一个 Repeater 绑定该组的 rows 子列表（model: {{rows}} 读的是「外层当前项」的 rows 字段，须为 Vec<T> 且 T 实现 FieldAccessor）。{{index}} 为就近（最内层）序号。点行内按钮经 repeater_context / repeater_item_field 就近反查，并经 repeater_item_field_path 沿链向外层查 title。"
+                text: "嵌套：外层 Repeater 绑定 groups（每组一个卡片），卡片内再放一个 Repeater 绑定该组的 rows 子列表（model 读的是「外层当前项」的 rows 字段，须为 Vec<T> 且 T 实现 FieldAccessor）。index 为就近（最内层）序号。点行内按钮经 repeater_context / repeater_item_field 就近反查，并经 repeater_item_field_path 沿链向外层查 title。"
                 font-size: 13px
                 color: #606666
                 width: match_parent

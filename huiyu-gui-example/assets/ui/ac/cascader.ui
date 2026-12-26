@@ -7,7 +7,7 @@ VLayout {
     Label { text: "Cascader 级联选择器" font-size: 22px font-weight: bold color: "var(--text)" width: match_parent height: 34px }
     Label { text: "点击输入框弹出多列级联面板：每一列展示一层选项，点击含 children 的项展开下一列，点击叶子项确认选择并收起。" font-size: 14px color: "var(--success)" width: match_parent height: 26px }
 
-    Label { text: "【数据绑定】options: {{cascade_data}} —— 结构体经 children 属性递归级联（与 Tree 数据绑定同构：#[key] id + name + children）" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px }
+    Label { text: "【数据绑定】options: cascade_data —— 结构体经 children 属性递归级联（与 Tree 数据绑定同构：#[key] id + name + children）" font-size: 14px color: "var(--text-muted)" width: match_parent height: 26px }
 
     Label { text: "【基础用法】三级级联：省 → 市 → 区，选中叶子后输入框显示「省 / 市 / 区」并派发 @change（value=各层 id 以 / 连接）" font-size: 16px font-weight: bold color: "var(--text)" width: match_parent height: 28px }
     HLayout {

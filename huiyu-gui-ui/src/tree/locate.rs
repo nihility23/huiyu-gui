@@ -184,7 +184,12 @@ pub fn is_flow_container(tag: &str) -> bool {
 ///
 /// 运行期切向经 `apply_layout_attr` 把 `direction` 写回 Component 树后整树重建，本函数下一帧即读新值。
 pub fn flow_direction(component: &Component) -> Direction {
-    if let Some(raw) = component.attributes.get("direction").and_then(|v| v.keyword()) {
+    // 只有顺序流容器（Layout/VLayout/HLayout）的 `direction` 才是布局主轴枚举；
+    // Tooltip/Light/Scene3D 等控件的同名属性各有自己的词表（如 top/bottom/left/right），
+    // 不可拿布局词表去校验，否则正确写法会被误报「未知枚举值 vertical|horizontal」。
+    if is_flow_container(&component.tag)
+        && let Some(raw) = component.attributes.get("direction").and_then(|v| v.keyword())
+    {
         let subject = format!("{}.direction", component.tag);
         if let Some(d) = parse_enum_opt::<Direction>(&raw, &subject) {
             return d;
@@ -304,6 +309,14 @@ pub fn is_hidden_component(component: &Component) -> bool {
 /// 口径完全不符。故顺序流求解在**所有测量环节**（flow 序列、摆放循环）都要按零尺寸剔除。
 fn is_structural_tag(tag: &str) -> bool {
     matches!(tag, "VisualState" | "VisualStateTransition" | "ImplicitAnimation")
+}
+
+/// 布局层零占位标签：`BehaviorAnimation` 是非可视驱动件（每帧读源写目标），
+/// 建件期仍须进入 WidgetRegistry，故不能并入 `is_structural_tag`（后者会在
+/// `collect_state_declarations` 阶段被摘除）；但在布局测量/排布中必须与结构标签
+/// 一样不占宽高、不占 `space` 间距，否则会在控件之间留下 50px 空白并造成伪溢出。
+fn is_layout_void_tag(tag: &str) -> bool {
+    is_structural_tag(tag) || tag == "BehaviorAnimation"
 }
 
 /// 判断组件是否为 `Repeater` 的**模板锚点**（与 [`is_hidden_component`] 同为「自身不参与容器排布」的判据）。
@@ -705,7 +718,7 @@ fn flow_children(parent: &Component) -> Vec<(usize, &Component)> {
                 && c.tag != "TabPage"
                 && c.tag != "TabItem"
                 && !is_hidden_component(c)
-                && !is_structural_tag(&c.tag)
+                && !is_layout_void_tag(&c.tag)
         })
         .collect()
 }
@@ -724,7 +737,7 @@ fn flow_occupant_count(parent: &Component) -> usize {
                 && c.tag != "TabPage"
                 && c.tag != "TabItem"
                 && !is_hidden_component(c)
-                && !is_structural_tag(&c.tag)
+                && !is_layout_void_tag(&c.tag)
         })
         .count()
 }
@@ -737,7 +750,7 @@ fn flow_occupant_count(parent: &Component) -> usize {
 fn flow_has_next(parent: &Component, index: usize) -> bool {
     parent.children[(index + 1)..]
         .iter()
-        .any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag))
+        .any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag))
 }
 
 /// 把逐件 `(宽, 高)` 组装成 [`flow_wrap_plan`] 的输入序列 `(主轴占用, 交叉轴占用, 行内后继间距)`。
@@ -1830,7 +1843,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
     // 返回零尺寸占位（仍与父级 children 逐位对齐，`collect_state_declarations` 的锁步摘除
     // 不受影响），且不参与子件累计——否则启动路径对「passes 摘除前」的原始树 locate 时，
     // 结构 tag 的 content_size 会计入容器累计，产生「容器溢出」噪声 warn。
-    if is_structural_tag(&component.tag) {
+    if is_layout_void_tag(&component.tag) {
         return LayoutResult {
             id: component.id,
             name: component.tag.clone(),
@@ -2041,7 +2054,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         .max(get_attr_as_float(parent, "gap", 0.0));
 
     // 缁熻闈炴诞鍔ㄥ瓙缁勪欢鏁伴噺锛堢敤浜庨棿璺濊绠楋級
-    let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag)).count();
+    let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag)).count();
 
     let mut fixed_width = 0.0;
     let mut fixed_height = 0.0;
@@ -2069,7 +2082,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
 
         // 结构 tag 不参与尺寸/权重统计（口径同 hidden：最终建件时已被摘除）
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             continue;
         }
 
@@ -2230,7 +2243,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         // 推入零尺寸占位（保持与父 children 逐位 zip 对齐）且不推进 offset、不占流位——
         // 与 `collect_state_declarations` 摘除后的最终口径一致。[`flow_children`] 已把它们
         // 排除在 flow 序列之外，此处同样不推进 flow_index（二者对齐关系保持）。
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             results.push(LayoutResult {
                 id: child.id,
                 name: child.tag.clone(),
@@ -2359,14 +2372,14 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
             offset_y += child_height + child_margins.1 + child_margins.3;
             // 浠呭綋鍚庣画杩樻湁闈炴诞鍔ㄥ瓙缁勪欢鏃舵墠娣诲姞闂磋窛
-            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag));
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag));
             if has_next_non_floating {
                 offset_y += space;
             }
             debug!("DEBUG [{}] New offset_y={}", depth, offset_y);
         } else {
             offset_x += child_width + child_margins.0 + child_margins.2;
-            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag));
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag));
             if has_next_non_floating {
                 offset_x += space;
             }
@@ -2537,7 +2550,7 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
 
         // 结构 tag（VisualState 等）零尺寸占位且不推进游标（口径同 hidden：最终建件前已被摘除，
         // 否则这里每件都会凭空多出一条 6/18px 的行间隔）。
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             results.push(LayoutResult { id: child.id, name: child.tag.clone(), x: 0.0, y: 0.0, width: 0.0, height: 0.0, children: Vec::new() });
             continue;
         }
@@ -2567,7 +2580,7 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
 
         let lw = get_attr_as_float(child, "label-width", 80.0);
         let label_position = get_attr_as_string(child, "label-position").unwrap_or_else(|| "right".to_string());
-        let field = child.children.iter().find(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag));
+        let field = child.children.iter().find(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag));
 
         let field_h = field.map(|f| get_dimension(f, "height", available_width, 34.0)).unwrap_or(34.0).max(28.0);
         let label_h = if label_position == "top" { 26.0 } else { 0.0 };
@@ -2658,7 +2671,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
         }
 
         // 结构 tag 零尺寸占位（口径同 hidden：不参与尺寸统计，占位保持索引对齐）
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             child_sizes.push((0.0, 0.0));
             continue;
         }
@@ -2699,7 +2712,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
         }
 
         // 结构 tag：推入零尺寸空占位布局（保持 zip 对齐），不参与叠放（同 hidden 口径）。
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             results.push(locate_component(child, context, i, depth));
             continue;
         }
@@ -2780,7 +2793,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             !is_floating_component(&c.tag)
                 && !is_hidden_component(c)
                 && !is_repeater_anchor_component(c)
-                && !is_structural_tag(&c.tag)
+                && !is_layout_void_tag(&c.tag)
         })
         .collect();
     let cell_count = cells.len();
@@ -3131,7 +3144,7 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
     };
     // 简化版路径解析（此处不依赖 core crate，用纯 ui crate 类型实现基本直线分布）
     // 实际的路径解析在 create_widget 中完成，布局层只需均匀分配子件位置
-    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag)).count();
+    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag)).count();
     if n == 0 {
         return (Vec::new(), 0.0);
     }
@@ -3151,7 +3164,7 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
             continue;
         }
         // 结构 tag：同样零尺寸占位、不参与路径分布（n 计数已剔除，此处保持 zip 对齐）。
-        if is_structural_tag(&child.tag) {
+        if is_layout_void_tag(&child.tag) {
             results.push(locate_component(child, context, i, depth));
             continue;
         }
@@ -3718,6 +3731,18 @@ pub fn content_size_with_context(component: &Component, dimension: &str, availab
 /// 列数展开（`dimension == "width"` 且 `flex-wrap: true`）。此前本实现只有宽度上下文 ——
 /// 纵向流的列展开无从判定放得下放不下，只能按单列估 ⇒ 盒子窄于内容。
 fn calculate_content_size_with_context(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> f32 {
+    calculate_content_size_with_context_impl(component, dimension, available_width, available_height, (false, false))
+}
+
+/// `bound_axis` 逐层下传「祖先链上是否存在运行期绑定的宽/高」，用于抑制
+/// `wrap_content` 父 × `match_parent` 子的误报（绑定轴在运行期必是具体像素值）。
+fn calculate_content_size_with_context_impl(
+    component: &Component,
+    dimension: &str,
+    available_width: f32,
+    available_height: f32,
+    bound_axis: (bool, bool),
+) -> f32 {
     let tag = component.tag.as_str();
     
     // DSL 使用连字符 font-size，代码侧可能存为 font_size 或 font-size，两者都尝试。
@@ -3828,7 +3853,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     !is_floating_component(&c.tag)
                         && !is_hidden_component(c)
                         && !is_repeater_anchor_component(c)
-                        && !is_structural_tag(&c.tag)
+                        && !is_layout_void_tag(&c.tag)
                 })
                 .collect();
             let n = children.len();
@@ -3857,7 +3882,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 let r = i / cols;
                 if r < rows {
                     row_heights[r] = row_heights[r]
-                        .max(wrap_child_extent(child, "height", cell_w, available_height));
+                        .max(wrap_child_extent(component, child, bound_axis, "height", cell_w, available_height));
                 }
             }
             let total: f32 = row_heights.iter().sum::<f32>()
@@ -3874,7 +3899,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             // 导致子组件（及其文字）溢出到容器背景之外。
             let children: Vec<&Component> = component.children.iter()
                 .filter(|c| {
-                    !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_structural_tag(&c.tag)
+                    !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_layout_void_tag(&c.tag)
                 })
                 .collect();
             let space = get_attr_as_float(component, "space", 0.0)
@@ -3898,14 +3923,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 if is_flow_container(tag) && !flow_is_vertical(component) {
                     let mut total_width = extra_w + total_space;
                     for child in &children {
-                        let child_width = wrap_child_extent(child, "width", available_width, available_height);
+                        let child_width = wrap_child_extent(component, child, bound_axis, "width", available_width, available_height);
                         total_width += child_width;
                     }
                     total_width.max(0.0)
                 } else {
                     let mut max_width: f32 = 0.0;
                     for child in &children {
-                        let child_width = wrap_child_extent(child, "width", available_width, available_height);
+                        let child_width = wrap_child_extent(component, child, bound_axis, "width", available_width, available_height);
                         max_width = max_width.max(child_width);
                     }
                     (max_width + extra_w).max(0.0)
@@ -3915,14 +3940,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 if is_flow_container(tag) && flow_is_vertical(component) {
                     let mut total_height = extra_h + total_space;
                     for child in &children {
-                        let child_height = wrap_child_extent(child, "height", available_width, available_height);
+                        let child_height = wrap_child_extent(component, child, bound_axis, "height", available_width, available_height);
                         total_height += child_height;
                     }
                     total_height.max(50.0)
                 } else {
                     let mut max_height: f32 = 0.0;
                     for child in &children {
-                        let child_height = wrap_child_extent(child, "height", available_width, available_height);
+                        let child_height = wrap_child_extent(component, child, bound_axis, "height", available_width, available_height);
                         max_height = max_height.max(child_height);
                     }
                     (max_height + extra_h).max(50.0)
@@ -4135,6 +4160,18 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             // Repeater 是 0 尺寸锚点：自身不占空间（可视化全在注入父容器的展开项上）。
             0.0
         }
+        // 非可视驱动件，在 wrap_content 测量中零贡献（与 `locate_component` 零占位一致）。
+        "BehaviorAnimation" => 0.0,
+        // 数据控件的行模板包装壳（Tree/List/Table/GridView 的 `*ItemLayout`）本身没有几何，
+        // 其宽度应继承宿主数据控件的可用宽度；若落进未知标签 100px 兜底，行内
+        // `width: match_parent` 的 HLayout 会被压成 100px，误报「子件累计宽度溢出」。
+        "TreeItemLayout" | "ListItemLayout" | "TableRowLayout" | "GridItemLayout" => {
+            if dimension == "width" {
+                available_width.max(0.0)
+            } else {
+                50.0 + margins.1 + margins.3
+            }
+        }
         _ => {
             if dimension == "width" { 100.0 } else { 50.0 }
         }
@@ -4234,18 +4271,41 @@ fn is_layout_channel_wrap_text_candidate(component: &Component, dimension: &str)
 ///
 /// 只量「子件给父盒贡献多少」；**落位**侧仍按父盒最终尺寸把 `match_parent` 子件铺满（父宽已
 /// 由内容定下），故不会出现「测量让位、落位又撑爆」的两套口径。
-fn wrap_child_extent(child: &Component, dimension: &str, available_width: f32, available_height: f32) -> f32 {
+fn wrap_child_extent(
+    parent: &Component,
+    child: &Component,
+    bound_axis: (bool, bool),
+    dimension: &str,
+    available_width: f32,
+    available_height: f32,
+) -> f32 {
+    let is_bound = |c: &Component, key: &str| {
+        matches!(c.attributes.get(key), Some(AttrValue::Interpolation(_) | AttrValue::Expression(_)))
+    };
+    // 祖先链（含当前父容器）任一节的该轴是 `{{field}}`/表达式绑定时，运行期必被
+    // `apply_layout_bindings` 烘成具体像素值而非 wrap_content；编译期测量按内容尺寸
+    // 只是保守近似，不应报「wrap_content 父 × match_parent 子」的误警告
+    // （如 layout_bind.ui 的 bound_box → bound_inner → color_label）。
+    let inherited_bound = (
+        bound_axis.0 || is_bound(parent, "width"),
+        bound_axis.1 || is_bound(parent, "height"),
+    );
     if matches!(child.attributes.get(dimension), Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_))) {
-        let site = match child
-            .attributes
-            .get("id")
-            .or_else(|| child.attributes.get("name"))
-        {
-            Some(AttrValue::String(s)) if !s.is_empty() => format!("{}({s})", child.tag),
-            _ => child.tag.clone(),
-        };
-        warn_wrap_pool_once(format!("{site}:{dimension}"));
-        return calculate_content_size_with_context(child, dimension, available_width, available_height);
+        let axis_bound = if dimension == "width" { inherited_bound.0 } else { inherited_bound.1 };
+        if !axis_bound {
+            let site = match child
+                .attributes
+                .get("id")
+                .or_else(|| child.attributes.get("name"))
+            {
+                Some(AttrValue::String(s)) if !s.is_empty() => format!("{}({s})", child.tag),
+                _ => child.tag.clone(),
+            };
+            warn_wrap_pool_once(format!("{site}:{dimension}"));
+        }
+        return calculate_content_size_with_context_impl(
+            child, dimension, available_width, available_height, inherited_bound,
+        );
     }
     get_dimension(child, dimension, available_width, available_height)
 }

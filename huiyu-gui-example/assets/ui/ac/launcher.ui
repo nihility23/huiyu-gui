@@ -146,7 +146,7 @@ Window {
                             VLayout {
                                 width: match_parent
                                 height: match_parent
-                                space: 6px
+                                space: 4px
                                 padding: 12px
 
                                 HLayout {
@@ -168,13 +168,13 @@ Window {
                                     }
                                     Label { class: "skin-card-title" text: {{title}} font-size: 13px font-weight: bold background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}} width: 0 height: 20px weight: 1 }
                                 }
-                                Label { class: "skin-card-desc" text: {{desc}} font-size: 11px background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}} width: match_parent height: 42px multiline: true }
+                                Label { class: "skin-card-desc" text: {{desc}} font-size: 11px background-color: {{hovered_index == index ? "var(--surface-alt)" : "var(--surface)"}} width: match_parent height: 36px multiline: true }
                                 VLayout { width: match_parent height: 0 weight: 1 }
                                 Button {
                                     class: "skin-secondary-btn"
                                     text: "进入 →"
                                     width: match_parent
-                                    height: 30px
+                                    height: 28px
                                     font-size: 11px
                                     border-width: 1px
                                     border-radius: 8px

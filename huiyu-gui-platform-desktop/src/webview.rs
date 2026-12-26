@@ -24,14 +24,55 @@
 //! 叠加模型：webview 恒在最上层，不参与软件画布的裁剪/滚动/z-order，只按 Html 组件矩形整块叠加。
 //! 逻辑像素坐标经窗口 `scale_factor` 换算成物理像素喂给 `WebView::set_bounds`。
 
-use std::collections::{HashMap, HashSet};
+#[cfg(not(windows))]
+use std::cell::RefCell;
+#[cfg(not(windows))]
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use winit::event_loop::EventLoopProxy;
 use winit::window::Window as WinitWindow;
 
-use huiyu_gui_core::app::app::{Application, HtmlCommand, HtmlEventKind, HtmlEventMsg, UserEvent};
+use huiyu_gui_core::app::app::{Application, HtmlCommand, UserEvent};
+#[cfg(not(windows))]
+use huiyu_gui_core::app::app::{HtmlEventKind, HtmlEventMsg};
 use huiyu_gui_core::platform::{HtmlContent, WebviewOps};
+
+/// Windows 侧由独立 STA 线程建立 WebView2 并重挂到 winit 窗口，彻底隔离 wry 嵌套消息泵。
+#[cfg(windows)]
+#[path = "webview_win.rs"]
+pub mod win_worker;
+#[cfg(windows)]
+pub use win_worker::{close_window_webviews, handle_command};
+
+#[cfg(not(windows))]
+struct WebViewState {
+    webviews: HashMap<(u64, String), (wry::WebView, HtmlContent)>,
+}
+
+#[cfg(not(windows))]
+thread_local! {
+    static STATE: RefCell<WebViewState> = RefCell::new(WebViewState {
+        webviews: HashMap::new(),
+    });
+}
+
+#[cfg(not(windows))]
+pub fn is_creating() -> bool { false }
+
+#[cfg(not(windows))]
+pub fn close_window_webviews(window_id: u64) {
+    STATE.with(|s| s.borrow_mut().webviews.retain(|(wid, _), _| *wid != window_id));
+}
+
+#[cfg(not(windows))]
+pub fn apply_html_command(app: &Application, cmd: HtmlCommand) {
+    STATE.with(|slot| {
+        let mut st = slot.borrow_mut();
+        let webviews = &mut st.webviews;
+        apply_html_command_inner(app, webviews, cmd);
+    });
+}
 
 /// 注入 core 能力槽的桌面 `WebviewOps` 实现：发射后不管地把指令投递回主线程。
 pub struct DesktopWebview {
@@ -237,10 +278,10 @@ fn snapshot_window(app: &Application, window_id: u64) -> Option<Arc<WinitWindow>
 /// 重入 `DesktopApp::user_event` 的 HtmlOp 分支（同 key 的重复 Upsert）。历史上未观察到实际挂死
 /// （上一版本的卡死被证实为 tokenizer panic 所致），故暂不加重入锁；若真机复现，再引入
 /// `HashSet<(u64,String)>` 的 `creating` 集合，配合 `WEBVIEWS.with` 只瞬时借用即可。
-pub fn apply_html_command(
+#[cfg(not(windows))]
+fn apply_html_command_inner(
     app: &Application,
     webviews: &mut HashMap<(u64, String), (wry::WebView, HtmlContent)>,
-    creating: &mut HashSet<(u64, String)>,
     cmd: HtmlCommand,
 ) {
     match cmd {
@@ -279,11 +320,6 @@ pub fn apply_html_command(
                 let _ = webview.set_bounds(rect);
             } else {
                 // 不存在：作为 winit 窗口的子窗口创建（同线程 parent，WebView2 合法）。
-                // 重入守卫（#10）：build_as_child 内部泵 Win32 消息时可能重入 DesktopApp::user_event
-                // 的同 key Upsert；若已在创建中则直接返回，避免重复创建。
-                if !creating.insert(key.clone()) {
-                    return;
-                }
                 let mut builder = wry::WebViewBuilder::new().with_bounds(rect);
                 builder = match &content {
                     HtmlContent::Url(u) => builder.with_url(to_wry_url(u)),
@@ -378,7 +414,6 @@ pub fn apply_html_command(
                         }
                     }
                 }
-                creating.remove(&key);
             }
         }
         HtmlCommand::SetBounds {

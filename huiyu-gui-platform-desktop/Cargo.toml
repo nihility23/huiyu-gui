@@ -39,6 +39,10 @@ raw-window-handle = { workspace = true }
 # parent 直接用 winit `Window`（其自身 impl `HasWindowHandle`），无需再单独引入 windows / raw-window-handle。
 wry = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+webview2-com = "0.39"
+
 # N5 修复：macOS 前台激活需直接调 AppKit 的 NSApplication。用 objc2 0.6 / objc2-app-kit 0.3
 # ——该组合已被 arboard / rfd / wry 拉入依赖图（复用现成副本，不新增版本），且 0.6 顶层导出
 # `MainThreadMarker`（0.5 无此类型，app-kit 0.2 的 sharedApplication 需要它，故不用 0.5/0.2）。

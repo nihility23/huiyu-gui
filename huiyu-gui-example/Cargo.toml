@@ -71,10 +71,9 @@ tracing = { workspace = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
-# 桌面默认不开 `webview`：wry 0.57 的 `build_as_child` 在 winit 0.30 的 `user_event` 回调内
-# 同步 `wait_with_pump` 泵 Win32 消息，会重入不可重入的 winit 事件循环导致整窗输入卡死
-# （ac/html 页首帧后所有点击/返回均失效）。未开时 Html 优雅降级为占位底色与状态提示，
-# 其余 29 个示例与全部点击功能零回归；待桌面事件循环迁至可重入的 tao 后再恢复此 feature。
+# 桌面开启 `webview`：Html 组件叠加真实系统 WebView（Windows WebView2 / macOS WKWebView）。
+# 此前 ac/html 进入后输入卡死系 .ui 词法器空注释 panic 打死 UI 线程所致，已随 0.1.7 系列修复；
+# 主线程 wry 叠加经复核工作正常，故恢复该 feature。
 # 额外开 `camera`/`audio`/`video`：门面这三项能力默认关闭（按需裁剪），本 example 的
 # ac/camera、ac/microphone、video/audio 演示页需要它们，故在此显式开启以保持零回归。
 # `3d` 不在桌面默认集（M102 T0.0）：门面 `3d` 会连带开启 core `render-wgpu`，而
@@ -82,7 +81,7 @@ tracing = { workspace = true }
 # CPU softbuffer 提交链路根本不会装配。桌面默认保持 tiny-skia + softbuffer 纯 CPU 链路；
 # 需要 Scene3D 演示页时显式 `--features 3d`（此时 Scene3D 组件可用，GPU 直出随之生效）。
 # 未开 `3d` 时 ac/scene3d 页面 Scene3D 标签按未知控件跳过（区域不创建组件，页面优雅降级）。
-huiyu-gui = { workspace = true, features = ["camera", "audio", "video"] }
+huiyu-gui = { workspace = true, features = ["camera", "audio", "video", "webview"] }
 tracing-subscriber = { workspace = true }
 # Word 预览后端（docboss 库 crate 尚未上架 crates.io，仅示例侧按 preview feature 引入，
 # 经 preview_backend::register_word_renderer 注入 core）。仅桌面三端有该后端。

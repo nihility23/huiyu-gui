@@ -988,6 +988,19 @@ pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
 /// 抓取即转移所有权，回注时由实现 downcast 取走。
 pub type RuntimeState = Box<dyn std::any::Any + Send + Sync>;
 
+/// 整树重建前抓取的鼠标会话快照（拖拽目标 / 悬停区域 / 最后指针位置）。
+///
+/// 拖拽中若回调改了绑定文本触发 `build_widgets_for_view_sync`，`clear()` 会把
+/// `dragging_widget_id` 与 `mouse_area_hover` 归零，导致随后的 `MouseUp` 找不到拖拽目标
+/// （`@mouseup` 丢失），且新 MouseArea 会误重发 `@mouseenter`。在重建后按 id 回注即可保住
+/// 整条「按下 → 拖拽 → 抬起」事件链（widget id 跨整树重建稳定）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MouseSessionSnapshot {
+    pub dragging_widget_id: Option<u64>,
+    pub mouse_area_hover: Option<u64>,
+    pub last_pointer_pos: Option<(f32, f32)>,
+}
+
 /// 浮层宿主的**运行期显隐快照载荷**。
 ///
 /// Dialog / Drawer / FloatLayout / SpeedDial / Popup / Dropdown / ContextMenu 七类浮层宿主
@@ -2024,6 +2037,27 @@ impl WidgetRegistry {
         self.state_base_values = c.host_base;
         // 剪掉不再声明状态的宿主之上一激活态（仍声明者保留）。
         self.active_state.retain(|host, _| self.visual_states.contains_key(host));
+    }
+
+    /// 动态片段（`update_region`）局部装载后的状态声明合并。
+    ///
+    /// 片段的宿主 id 每次装载由解析器新建，故先按 `removed_ids` 剪掉旧子树宿主的四张声明表与
+    /// `active_state`，再并入本次片段新摘出的声明；同一 registry 上仍存活的主视图声明原样保留。
+    pub fn merge_state_declarations(
+        &mut self,
+        removed_ids: &[u64],
+        c: crate::app::state::CollectedStates,
+    ) {
+        let gone = |id: &u64| removed_ids.contains(id);
+        self.visual_states.retain(|k, _| !gone(k));
+        self.state_transitions.retain(|k, _| !gone(k));
+        self.implicit_anims.retain(|k, _| !gone(k));
+        self.state_base_values.retain(|k, _| !gone(k));
+        self.active_state.retain(|k, _| !gone(k));
+        self.visual_states.extend(c.visual_states);
+        self.state_transitions.extend(c.transitions);
+        self.implicit_anims.extend(c.implicit);
+        self.state_base_values.extend(c.host_base);
     }
 
     // ============================= 运行期：状态重评估 + 补间承载 =============================
@@ -9260,6 +9294,32 @@ impl WidgetRegistry {
     /// 最后一次已知的指针位置（窗口坐标）；从未收到鼠标事件时为 `None`。
     pub fn last_pointer_position(&self) -> Option<(f32, f32)> {
         self.last_pointer_pos
+    }
+
+    /// 整树重建前抓取当前鼠标会话（`clear()` 会清掉拖拽目标与悬停区域）。
+    pub fn snapshot_mouse_session(&self) -> MouseSessionSnapshot {
+        MouseSessionSnapshot {
+            dragging_widget_id: self.dragging_widget_id,
+            mouse_area_hover: self.mouse_area_hover,
+            last_pointer_pos: self.last_pointer_pos,
+        }
+    }
+
+    /// 整树重建后按 id 回注鼠标会话；id 已不在新树中则静默丢弃，避免悬空 id。
+    pub fn restore_mouse_session(&mut self, snap: MouseSessionSnapshot) {
+        if let Some(id) = snap.dragging_widget_id
+            && self.widgets.contains_key(&id)
+        {
+            self.dragging_widget_id = Some(id);
+        }
+        if let Some(id) = snap.mouse_area_hover
+            && self.widgets.contains_key(&id)
+        {
+            self.mouse_area_hover = Some(id);
+        }
+        if snap.last_pointer_pos.is_some() {
+            self.last_pointer_pos = snap.last_pointer_pos;
+        }
     }
 
     /// 失配收尾：窗口失焦、视图原地切换/隐藏等导致 `mouseup` 丢失时，向仍处于按下/拖拽态的
@@ -29494,5 +29554,108 @@ mod theme_override_tests {
         let ad = g.as_any().downcast_ref::<AnimalDialog>().unwrap();
         assert_eq!(ad.bg_color, Color::rgb(50, 50, 55));
         assert_eq!(ad.accent_color, Color::rgb(100, 150, 250));
+    }
+}
+
+#[cfg(test)]
+mod mouse_session_rebuild_tests {
+    use super::*;
+    use crate::component::widget::mouse_area::MouseArea;
+    use crate::event::event::EventType;
+    use huiyu_gui_graphics::{render::Render, shape::Shape};
+
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    fn area(id: u64) -> WidgetPtr {
+        let mut a = MouseArea::new(10.0, 20.0, 200.0, 100.0);
+        a.id = format!("area{id}");
+        a.hover_enabled = true;
+        Arc::new(Mutex::new(Box::new(a)))
+    }
+
+    #[test]
+    fn mouse_session_survives_rebuild_and_dispatches_mouseup_without_extra_mouseenter() {
+        let mut reg = WidgetRegistry::new();
+        let id = 42;
+        let ptr = area(id);
+        {
+            let mut w = ptr.lock().unwrap();
+            let a = w.as_any_mut().downcast_mut::<MouseArea>().unwrap();
+            a.contains_mouse = true;
+            a.is_pressed = true;
+            a.is_dragging = true;
+        }
+        reg.insert(id, ptr);
+        reg.dragging_widget_id = Some(id);
+        reg.mouse_area_hover = Some(id);
+        reg.last_pointer_pos = Some((50.0, 60.0));
+
+        // 模拟整树重建：先抓运行态与会话快照，再 clear() 并造全新实例。
+        let bound_attrs = HashMap::new();
+        let states = reg.collect_runtime_states(&bound_attrs);
+        let session = reg.snapshot_mouse_session();
+        reg.clear();
+        reg.insert(id, area(id));
+        reg.apply_runtime_states(states);
+        reg.restore_mouse_session(session);
+
+        assert_eq!(reg.dragging_widget_id, Some(id));
+        assert_eq!(reg.mouse_area_hover, Some(id));
+        {
+            let w = reg.widgets.get(&id).unwrap().lock().unwrap();
+            let a = w.as_any().downcast_ref::<MouseArea>().unwrap();
+            assert!(a.is_pressed && a.is_dragging && a.contains_mouse);
+        }
+
+        // 光标仍停在原区域：不得因重建重发 @mouseenter。
+        let moves = reg.handle_mouse_move(50.0, 60.0);
+        assert!(
+            moves.iter().all(|e| e.event_type != EventType::MouseEnter),
+            "重建后光标未移动，不得重复派发 @mouseenter"
+        );
+
+        // 松手必须命中拖拽目标、派发 @mouseup 并复位会话。
+        let ups = reg.handle_mouse_release(50.0, 60.0, &mut NoopRender);
+        assert!(
+            ups.iter().any(|e| e.event_type == EventType::MouseUp && e.widget_id == id),
+            "重建后松手必须派发 @mouseup"
+        );
+        assert_eq!(reg.dragging_widget_id, None);
+        let w = reg.widgets.get(&id).unwrap().lock().unwrap();
+        let a = w.as_any().downcast_ref::<MouseArea>().unwrap();
+        assert!(!a.is_pressed && !a.is_dragging);
+    }
+
+    #[test]
+    fn mouse_session_restore_ignores_ids_absent_from_new_tree() {
+        let mut reg = WidgetRegistry::new();
+        reg.restore_mouse_session(MouseSessionSnapshot {
+            dragging_widget_id: Some(99),
+            mouse_area_hover: Some(100),
+            last_pointer_pos: Some((1.0, 2.0)),
+        });
+        assert_eq!(reg.dragging_widget_id, None);
+        assert_eq!(reg.mouse_area_hover, None);
+        assert_eq!(reg.last_pointer_pos, Some((1.0, 2.0)));
     }
 }
