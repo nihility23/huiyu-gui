@@ -185,3 +185,11 @@ Applications only depend on the facade crate `huiyu-gui`; the framework is split
 ## License
 
 **Apache-2.0** — see [LICENSE-APACHE.txt](LICENSE-APACHE.txt).
+
+## Caveats
+
+- **Html / WebView fails to display, or the window freezes when entering the Html page:**
+  - Windows desktop relies on the system **WebView2 Runtime** (preinstalled on most Win10/11 systems; install Microsoft Edge WebView2 Runtime from Microsoft if missing). Without the `webview` Cargo feature, Html degrades to a placeholder color block as expected.
+  - Launch from an **IDE / PowerShell / cmd**, not from **Git Bash or a restricted sandbox toolchain**. Such process trees have been observed to silently block Chromium's renderer child process: the WebView2 browser process starts, but no renderer is ever created, leaving the page blank and blocking the UI thread while wry waits for its initialization-script callback.
+  - A built-in **10-second creation watchdog** aborts the wait, restores UI responsiveness, and reports "网页加载失败：WebView 创建超时或系统 WebView 不可用" (page load failed: WebView creation timed out or system WebView unavailable); the component will not retry until the page is re-entered. If you see this message, relaunch from an IDE / PowerShell / cmd and verify the WebView2 Runtime.
+  - On Web (wasm), Html degrades to an `<iframe>`; sites with a CSP `frame-ancestors` policy (e.g. Baidu) refuse embedding and appear blank. Use an embeddable URL to verify.

@@ -219,69 +219,6 @@ fn percent_encode_segment(seg: &str) -> String {
     out
 }
 
-/// Windows 下从 Git Bash / MSYS 启动时规整进程环境，避免 WebView2 渲染子进程起不来。
-///
-/// 现象：从 Git Bash 启动示例时，`PATH` 被注入约 40 条 `/c/...` 形式的 POSIX 路径，同时带
-/// `HOME=/c/Users/...`、`MSYSTEM`、`BASH_ENV`、`MSYS`、`BASH_FUNC_*` 等 MSYS 专用变量；
-/// WebView2 的 browser 进程虽能启动，但继承该环境后创建的 renderer 子进程静默失败（进程树里
-/// 根本没有 renderer），导致 wry 等待初始化脚本回调永不完成、页面空白且主线程卡死。
-/// 从原生 PowerShell / IDE / cmd 启动时环境干净，百度首页正常显示。
-///
-/// 处理：删掉 MSYS/Git Bash 专用变量；把 `PATH` 中 `/c/foo`、`/d/foo` 转为 `C:\foo`、`D:\foo`，
-/// 丢弃 `/usr/bin` 等非盘符 POSIX 段，保留原有 Windows 段。仅在 `run()` 最早期（进程尚未 spawn
-/// 任何线程）调用，修改环境变量不存在数据竞争。
-#[cfg(windows)]
-pub fn sanitize_msys_env() {
-    const MSYS_VARS: &[&str] = &[
-        "MSYS", "MSYSTEM", "BASH_ENV", "EXEPATH", "PLINK_PROTOCOL", "SHLVL", "PWD", "HOME",
-    ];
-    for key in MSYS_VARS {
-        // HOME 在纯 Windows 终端下可能是用户的合法设置（如 C:\Users\lxy），仅清理 POSIX 形式。
-        if *key == "HOME" {
-            let is_posix = std::env::var_os("HOME")
-                .map(|v| v.to_string_lossy().starts_with('/'))
-                .unwrap_or(false);
-            if !is_posix {
-                continue;
-            }
-        }
-        if std::env::var_os(key).is_some() {
-            unsafe { std::env::remove_var(key) };
-        }
-    }
-    // Git Bash 会把 bash 函数导出为 BASH_FUNC_xxx%% 形式的变量（含 `%`，Windows 路径非法字符）。
-    let bash_funcs: Vec<String> = std::env::vars_os()
-        .map(|(k, _)| k.to_string_lossy().into_owned())
-        .filter(|k| k.starts_with("BASH_FUNC_"))
-        .collect();
-    for key in bash_funcs {
-        unsafe { std::env::remove_var(key) };
-    }
-
-    let Some(path) = std::env::var_os("PATH") else { return };
-    let mut kept: Vec<String> = Vec::new();
-    for entry in std::env::split_paths(&path) {
-        let s = entry.to_string_lossy();
-        // Git Bash 的 POSIX 盘符路径：/c/foo/bar → C:\foo\bar。
-        if let Some(rest) = s.strip_prefix('/')
-            && let Some((drive, tail)) = rest.split_once('/')
-            && drive.len() == 1
-            && drive.as_bytes()[0].is_ascii_alphabetic()
-        {
-            kept.push(format!(
-                "{}:\\{}",
-                drive.to_ascii_uppercase(),
-                tail.replace('/', "\\")
-            ));
-        } else if !s.starts_with('/') && !s.is_empty() {
-            kept.push(s.into_owned());
-        }
-    }
-    if let Ok(joined) = std::env::join_paths(kept.iter().map(String::as_str)) {
-        unsafe { std::env::set_var("PATH", joined) };
-    }
-}
-
 /// WebView 创建看门狗时限（毫秒）。正常机器上创建约需百余毫秒到数秒；超过时限仍未返回，即视为
 /// WebView2 在当前环境不可用（例如受限进程树里 Chromium 拉不起 renderer 子进程），中止创建以保住 UI 线程。
 const CREATE_TIMEOUT_MS: u64 = 10_000;

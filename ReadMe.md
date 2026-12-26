@@ -185,3 +185,11 @@ cargo run -p huiyu-gui-example
 ## 许可
 
 **Apache-2.0** —— 详见 [LICENSE-APACHE.txt](LICENSE-APACHE.txt)。
+
+## 注意事项
+
+- **Html / WebView 网页展示不出来，或进入 Html 页时窗口卡住**：
+  - Windows 桌面端依赖系统 **WebView2 Runtime**（Win10/11 通常已预装；若缺失请从微软官网安装 Microsoft Edge WebView2 Runtime）。未开启 `webview` feature 时 Html 只显示占位底色，属预期降级。
+  - 请从 **IDE / PowerShell / cmd** 启动，避免从 **Git Bash 或受限沙箱工具链** 启动。实测这类进程树会静默拦截 Chromium 的 renderer 子进程：WebView2 的 browser 进程能起来，但 renderer 始终不创建，网页空白，同时 wry 等待初始化脚本回调会阻塞主线程，表现为整窗卡死。
+  - 框架已内置 **10 秒创建超时保护**：超时后自动中止创建，界面恢复响应并提示「网页加载失败：WebView 创建超时或系统 WebView 不可用」；同一组件在重新进入页面前不会反复重试。看到该提示时，优先换用 IDE / PowerShell / cmd 启动，并检查 WebView2 Runtime 是否正常。
+  - Web（wasm）端 Html 降级为 `<iframe>`，若目标站点设了 CSP `frame-ancestors`（如百度）会拒绝被嵌入而显示空白，属预期行为，可换成允许嵌入的地址验证。

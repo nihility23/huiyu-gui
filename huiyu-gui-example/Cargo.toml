@@ -72,8 +72,9 @@ tracing = { workspace = true }
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
 # 额外开 `webview`：使 ac/html 演示页在本地验证时真正叠加 wry webview（未开则 Html 仅占位色块）。
-# 注意：wry 在主线程同步等待 WebView2 首个文档就绪；若启动环境不允许 Chromium 创建 renderer
-# 子进程（部分受限沙箱/代理工具的进程树），进入 ac/html 会一直阻塞且网页空白，请从常规终端/IDE 启动。
+# 注意：wry 在主线程同步等待 WebView2 首个文档就绪；若启动进程链不允许 Chromium 创建 renderer
+# 子进程（如 Git Bash / 受限沙箱工具链），进入 ac/html 会阻塞至超时并显示加载失败，
+# 请从 IDE / PowerShell / cmd 启动。超时保护见 huiyu-gui-platform-desktop::webview。
 # 额外开 `camera`/`audio`/`video`：门面这三项能力默认关闭（按需裁剪），本 example 的
 # ac/camera、ac/microphone、video/audio 演示页需要它们，故在此显式开启以保持零回归。
 # `3d` 不在桌面默认集（M102 T0.0）：门面 `3d` 会连带开启 core `render-wgpu`，而
