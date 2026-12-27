@@ -147,8 +147,7 @@ fn check_attr(
 ) {
     let key = attr.name();
         let (line, column) = attr.key.line_col(src);
-        if key.starts_with('@') {
-            let ev = &key[1..];
+        if let Some(ev) = key.strip_prefix('@') {
             if !tag_events.contains(&ev) && !GLOBAL_EVENTS.contains(&ev) {
                 out.push(
                     Diagnostic::new(

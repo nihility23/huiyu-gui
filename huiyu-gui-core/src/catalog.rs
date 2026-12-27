@@ -7,7 +7,7 @@
 //! - **可构造 tag 集 + 每 tag 属性集**：[`crate::component::widget::widget_trait::create_widget`]
 //!   的 match 臂。本表的 `ATTRS` 由脚本从工厂臂逐 tag 抽取 `get_attr_*(component, "k")` /
 //!   `*_attrs.get("k")` / `pseudo_color(x, "k")` 所得（551 条 / 71 tag），是工厂**实际消费**的属性名。
-//! - **事件集**：[`crate::event::EventType::from_str`]（DSL `@event`）。门禁直接调用其校验，不复制列表。
+//! - **事件集**：`crate::event::EventType::from_str`（DSL `@event`）。门禁直接调用其校验，不复制列表。
 //!
 //! 派生信息（类别 / 子件性 / 值类型 / 单位）为**启发式**，仅供 B3 属性面板初分类渲染；
 //! 枚举域/默认值的精修归 B3（编辑即时值时按需补充），此处不虚构。
@@ -325,7 +325,7 @@ pub fn is_container(tag: &str) -> bool {
 
 /// 是否数据绑定组件。
 pub fn is_data_bound(tag: &str) -> bool {
-    DATA_BOUND.iter().any(|c| *c == tag)
+    DATA_BOUND.contains(&tag)
 }
 
 /// 是否保留结构/元标签（不可被自定义组件占用，见 [`RESERVED_TAGS`]）。
@@ -350,7 +350,7 @@ pub fn category(tag: &str) -> Category {
     }
 }
 
-/// 该 tag 建议可绑定的事件名（DSL `@event`，均在 [`EventType::from_str`] 有效集内）。
+/// 该 tag 建议可绑定的事件名（DSL `@event`，均在 `EventType::from_str` 有效集内）。
 pub fn events(tag: &str) -> &'static [&'static str] {
     match tag {
         "Input" | "TextArea" | "RichEditor" | "Code" => &["input", "change", "focus", "blur", "confirm", "clear", "keydown", "keyup"],

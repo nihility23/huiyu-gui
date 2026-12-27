@@ -12,6 +12,8 @@ pub mod mouse;
 pub mod touch;
 pub mod drag;
 pub mod gesture;
+// 保留历史公共路径，不重命名模块
+#[allow(clippy::module_inception)]
 pub mod event;
 pub mod callback;
 

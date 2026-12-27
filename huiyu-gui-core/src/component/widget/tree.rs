@@ -11,6 +11,120 @@
 //!   匹配节点及其祖先链保留可见、含匹配的祖先自动展开
 //! - 虚拟可视区间：绘制只遍历 [`virtual_view`](crate::component::virtual_view) 基座给出的
 //!   行区间，区间**之上**的整棵子树一次跳过、**之下**的立即收尾（折叠与过滤掉的节点不进区间）
+/// `render_item_with_template` 的参数包，避免长参数列表。
+/// `render_nodes_with_template` 的参数包，避免长参数列表。
+/// `render_hlayout_item` 的参数包，避免长参数列表。
+/// `render_image_at` 的参数包，避免长参数列表。
+/// `render_label_at` 的参数包，避免长参数列表。
+/// `render_button_at` 的参数包，避免长参数列表。
+struct RenderButtonAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    is_hovered: bool,
+    node_data: &'a dyn TreeItemData,
+}
+
+struct RenderLabelAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    node_data: &'a dyn TreeItemData,
+}
+
+struct RenderImageAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    node_data: &'a dyn TreeItemData,
+}
+
+struct RenderHlayoutItemArgs<'a> {
+    render: &'a mut dyn Render,
+    layout: &'a Component,
+    item_x: f32,
+    item_y: f32,
+    item_w: f32,
+    item_h: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    is_hovered: bool,
+    node_data: &'a dyn TreeItemData,
+}
+
+struct RenderNodesWithTemplateArgs<'a> {
+    render: &'a mut dyn Render,
+    nodes: &'a [InternalTreeNode],
+    depth: usize,
+    y_offset: &'a mut f32,
+    row_counter: &'a mut usize,
+    item_height: f32,
+    path_acc: &'a mut Vec<usize>,
+    range: &'a VisibleRange,
+}
+
+struct RenderItemWithTemplateArgs<'a> {
+    render: &'a mut dyn Render,
+    template: &'a Component,
+    item_x: f32,
+    item_y: f32,
+    item_w: f32,
+    item_h: f32,
+    depth: usize,
+    is_hovered: bool,
+    is_selected: bool,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    has_children: bool,
+    is_expanded: bool,
+    checked: bool,
+    indeterminate: bool,
+    node_data: &'a dyn TreeItemData,
+}
+
+pub struct RenderItemDefaultArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub item_y: f32,
+    pub depth: usize,
+    pub is_hovered: bool,
+    pub is_selected: bool,
+    pub _key: &'a str,
+    pub display_value: &'a str,
+    pub has_children: bool,
+    pub is_expanded: bool,
+    pub checked: bool,
+    pub indeterminate: bool,
+    pub icon: Option<&'a str>,
+}
+struct RenderNodesDefaultArgs<'a> {
+    render: &'a mut dyn Render,
+    nodes: &'a [InternalTreeNode],
+    depth: usize,
+    y_offset: &'a mut f32,
+    row_counter: &'a mut usize,
+    path_acc: &'a mut Vec<usize>,
+    range: &'a VisibleRange,
+}
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -59,10 +173,10 @@ pub trait TreeItemData: Send + Sync + 'static {
     /// 获取默认显示值（当模板中未指定字段名时使用，通常用于显示 label 文本）
     fn display_value(&self) -> String;
 
-    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    /// 将自身 clone 为 Box&lt;dyn Any&gt;，用于回调传参时 downcast 为具体类型
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
 
-    /// 将自身 clone 为 Box<dyn TreeItemData>，用于缓存和递归构建子树
+    /// 将自身 clone 为 Box&lt;dyn TreeItemData&gt;，用于缓存和递归构建子树
     fn clone_box(&self) -> Box<dyn TreeItemData>;
 
     /// 获取子节点列表
@@ -150,7 +264,7 @@ pub fn register_tree_item_clone_fn<T: Clone + Send + Sync + 'static>() {
     });
 }
 
-/// 尝试将 Box<dyn Any + Send + Sync> 转为 Box<dyn TreeItemData>
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Box&lt;dyn TreeItemData&gt;
 /// 使用全局注册表查找对应类型的转换函数
 pub fn try_any_to_tree_item(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Box<dyn TreeItemData>> {
     let type_id = (*any).type_id();
@@ -162,8 +276,8 @@ pub fn try_any_to_tree_item(any: Box<dyn std::any::Any + Send + Sync>) -> Option
     }
 }
 
-/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box<dyn TreeItemData>>
-/// 对于 Vec<T> 类型，将每个元素转换；对于单个 T 类型，包装为单元素 Vec
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box&lt;dyn TreeItemData&gt;>
+/// 对于 Vec&lt;T&gt; 类型，将每个元素转换；对于单个 T 类型，包装为单元素 Vec
 pub fn try_any_to_tree_items(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Vec<Box<dyn TreeItemData>>> {
     let type_id = (*any).type_id();
     let registry = TREE_ITEM_CONVERTERS.read().unwrap();
@@ -247,7 +361,7 @@ impl_tree_item_for_primitive!(bool, i8, i16, i32, i64, i128, isize, u8, u16, u32
 
 /// 为所有实现了 FieldGettable 的类型提供 TreeItemData 的 blanket 实现
 /// 使得用户自定义结构体（如 TreeData）可以直接作为树节点数据使用
-/// 支持 #[key] 属性标记的字段作为唯一标识
+/// 支持 #`key` 属性标记的字段作为唯一标识
 /// 支持 children 字段自动递归构建子树
 impl<T> TreeItemData for T
 where
@@ -586,7 +700,7 @@ impl InternalTreeNode {
 
 /// 树节点点击回调类型
 ///
-/// 回调参数为 (key: String, value: ItemValue<Value>)
+/// 回调参数为 (key: String, value: ItemValue&lt;Value&gt;)
 /// - key: 节点的唯一标识（由 TreeItemData::key() 提供）
 /// - value: 节点数据的泛型包装（Value 或具体结构体）
 pub type TreeClickCallback = Box<dyn FnMut(String, ItemValue<Value>) + Send>;
@@ -636,6 +750,10 @@ pub struct TreeClickInfo {
 ///
 /// 仿照 List 实现，支持数据绑定、模板布局、展开/折叠、滚动、选择，
 /// 点击回调返回 (key, ItemValue) 而非索引。
+/// 图标缓存条目：`(缩放后像素, 宽, 高)`。
+type TreeIconCacheEntry = (Arc<Vec<u8>>, u32, u32);
+/// 行代理缓存：`(代理, 展开路径列表)`。
+type RowProxyCache = (crate::component::virtual_view::RowProxy, Vec<Vec<usize>>);
 pub struct Tree {
     /// DSL 中的字符串标识（`id: xxx`），供 WidgetFactory::with_tree_by_id 命令式定位实例
     /// （与 Canvas/Surface 的 id 字段同构）
@@ -660,7 +778,7 @@ pub struct Tree {
     /// 节点布局模板（可选），来自 UI 文件中的 TreeItemLayout 子定义
     item_layout_template: Option<Component>,
 
-    /// 当前选中节点的路径（Vec<usize> 表示从根到选中节点的每层子索引）
+    /// 当前选中节点的路径（Vec&lt;usize&gt; 表示从根到选中节点的每层子索引）
     selected_path: Option<Vec<usize>>,
     /// 选择模式
     pub selection_mode: SelectionMode,
@@ -762,8 +880,8 @@ pub struct Tree {
 
     /// 节点图标缓存：图片路径 → 已解码 RGBA（None 表示加载失败，负缓存避免每帧重试）。
     /// render 为 `&self`，故用 RefCell 内部可变；单线程渲染路径下无并发借用。
-    icon_cache: RefCell<HashMap<String, Option<(Arc<Vec<u8>>, u32, u32)>>>,
-    row_proxy_cache: RefCell<Option<Arc<(crate::component::virtual_view::RowProxy, Vec<Vec<usize>>)>>>,
+    icon_cache: RefCell<HashMap<String, Option<TreeIconCacheEntry>>>,
+    row_proxy_cache: RefCell<Option<Arc<RowProxyCache>>>,
 }
 
 impl Tree {
@@ -883,7 +1001,7 @@ impl Tree {
         Some(rect)
     }
 
-    /// 从 Box<dyn Any> 列表设置树的数据（用于 set_tree_data_any 内部调用）
+    /// 从 Box&lt;dyn Any&gt; 列表设置树的数据（用于 set_tree_data_any 内部调用）
     /// 注意：此方法尝试 downcast 为具体类型以正确提取子节点
     /// 如果 downcast 失败，则使用 AnyTreeItemData 包装（子节点为空）
     pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) {
@@ -913,7 +1031,7 @@ impl Tree {
         self.apply_defaults(self.reapply_defaults);
     }
 
-    /// 从 Box<dyn TreeItemData> 列表设置树的数据（推荐使用此方法）
+    /// 从 Box&lt;dyn TreeItemData&gt; 列表设置树的数据（推荐使用此方法）
     /// 此方法能正确递归构建子树，因为 TreeItemData::children() 可用
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TreeItemData>>) {
         // 空推送 = 「退回无数据态」，与 [`Self::set_data_any`] 同口径（见彼处注释）。
@@ -969,7 +1087,7 @@ impl Tree {
 
     /// 设置节点点击回调
     ///
-    /// 回调签名为 FnMut(String, ItemValue<Value>)
+    /// 回调签名为 FnMut(String, ItemValue&lt;Value&gt;)
     /// - key: 被点击节点的唯一标识
     /// - value: 节点的数据值（包装为 ItemValue 枚举）
     pub fn set_click_callback<F>(&mut self, callback: F)
@@ -1064,7 +1182,7 @@ impl Tree {
     /// 过滤后的**可见行数**（折叠分支与过滤隐藏行都不计）。
     ///
     /// 公开这一读数，业务才报得出「无匹配」而不必自己重抄一份匹配判据（重抄必与
-    /// [`Tree::rebuild_filter`] 迟早分叉）。过滤未生效时等于全部可见节点数。
+    /// `Tree::rebuild_filter` 迟早分叉）。过滤未生效时等于全部可见节点数。
     pub fn visible_row_count(&self) -> usize {
         self.visible_count()
     }
@@ -1229,7 +1347,7 @@ impl Tree {
         }
     }
 
-    /// 获取选中节点数据的 clone（作为 Box<dyn Any>）
+    /// 获取选中节点数据的 clone（作为 Box&lt;dyn Any&gt;）
     pub fn get_selected_cloned_any(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         self.selected_path.as_ref().and_then(|path| {
             self.find_node_by_path(path).map(|node| node.data.clone_any())
@@ -1440,7 +1558,7 @@ impl Tree {
         let src_index = src[src_parent_len];
         let mut adjusted = target.to_vec();
         if adjusted.len() > src_parent_len
-            && &adjusted[..src_parent_len] == &src[..src_parent_len]
+            && adjusted[..src_parent_len] == src[..src_parent_len]
             && adjusted[src_parent_len] > src_index
         {
             adjusted[src_parent_len] -= 1;
@@ -1883,7 +2001,7 @@ impl Tree {
     /// 虚拟化**结构读数**：「五千叶全展开、本帧只下钻几行」= [`VirtualStats::walked`]。
     /// 存在理由与口径约束见 [`VirtualStats`]（硬约束在消费侧同样生效：外部不得自估可视行数）。
     ///
-    /// `count` 走 [`Tree::visible_count`]（折叠的子树与过滤隐藏的节点都不进序列，与绘制同源），
+    /// `count` 走 `Tree::visible_count`（折叠的子树与过滤隐藏的节点都不进序列，与绘制同源），
     /// 每帧数一次是线性代价 ⇒ 本函数属于**探针口**（滚动/渲染热路径请沿用渲染自己算好的那份），
     /// 不要把它的返回值存成每帧都刷的状态。`pitch` 取 [`Tree::row_height`]：DSL 写了行模板高度时，
     /// [`Tree::set_item_layout_template`] 已把它同步进该字段（正常路径二者相等），故与模板渲染臂
@@ -2074,8 +2192,7 @@ impl Tree {
             layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
 
         let mut x_offset = padding_left + lead;
-        let mut placed = 0usize;
-        for child in &children {
+        for (placed, child) in children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -2091,7 +2208,6 @@ impl Tree {
             }
             positions.push((item_x + x_offset, item_y, w, *child));
             x_offset += w;
-            placed += 1;
         }
         positions
     }
@@ -2162,26 +2278,8 @@ impl Tree {
     // ========== 模板渲染方法 ==========
 
     /// 使用模板渲染单个树节点行
-    fn render_item_with_template(
-        &self,
-        render: &mut dyn Render,
-        template: &Component,
-        item_x: f32,
-        item_y: f32,
-        item_w: f32,
-        item_h: f32,
-        depth: usize,
-        is_hovered: bool,
-        is_selected: bool,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        has_children: bool,
-        is_expanded: bool,
-        checked: bool,
-        indeterminate: bool,
-        node_data: &dyn TreeItemData,
-    ) {
+    fn render_item_with_template(&self, args: RenderItemWithTemplateArgs<'_>) {
+    let RenderItemWithTemplateArgs { render, template, item_x, item_y, item_w, item_h, depth, is_hovered, is_selected, index, key, display_value, has_children, is_expanded, checked, indeterminate, node_data } = args;
         // 行背景
         self.draw_row_background(render, item_y, item_h, is_hovered, is_selected);
 
@@ -2268,21 +2366,21 @@ impl Tree {
         let tag = template.tag.as_str();
         match tag {
             "HLayout" | "BoxLayout" => {
-                self.render_hlayout_item(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
+                self.render_hlayout_item(RenderHlayoutItemArgs { render, layout: template, item_x: content_start_x, item_y, item_w: content_w, item_h, index, key, display_value, is_hovered, node_data });
             }
             _ => {
                 // 单个组件作为模板
                 match tag {
                     "Label" | "Text" => {
-                        self.render_label_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, node_data);
+                        self.render_label_at(RenderLabelAtArgs { render, component: template, x: content_start_x, y: item_y, width: content_w, height: item_h, index, key, display_value, node_data });
                     }
                     "Button" => {
-                        self.render_button_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
+                        self.render_button_at(RenderButtonAtArgs { render, component: template, x: content_start_x, y: item_y, width: content_w, height: item_h, index, key, display_value, is_hovered, node_data });
                     }
                     // `Image` 此前在这张分派表里根本没有一档，
                     // 落到 `_ => {}` 静默不画 ⇒ 树内无法逐行放彩色胶囊/图标，类型列只能退化成文字。
                     "Image" => {
-                        self.render_image_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, node_data);
+                        self.render_image_at(RenderImageAtArgs { render, component: template, x: content_start_x, y: item_y, width: content_w, height: item_h, index, key, display_value, node_data });
                     }
                     _ => {}
                 }
@@ -2290,20 +2388,8 @@ impl Tree {
         }
     }
 
-    fn render_hlayout_item(
-        &self,
-        render: &mut dyn Render,
-        layout: &Component,
-        item_x: f32,
-        item_y: f32,
-        item_w: f32,
-        item_h: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        is_hovered: bool,
-        node_data: &dyn TreeItemData,
-    ) {
+    fn render_hlayout_item(&self, args: RenderHlayoutItemArgs<'_>) {
+    let RenderHlayoutItemArgs { render, layout, item_x, item_y, item_w, item_h, index, key, display_value, is_hovered, node_data } = args;
         // HLayout 背景
         let bg_color = layout.attributes.get("background-color")
             .or(layout.attributes.get("background"))
@@ -2332,14 +2418,14 @@ impl Tree {
             let tag = child.tag.as_str();
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
+                    self.render_label_at(RenderLabelAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, key, display_value, node_data });
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
+                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, key, display_value, is_hovered, node_data });
                 }
                 // 行模板内嵌的 `Image` 同样落位（与单件模板同一分支）
                 "Image" => {
-                    self.render_image_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
+                    self.render_image_at(RenderImageAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, key, display_value, node_data });
                 }
                 _ => {}
             }
@@ -2354,19 +2440,8 @@ impl Tree {
     ///
     /// 尺寸档取模板子件自身声明的 `width`/`height`（由 `calc_hlayout_child_positions` 给出），
     /// 未声明时沿用行内既有缺省；本分支只新增绘制，不参与滚动缓存的改动。
-    fn render_image_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        node_data: &dyn TreeItemData,
-    ) {
+    fn render_image_at(&self, args: RenderImageAtArgs<'_>) {
+    let RenderImageAtArgs { render, component, x, y, width, height, index, key, display_value, node_data } = args;
         if width <= 0.0 || height <= 0.0 {
             return;
         }
@@ -2401,19 +2476,8 @@ impl Tree {
         render.draw_shape(Shape::Image(ImageData::new(data, iw, ih, dx, dy, dw, dh)));
     }
 
-    fn render_label_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        node_data: &dyn TreeItemData,
-    ) {
+    fn render_label_at(&self, args: RenderLabelAtArgs<'_>) {
+    let RenderLabelAtArgs { render, component, x, y, width, height, index, key, display_value, node_data } = args;
         let theme = crate::theme::get_theme();
 
         // 标签背景（自定义样式：Label 的 background-color/background 绘制整格底色）
@@ -2466,20 +2530,8 @@ impl Tree {
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    fn render_button_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        is_hovered: bool,
-        node_data: &dyn TreeItemData,
-    ) {
+    fn render_button_at(&self, args: RenderButtonAtArgs<'_>) {
+    let RenderButtonAtArgs { render, component, x, y, width, height, index, key, display_value, is_hovered, node_data } = args;
         let theme = crate::theme::get_theme();
 
         let raw_text = component.attributes.get("text")
@@ -2553,21 +2605,8 @@ impl Tree {
     // ========== 无模板时的默认渲染 ==========
 
     /// 使用默认样式渲染单个树节点行（无模板时使用）
-    fn render_item_default(
-        &self,
-        render: &mut dyn Render,
-        item_y: f32,
-        depth: usize,
-        is_hovered: bool,
-        is_selected: bool,
-        _key: &str,
-        display_value: &str,
-        has_children: bool,
-        is_expanded: bool,
-        checked: bool,
-        indeterminate: bool,
-        icon: Option<&str>,
-    ) {
+    fn render_item_default(&self, args: RenderItemDefaultArgs<'_>) {
+    let RenderItemDefaultArgs { render, item_y, depth, is_hovered, is_selected, _key, display_value, has_children, is_expanded, checked, indeterminate, icon } = args;
         let theme = crate::theme::get_theme();
 
         // 行背景
@@ -2737,7 +2776,7 @@ impl Tree {
 
     /// depth-0 行内容的起始 x（恒预留的 20px 箭头列 + `checkable` 时的 20px 复选框列）。
     ///
-    /// 与 [`Tree::base_content_x`] 同源（命中侧也走它），供业务在 `Tree` 外自建表头时把列头与第一列数据对齐，
+    /// 与 `Tree::base_content_x` 同源（命中侧也走它），供业务在 `Tree` 外自建表头时把列头与第一列数据对齐，
     /// 免去手算 20+10。注意：行模板内第一个 `Label` 还有 `x+10` 的内缩、且数据带非空 `icon` 时会自动右移
     /// 22px——那两项都随模板/数据变化，不属本值；业务若要让表头与模板文字严格齐平，需再自加这两项中适用者。
     pub fn content_start_x(&self) -> f32 {
@@ -3102,9 +3141,9 @@ impl Tree {
         let mut path: Vec<usize> = Vec::new();
         if let Some(template) = self.item_layout_template.as_ref() {
             let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
-            self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path, &range);
+            self.render_nodes_with_template(RenderNodesWithTemplateArgs { render, nodes: &self.roots, depth: 0, y_offset: &mut y_offset, row_counter: &mut row_counter, item_height, path_acc: &mut path, range: &range });
         } else {
-            self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path, &range);
+            self.render_nodes_default(RenderNodesDefaultArgs { render, nodes: &self.roots, depth: 0, y_offset: &mut y_offset, row_counter: &mut row_counter, path_acc: &mut path, range: &range });
         }
         render.pop_clip();
     }
@@ -3409,20 +3448,11 @@ impl Tree {
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
         let mut path: Vec<usize> = Vec::new();
-        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path, &range);
+        self.render_nodes_with_template(RenderNodesWithTemplateArgs { render, nodes: &self.roots, depth: 0, y_offset: &mut y_offset, row_counter: &mut row_counter, item_height, path_acc: &mut path, range: &range });
     }
 
-    fn render_nodes_with_template(
-        &self,
-        render: &mut dyn Render,
-        nodes: &[InternalTreeNode],
-        depth: usize,
-        y_offset: &mut f32,
-        row_counter: &mut usize,
-        item_height: f32,
-        path_acc: &mut Vec<usize>,
-        range: &VisibleRange,
-    ) {
+    fn render_nodes_with_template(&self, args: RenderNodesWithTemplateArgs<'_>) {
+    let RenderNodesWithTemplateArgs { render, nodes, depth, y_offset, row_counter, item_height, path_acc, range } = args;
         let template = self.item_layout_template.as_ref().unwrap();
 
         for (i, node) in nodes.iter().enumerate() {
@@ -3454,7 +3484,7 @@ impl Tree {
                 *y_offset += item_height;
                 *row_counter += 1;
                 if expanded {
-                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc, range);
+                    self.render_nodes_with_template(RenderNodesWithTemplateArgs { render, nodes: &node.children, depth: depth + 1, y_offset, row_counter, item_height, path_acc, range });
                 }
                 path_acc.pop();
                 continue;
@@ -3476,19 +3506,13 @@ impl Tree {
             let checked = node.checked;
             let indeterminate = node.indeterminate;
 
-            self.render_item_with_template(
-                render, template,
-                self.x, *y_offset, self.width, item_height,
-                depth, is_hovered, is_selected,
-                *row_counter, &key, &display,
-                has_children, is_expanded, checked, indeterminate, &*node.data,
-            );
+            self.render_item_with_template(RenderItemWithTemplateArgs { render, template, item_x: self.x, item_y: *y_offset, item_w: self.width, item_h: item_height, depth, is_hovered, is_selected, index: *row_counter, key: &key, display_value: &display, has_children, is_expanded, checked, indeterminate, node_data: &*node.data });
 
             *y_offset += item_height;
             *row_counter += 1;
 
             if expanded {
-                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc, range);
+                self.render_nodes_with_template(RenderNodesWithTemplateArgs { render, nodes: &node.children, depth: depth + 1, y_offset, row_counter, item_height, path_acc, range });
             }
             path_acc.pop();
         }
@@ -3500,19 +3524,11 @@ impl Tree {
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
         let mut path: Vec<usize> = Vec::new();
-        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path, &range);
+        self.render_nodes_default(RenderNodesDefaultArgs { render, nodes: &self.roots, depth: 0, y_offset: &mut y_offset, row_counter: &mut row_counter, path_acc: &mut path, range: &range });
     }
 
-    fn render_nodes_default(
-        &self,
-        render: &mut dyn Render,
-        nodes: &[InternalTreeNode],
-        depth: usize,
-        y_offset: &mut f32,
-        row_counter: &mut usize,
-        path_acc: &mut Vec<usize>,
-        range: &VisibleRange,
-    ) {
+    fn render_nodes_default(&self, args: RenderNodesDefaultArgs<'_>) {
+    let RenderNodesDefaultArgs { render, nodes, depth, y_offset, row_counter, path_acc, range } = args;
         for (i, node) in nodes.iter().enumerate() {
             path_acc.push(i);
             // 被过滤隐藏的节点：不占行、不计数、不下钻
@@ -3535,7 +3551,7 @@ impl Tree {
                 *y_offset += self.row_height;
                 *row_counter += 1; // 先占位再下钻：与绘制分支同序（理由见模板路径的注释）
                 if expanded {
-                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc, range);
+                    self.render_nodes_default(RenderNodesDefaultArgs { render, nodes: &node.children, depth: depth + 1, y_offset, row_counter, path_acc, range });
                 }
                 path_acc.pop();
                 continue;
@@ -3550,18 +3566,13 @@ impl Tree {
                 .is_some_and(|p| self.path_matches_current(p, node));
 
             let icon_path = Tree::node_icon_path(&*node.data);
-            self.render_item_default(
-                render, *y_offset, depth, is_hovered, is_selected,
-                &node.data.key(), &node.data.display_value(),
-                node.data.has_children(), expanded, node.checked, node.indeterminate,
-                icon_path.as_deref(),
-            );
+            self.render_item_default(RenderItemDefaultArgs { render, item_y: *y_offset, depth, is_hovered, is_selected, _key: &node.data.key(), display_value: &node.data.display_value(), has_children: node.data.has_children(), is_expanded: expanded, checked: node.checked, indeterminate: node.indeterminate, icon: icon_path.as_deref() });
 
             *y_offset += self.row_height;
             *row_counter += 1;
 
             if expanded {
-                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc, range);
+                self.render_nodes_default(RenderNodesDefaultArgs { render, nodes: &node.children, depth: depth + 1, y_offset, row_counter, path_acc, range });
             }
             path_acc.pop();
         }
@@ -4123,10 +4134,7 @@ mod tests {
 
         let node = TNode::leaf("A");
         let mut tally = TreeShapeTally::new();
-        tree.render_item_with_template(
-            &mut tally, &row, 0.0, 0.0, 400.0, 36.0,
-            0, false, false, 0, "A", "A", false, false, false, false, &node,
-        );
+        tree.render_item_with_template(RenderItemWithTemplateArgs { render: &mut tally, template: &row, item_x: 0.0, item_y: 0.0, item_w: 400.0, item_h: 36.0, depth: 0, is_hovered: false, is_selected: false, index: 0, key: "A", display_value: "A", has_children: false, is_expanded: false, checked: false, indeterminate: false, node_data: &node });
         assert_eq!(tally.images, 1, "HLayout 行模板里的 Image 子件必须落笔（旧实现整枝静默不画）");
         assert!(tally.texts >= 1, "同一行里的 Label 仍照常绘制，新增分支不得吃掉兄弟件");
     }
@@ -4140,18 +4148,12 @@ mod tests {
         let node = TNode::leaf("A");
 
         let mut tally = TreeShapeTally::new();
-        tree.render_item_with_template(
-            &mut tally, &image_child(PILL, 56.0, 20.0), 0.0, 0.0, 400.0, 36.0,
-            0, false, false, 0, "A", "A", false, false, false, false, &node,
-        );
+        tree.render_item_with_template(RenderItemWithTemplateArgs { render: &mut tally, template: &image_child(PILL, 56.0, 20.0), item_x: 0.0, item_y: 0.0, item_w: 400.0, item_h: 36.0, depth: 0, is_hovered: false, is_selected: false, index: 0, key: "A", display_value: "A", has_children: false, is_expanded: false, checked: false, indeterminate: false, node_data: &node });
         assert_eq!(tally.images, 1, "单件 Image 模板应落一笔位图");
         let hit_rects = tally.rects;
 
         let mut tally = TreeShapeTally::new();
-        tree.render_item_with_template(
-            &mut tally, &image_child("assets/test/__m92_absent__.png", 56.0, 20.0), 0.0, 0.0, 400.0, 36.0,
-            0, false, false, 0, "A", "A", false, false, false, false, &node,
-        );
+        tree.render_item_with_template(RenderItemWithTemplateArgs { render: &mut tally, template: &image_child("assets/test/__m92_absent__.png", 56.0, 20.0), item_x: 0.0, item_y: 0.0, item_w: 400.0, item_h: 36.0, depth: 0, is_hovered: false, is_selected: false, index: 0, key: "A", display_value: "A", has_children: false, is_expanded: false, checked: false, indeterminate: false, node_data: &node });
         assert_eq!(tally.images, 0, "位图取不到时一笔不画（负缓存已生效，不 panic）");
         // `rects` 的基线是行背景那一笔：取不到图时既不该退化成占位矩形，也不该整个不画行。
         assert_eq!(tally.rects, hit_rects, "缺图只影响位图那一笔，行背景应与命中时同口径");
@@ -4197,19 +4199,11 @@ mod tests {
         let tpl = image_child("{{bar}}", 56.0, 20.0);
 
         let mut hit = TreeShapeTally::new();
-        tree.render_item_with_template(
-            &mut hit, &tpl, 0.0, 0.0, 400.0, 36.0,
-            0, false, false, 0, "A", "A", false, false, false, false,
-            &PillNode { label: "A", bar: PILL },
-        );
+        tree.render_item_with_template(RenderItemWithTemplateArgs { render: &mut hit, template: &tpl, item_x: 0.0, item_y: 0.0, item_w: 400.0, item_h: 36.0, depth: 0, is_hovered: false, is_selected: false, index: 0, key: "A", display_value: "A", has_children: false, is_expanded: false, checked: false, indeterminate: false, node_data: &PillNode { label: "A", bar: PILL } });
         assert_eq!(hit.images, 1, "`{{bar}}` 应被解析成该行自己的图源并落笔");
 
         let mut miss = TreeShapeTally::new();
-        tree.render_item_with_template(
-            &mut miss, &tpl, 0.0, 0.0, 400.0, 36.0,
-            0, false, false, 1, "B", "B", false, false, false, false,
-            &PillNode { label: "B", bar: "" },
-        );
+        tree.render_item_with_template(RenderItemWithTemplateArgs { render: &mut miss, template: &tpl, item_x: 0.0, item_y: 0.0, item_w: 400.0, item_h: 36.0, depth: 0, is_hovered: false, is_selected: false, index: 1, key: "B", display_value: "B", has_children: false, is_expanded: false, checked: false, indeterminate: false, node_data: &PillNode { label: "B", bar: "" } });
         assert_eq!(miss.images, 0, "字段为空的行解析后是空路径 ⇒ 一笔不画（不得退化成上一行的图）");
     }
 

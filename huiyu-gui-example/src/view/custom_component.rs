@@ -3,14 +3,14 @@
 //! 演示 QML 式「无需在工厂 match 臂逐个 case」的两条自定义组件通道：
 //!
 //! 1. **A 通道 · DSL 声明式**：`custom_component.ui` 顶层的 `Component { name: "ScoreCard" ... }`
-//!    块在解析期被 [`extract_dsl_component_defs`] 提取注册（定义块本身不进布局），使用处
-//!    `ScoreCard { ... }` 在布局前被 [`expand_custom_components`] 展开为内置组件子树克隆——
+//!    块在解析期被 `extract_dsl_component_defs` 提取注册（定义块本身不进布局），使用处
+//!    `ScoreCard { ... }` 在布局前被 `expand_custom_components` 展开为内置组件子树克隆——
 //!    布局/事件/绑定/增量渲染全套机制零改动识别它。形参 `title/score/accent` 声明即默认；
 //!    使用处 `score: {{score}}` 是运行期绑定实参，**整值插值**透传回 Interpolation 交 View
 //!    字段驱动（混合反引号模板串内的运行期实参是已登记边界，见文档「限制」节）。
 //!
 //! 2. **B 通道 · 源码实现式**：[`GaugeWidget`] 直接实现 [`Widget`] 必填面 + [`CustomWidget`]
-//!    标记 trait；工厂 [`gauge_factory`] 用 B3 辅助自读静态属性（`value/max/color`）。注册走
+//!    标记 trait；工厂 `gauge_factory` 用 B3 辅助自读静态属性（`value/max/color`）。注册走
 //!    [`register_custom_widget`] + [`describe_custom_widget`]（属性元数据供 catalog 第二来源），
 //!    时机在 `lib.rs::configure()`（应用装配期、启动页解析前，一次注册全局可达）。
 //!    运行期 `value: {{score}}` 绑定重放到 [`Widget::set_attr`]——这就是 B4 的「绑定重放」核实项。
@@ -157,7 +157,7 @@ impl Widget for GaugeWidget {
             .pressed_color
             .filter(|_| self.pressed)
             .or_else(|| self.hover_color.filter(|_| self.hovered))
-            .unwrap_or_else(|| self.bar_color);
+            .unwrap_or(self.bar_color);
         if fill_w > 0 {
             let fill = Rectangle::new(self.x as i32, (mid_y - 8.0) as i32, fill_w, 16);
             let fill_attr =
@@ -266,13 +266,7 @@ impl CustomWidget for GaugeWidget {}
 /// 构造函数里吃 `layout`，B 通道工厂同理必须自己 `set_position/set_size`，否则组件
 /// 会留在 (0,0) 零尺寸（ReadMe §11.3 铁律）。
 fn gauge_factory(component: &Component, layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
-    let mut gauge = GaugeWidget::default();
-    gauge.x = layout.x;
-    gauge.y = layout.y;
-    gauge.width = layout.width;
-    gauge.height = layout.height;
-    gauge.value = get_attr_float(component, "value").unwrap_or(0.0);
-    gauge.max = get_attr_float(component, "max").unwrap_or(100.0);
+    let mut gauge = GaugeWidget { x: layout.x, y: layout.y, width: layout.width, height: layout.height, value: get_attr_float(component, "value").unwrap_or(0.0), max: get_attr_float(component, "max").unwrap_or(100.0), ..Default::default() };
     if let Some(c) = get_attr_color(component, "color") {
         gauge.bar_color = c;
     }
@@ -324,7 +318,7 @@ pub const WATER_RIPPLE_ATTRS: &[&str] = &[
 /// 外形档位：圆形 / 方形。
 ///
 /// 方形档刻意做**直角**：圆角方需要路径裁剪，而 [`Render`] 只提供矩形裁剪；
-/// 圆形的水面则靠 [`WaveClip`] 的逐列解析求交贴合轮廓（见 [`wave_band_points`]）。
+/// 圆形的水面则靠 `WaveClip` 的逐列解析求交贴合轮廓（见 `wave_band_points`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaveShape {
     Circle,
@@ -664,12 +658,7 @@ fn water_ripple_factory(
     layout: &LayoutResult,
     _dpi: f32,
 ) -> Option<Box<dyn CustomWidget>> {
-    let mut ripple = WaterRippleWidget::default();
-    ripple.x = layout.x;
-    ripple.y = layout.y;
-    ripple.width = layout.width;
-    ripple.height = layout.height;
-    ripple.progress = get_attr_float(component, "progress").unwrap_or(0.0).clamp(0.0, 100.0);
+    let mut ripple = WaterRippleWidget { x: layout.x, y: layout.y, width: layout.width, height: layout.height, progress: get_attr_float(component, "progress").unwrap_or(0.0).clamp(0.0, 100.0), ..Default::default() };
     if let Some(s) = get_attr_string(component, "shape") {
         let v = s.trim().to_ascii_lowercase();
         ripple.shape = if matches!(v.as_str(), "square" | "rect" | "rectangle" | "方形") {

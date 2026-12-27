@@ -4,16 +4,16 @@
 //! Web/Android/iOS **内存降级**（本轮不加 `StorageOps` 槽，见 settings 文档偏差登记 3）。
 //!
 //! ## 三类持久位
-//! 1. **计数（`I64`）**：「计数 +1」累加并 [`settings_flush`] 落盘；重启后 `on_create` 经
-//!    [`settings_init`] 读回既有文件，画面显示上次累计值 —— 桌面「kill 中途仍可解析」由
+//! 1. **计数（`I64`）**：「计数 +1」累加并 `settings_flush` 落盘；重启后 `on_create` 经
+//!    `settings_init` 读回既有文件，画面显示上次累计值 —— 桌面「kill 中途仍可解析」由
 //!    common 侧「先写 `.tmp` 再 `rename`」原子替换保证。
 //! 2. **文本（`String`）**：输入框经 `text: {{note_input}}` **双向绑定**回写字段，「保存文本」把
-//!    其存进 `note` 键并落盘；重启读回。typed flat-TOML 读写共享 [`common::i18n`] 的引号扫描原语。
-//! 3. **持久性诊断**：[`settings_persistent`] 如实报本端是否跨会话持久，非桌面显示「不跨会话持久」。
+//!    其存进 `note` 键并落盘；重启读回。typed flat-TOML 读写共享 `common::i18n` 的引号扫描原语。
+//! 3. **持久性诊断**：`settings_persistent` 如实报本端是否跨会话持久，非桌面显示「不跨会话持久」。
 //!
 //! ## 为何用 `flush` 而非节流
-//! 演示要「点一下、重启就在」，故每次改动直接 [`settings_flush`] 强制落盘。真实高频写场景应改用
-//! common 侧 [`settings::maybe_flush`] 的节流位（距上次 ≥ 阈值才落盘），本门面未暴露该入口。
+//! 演示要「点一下、重启就在」，故每次改动直接 `settings_flush` 强制落盘。真实高频写场景应改用
+//! common 侧 `settings::maybe_flush` 的节流位（距上次 ≥ 阈值才落盘），本门面未暴露该入口。
 //!
 //! 根为 `VLayout`（非 `Window`）：原地进入、「← 返回首页」走 `navigate_to_view_in_place("ui/ac/launcher")`。
 //! UI 见 `assets/ui/ac/settings.ui`。原子写 / 节流 / typed round-trip 的行为在 common `settings` 直测覆盖，

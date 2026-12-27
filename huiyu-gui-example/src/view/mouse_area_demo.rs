@@ -61,7 +61,7 @@ pub struct MouseAreaDemo {
     /// （取代旧 `thread_local` 的 `(-1,-1)` 哨兵，语义更直白）。
     #[state]
     pub ball: Cell<Option<(f32, f32)>>,
-    /// 当前半径（滚轮缩放）。`Cell<f32>` 的 `Default` 是 0.0 而非 [`BALL_R_DEFAULT`]，
+    /// 当前半径（滚轮缩放）。`Cell<f32>` 的 `Default` 是 0.0 而非 `BALL_R_DEFAULT`，
     /// 故在 `on_create` 里显式置为默认半径。
     #[state]
     pub radius: Cell<f32>,
@@ -334,10 +334,7 @@ impl MouseAreaDemo {
 
         // 悬停高亮：整块区域描边（containsMouse=true 时）
         if hover {
-            canvas.draw_rect_with_border(
-                (x + 2.0) as i32, (y + 2.0) as i32, (w - 4.0).max(0.0) as i32, (h - 4.0).max(0.0) as i32,
-                Color::rgba(0, 0, 0, 0), Color::rgb(64, 158, 255), 2.0,
-            );
+            canvas.draw_rect_with_border(huiyu_gui::core::component::widget::canvas::DrawRectWithBorderArgs { x: (x + 2.0) as i32, y: (y + 2.0) as i32, width: (w - 4.0).max(0.0) as i32, height: (h - 4.0).max(0.0) as i32, fill_color: Color::rgba(0, 0, 0, 0), stroke_color: Color::rgb(64, 158, 255), stroke_width: 2.0 });
         }
 
         // 小球（先绘制外圈高亮/拖拽强调，再画主体，最后中心点）

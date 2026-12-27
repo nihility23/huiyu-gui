@@ -207,7 +207,7 @@ impl Badge {
             "warning" => Color::rgb(230, 162, 60),   // #E6A23C
             "info" => Color::rgb(144, 147, 153),     // #909399
             // error 为主名，danger 为兼容别名，二者同为红色，亦为未指定 type 时的默认色
-            "error" | "danger" | _ => Color::rgb(245, 108, 108), // #F56C6C
+            _ => Color::rgb(245, 108, 108), // #F56C6C
         }
     }
 

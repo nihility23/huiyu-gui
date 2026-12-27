@@ -12,7 +12,7 @@
 //! ## 本模块交付的是「最小组合」，不是系统级模态
 //! 本模块口径：`modal` + 父窗 id + **输入拦截**，明确**不要求**真系统级
 //! `EnableWindow(parent, FALSE)` / GTK modal hint。三件事：
-//! 1. **归属**：一条 [`ModalLink`] 记住「子视图 ↔ 父窗 / 父视图」，父窗由发起导航那一刻的
+//! 1. **归属**：一条 `ModalLink` 记住「子视图 ↔ 父窗 / 父视图」，父窗由发起导航那一刻的
 //!    活跃窗口确定（也可由 DSL `owner:` 指名）；
 //! 2. **输入拦截**：[`is_input_blocked`] 在 `Application::handle_inner_event` 与 IME 入口
 //!    这两个**唯一漏斗**上短路，父窗的鼠标/键盘/滚轮/IME 一律吞掉（画面照旧渲染，不灰显）；
@@ -23,7 +23,7 @@
 //! - 只挡**父窗**。其它独立顶层窗（如业务里豁免的「申请单详情 / 既往病例」）不受影响 ——
 //!   这正是「窗级模态」与「应用级模态」的区别，本模块取前者。
 //! - 只在**真新开窗口**时成立。Android 单窗口（`platform::supports_multi_window()` 为假）与
-//!   `navigate_to_view_in_place` 都是原地替换 ⇒ 无「父窗」可挡，[`note_in_place_modal`] 去重告警
+//!   `navigate_to_view_in_place` 都是原地替换 ⇒ 无「父窗」可挡，`note_in_place_modal` 去重告警
 //!   一次并忽略该声明（要模态请用页内 `Dialog`，见 `documents/zh/dialog.md`）。
 //! - Web 的 `Window` 根导航被平台后端接管成**新浏览器标签页**（`open_view_window` 返 true），
 //!   两页不共享内存 ⇒ 同样无从拦截，走同一条告警。
@@ -41,7 +41,7 @@ use crate::ui::{ViewId, WidgetFactory};
 /// 结果回抛的固定 handler 名（的 `on_modal_result(view_id, value)`）。
 ///
 /// 不走 `callback_handlers` 路由表登记，而是由
-/// [`WidgetFactory::dispatch_named_callback`] 按名直投：路由表会在视图整体重建
+/// `WidgetFactory::dispatch_named_callback` 按名直投：路由表会在视图整体重建
 /// （resize / 热重载）时被 `clear()` 抹掉，父窗在模态期间恰好 resize 一次就会静默丢结果。
 pub const MODAL_RESULT_HANDLER: &str = "on_modal_result";
 
@@ -379,7 +379,7 @@ mod tests {
     /// 门禁④：合成 id 不与全局快捷键的合成区间重叠（后者自 `0x0000_FFFF_FFFF_FFFF` 递减）。
     #[test]
     fn synthetic_id_avoids_shortcut_band() {
-        assert!(MODAL_RESULT_WIDGET_ID < 0x0000_FFFF_0000_0000);
+        const { assert!(MODAL_RESULT_WIDGET_ID < 0x0000_FFFF_0000_0000); }
         assert_ne!(MODAL_RESULT_WIDGET_ID, 0);
     }
 

@@ -68,7 +68,7 @@ pub trait ClipboardOps: Send + Sync {
 
 /// 文件选择抽象（打开 / 保存 / 目录三种模式，支持扩展名过滤与多选）。
 ///
-/// 四端均经本槽走同一条通路：桌面由 [`rfd_backend`] 内建提供（无需注入），
+/// 四端均经本槽走同一条通路：桌面由 `rfd_backend` 内建提供（无需注入），
 /// Web/Android/iOS 由各自 platform 成员注入实现。
 ///
 /// `filters` 为 `(显示名, [扩展名...])`，扩展名**不带点**（如 `("图片", &["png","jpg"])`）。
@@ -106,7 +106,7 @@ pub trait FilePickerOps: Send + Sync {
     ///
     /// ****：返回类型由 `bool` 改为 `Result<(), String>`。旧的 `bool` 把
     /// `io::Error` 的原因整个丢掉，业务只能回一句「请确认目标位置可写」；而「无权限 / 路径不存在 /
-    /// 磁盘满 / 被其它程序占用」的处置完全不同。失败串由 [`describe_io_error`] 统一成型（含类别 +
+    /// 磁盘满 / 被其它程序占用」的处置完全不同。失败串由 `describe_io_error` 统一成型（含类别 +
     /// 路径 + OS 原文），调用方可直接上屏。
     fn write_file(&self, _target: &str, _bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
         Box::pin(async { Err("当前平台不支持写入文件".to_string()) })
@@ -175,6 +175,7 @@ pub enum HtmlContent {
 pub trait WebviewOps: Send + Sync {
     /// 幂等：句柄不存在则创建 child webview，已存在则更新内容与位置尺寸。
     /// `new_window`：`target="_blank"`/`window.open` 策略（`same`/`deny`）；`hosts`：逗号分隔导航白名单（空=不限）。
+    #[allow(clippy::too_many_arguments)] // 平台能力槽 trait 签名，多后端一致实现
     fn upsert(&self, handle: &str, window_id: u64, content: &HtmlContent, x: f32, y: f32, w: f32, h: f32, new_window: &str, hosts: &str);
     /// 仅更新既有 webview 的位置尺寸（widget/窗口/DPI 变化时）。
     fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32);
@@ -199,15 +200,16 @@ pub trait WebviewOps: Send + Sync {
 /// 视频播放能力抽象（Video 组件在 wasm 下的原生 `<video>` 叠加层后端）。
 ///
 /// wasm32-unknown-unknown 单线程世界无法 `std::thread::spawn`/`sleep`，纯 Rust
-/// [`VideoEngine`]（依赖解码线程）无法运行，故 Web 端把视频**委托给浏览器原生
+/// `VideoEngine`（依赖解码线程）无法运行，故 Web 端把视频**委托给浏览器原生
 /// `<video>` 元素**（GPU 解码/合成），由 `huiyu-gui-platform-web` 注入本 trait 实现。
 /// 与 [`WebviewOps`] 同款：方法**同步、发射后不管**，`bounds`（`x/y/w/h`）为窗口客户区
 /// 逻辑像素；`src_path` 为 `.ui` 里的资源路径，实现内部经 `global_provider().load` 取
-/// 内嵌字节转 Blob/objectURL 交给 `<video>`。桌面/Android 不注入本槽（走内建 [`VideoEngine`]），
+/// 内嵌字节转 Blob/objectURL 交给 `<video>`。桌面/Android 不注入本槽（走内建 `VideoEngine`），
 /// 故这些门面函数在这两端为安全 no-op。
 pub trait VideoOps: Send + Sync {
     /// 幂等：句柄不存在则创建 `<video>` 叠加层并载入 `src_path` 字节，已存在则仅更新位置尺寸。
     /// `autoplay`/`r#loop`/`volume` 在创建时应用为元素属性；后续状态变更走专门方法。
+    #[allow(clippy::too_many_arguments)] // 平台能力槽 trait 签名，多后端一致实现
     fn upsert(&self, handle: &str, window_id: u64, src_path: &str, x: f32, y: f32, w: f32, h: f32, autoplay: bool, r#loop: bool, volume: f32);
     /// 仅更新既有 `<video>` 的位置尺寸（widget/窗口/DPI 变化时）。
     fn set_bounds(&self, handle: &str, window_id: u64, x: f32, y: f32, w: f32, h: f32);
@@ -258,7 +260,7 @@ pub trait WindowOps: Send + Sync {
     /// 请求以「本平台的一个独立顶层窗口」承载 `ui_name`（Web = 另开一个标签页，让其首帧即渲染该视图）。
     ///
     /// 返回 `true` 表示已由本后端接管，调用方**不得**再投递内建建窗消息
-    /// （[`UiMessage::CreateWindowForView`](crate::event::UiMessage::CreateWindowForView)）；
+    /// （[`UiMessage::CreateWindowForView`]）；
     /// 返回 `false` 表示无法处理（如无 DOM 环境、弹窗被拦且导航也失败），调用方按原生路径继续。
     fn open_view_window(&self, ui_name: &str) -> bool;
 }
@@ -421,7 +423,7 @@ pub trait PermissionOps: Send + Sync {
 
 /// UI 任务执行抽象（Phase 2 · D1/D2「回调不阻塞渲染」的平台接缝）。
 ///
-/// core 的回调并发调度（[`crate::app::callback_pump`]）需要「起一个后台任务、但该任务**必须
+/// core 的回调并发调度（`crate::app::callback_pump`）需要「起一个后台任务、但该任务**必须
 /// 仍在 UI 消息泵线程上执行**」的能力。这个保证只有持有 Runtime 的平台 backend 能给：
 /// - **原生三端**：UI Runtime 已换 `Builder::new_current_thread()` 且只由 `huiyu-ui-loop`
 ///   线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
@@ -479,6 +481,8 @@ impl TrayMenu {
 /// - 未注入（core 单测 / headless）：门面 no-op + 一次性 `warn!`，[`CapabilityTier::Unavailable`]。
 ///
 /// 点击回调是 `Fn(&str) + Send + Sync`：抽屉式菜单在 UI 线程以外也可能被触发，故不要求主线程。
+/// 托盘菜单点击回调。
+pub type TrayMenuClickHandler = Arc<dyn Fn(&str) + Send + Sync>;
 pub trait TrayOps: Send + Sync {
     /// 本后端能力档位（降级/原生，由实现方如实上报，门面不猜测）。
     fn tier(&self) -> CapabilityTier {
@@ -495,7 +499,7 @@ pub trait TrayOps: Send + Sync {
     /// 当前图标路径快照。
     fn icon(&self) -> String;
     /// 注册/取消菜单点击回调（一个后端只挂一个，重复注册覆盖）。
-    fn set_click_handler(&self, handler: Option<Arc<dyn Fn(&str) + Send + Sync>>);
+    fn set_click_handler(&self, handler: Option<TrayMenuClickHandler>);
     /// 派发一次菜单点击：命中且 `enabled` 的 action 才回调，返回是否真正派发。
     fn click(&self, action: &str) -> bool;
 }
@@ -523,7 +527,7 @@ struct TrayState {
     icon: String,
     tooltip: String,
     menu: Vec<TrayMenu>,
-    handler: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    handler: Option<TrayMenuClickHandler>,
 }
 
 pub struct DegradedTray {
@@ -533,6 +537,12 @@ pub struct DegradedTray {
 impl DegradedTray {
     pub fn new() -> Self {
         Self { state: Mutex::new(TrayState::default()) }
+    }
+}
+
+impl Default for DegradedTray {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -831,7 +841,7 @@ pub fn tray_icon() -> String {
 }
 
 /// 注册/取消托盘菜单点击回调。未注入时 no-op + 一次性 warn。
-pub fn tray_set_click_handler(handler: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
+pub fn tray_set_click_handler(handler: Option<TrayMenuClickHandler>) {
     match tray_ops() {
         Some(ops) => ops.set_click_handler(handler),
         None => warn_unimplemented("tray.set_click_handler"),
@@ -1669,7 +1679,7 @@ mod arboard_backend {
     thread_local! {
         /// 剪贴板句柄（arboard::Clipboard 非 Send，按线程惰性持有）
         static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =
-            std::cell::RefCell::new(None);
+            const { std::cell::RefCell::new(None) };
     }
 
     fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
@@ -1994,7 +2004,7 @@ pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
 
 /// 读取 `path` 并按 UTF-8 解码为文本（CSV / JSON 这类文本导入的常用入口）。
 ///
-/// 解码失败给的是**带处置建议**的错误串（见 [`describe_io_error`]），而不是 `InvalidData` 那种
+/// 解码失败给的是**带处置建议**的错误串（见 `describe_io_error`），而不是 `InvalidData` 那种
 /// 没头没尾的「无效参数」：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，是本接口最高频的失败。
 pub async fn read_text(path: &str) -> Result<String, String> {
     let bytes = read_file(path).await?;

@@ -8,7 +8,7 @@ use std::path::Path;
 /// 文本读取体积上限（2MB）：超过则返回占位说明而非全文，避免把超大文件灌进编辑器/UI 卡顿。
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 读取文本文件内容；超大文件（[`MAX_TEXT_BYTES`] 以上）/读取失败/非法 UTF-8
+/// 读取文本文件内容；超大文件（`MAX_TEXT_BYTES` 以上）/读取失败/非法 UTF-8
 /// 均返回可读的占位说明而非 panic 或乱码，便于直接投给 UI 展示。
 pub fn read_text_file(path: &str) -> String {
     let p = Path::new(path);

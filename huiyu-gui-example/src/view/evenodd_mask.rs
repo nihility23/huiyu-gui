@@ -10,8 +10,8 @@
 //! 于是形成一处只透出底层场景的「聚光灯」高亮窗口（Android MaskView / SVG mask 同款效果）。
 //!
 //! 绘制驱动（View 实例驻留于主注册表，非 update_region 片段）：
-//! - 首帧：`on_render`（`present()` 之后回调）整画布重绘一次并投递 [`Application::request_redraw`] 刷到屏幕；
-//! - 交互：底部按钮/画布事件经 [`WidgetFactory::update_all_canvases`] 命中 `mask_canvas` 重排图元，
+//! - 首帧：`on_render`（`present()` 之后回调）整画布重绘一次并投递 `Application::request_redraw` 刷到屏幕；
+//! - 交互：底部按钮/画布事件经 `WidgetFactory::update_all_canvases` 命中 `mask_canvas` 重排图元，
 //!   该 API 会把本视图登记为需全量渲染，回调结束后框架**自动**的 `render_dirty_window` 即清屏重画，
 //!   **无需**再手动 `request_redraw`；框选拖拽走 `update_all_canvases_incremental` + `damage_rects` 增量局部刷新。
 //! - 尺寸变化：`on_update` 比对画布宽高，变化时按新尺寸重排并投递一次重绘。
@@ -335,10 +335,7 @@ impl EvenOddMask {
             let inner = rect_contour(ox, oy, ow, oh);
             canvas.fill_contours(&[&outer, &inner], Color::rgba(17, 24, 39, 168), true);
             // 镂空区描边（透明填充，仅白色描边）突出高亮目标
-            canvas.draw_round_rect_with_border(
-                ox as i32, oy as i32, ow as i32, oh as i32, 14.0,
-                Color::rgba(0, 0, 0, 0), Color::rgb(255, 255, 255), 3.0,
-            );
+            canvas.draw_round_rect_with_border(huiyu_gui::core::component::widget::canvas::DrawRoundRectWithBorderArgs { x: ox as i32, y: oy as i32, width: ow as i32, height: oh as i32, radius: 14.0, fill_color: Color::rgba(0, 0, 0, 0), stroke_color: Color::rgb(255, 255, 255), stroke_width: 3.0 });
             // 镂空上方小标注
             canvas.draw_text((ox + 2.0) as i32, (oy - 8.0).max(y + 14.0) as i32, format!("聚光灯：{}", CARDS[idx]), 13.0, Color::rgb(255, 255, 255));
         }
@@ -349,10 +346,7 @@ impl EvenOddMask {
         if let Some((rx0, ry0, rx1, ry1)) = sel {
             let (sx, sy, sw, sh) = (x + rx0, y + ry0, rx1 - rx0, ry1 - ry0);
             if sw > 1.0 && sh > 1.0 {
-                canvas.draw_rect_with_border(
-                    sx as i32, sy as i32, sw as i32, sh as i32,
-                    Color::rgba(64, 158, 255, 40), Color::rgb(64, 158, 255), 2.0,
-                );
+                canvas.draw_rect_with_border(huiyu_gui::core::component::widget::canvas::DrawRectWithBorderArgs { x: sx as i32, y: sy as i32, width: sw as i32, height: sh as i32, fill_color: Color::rgba(64, 158, 255, 40), stroke_color: Color::rgb(64, 158, 255), stroke_width: 2.0 });
                 canvas.draw_text(
                     sx as i32, (sy - 6.0).max(y + 12.0) as i32,
                     format!("选区 {:.0}×{:.0}", sw, sh), 12.0, Color::rgb(64, 158, 255),

@@ -232,7 +232,7 @@ impl M105StreamProbe {
             global_api::get_instance().request_redraw_dirty();
         }
         self.phase = self.phase.wrapping_add(1);
-        if self.pushed % 30 == 0 {
+        if self.pushed.is_multiple_of(30) {
             debug!("[M105Probe] pushed={} seq={}", self.pushed, layer.seq());
         }
     }
@@ -288,9 +288,9 @@ mod tests {
     fn synth_frame_is_premultiplied_opaque() {
         let f = synth_frame(7);
         assert_eq!(f.len(), (FRAME_W * FRAME_H * 4) as usize);
-        assert!(f.chunks_exact(4).all(|p| p[3] == 255), "alpha 必须恒 255（不透明）");
+        assert!(f.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "alpha 必须恒 255（不透明）");
         // 预乘域里 rgb ≤ a：不透明即 rgb ≤ 255，逐像素成立（换半透明帧时这条会真起作用）。
-        assert!(f.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(f.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
     }
 
     /// 负对照：白条位置必须随 phase 移动——否则「层在滚」的肉眼判据其实是静止底图在骗人。
@@ -300,7 +300,7 @@ mod tests {
         let b = synth_frame(80);
         let red = |buf: &[u8]| {
             (0..FRAME_W as usize)
-                .filter(|&x| buf[(x as usize * 4) + 2] == 255)
+                .filter(|&x| buf[(x * 4) + 2] == 255)
                 .count()
         };
         // 白条宽度恒 24（只位移、不变宽），否则下面「按列比对」的判据没有意义。

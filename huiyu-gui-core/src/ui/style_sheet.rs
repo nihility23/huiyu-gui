@@ -135,7 +135,7 @@ fn collect_style_blocks(components: &mut Vec<Component>) -> Vec<(Component, Opti
 
 /// 摘除组件树中的 `Style` 块并登记规则（去重、保持文档顺序）。
 ///
-/// 私有 `Style` 块（写在容器内部，或显式 `private: true`）单独登记进 [`PRIVATE_RULES`]，
+/// 私有 `Style` 块（写在容器内部，或显式 `private: true`）单独登记进 `PRIVATE_RULES`，
 /// 不进入全局表；其余保持历史全局语义。
 pub fn extract_dsl_styles(components: &mut Vec<Component>) {
     let start_order = STYLE_RULES.read().unwrap().len();

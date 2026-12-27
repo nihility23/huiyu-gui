@@ -1,6 +1,6 @@
 //!
 //! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/permissions`）。
-//! 演示 core 的**通用运行期权限桥**（[`platform::PermissionOps`] → [`global_api::permission_*`]）：
+//! 演示 core 的**通用运行期权限桥**（`platform::PermissionOps` → `global_api::permission_*`）：
 //!
 //! 1. Android 的 `CAMERA` / `RECORD_AUDIO` 是 dangerous 权限，安装后必须运行期弹系统授权框；
 //!    `INTERNET` 是普通权限，清单声明后安装即授予、**无法**也无法再弹框——页面照实区分两者；

@@ -3,6 +3,31 @@
 //! 首页/尾页/上一页/下一页按钮、每页条数内联选择、页码跳转输入框，
 //! 除页数卡片外各部分均可通过属性配置显隐
 
+/// `render_size_panel` 的参数包，避免长参数列表。
+/// `draw_outlined_rect` 的参数包，避免长参数列表。
+pub struct DrawOutlinedRectArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub radius: f32,
+    pub fill: Color,
+    pub border: Color,
+}
+
+pub struct RenderSizePanelArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub px: f32,
+    pub py: f32,
+    pub pw: f32,
+    pub ph: f32,
+    pub pad: f32,
+    pub ih: f32,
+    pub options: &'a [usize],
+    pub current: usize,
+}
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -165,13 +190,8 @@ fn pixel_rect(x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
 /// 相邻两个像素，各覆盖 50%，呈现为一圈 2 像素宽的浅灰软边——小尺寸卡片上尤其显得
 /// 「发糊」。改成先铺边框色再内缩 1px 填底色后，边框恒占 1 个整像素，边界锐利。
 /// `fill` 与 `border` 同色时（选中态）内层填充与边框同色，等效实心。
-fn draw_outlined_rect(
-    render: &mut dyn Render,
-    x: i32, y: i32, w: i32, h: i32,
-    radius: f32,
-    fill: Color,
-    border: Color,
-) {
+fn draw_outlined_rect(args: DrawOutlinedRectArgs<'_>) {
+    let DrawOutlinedRectArgs { render, x, y, w, h, radius, fill, border } = args;
     let outer = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border)));
     render.draw_shape(Shape::Rectangle(ShapeAttr(
         Rectangle::new_with_radius(x, y, w, h, Radius::new_with_same(Unit::Px(radius as i32))),
@@ -410,7 +430,7 @@ impl Pagination {
     /// `pager-count` 夹取到 `[5, 21]` 后取奇数：省略号左右对称补位，偶数会多出一个半页位。
     pub fn effective_slot_count(&self) -> usize {
         let n = self.pager_count.clamp(MIN_SLOTS, MAX_SLOTS);
-        if n % 2 == 0 { n + 1 } else { n }
+        if n.is_multiple_of(2) { n + 1 } else { n }
     }
 
     /// 按指定页码槽位数排版一版元素（`elements` 的宽度收缩循环会多次调用）
@@ -553,8 +573,8 @@ impl Pagination {
         // 记录交互前状态用于判断是否变化
         let before = (self.current, self.page_size);
 
-        match hit {
-            Some(i) => match els[i].kind.clone() {
+        if let Some(i) = hit {
+            match els[i].kind.clone() {
                 PgCell::Page(p) => self.current = p,
                 PgCell::First => self.current = 1,
                 PgCell::Last => self.current = self.page_count(),
@@ -600,9 +620,7 @@ impl Pagination {
                     self.jumper_text.clear();
                 }
                 PgCell::Total => {}
-            },
-            // 点击卡片间空白：保持现状，仅刷新悬停
-            None => {}
+            }
         }
 
         self.clamp_current();
@@ -784,7 +802,7 @@ impl Pagination {
     /// 与 Select/DatePicker 的 Overlay 定锚口径一致（面板不随内容滚动）。
     ///
     /// 展开中（已定锚）直接返回注册时算好的那份：翻转只在注册那一刻算一次，之后
-    /// 绘制/命中/脏区三处复用同一矩形（见 [`Pagination::size_panel_placed`]）。
+    /// 绘制/命中/脏区三处复用同一矩形（见 `Pagination::size_panel_placed`）。
     pub fn size_panel_geom(&self) -> (f32, f32, f32, f32, f32) {
         if let Some((px, py, pw, ph)) = self.size_panel_placed {
             return (px, py, pw, ph, SIZE_ITEM_H);
@@ -820,7 +838,7 @@ impl Pagination {
     /// 创建每页条数下拉浮层的 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id
     ///
     /// `win_w`/`win_h` 是浮层所在视口的逻辑宽高（传 0 = 未知），据此做上下翻转与右/下缘夹取，
-    /// 并把算定的矩形钉进 [`Pagination::size_panel_placed`]，使面板后续的绘制与命中沿用同一份
+    /// 并把算定的矩形钉进 `Pagination::size_panel_placed`，使面板后续的绘制与命中沿用同一份
     /// 几何。
     pub fn create_overlay_entry(&mut self, source_id: u64, win_w: f32, win_h: f32) -> OverlayEntry {
         let (px, py, pw, ph, ih) = self.size_panel_rect_in(overlay_viewport(win_w, win_h));
@@ -833,7 +851,7 @@ impl Pagination {
 
         let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
             Box::new(move |render: &mut dyn Render| {
-                Pagination::render_size_panel(render, px, py, pw, ph, pad, ih, &options, current);
+                Pagination::render_size_panel(RenderSizePanelArgs { render, px, py, pw, ph, pad, ih, options: &options, current });
             });
         let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
             Box::new(move |mx: f32, my: f32| -> bool {
@@ -844,19 +862,14 @@ impl Pagination {
     }
 
     /// 渲染每页条数下拉面板（Overlay 层，屏幕坐标）：圆角背景 + 边框 + 逐行选项，当前项高亮
-    fn render_size_panel(
-        render: &mut dyn Render,
-        px: f32, py: f32, pw: f32, ph: f32,
-        pad: f32, ih: f32,
-        options: &[usize],
-        current: usize,
-    ) {
+    fn render_size_panel(args: RenderSizePanelArgs<'_>) {
+    let RenderSizePanelArgs { render, px, py, pw, ph, pad, ih, options, current } = args;
         let theme = crate::theme::get_theme();
         let pc = PgColors::resolve();
 
         // 面板底板 + 边框（取整对齐像素，边框恒占 1 个整像素，与触发按钮同一种画法）
         let (bx, by, bw, bh) = pixel_rect(px, py, pw, ph);
-        draw_outlined_rect(render, bx, by, bw, bh, 4.0, pc.surface, pc.border);
+        draw_outlined_rect(DrawOutlinedRectArgs { render, x: bx, y: by, w: bw, h: bh, radius: 4.0, fill: pc.surface, border: pc.border });
 
         // 逐行选项
         let mut ry = by as f32 + pad;
@@ -965,7 +978,7 @@ impl Pagination {
             };
 
             let (x, y, w, h) = pixel_rect(e.x, e.y, e.w, e.h);
-            draw_outlined_rect(render, x, y, w, h, 4.0, fill, border_color);
+            draw_outlined_rect(DrawOutlinedRectArgs { render, x, y, w, h, radius: 4.0, fill, border: border_color });
 
             // 卡片文本水平/垂直居中：宽度用渲染器的真实字宽测量（`estimate_text_width` 按
             // CJK 1.0em / ASCII 0.6em 粗估，与真实字宽可差好几像素，直接拿它居中会让文字
@@ -980,10 +993,7 @@ impl Pagination {
                 render.draw_shape(Shape::Text(ShapeAttr(text, tdraw)));
 
                 if show_size_arrow {
-                    crate::common::icon_draw::draw_chevron(
-                        render, e.x + e.w - 12.0, e.y + e.h / 2.0, 3.0, 3.0, 1.6,
-                        tcolor, if self.size_expanded { b'u' } else { b'd' },
-                    );
+                    crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: e.x + e.w - 12.0, cy: e.y + e.h / 2.0, half_w: 3.0, half_h: 3.0, w: 1.6, color: tcolor, dir: if self.size_expanded { b'u' } else { b'd' } });
                 }
 
                 // 聚焦光标（输入文本后绘制竖线）

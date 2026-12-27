@@ -2,16 +2,16 @@
 //!
 //! 从 `huiyu-gui-core` 拆出的**Android 事件循环接缝**，结构与桌面成员
 //! `huiyu-gui-platform-desktop` 一致（回调体逐行同步）：
-//! - [`run`]：接收 `android_main` 传入的 `AndroidApp`，经
+//! - `run`：接收 `android_main` 传入的 `AndroidApp`，经
 //!   `EventLoopBuilderExtAndroid::with_android_app` 构建事件循环后阻塞运行
 //!   `ApplicationHandler`（替代原 core 内的 `ANDROID_APP` static 与 `set_android_app`）；
-//! - [`executor`]：原生多线程 tokio Runtime 封装（与桌面成员一致）；
-//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `NativeApp` 转发到
+//! - `executor`：原生多线程 tokio Runtime 封装（与桌面成员一致）；
+//! - `handler`：`impl ApplicationHandler<UserEvent>`（本地壳 `NativeApp` 转发到
 //!   core 的 `Application` 单例）；
-//! - [`surface`]：原生呈现面 `AndroidSurface`（直接锁 `ANativeWindow` 缓冲写像素，
+//! - `surface`：原生呈现面 `AndroidSurface`（直接锁 `ANativeWindow` 缓冲写像素，
 //!   替代 core 的 `SoftbufferSurface`——其 android 后端每帧整幅转换/分配/逐字节重排）；
-//! - [`dpi_awareness`]：no-op（Windows API 与 Android 无关）；
-//! - [`logging`]：tracing → logcat 桥，使 `[PERF]`/`[SV_SCROLL]` 等诊断日志在
+//! - `dpi_awareness`：no-op（Windows API 与 Android 无关）；
+//! - `logging`：tracing → logcat 桥，使 `[PERF]`/`[SV_SCROLL]` 等诊断日志在
 //!   `adb logcat -s HuiyuGui` 中可见（Android 无控制台，不装订阅者则全部丢弃）；
 //! - `android_camera`：Camera 组件的 NDK Camera2 真采集后端（`ACameraManager` +
 //!   `AImageReader` 纯 Rust FFI），`install()` 注入 core 的 CameraOps 能力槽。

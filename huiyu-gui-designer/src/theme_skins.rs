@@ -5,7 +5,7 @@
 //!
 //! # 实现口径
 //!
-//! - 直接复用框架 [`theme::register_theme`] / [`theme::set_theme_by_name`]，不重建 CST、
+//! - 直接复用框架 `theme::register_theme` / `theme::set_theme_by_name`，不重建 CST、
 //!   不污染设计器 Undo 栈；设计器工作台 `refresh_theme_colors()` 从 `get_theme()` 派生全部
 //!   `{{c_*}}` 语义色，故注册命名 Theme 后整个 IDE 外壳自动同步换肤。
 //! - 偏好持久化到 `<exe>/data/skin.txt`（与 example/skin_store 同口径），重启保留。

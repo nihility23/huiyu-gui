@@ -1,3 +1,44 @@
+/// `render_label_at` 的参数包，避免长参数列表。
+struct RenderLabelAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+}
+
+struct RenderNestedHlayoutArgs<'a> {
+    render: &'a mut dyn Render,
+    layout: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+}
+
+pub struct RenderImageAtArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub component: &'a Component,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub index: usize,
+}
+pub struct RenderButtonAtArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub component: &'a Component,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub index: usize,
+    pub is_hovered: bool,
+}
+
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -28,13 +69,13 @@ use crate::component::widget::scrollview::{
 use crate::operation::hoverable::Hoverable;
 
 /// List 数据项的统一访问接口
-/// 支持基础类型、String、以及实现了 get_field(&self, &str) -> Option<Value> 的结构体
+/// 支持基础类型、String、以及实现了 get_field(&self, &str) -> Option&lt;Value&gt; 的结构体
 pub trait ListItemData: Send + Sync + 'static {
     /// 按字段名获取值，返回字符串表示
     fn get_value(&self, field_name: &str) -> Option<String>;
     /// 获取默认显示值（当模板中未指定字段名时使用）
     fn display_value(&self) -> String;
-    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    /// 将自身 clone 为 Box&lt;dyn Any&gt;，用于回调传参时 downcast 为具体类型
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
     /// 克隆为保留具体类型的 `Box<dyn ListItemData>`。
     /// 用于 list_data_cache（存 `Arc<dyn ListItemData>`）在重建后回填 List：
@@ -97,7 +138,7 @@ impl ListItemData for String {
     fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
 }
 
-/// 为实现了 get_field(&self, &str) -> Option<Value> 的类型提供 blanket impl
+/// 为实现了 get_field(&self, &str) -> Option&lt;Value&gt; 的类型提供 blanket impl
 /// 覆盖 FieldAccessor derive 宏生成的 get_field 方法
 pub trait FieldGettable {
     fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value>;
@@ -275,7 +316,7 @@ pub struct List {
     /// 只在**行数为 0** 时生效，画一行居中占位色文字。
     /// 有了它，业务不再需要往列表里灌一行假数据来顶空态。
     pub empty_text: String,
-    /// 空数据时是否兜底画 [`DEMO_EMPTY_ROWS`] 行模板内容（DSL `demo-when-empty: true`）。
+    /// 空数据时是否兜底画 `DEMO_EMPTY_ROWS` 行模板内容（DSL `demo-when-empty: true`）。
     ///
     /// 改造前这是无条件行为：无数据 + 有行模板 ⇒ 画 5 行，而 `resolve_template` 在
     /// `data` 为空时整段跳过字段插值 ⇒ 屏幕上画的是模板字面量 `$info　$time` 本身
@@ -854,8 +895,7 @@ impl List {
 
         // 第二遍：计算每个子组件的位置
         let mut x_offset = inner_start + lead;
-        let mut placed = 0usize;
-        for child in &children {
+        for (placed, child) in children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -871,7 +911,6 @@ impl List {
             }
             positions.push((self.x + x_offset, w, *child));
             x_offset += w;
-            placed += 1;
         }
         positions
     }
@@ -911,18 +950,18 @@ impl List {
             let child_y = self.child_y_in_row(layout, child, item_y, item_height, child_height, default_align);
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index);
+                    self.render_label_at(RenderLabelAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index });
                 }
                 "Image" => {
-                    self.render_image_at(render, child, child_x, child_y, child_width, child_height, index);
+                    self.render_image_at(RenderImageAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index });
                 }
                 "Button" => {
                     let is_hovered = self.hovered_index == Some(index);
-                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, is_hovered);
+                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, is_hovered });
                 }
                 "HLayout" | "BoxLayout" | "VLayout" => {
                     // 嵌套子布局（如类型芯片）：按上面的对齐结果定位后递归渲染。
-                    self.render_nested_hlayout(render, child, child_x, child_y, child_width, child_height, index);
+                    self.render_nested_hlayout(RenderNestedHlayoutArgs { render, layout: child, x: child_x, y: child_y, width: child_width, height: child_height, index });
                 }
                 _ => {}
             }
@@ -932,7 +971,8 @@ impl List {
     /// 渲染嵌套子布局（如最近项目行的类型芯片 `HLayout { Label { text: $tag } }`）。
     /// 先画自身背景矩形，再在其内框（扣除 padding-left/right）水平排列直接子件，
     /// 子件支持 Label/Image/Button 及更深一层的 HLayout（递归）。文本插值复用 `resolve_template`。
-    fn render_nested_hlayout(&self, render: &mut dyn Render, layout: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+    fn render_nested_hlayout(&self, args: RenderNestedHlayoutArgs<'_>) {
+    let RenderNestedHlayoutArgs { render, layout, x, y, width, height, index } = args;
         // 背景
         let bg_color = layout
             .attributes
@@ -971,8 +1011,7 @@ impl List {
             .max(0.0);
         let (lead, extra_gap) = layout_util::justify(layout, nested_slack, children.len(), flex_present);
         let mut cx = x + padding_left + lead;
-        let mut placed = 0usize;
-        for child in &children {
+        for (placed, child) in children.iter().enumerate() {
             let cw = if self.is_match_parent(child, "width") || self.get_attr_weight(child, "weight").is_some() {
                 (x + width - padding_right - cx).max(0.0)
             } else {
@@ -986,14 +1025,14 @@ impl List {
             // 嵌套盒内同样遵循 v-align（子件 → 盒 → 默认居中），与行内口径一致。
             let cy = self.child_y_in_row(layout, child, y, height, ch, "center");
             match child.tag.as_str() {
-                "Label" | "Text" => self.render_label_at(render, child, cx, cy, cw, ch, index),
-                "Image" => self.render_image_at(render, child, cx, cy, cw, ch, index),
+                "Label" | "Text" => self.render_label_at(RenderLabelAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index }),
+                "Image" => self.render_image_at(RenderImageAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index }),
                 "Button" => {
                     let is_hovered = self.hovered_index == Some(index);
-                    self.render_button_at(render, child, cx, cy, cw, ch, index, is_hovered);
+                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index, is_hovered });
                 }
                 "HLayout" | "BoxLayout" | "VLayout" => {
-                    self.render_nested_hlayout(render, child, cx, cy, cw, ch, index)
+                    self.render_nested_hlayout(RenderNestedHlayoutArgs { render, layout: child, x: cx, y: cy, width: cw, height: ch, index })
                 }
                 _ => {}
             }
@@ -1001,7 +1040,6 @@ impl List {
                 cx += space + extra_gap;
             }
             cx += cw;
-            placed += 1;
         }
     }
 
@@ -1009,7 +1047,8 @@ impl List {
     /// `src` 支持 `{{field}}` 插值（如 `{{icon}}` 绑定数据项的图片路径）。
     /// 位图经 `icon_cache` 缓存，避免每帧每行重复解码。按 Contain 等比缩放并在槽内居中，
     /// 四周留 6px 内边距。
-    fn render_image_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+    fn render_image_at(&self, args: RenderImageAtArgs<'_>) {
+    let RenderImageAtArgs { render, component, x, y, width, height, index } = args;
         let raw_src = component.attributes.get("src")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -1074,7 +1113,8 @@ impl List {
             .unwrap_or_else(|| text.to_string())
     }
 
-    fn render_label_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+    fn render_label_at(&self, args: RenderLabelAtArgs<'_>) {
+    let RenderLabelAtArgs { render, component, x, y, width, height, index } = args;
         let theme = crate::theme::get_theme();
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
@@ -1113,7 +1153,8 @@ impl List {
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    fn render_button_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize, is_hovered: bool) {
+    fn render_button_at(&self, args: RenderButtonAtArgs<'_>) {
+    let RenderButtonAtArgs { render, component, x, y, width, height, index, is_hovered } = args;
         let theme = crate::theme::get_theme();
 
         let raw_text = component.attributes.get("text")
@@ -1493,7 +1534,7 @@ impl List {
     }
 
     /// 行数口径：空数据默认就是 **0 行**，与 Table / Tree 一致。
-    /// 只有显式写了 `demo-when-empty: true` 才兜底画 [`DEMO_EMPTY_ROWS`] 行模板预览。
+    /// 只有显式写了 `demo-when-empty: true` 才兜底画 `DEMO_EMPTY_ROWS` 行模板预览。
     ///
     /// 命中/悬停/内容总高必须与本口径同源，否则会出现「点到不存在的行」或「可悬停行漏响应」；
     /// 旧的无条件 5 行兜底还会让空列表响应点击（选中一行根本不存在的数据）。
@@ -1590,7 +1631,7 @@ impl List {
         self.data.get(self.source_index(index)?).map(|item| item.display_value())
     }
 
-    /// 获取指定索引数据项的 clone（作为 Box<dyn Any>），用于回调传参
+    /// 获取指定索引数据项的 clone（作为 Box&lt;dyn Any&gt;），用于回调传参
     pub fn get_item_cloned_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         self.data.get(self.source_index(index)?).map(|item| item.clone_any())
     }
@@ -1750,7 +1791,7 @@ impl List {
 /// 只搬**命令式灌入的行集**：业务经 `with_widget_by_id::<List, _>(id, |l| l.set_data(rows))`
 /// 灌的行只活在组件实例里（DSL 无 `data:` 绑定、模型里也没这份集合），整树重建后新实例
 /// `data` 为空 ⇒ 列表整块空白（消息抽屉那一档）。选中/悬停不搬：它们按行下标存，而
-/// [`List::sync_row_state_after_reload`] 对「行数变化」的既有口径就是作废，搬过去反而会把高亮串到别的行。
+/// `List::sync_row_state_after_reload` 对「行数变化」的既有口径就是作废，搬过去反而会把高亮串到别的行。
 pub struct ListRuntimeState {
     /// 命令式灌入的行集（`data` 无 `{{}}` 绑定且非空时才认领）。
     pub rows: Vec<Box<dyn ListItemData>>,
@@ -1953,11 +1994,11 @@ impl Widget for List {
                             let tag = child.tag.as_str();
                             match tag {
                                 "Label" | "Text" => {
-                                    self.render_label_at(render, child, self.x, child_y, self.width, child_height, i);
+                                    self.render_label_at(RenderLabelAtArgs { render, component: child, x: self.x, y: child_y, width: self.width, height: child_height, index: i });
                                 }
                                 "Button" => {
                                     let is_hovered = self.hovered_index == Some(i);
-                                    self.render_button_at(render, child, self.x, child_y, self.width, child_height, i, is_hovered);
+                                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: self.x, y: child_y, width: self.width, height: child_height, index: i, is_hovered });
                                 }
                                 _ => {}
                             }
@@ -1968,11 +2009,11 @@ impl Widget for List {
                         // 单个组件作为模板
                         match tag {
                             "Label" | "Text" => {
-                                self.render_label_at(render, template, self.x, item_y, self.width, template_height, i);
+                                self.render_label_at(RenderLabelAtArgs { render, component: template, x: self.x, y: item_y, width: self.width, height: template_height, index: i });
                             }
                             "Button" => {
                                 let is_hovered = self.hovered_index == Some(i);
-                                self.render_button_at(render, template, self.x, item_y, self.width, template_height, i, is_hovered);
+                                self.render_button_at(RenderButtonAtArgs { render, component: template, x: self.x, y: item_y, width: self.width, height: template_height, index: i, is_hovered });
                             }
                             _ => {}
                         }

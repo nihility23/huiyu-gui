@@ -64,7 +64,7 @@ impl Executor {
     /// 轮询驱动，且同样享受「不迁移线程」保证。回调入口之所以另立 [`UiTaskOps`]，只是因为
     /// core 拿不到 `Executor` 实例、只能经由注入的槽位调用。
     pub fn spawn(&self, fut: impl Future<Output = ()> + Send + 'static) {
-        let _ = self.rt.spawn(fut);
+        drop(self.rt.spawn(fut));
     }
 
     /// 在**桥接 Runtime** 上阻塞驱动一个未来直至完成（等价于改造前的 `runtime.block_on`）。
@@ -105,6 +105,6 @@ impl UiTaskOps {
 
 impl huiyu_gui_core::platform::TaskOps for UiTaskOps {
     fn spawn_ui(&self, fut: huiyu_gui_core::platform::BoxFuture<()>) {
-        let _ = self.rt.spawn(fut);
+        drop(self.rt.spawn(fut));
     }
 }

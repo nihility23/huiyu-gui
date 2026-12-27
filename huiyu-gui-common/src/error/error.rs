@@ -24,12 +24,12 @@ impl Error{
     ///
     /// 根据不同的错误变体返回格式化的错误描述信息
     pub fn error_msg(&self)->String{
-        let res ;
-        match self{
-            UiError(msg)=>{res = msg.to_string();}
-            ParseError(file_name,line_number)=>{res = format!("Parse Error: {} at line {}:{}",file_name,line_number,file_name);}
-            UnKnowError(msg)=>{res = msg.to_string();}
-        }
+        
+        let res = match self{
+            UiError(msg)=>{msg.to_string()}
+            ParseError(file_name,line_number)=>{format!("Parse Error: {} at line {}:{}",file_name,line_number,file_name)}
+            UnKnowError(msg)=>{msg.to_string()}
+        };
         res.to_string()
     }
 }

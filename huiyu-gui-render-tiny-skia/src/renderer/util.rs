@@ -57,8 +57,7 @@ pub fn draw_fill_path(
 }
 
 fn create_tiny_skia_paint(color_style: & ColorStyle)->Paint<'_> {
-    let mut paint = Paint::default();
-    paint.anti_alias = true;
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
     match color_style {
         ColorStyle::Gradient(grad) => {
             // 渐变桩当前返回 None（真实渐变在 tiny_skia_render.rs 的 paint_for 中按包围盒实现）；

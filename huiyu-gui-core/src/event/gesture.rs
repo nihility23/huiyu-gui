@@ -110,11 +110,11 @@ struct MultiBaseline {
 /// 通用手势识别器。
 ///
 /// 用法（挂接在 WidgetRegistry 的按下/移动/抬起链，仅 opt-in 组件）：
-/// - 单指按下喂 [`on_down`]
-/// - 每次移动喂 [`on_move`]（返回本拍应派发的 0 或 1 个事件）
-/// - 第二指按下喂 [`on_second_down`] 进入 Multi，双指移动喂 [`on_multi_move`]
-/// - 抬起喂 [`on_up`]（可能派发 Tap / DoubleTap / Swipe / Pan 收尾）
-/// - Escape / 失焦喂 [`on_cancel`] 复位
+/// - 单指按下喂 `on_down`
+/// - 每次移动喂 `on_move`（返回本拍应派发的 0 或 1 个事件）
+/// - 第二指按下喂 `on_second_down` 进入 Multi，双指移动喂 `on_multi_move`
+/// - 抬起喂 `on_up`（可能派发 Tap / DoubleTap / Swipe / Pan 收尾）
+/// - Escape / 失焦喂 `on_cancel` 复位
 ///
 /// 所有收尾路径都复位回 [`Phase::Idle`]；两指抬到只剩一指时按仲裁表降级为 Pan。
 #[derive(Clone, Debug, Default)]
@@ -264,7 +264,7 @@ impl GestureRecognizer {
     ///
     /// - scale 用两指间距 / 初始间距，保证单调（只增不减由物理距离决定）；
     /// - Rotate 用连线角度变化（弧度），累计值连续；
-    /// - 抬起后不残留：收尾在 [`on_up`] 复位基线。
+    /// - 抬起后不残留：收尾在 `on_up` 复位基线。
     pub fn on_multi_move(&mut self, p: TouchStamp) -> Option<Event> {
         if self.phase != Phase::Multi {
             return None;

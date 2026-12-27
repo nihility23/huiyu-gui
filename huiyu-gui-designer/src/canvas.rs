@@ -24,6 +24,9 @@ use crate::design::DesignTreeNode;
 /// 画布包裹层（单一根 VLayout）的路径；其子节点为画布顶层组件。
 const WRAPPER: &[usize] = &[0];
 
+/// 批量落位条目：`(ui 路径, 目标矩形)`。
+pub type RectItem = (String, (f32, f32, f32, f32));
+
 /// 测试用演示种子（画布默认**空白**，不再播种任何组件；仅单测需要非空几何时显式使用）。
 #[cfg(test)]
 const DEMO_SEED: &str = "\
@@ -535,7 +538,7 @@ impl DesignCanvas {
     }
 
     /// 把新节点作为**指定 ui 路径节点**的子件追加到其末尾（`ui_path=""` 即画布根包裹层）。
-    /// 与 [`Self::add_node`] 的区别：本函数可插入到任意选中的容器**内部**（解决「VLayout 里加不进子件」）。
+    /// 与 `Self::add_node` 的区别：本函数可插入到任意选中的容器**内部**（解决「VLayout 里加不进子件」）。
     #[allow(dead_code)] // 按容器末尾追加入口（拖入落位现走 insert_child_at 精确下标；保留本 API 供测试/后续）
     pub fn add_child_to(&mut self, ui_path: &str, node_text: &str) -> bool {
         let parent_path = ui_path_to_node(ui_path);
@@ -931,7 +934,7 @@ impl DesignCanvas {
         build_hitmap_from_fragment(&self.preview_fragment(), width, height)
     }
 
-    /// [`Self::pick_geometry`] 的缩放变体：以 [`Self::preview_fragment_at`] 构建布局树与命中索引，
+    /// `Self::pick_geometry` 的缩放变体：以 [`Self::preview_fragment_at`] 构建布局树与命中索引，
     /// 与注入 `preview_slot` 的缩放片段**同源同几何**——取点反查直接落在缩放后的坐标系里，
     /// 无需在调用侧再做一次坐标换算（拖拽增量则需按倍率反算，见 DesignerView::on_canvas_drag）。
     pub fn pick_geometry_at(&self, width: u32, height: u32, zoom: usize) -> (Vec<LayoutResult>, HitMap) {
@@ -988,7 +991,7 @@ impl DesignCanvas {
     /// **B5 拖拽改尺寸（固定基准版）**：以调用方持有的**拖动起点尺寸** `base_px` 累加**总增量**
     /// `delta_px`，归整后写回。
     ///
-    /// 与 [`Self::resize_by`] 的区别只在基准：`resize_by` 每次都从「当前已写回的值」起算，
+    /// 与 `Self::resize_by` 的区别只在基准：`resize_by` 每次都从「当前已写回的值」起算，
     /// 若逐帧小步调用（一次 mousemove 一个增量），每步都会被吸附回原格，累计位移永远攒不到
     /// 半格——表现为「粘滞、拖不动」。拖动路径必须用本函数，基准在按下时取一次、全程不变。
     pub fn resize_from(&mut self, ui_path: &str, dim: &str, base_px: f32, delta_px: f32) -> Option<u32> {
@@ -1032,7 +1035,7 @@ impl DesignCanvas {
         self.move_from(ui_path, (cx, cy), dx, dy)
     }
 
-    /// [`Self::move_by`] 的固定基准版：`base` 为**按下时**记下的位置，`dx`/`dy` 为自按下点的
+    /// `Self::move_by` 的固定基准版：`base` 为**按下时**记下的位置，`dx`/`dy` 为自按下点的
     /// **累计**位移（同 `resize_from`，避免逐帧增量各自吸附回原位造成的粘滞）。
     pub fn move_from(&mut self, ui_path: &str, base: (f32, f32), dx: f32, dy: f32) -> Option<(u32, u32)> {
         if !self.node_exists(ui_path) {
@@ -1109,7 +1112,7 @@ impl DesignCanvas {
     /// [`Self::set_rect`]），等宽/等高也不该把件推离原位。
     ///
     /// **整批一步撤销**：整组落位合并为一条撤销命令（零改动时批为空、不入栈）。
-    pub fn set_rect_many(&mut self, items: &[(String, (f32, f32, f32, f32))], with_pos: bool) -> usize {
+    pub fn set_rect_many(&mut self, items: &[RectItem], with_pos: bool) -> usize {
         let mut changed = 0usize;
         self.begin_batch();
         for (ui_path, rect) in items {

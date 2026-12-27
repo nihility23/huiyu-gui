@@ -32,7 +32,7 @@ pub struct PathLayout {
     pub path_source: PathSource,
     /// 分布模式
     pub distribute: DistributeMode,
-    /// 起始偏移比例 [0,1]（相移）
+    /// 起始偏移比例 `0,1`（相移）
     pub offset: f32,
     /// 子件朝向是否跟随切线
     pub rotate_along: bool,

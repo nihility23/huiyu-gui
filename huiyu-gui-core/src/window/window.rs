@@ -96,7 +96,7 @@ pub fn window_modal_decl(components: &[Component]) -> (bool, Option<String>) {
 static MAIN_THREAD_ID: std::sync::OnceLock<ThreadId> = std::sync::OnceLock::new();
 
 /// 由平台层在 winit 主线程（建窗 / 事件循环所在线程）尽早登记主线程 id；重复调用忽略。未登记时
-/// [`on_main_thread`] 恒为真，即一律走实时 winit 调用（与改动前逐字节一致，其它平台不受影响）。
+/// `on_main_thread` 恒为真，即一律走实时 winit 调用（与改动前逐字节一致，其它平台不受影响）。
 pub fn register_main_thread() {
     let _ = MAIN_THREAD_ID.set(thread::current().id());
 }
@@ -118,7 +118,7 @@ fn on_main_thread() -> bool {
     }
 }
 
-/// [`on_main_thread`] 的对外只读视图：供 core 其它模块（如 app 的 UI 消息处理）在调用
+/// `on_main_thread` 的对外只读视图：供 core 其它模块（如 app 的 UI 消息处理）在调用
 /// **winit 主线程专用接口**（`request_redraw` / `inner_size` / `scale_factor` / `id` 等，mac 上均
 /// `dispatch_sync` 回主线程）前做门控——UI 循环线程持窗口 Mutex 时调它们会与主线程争锁构成 ABBA 死锁。
 #[inline]
@@ -370,7 +370,7 @@ pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Bo
 /// - **开启** → GPU 光栅后端 [`WgpuRender`](huiyu_gui_render_wgpu::WgpuRender)。
 ///
 /// 另有 `render-vello-cpu`（用户侧经门面 feature `vello-cpu` 开启）：纯 CPU 的 vello 后端
-/// [`VelloCpuRender`](huiyu_gui_render_vello_cpu::VelloCpuRender)，与 tiny-skia 同为软渲、
+/// `VelloCpuRender``，与 tiny-skia 同为软渲、
 /// 复用同一份 softbuffer 呈现面，只替换光栅化实现。
 ///
 /// 同 [`create_present_surface`]：单开 `render-wgpu` 时渲染器需与呈现面共享 `GpuContext`，
@@ -584,6 +584,12 @@ impl WindowAttr{
             icon: config.icon.clone(),
             clear_color: parse_window_clear_color(&config.background_color),
         }
+    }
+}
+
+impl Default for WindowAttr {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -919,7 +925,7 @@ impl Window {
 
     /// 本窗呈现面的流层是否有「本帧必须提交」的理由（新帧到达 / 显示矩形变化）。
     ///
-    /// 存在的唯一理由：[`Application::render_dirty_window`] 的**零脏早退**。那条早退是为「鼠标划过
+    /// 存在的唯一理由：`Application::render_dirty_window` 的**零脏早退**。那条早退是为「鼠标划过
     /// 静止页面不空转重绘」而存在的正常路径，可它只看 UI 组件脏位——若层里有新视频帧而 UI 一个字
     /// 没变，早退会把 present 一起吃掉，表现为**静止页面上的视频定格**（正是独立呈现面要解决的问题）。
     /// 故渲染门在判定「能不能return」时额外问这一句。
@@ -957,7 +963,7 @@ impl Window {
     /// 免得等到下一帧全量分支才跟随（导航帧本身就带 present，不必多推一次重绘）。
     ///
     /// `raw` 为空串 = 新页面没写这条属性 ⇒ 回到「主题兜底」（与从未声明过逐位一致）；非法色值
-    /// 由 [`parse_window_clear_color`] 去重告警后同样回落主题，不静默、也不 panic。
+    /// 由 `parse_window_clear_color` 去重告警后同样回落主题，不静默、也不 panic。
     pub fn apply_window_background(&mut self, raw: &str) {
         let parsed = parse_window_clear_color(raw);
         if parsed == self.window_attr.clear_color {

@@ -93,7 +93,7 @@ fn run_pass(adb: &PathBuf, serial: &str, tag: &str, stream_gen: u64) -> bool {
             Some(stdout) => {
                 let mut read_any = false;
                 let lines = std::io::BufReader::new(stdout).lines();
-                for line in lines.flatten() {
+                for line in lines.map_while(Result::ok) {
                     push_line(&line);
                     read_any = true;
                     if GEN.load(Ordering::SeqCst) != stream_gen {

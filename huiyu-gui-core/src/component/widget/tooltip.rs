@@ -329,7 +329,7 @@ impl Tooltip {
 
     /// 生成一份可 move 进 Overlay 闭包的「几何 + 样式」快照。
     /// 此前 `Widget::render` 与 Overlay 闭包各抄了一遍定位/箭头/绘制算法，任一处
-    /// 改动都会让两条路径分叉；现在都只算一次并由 [`render_bubble`] 单点绘制。
+    /// 改动都会让两条路径分叉；现在都只算一次并由 `render_bubble` 单点绘制。
     pub fn plan(&self) -> BubblePlan {
         let (tw, th) = self.get_tooltip_size();
         let (tx, ty) = self.get_position();
@@ -373,6 +373,12 @@ impl Tooltip {
             });
 
         OverlayEntry { source_id, render_fn, click_fn, bounds }
+    }
+}
+
+impl Default for Tooltip {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -760,11 +766,13 @@ mod tests {
     struct Recorder {
         shapes: Vec<Shape>,
     }
+    type TrianglePts = ((i32, i32), (i32, i32), (i32, i32));
+    type RectFill = (i32, i32, i32, i32, (u8, u8, u8));
     impl Recorder {
         fn new() -> Self {
             Self { shapes: Vec::new() }
         }
-        fn triangles(&self) -> Vec<((i32, i32), (i32, i32), (i32, i32))> {
+        fn triangles(&self) -> Vec<TrianglePts> {
             self.shapes.iter().filter_map(|s| match s {
                 Shape::Triangle(ShapeAttr(t, _)) => Some(((t.p1.x, t.p1.y), (t.p2.x, t.p2.y), (t.p3.x, t.p3.y))),
                 _ => None,
@@ -773,7 +781,7 @@ mod tests {
         fn stroke_lines(&self) -> usize {
             self.shapes.iter().filter(|s| matches!(s, Shape::Line(_))).count()
         }
-        fn rect_fills(&self) -> Vec<(i32, i32, i32, i32, (u8, u8, u8))> {
+        fn rect_fills(&self) -> Vec<RectFill> {
             self.shapes.iter().filter_map(|s| match s {
                 Shape::Rectangle(ShapeAttr(r, attr)) => match &attr.fill_attr {
                     Some(f) => match &f.color_style {

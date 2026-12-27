@@ -1257,7 +1257,7 @@ fn parse_layout_unchecked(input: &str) -> Vec<Component> {
 /// 对 `.ui` 原文做**纯结构**校验：花括号配平 + `{{...}}` 插值闭合。
 ///
 /// 设计要点：
-/// - 用与运行期**同一个** logos 词法器（[`tokenize`] 的 RawToken）取 token 流，
+/// - 用与运行期**同一个** logos 词法器（`tokenize` 的 RawToken）取 token 流，
 ///   字符串字面量、反引号模板、`{{...}}` 整段插值、注释都已整体成 token 或被跳过，
 ///   因此其中的 `{` / `}` 不会被误计——这正是对原文数括号做不到的。
 /// - 只校语法结构，**不碰语义**（tag 拼错、属性名拼错仍会解成未知组件，属另一类问题）。
@@ -1798,7 +1798,6 @@ mod tests {
             "url() 函数值应解析为 AttrValue::Url，实际={:?}", a.get("background"));
     }
 
-    #[test]
     #[test]
     fn malformed_url_fn_does_not_panic() {
         let comps = parse_layout(r#"Box { background: url("res/a.png" width: 10px }"#);

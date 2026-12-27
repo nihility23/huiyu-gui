@@ -2,6 +2,45 @@
 //! 提供弹出式日期选择器：输入框 + 悬浮在最上层的日历面板（Overlay）
 //! 点击输入框弹出日历面板，面板内可切换月份并点选日期，选中后自动收起
 
+/// `render_panel` 的参数包，避免长参数列表。
+/// `render_month_column` 的参数包，避免长参数列表。
+pub struct MonthColumnArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub col_x: f32,
+    pub panel_y: f32,
+    pub col_w: f32,
+    pub view_year: i32,
+    pub view_month: u32,
+    pub selected_day: Option<u32>,
+    pub today: (i32, u32, u32),
+    pub hovered_cell: Option<usize>,
+    pub hover_prev: bool,
+    pub hover_next: bool,
+    pub range_mode: bool,
+    pub anchor_key: Option<i64>,
+    pub end_key: Option<i64>,
+    pub band: Option<(i64, i64)>,
+}
+
+pub struct PanelRenderArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub panel_x: f32,
+    pub panel_y: f32,
+    pub panel_w: f32,
+    pub view_year: i32,
+    pub view_month: u32,
+    pub view2_year: i32,
+    pub view2_month: u32,
+    pub selected_day: Option<u32>,
+    pub today: (i32, u32, u32),
+    pub hovered_cell: Option<usize>,
+    pub hover_prev: i32,
+    pub hover_next: i32,
+    pub range_mode: bool,
+    pub anchor_key: Option<i64>,
+    pub end_key: Option<i64>,
+}
+
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
@@ -638,13 +677,7 @@ impl DatePicker {
                 };
                 let hover_prev = hover_prev_shared.load(Ordering::Relaxed);
                 let hover_next = hover_next_shared.load(Ordering::Relaxed);
-                DatePicker::render_panel(
-                    render, panel_x, panel_y, panel_w,
-                    view_year, view_month, view2_year, view2_month,
-                    selected, (ty, tm, td),
-                    hovered_cell, hover_prev, hover_next,
-                    range_mode, anchor_key, end_key,
-                );
+                DatePicker::render_panel(PanelRenderArgs { render, panel_x, panel_y, panel_w, view_year, view_month, view2_year, view2_month, selected_day: selected, today: (ty, tm, td), hovered_cell, hover_prev, hover_next, range_mode, anchor_key, end_key });
             });
 
         let (ix, iw, ih) = (self.x, self.width, self.height);
@@ -661,24 +694,8 @@ impl DatePicker {
     }
 
     /// 渲染日历面板（Overlay 层，坐标为屏幕坐标）。范围模式为左右两月历并排。
-    fn render_panel(
-        render: &mut dyn Render,
-        panel_x: f32,
-        panel_y: f32,
-        panel_w: f32,
-        view_year: i32,
-        view_month: u32,
-        view2_year: i32,
-        view2_month: u32,
-        selected_day: Option<u32>,
-        today: (i32, u32, u32),
-        hovered_cell: Option<usize>,
-        hover_prev: i32,
-        hover_next: i32,
-        range_mode: bool,
-        anchor_key: Option<i64>,
-        end_key: Option<i64>,
-    ) {
+    fn render_panel(args: PanelRenderArgs<'_>) {
+    let PanelRenderArgs { render, panel_x, panel_y, panel_w, view_year, view_month, view2_year, view2_month, selected_day, today, hovered_cell, hover_prev, hover_next, range_mode, anchor_key, end_key } = args;
         let theme = crate::theme::get_theme();
 
         // 面板背景（范围模式为两列总宽）
@@ -721,46 +738,18 @@ impl DatePicker {
 
         // 左列（单选面板 / 范围模式的开始列）
         let left_local_hover = if h_panel == Some(0) { h_cell } else { None };
-        Self::render_month_column(
-            render, panel_x, panel_y, col_w,
-            view_year, view_month,
-            if range_mode { None } else { selected_day },
-            today, left_local_hover,
-            hover_prev == 1, hover_next == 1,
-            range_mode, anchor_key, end_key, band,
-        );
+        Self::render_month_column(MonthColumnArgs { render, col_x: panel_x, panel_y, col_w, view_year, view_month, selected_day: if range_mode { None } else { selected_day }, today, hovered_cell: left_local_hover, hover_prev: hover_prev == 1, hover_next: hover_next == 1, range_mode, anchor_key, end_key, band });
 
         // 右列（仅范围模式）
         if range_mode {
             let right_local_hover = if h_panel == Some(1) { h_cell } else { None };
-            Self::render_month_column(
-                render, panel_x + col_w, panel_y, col_w,
-                view2_year, view2_month,
-                None, today, right_local_hover,
-                hover_prev == 2, hover_next == 2,
-                range_mode, anchor_key, end_key, band,
-            );
+            Self::render_month_column(MonthColumnArgs { render, col_x: panel_x + col_w, panel_y, col_w, view_year: view2_year, view_month: view2_month, selected_day: None, today, hovered_cell: right_local_hover, hover_prev: hover_prev == 2, hover_next: hover_next == 2, range_mode, anchor_key, end_key, band });
         }
     }
 
     /// 渲染单个月历列（头部 + 星期 + 日期单元格，含范围高亮）
-    fn render_month_column(
-        render: &mut dyn Render,
-        col_x: f32,
-        panel_y: f32,
-        col_w: f32,
-        view_year: i32,
-        view_month: u32,
-        selected_day: Option<u32>,
-        today: (i32, u32, u32),
-        hovered_cell: Option<usize>,
-        hover_prev: bool,
-        hover_next: bool,
-        range_mode: bool,
-        anchor_key: Option<i64>,
-        end_key: Option<i64>,
-        band: Option<(i64, i64)>,
-    ) {
+    fn render_month_column(args: MonthColumnArgs<'_>) {
+    let MonthColumnArgs { render, col_x, panel_y, col_w, view_year, view_month, selected_day, today, hovered_cell, hover_prev, hover_next, range_mode, anchor_key, end_key, band } = args;
         let theme = crate::theme::get_theme();
 
         // 头部：年月

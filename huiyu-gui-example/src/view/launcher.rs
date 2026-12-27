@@ -299,9 +299,9 @@ mod tests {
         None
     }
 
-    fn grid_layout_result<'a>(
-        results: &'a [huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult],
-    ) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult> {
+    fn grid_layout_result(
+        results: &[huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult],
+    ) -> Option<&huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult> {
         for r in results {
             if r.name == "GridLayout" { return Some(r); }
             if let Some(found) = grid_layout_result(&r.children) { return Some(found); }
@@ -315,7 +315,7 @@ mod tests {
         use huiyu_gui::huiyu_gui_ui::tree::{locate::locate, tokenizer::parse_layout};
 
         let v = global_api::create_view("ui/ac/launcher").expect("launcher not registered");
-        let mut tree = parse_layout(&v.get_ui_content());
+        let mut tree = parse_layout(v.get_ui_content());
         let grid = grid_component_mut(&mut tree).expect("missing GridLayout");
         let rep_idx = grid.children.iter().position(|c| c.tag == "Repeater").expect("missing Repeater");
         let delegate = grid.children[rep_idx].children[0].clone();

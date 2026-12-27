@@ -785,7 +785,8 @@ pub(crate) fn stalled_dump() -> String {
         None => return "state-locked(possible-owner-deadloop)".to_string(),
     };
     let now = crate::common::time_compat::Instant::now();
-    let rows: Vec<(ViewId, &'static str, u128, String, usize, u64, Option<String>)> = st
+    type ProbeRow = (ViewId, &'static str, u128, String, usize, u64, Option<String>);
+    let rows: Vec<ProbeRow> = st
         .probes
         .iter()
         .map(|(v, p)| {
@@ -1218,6 +1219,7 @@ pub(crate) fn should_yield(done: usize, backlog: bool, limit: usize) -> bool {
 ///
 /// 为什么要把「取消」与「排空」分开：两者对任务都是「退出循环」，但对**日志**是两件事——
 /// 排空是常态（一行不写），取消必须留下 `perf|callback.cancel`。
+#[allow(clippy::large_enum_variant)] // 事件枚举布局稳定，不改外部形态
 enum Tick {
     /// 取下了一条，随附本轮竞速用的取消令牌。
     Run(PendingCallback, Arc<CancelToken>),
@@ -1323,7 +1325,7 @@ pub const CANCEL_REPORT_CAP: usize = 32;
 
 /// 一条「丢弃回执」：哪次取消、丢了多少条、当时停在哪。
 ///
-/// 字段与 `perf|callback.cancel` 那行**同源同义**（同一份 [`PurgeInfo`]），故日志与回执可以
+/// 字段与 `perf|callback.cancel` 那行**同源同义**（同一份 `PurgeInfo`），故日志与回执可以
 /// 逐字对照——这正是判据「回执 `queued` 与日志一致」的可验证形态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancelReport {
@@ -1331,7 +1333,7 @@ pub struct CancelReport {
     pub view_id: ViewId,
     /// 被打断的 handler 名（无探针时为空串）。
     pub handler: String,
-    /// 取消前停在哪一档（[`Phase::as_str`] 取值；无探针时为 `unknown`）。
+    /// 取消前停在哪一档（`Phase::as_str` 取值；无探针时为 `unknown`）。
     pub phase: &'static str,
     /// 已完成轮数。
     pub rounds: u64,
@@ -1548,7 +1550,7 @@ tokio::task_local! {
 /// 业务侧的回调取消句柄。
 ///
 /// 只能在回调体里经 [`current_cancel_handle`] 取得；内部是  令牌的 `Arc` 克隆，因此
-/// 「句柄看到已取消」与「[`run_view_queue`] 的竞速分支胜出」是同一个事实，不存在两条链
+/// 「句柄看到已取消」与「`run_view_queue` 的竞速分支胜出」是同一个事实，不存在两条链
 /// 互相不知道的情况。`Clone` 是廉价的（一次 `Arc` 自增），可以带着它去别的任务里等。
 #[derive(Clone)]
 pub struct CancelHandle {
@@ -1572,9 +1574,9 @@ impl CancelHandle {
     /// 等到取消发生：已取消则立即返回，否则挂起到被置位。
     ///
     /// 用法是丢进 `tokio::select!` 与自己的业务 await 竞速，从而在**让出点**提前收摊
-    /// （这正是旧 `AtomicBool` 做不到的那一半，见 [`CancelToken`] 文档）。
+    /// （这正是旧 `AtomicBool` 做不到的那一半，见 `CancelToken` 文档）。
     /// 本轮挂过超时预算时，到点也走这条分支（预算被折算成一次取消，见
-    /// [`CancelToken::wait_cancelled`]）。
+    /// `CancelToken::wait_cancelled`）。
     pub async fn cancelled(&self) {
         self.token.wait_cancelled().await
     }
@@ -1586,7 +1588,7 @@ impl CancelHandle {
     /// 数据源是  那条进程级回执队列（**合并实现，不另建一份存储**），按 `view_id` 过滤后
     /// 取最近一条，**只 peek 不取走**。
     ///
-    /// ⚠ 与 [`take_cancel_reports`] 是同一条队列的两个消费口：业务若已把补偿线索 drain 走，
+    /// ⚠ 与 `take_cancel_reports` 是同一条队列的两个消费口：业务若已把补偿线索 drain 走，
     /// 这里就读不到那条现场了（框架不为了句柄再存一份重复数据）。
     pub fn last_cancel(&self) -> Option<CancelReport> {
         latest_report_in(&state(), self.view_id)
@@ -3290,7 +3292,7 @@ mod tests {
         }
         assert_eq!(done, PUMP_YIELD_ROUNDS, "积压不空时应让满配额（旧的「一拍一轮」限额已放开）");
         assert!(!should_yield(0, true, 0), "`HYGUI_CB_YIELD_ROUNDS=0` ⇒ 彻底不让出，env 开关须真的有效");
-        assert!(PUMP_YIELD_ROUNDS >= 4, "配额小到接近 1 等于没改：同拍齐发的定时器须能在当拍排空");
+        const { assert!(PUMP_YIELD_ROUNDS >= 4, "配额小到接近 1 等于没改：同拍齐发的定时器须能在当拍排空"); }
     }
 
     /// `advice §6.1` 的行为门禁：把「让出」与「回调任务每轮跑掉一条」拼起来看收敛——

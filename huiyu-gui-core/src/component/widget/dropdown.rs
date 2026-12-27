@@ -358,13 +358,11 @@ impl Dropdown {
     /// 面板可见高度（超过 MAX_DROPDOWN_ROWS 时钳制）
     pub fn panel_visible_height(&self) -> f32 {
         let mut h = 0.0f32;
-        let mut count = 0usize;
-        for it in &self.items {
+        for (count, it) in self.items.iter().enumerate() {
             if count >= Self::MAX_DROPDOWN_ROWS {
                 break;
             }
             h += if it.separator { Self::SEP_H } else { Self::ITEM_H };
-            count += 1;
         }
         h + Self::PANEL_PAD_Y * 2.0
     }
@@ -875,7 +873,7 @@ impl Clickable for Dropdown {
                 // 计算命中的菜单项索引（相对内容坐标系：面板顶部 + 内边距 − 滚动偏移）
                 let rel_y = my - py - Self::PANEL_PAD_Y + self.panel_scroll_value();
                 let mut top = 0.0f32;
-                for (_i, item) in self.items.iter().enumerate() {
+                for item in self.items.iter() {
                     let h = if item.separator { Self::SEP_H } else { Self::ITEM_H };
                     if rel_y >= top && rel_y < top + h {
                         // 禁用项 / 分割线：不派发

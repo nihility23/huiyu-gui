@@ -319,15 +319,12 @@ static DEF_CACHE: std::sync::Mutex<Option<(String, Vec<RustFn>)>> = std::sync::M
 /// 取工程根下的 Rust 回调定义（带根路径缓存；`force = true` 强制重扫）。
 pub fn cached_rust_defs(root: &Path, force: bool) -> Vec<RustFn> {
     let key = root.to_string_lossy().replace('\\', "/").to_lowercase();
-    if !force {
-        if let Ok(g) = DEF_CACHE.lock() {
-            if let Some((cached_key, defs)) = g.as_ref() {
-                if *cached_key == key {
+    if !force
+        && let Ok(g) = DEF_CACHE.lock()
+            && let Some((cached_key, defs)) = g.as_ref()
+                && *cached_key == key {
                     return defs.clone();
                 }
-            }
-        }
-    }
     let defs = scan_rust_callbacks(root);
     if let Ok(mut g) = DEF_CACHE.lock() {
         *g = Some((key, defs.clone()));

@@ -69,7 +69,7 @@ impl Breadcrumb {
 
     /// 批量添加多个导航项（仅包含标签，无链接）
     pub fn add_items(&mut self, items: Vec<&str>) {
-        for (_i, label) in items.iter().enumerate() {
+        for label in items.iter() {
             self.add_item(label, None);
         }
     }

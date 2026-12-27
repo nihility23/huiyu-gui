@@ -116,9 +116,7 @@ pub fn selected_device() -> Option<DeviceInfo> {
 pub fn clamp_selected() {
     let len = DEVICES.lock().map(|g| g.len()).unwrap_or(0);
     let cur = SELECTED.load(Ordering::Relaxed);
-    if len == 0 {
-        SELECTED.store(0, Ordering::Relaxed);
-    } else if cur >= len {
+    if len == 0 || cur >= len {
         SELECTED.store(0, Ordering::Relaxed);
     }
 }

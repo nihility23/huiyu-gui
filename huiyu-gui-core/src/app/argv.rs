@@ -1,12 +1,12 @@
 //! 命令行 argv 预解析 + 进程级应用可读参数表
 //!
 //! 桌面入口（`app_main!` 展开的 `desktop_main`）在 `Application::new()` **之前**调用
-//! [`pre_parse`]，把 `std::env::args()` 归成两张进程级表，供应用与框架各自读取：
+//! `pre_parse`，把 `std::env::args()` 归成两张进程级表，供应用与框架各自读取：
 //!
-//! - **框架保留位** [`framework_args`]：以 [`FRAMEWORK_PREFIX`]（`--hy-`）起头的实参。目前只有
-//!   [`FRAMEWORK_START_VIEW`]（`--hy-start-view=<ui_name>`）被赋予语义，其余一期仅识别、
+//! - **框架保留位** `framework_args`：以 `FRAMEWORK_PREFIX`（`--hy-`）起头的实参。目前只有
+//!   `FRAMEWORK_START_VIEW`（`--hy-start-view=<ui_name>`）被赋予语义，其余一期仅识别、
 //!   预留（为后续 `--hy-theme` / `--hy-locale` 等留出命名空间，避免与应用参数撞名）；
-//! - **应用可读表** [`app_args`]：其余实参（不含 `argv[0]` 程序名），**保序**呈现给应用自解析。
+//! - **应用可读表** `app_args`：其余实参（不含 `argv[0]` 程序名），**保序**呈现给应用自解析。
 //!
 //! ## `--` 分隔（POSIX 约定）
 //! 首个独立的 `--` 之后的一切**原样透传**进应用可读表（**即便形如 `--hy-*` 也按字面归应用**，框架不再解释）；
@@ -14,7 +14,7 @@
 //!
 //! ## 跨平台口径（写死、不留「应该支持」）
 //! `pre_parse` 只在**桌面**入口被调用；Web/Android/iOS 的入口**不调**本模块（`std::env::args()` 在 wasm
-//! 不适用、移动端实参语义另议）⇒ 那些 target 上 [`app_args`] / [`framework_args`] 恒为**空表**（从未写入）。
+//! 不适用、移动端实参语义另议）⇒ 那些 target 上 `app_args` / `framework_args` 恒为**空表**（从未写入）。
 //! 文档见 app-args 文档「不适用」条。本模块逻辑本身平台中立、纯 std、可无头单测。
 
 use std::sync::{OnceLock, RwLock};

@@ -51,7 +51,7 @@ impl UiBuilder {
     /// 
     /// # 返回值
     /// 返回每个组件的布局结果列表
-    pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
+    pub fn locate(tree: &[Component]) -> Vec<LayoutResult> {
         locate(tree)
     }
 
@@ -62,7 +62,7 @@ impl UiBuilder {
     /// 
     /// # 返回值
     /// 返回包含窗口配置的定位结果
-    pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
+    pub fn locate_with_window_config(tree: &[Component]) -> LocateResult {
         locate_with_window_config(tree)
     }
 
@@ -75,7 +75,7 @@ impl UiBuilder {
     /// 
     /// # 返回值
     /// 返回包含窗口配置的定位结果
-    pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
+    pub fn locate_with_window_config_and_size(tree: &[Component], width: u32, height: u32) -> LocateResult {
         locate_with_window_config_and_size(tree, width, height)
     }
 

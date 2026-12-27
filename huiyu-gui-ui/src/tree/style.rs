@@ -499,7 +499,7 @@ fn matches_chain(parts: &[SimpleSelector], target: &Component, ancestors: &[Ance
 
 /// 记录每个组件的**原始 inline 样式属性**（在首次应用 Style 之前抓一次，component.id 全局唯一）。
 /// 运行期切换皮肤分组时先按此表还原 inline，再重放新规则，保证幂等、不把旧皮肤残留当 inline。
-/// 伪类属性以 `"桶:键"` 编码（见 [`snap_key`]）。
+/// 伪类属性以 `"桶:键"` 编码（见 `snap_key`）。
 pub type InlineStyleSnapshot = HashMap<u64, HashMap<String, AttrValue>>;
 
 /// 取组件某桶的 inline 样式属性（桶为空表示常规 `attributes`）。

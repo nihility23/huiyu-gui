@@ -1,6 +1,6 @@
 //!
 //! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/microphone`）。
-//! 演示**非 DSL 组件** [`Microphone`]（core 内静态门面，四端各有一套采集后端）：
+//! 演示**非 DSL 组件** `Microphone`（core 内静态门面，四端各有一套采集后端）：
 //!
 //! 1. 「刷新设备」→ `microphone_list_devices` 只读枚举（原生由 cpal 当场枚举设备表，
 //!    不碰设备也不开流、不会弹授权；Web 受浏览器限制，**首次多半为空**，要等一次授权后
@@ -443,7 +443,7 @@ impl MicrophoneView {
     #[callback]
     async fn on_frame_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        if self.tick % LEVEL_EVERY != 0 {
+        if !self.tick.is_multiple_of(LEVEL_EVERY) {
             return;
         }
         let open = global_api::microphone_is_open(MIC_ID);
@@ -487,7 +487,7 @@ impl MicrophoneView {
             "原始 RMS {:.3}（{:.1} dBFS） · 峰值 {:.3} · 送出 RMS {:.3}",
             level, db, peak, out
         );
-        if self.tick % STATS_EVERY == 0 {
+        if self.tick.is_multiple_of(STATS_EVERY) {
             self.reload_capture();
         }
     }

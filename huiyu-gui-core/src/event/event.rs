@@ -203,7 +203,7 @@ pub enum EventType {
     /// 命中判定已一律使用 `crate::event::Shortcut` 枚举，不再比较字符串。
     /// 与 `KeyDown` 的区别：**不要求任何组件聚焦**——只要窗口在前台即派发，
     /// 供声明 `@globalkeydown` 的组件（通常是 shell/根容器）或经
-    /// [`WidgetFactory::register_global_shortcut`] 注册的快捷键触发。
+    /// `WidgetFactory::register_global_shortcut` 注册的快捷键触发。
     GlobalKeyDown,
     /// 应用内全局键盘释放事件（与 `GlobalKeyDown` 对称，value=组合编码）
     GlobalKeyUp,
@@ -224,7 +224,7 @@ pub enum EventType {
     Command,
     ///  Dropdown 面板显隐变化事件（value = "true"/"false"）。
     VisibleChange,
-    /// -B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
+    /// -B 后台任务结果回投事件（**不注册 DSL 名**，见 `EventType::from_str` 的说明）。
     ///
     /// 由 `app::background_task` 在后台段算完后经 [`UiMessage::TaskDone`] 投回 UI 泵、再按 token
     /// 派发给出 done handler：`value = Some(U64(token))`，载荷本体在进程侧表里，由
@@ -257,7 +257,7 @@ pub enum EventType {
     ///  后台任务取消回投事件（**不注册 DSL 名**，同 [`EventType::TaskDone`]）。
     ///
     /// `Task::cancel(token)` 受理后置位取消，并立刻回投本事件（而不是等后台段跑完）：
-    /// done handler 仍然被调一次，但 `Task::take` 只返回 [`TaskOutcome::Cancelled`]，
+    /// done handler 仍然被调一次，但 `Task::take` 只返回 `TaskOutcome::Cancelled`，
     /// 没有任何载荷——结果已在取消时被丢弃。这样「取消」也有一条确定的回调时机，
     /// 业务可在同一处统一切回载入态，不必靠猜。
     ///
@@ -372,7 +372,7 @@ pub struct Event {
     /// 行模板子件 `@click` 的 handler 名，与 `value`（可为行数据/其它载荷）**解耦**。
     ///
     /// 仅 Tree/Table 的「子件事件」写入（顶层派发链、ScrollView 内层、Splitter 面板三处），其余事件恒 `None`。
-    /// [`crate::ui::widget_factory::WidgetFactory::callback_route`] 读取优先级为
+    /// `crate::ui::widget_factory::WidgetFactory::callback_route` 读取优先级为
     /// 「① 本字段 → ② `(widget_id,event_type)` 路由表 → ③ `event.value` 兜底」；有了它，行模板子件点击
     /// 才能命中子件 handler 而非被同 id 的行级 `@click` 路由抢占（点「编辑」只高亮不弹框的根因）。
     /// 行事件不设本字段 ⇒ 仍命中行级 handler ⇒ 子件点击时行级与子件 handler 都触发（冒泡语义）。

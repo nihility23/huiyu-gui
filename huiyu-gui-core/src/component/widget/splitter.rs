@@ -1,6 +1,28 @@
 //! 分隔器控件模块
 //! 提供可拖拽的分隔条，用于分隔两个可视区域
 
+/// `flow_horizontal` 的参数包，避免长参数列表。
+/// `flow_vertical` 的参数包，避免长参数列表。
+pub struct FlowVerticalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+}
+
+pub struct FlowHorizontalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+}
+
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::widget_trait::WidgetPtr;
@@ -523,7 +545,8 @@ impl Splitter {
         self.panel_roots.clear();
         self.panel_hosts.clear();
         // (面板索引, 该面板承载子件, 双方向 px 下限 `(min-width, min-height)`, 宿主声明影子节点)
-        let mut plan: Vec<(usize, Vec<Component>, (f32, f32), Component)> = Vec::new();
+        type PanelPlan = (usize, Vec<Component>, (f32, f32), Component);
+        let mut plan: Vec<PanelPlan> = Vec::new();
         let has_panel = kids.iter().any(|k| k.tag == "SplitterPanel");
         if has_panel {
             let mut pi = 0usize;
@@ -776,7 +799,7 @@ impl Splitter {
             if roots.len() == 1 && Self::is_layout_container(&roots[0].tag) {
                 self.flow_subtree(&roots[0], px, py, pw, ph);
             } else {
-                self.flow_vertical(&host, &roots, px, py, pw, ph, 0.0);
+                self.flow_vertical(FlowVerticalArgs { container: &host, kids: &roots, x: px, y: py, w: pw, h: ph, space: 0.0 });
             }
         }
     }
@@ -790,12 +813,12 @@ impl Splitter {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             // 容器本身铺满当前区域
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
+            self.flow_vertical(FlowVerticalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space });
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
+            self.flow_horizontal(FlowHorizontalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space });
         } else if layout_util::is_stack_family(tag) {
             // 同族扩散面：叠放族此前不在本白名单 ⇒ `create_flow` 把它当叶子建进
             // self.children、`flow_subtree` 也只给它一个矩形，页子件**从没被创建**。
@@ -820,7 +843,8 @@ impl Splitter {
     /// 缺省档（未声明 ⇒ `(0, 0)`、贴左）逐位等于改造前——未写宽度的子件本就撑满面板。
     /// 注意**面板本身**的分配（`panel_rect` 按 ratio/px 下限切主轴、交叉轴恒满幅）不在此面内，
     /// 那一段没有余量可分布，属交叉轴/主轴语义的**不适用**项。
-    fn flow_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+    fn flow_vertical(&mut self, args: FlowVerticalArgs<'_>) {
+    let FlowVerticalArgs { container, kids, x, y, w, h, space } = args;
         // hidden 子件不占位、也不占 gap（此前既跳过判断也没有，hidden 兄弟会留空洞）。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -842,8 +866,7 @@ impl Splitter {
         let main_slack = if mp_height_present { 0.0 } else { weight_available };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_y = y + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -860,7 +883,6 @@ impl Splitter {
             let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
             self.flow_subtree(kid, child_x, child_y, child_w, child_h);
             child_y += child_h;
-            placed += 1;
         }
     }
 
@@ -868,7 +890,8 @@ impl Splitter {
     ///
     /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 与 [`Self::flow_vertical`] 对称；未声明时 `(0, 0)` + 贴顶，逐位不变。
-    fn flow_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+    fn flow_horizontal(&mut self, args: FlowHorizontalArgs<'_>) {
+    let FlowHorizontalArgs { container, kids, x, y, w, h, space } = args;
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -889,8 +912,7 @@ impl Splitter {
         let main_slack = if mp_width_present { 0.0 } else { remaining };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_x = x + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -906,7 +928,6 @@ impl Splitter {
             let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
             self.flow_subtree(kid, child_x, child_y, child_w, child_h);
             child_x += child_w;
-            placed += 1;
         }
     }
 

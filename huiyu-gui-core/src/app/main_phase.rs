@@ -13,7 +13,7 @@
 //!
 //! ## 怎么用
 //!
-//! 平台 handler 在自己的各分支上打标，成对的用 [`enter`]（返回的 guard 在 drop 时恢复上一档，
+//! 平台 handler 在自己的各分支上打标，成对的用 `enter`（返回的 guard 在 drop 时恢复上一档，
 //! 因此嵌套安全：`EventDispatch → FullDraw → EventDispatch → Idle`）：
 //!
 //! ```ignore

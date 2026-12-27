@@ -1,6 +1,17 @@
 //! 分割线控件模块
 //! 提供水平/垂直分割线组件，支持虚线样式和文本标签
 
+/// `draw_dashed_line` 的参数包，避免长参数列表。
+pub struct DrawDashedLineArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub dash_len: f32,
+    pub gap_len: f32,
+}
+
 use crate::component::widget::common::LayoutDirection;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -233,10 +244,10 @@ impl Divider {
                 self.draw_solid_line(render, x1, y1, x2, y2);
             }
             DividerStyle::Dashed => {
-                self.draw_dashed_line(render, x1, y1, x2, y2, 8.0, 4.0);
+                self.draw_dashed_line(DrawDashedLineArgs { render, x1, y1, x2, y2, dash_len: 8.0, gap_len: 4.0 });
             }
             DividerStyle::Dotted => {
-                self.draw_dashed_line(render, x1, y1, x2, y2, 2.0, 4.0);
+                self.draw_dashed_line(DrawDashedLineArgs { render, x1, y1, x2, y2, dash_len: 2.0, gap_len: 4.0 });
             }
         }
     }
@@ -259,7 +270,8 @@ impl Divider {
     }
 
     /// 绘制虚线/点线
-    fn draw_dashed_line(&self, render: &mut dyn Render, x1: f32, y1: f32, x2: f32, y2: f32, dash_len: f32, gap_len: f32) {
+    fn draw_dashed_line(&self, args: DrawDashedLineArgs<'_>) {
+    let DrawDashedLineArgs { render, x1, y1, x2, y2, dash_len, gap_len } = args;
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.color)));
         let t = self.effective_thickness();

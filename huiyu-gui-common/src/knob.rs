@@ -6,20 +6,20 @@
 //! `HYGUI_SCROLL_BLIT` 用正向白名单、`HYGUI_WIDGET_ROW_DIRTY` 只认 `"0"`。取值行为
 //! 随 crate 而变对使用者是纯坑。本模块提供唯一的两套口径，全部开关共用：
 //!
-//! - **布尔**（[`env_flag`] / [`TriKnob`] / [`perf_enabled`]）：trim 后为
+//! - **布尔**（`env_flag` / `TriKnob` / `perf_enabled`）：trim 后为
 //!   `"0"` / `"false"` / `"off"` / `"no"` / 空串 ⇒ **关**；其余任意非空值 ⇒ **开**；
 //!   未设置 ⇒ 由调用方给的缺省档。
-//! - **数值**（[`env_parsed`]）：trim 后 `parse` 成功 ⇒ 覆盖值；失败或未设置 ⇒ 缺省。
+//! - **数值**（`env_parsed`）：trim 后 `parse` 成功 ⇒ 覆盖值；失败或未设置 ⇒ 缺省。
 //!
 //! 另有三件公共设施：
-//! - [`TriKnob`]：三态旋钮（未决 / 强制开 / 强制关），进程内 `set` 优先于环境变量——
+//! - `TriKnob`：三态旋钮（未决 / 强制开 / 强制关），进程内 `set` 优先于环境变量——
 //!   「同页 A/B」验收口径（Roadmap §6.5）要求一次进程内能来回切两档，`OnceLock` 做不到。
-//!   优化**转正固化**后用 [`TriKnob::fixed`]（不读环境变量、只受进程内 `set` 影响）；
-//! - [`perf_enabled`] / [`force_perf`]：`HYGUI_PERF` 插桩总门的唯一实现（原 core /
+//!   优化**转正固化**后用 `TriKnob::fixed`（不读环境变量、只受进程内 `set` 影响）；
+//! - `perf_enabled` / `force_perf`：`HYGUI_PERF` 插桩总门的唯一实现（原 core /
 //!   tiny-skia / wgpu 三处复刻，wasm 无 env 能力恒关）；
-//! - [`env_present`]：判断某变量是否被**显式**设置（不含取值），供「显式设置跳过自适应门」
+//! - `env_present`：判断某变量是否被**显式**设置（不含取值），供「显式设置跳过自适应门」
 //!   这类语义使用。
-//! - [`diag_group`] / `HYGUI_DIAG`：复合诊断预设——一行打开一组默认关的布尔取证开关
+//! - `diag_group` / `HYGUI_DIAG`：复合诊断预设——一行打开一组默认关的布尔取证开关
 //!   （`perf` / `trace` / `all`），细粒度变量显式设置优先；只收布尔开关，数值阈值仍是独立参数。
 //!
 //! **2026-12-12 A 组固化批次**：默认已开的性能旋钮（C1 `HYGUI_BAND_CULL`、C2′
@@ -30,7 +30,7 @@
 //! 详情见 ReadMe 附录 A「已固化」标记行。
 //!
 //! 复杂格式开关（如 `HYGUI_CALLBACK_GATE` 的门表、已移除的 `HYGUI_TEXT_SUBPIXEL_ORDER` 枚举、
-//! `HYGUI_SURFACE=softbuffer` 的字面量匹配）不走布尔口径，由各自模块用 [`env_raw`] 解析，
+//! `HYGUI_SURFACE=softbuffer` 的字面量匹配）不走布尔口径，由各自模块用 `env_raw` 解析，
 //! 但取值口径仍以本文档为准并记录在 ReadMe「运行期开关速查」。
 
 /// 读原始环境变量（trim 前）。wasm32 无 env 能力恒 `None`——所有调用方因此天然获得

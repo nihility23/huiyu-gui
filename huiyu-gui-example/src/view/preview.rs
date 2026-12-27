@@ -1,6 +1,6 @@
 //! 文档预览示例（Preview）
 //!
-//! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/preview`）。主体是一个 [`Preview`]
+//! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/preview`）。主体是一个 `Preview`
 //! 组件：把 `src` 指向的文档（`pdf` / `word` / `excel` / `markdown`）渲染成真实视觉页面位图，
 //! 画进组件矩形——与 `Image`/`Video` 同源的软件渲染模型，不走任何平台原生视图。
 //!

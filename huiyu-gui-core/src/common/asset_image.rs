@@ -6,7 +6,7 @@
 //! Web/Android 注入内嵌 provider 后，图片组件无需任何改动即可读内嵌资源。
 //!
 //! 缓存**以源路径为键、不做新鲜度校验** ⇒ 同名覆盖不会自动显新图。
-//! 配套的出口是本模块的 [`invalidate`] / [`invalidate_prefix`] / [`clear_all`]
+//! 配套的出口是本模块的 `invalidate` / `invalidate_prefix` / `clear_all`
 //! （门面见 `global_api::invalidate_image_cache*`）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -189,7 +189,7 @@ fn decode_svg_rgba(bytes: &[u8]) -> Option<(Arc<Vec<u8>>, u32, u32)> {
     );
     let mut data = pixmap.data().to_vec();
     // 预乘 → 非预乘：alpha==0 保持 RGB 为 0，alpha==255 无需处理，其余按 255/a 还原。
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 0 || a == 255 {
             continue;
@@ -204,10 +204,10 @@ fn decode_svg_rgba(bytes: &[u8]) -> Option<(Arc<Vec<u8>>, u32, u32)> {
 
 /// 从资源路径加载并解码为 RGBA8；失败返回 `None` 并记日志（同一路径只 `warn` 一次）。
 ///
-/// 命中 [`DECODE_CACHE`] 时直接复用已解码像素（仅克隆 Arc），跳过文件读取与解码。
+/// 命中 `DECODE_CACHE` 时直接复用已解码像素（仅克隆 Arc），跳过文件读取与解码。
 ///
 /// `path` 为 `http(s)://` 时走框架内置 [`http_fetch`](super::http_fetch) 取远端字节（仅原生 target，
-/// 明文 `http://`），同样按 URL 为键进 [`DECODE_CACHE`]；wasm 下远程取图降级为加载失败。
+/// 明文 `http://`），同样按 URL 为键进 `DECODE_CACHE`；wasm 下远程取图降级为加载失败。
 ///
 /// **空路径（含纯空白）按「未指定图片」静默处理**：绑定字段尚未有值时（如未截屏的
 /// `src: {{screenshot_path}}`、无 icon 的按钮）为空是合法状态而非错误，不得向 AssetProvider

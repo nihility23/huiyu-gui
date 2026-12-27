@@ -15,7 +15,7 @@
 //! - 连接/读/写均设超时，防远端挂死拖垮调用线程。
 //!
 //! ⚠ Web(wasm32) 无可用 `std::net`（调用即不可用），故真实网络实现仅在原生 target 编译；
-//! wasm 下 [`http_get`] 为恒 `Err` 桩——Image 在 wasm 走内嵌/本地资源路径，远程图交由宿主页面处理。
+//! wasm 下 `http_get` 为恒 `Err` 桩——Image 在 wasm 走内嵌/本地资源路径，远程图交由宿主页面处理。
 
 type R<T> = Result<T, String>;
 
@@ -141,11 +141,7 @@ mod net {
             let v = v.trim();
             match k.trim().to_ascii_lowercase().as_str() {
                 "location" => location = Some(v.to_string()),
-                "transfer-encoding" => {
-                    if v.to_ascii_lowercase().contains("chunked") {
-                        chunked = true;
-                    }
-                }
+                "transfer-encoding" if v.to_ascii_lowercase().contains("chunked") => chunked = true,
                 _ => {}
             }
         }

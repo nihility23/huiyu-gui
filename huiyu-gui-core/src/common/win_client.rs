@@ -269,7 +269,7 @@ pub fn hwnd_of<W: raw_window_handle::HasWindowHandle>(window: &W) -> isize {
         use raw_window_handle::RawWindowHandle;
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(w32) = handle.as_raw() {
-                return w32.hwnd.get() as isize;
+                return w32.hwnd.get();
             }
     }
     let _ = window;

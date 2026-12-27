@@ -285,7 +285,7 @@ fn parse_include_args(body: &str) -> Result<IncludeArgs, String> {
         if key_start == i {
             return Err(format!(
                 "Invalid Include: unexpected character '{}' in `Include {{ {} }}`",
-                &trimmed[i..].chars().next().unwrap(),
+                trimmed[i..].chars().next().unwrap(),
                 body
             ));
         }
@@ -688,7 +688,7 @@ fn expand_impl(
         let whole_start = cursor + caps.start();
         // 注释里写的示例 `Include { ... }` 不是真指令，跳过以免误展开或误报循环引用
         if is_inside_comment_or_string(&result, whole_start) {
-            cursor = cursor + caps.end();
+            cursor += caps.end();
             continue;
         }
         let brace_end = caps.end() + cursor; // `{` 之后的位置

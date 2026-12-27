@@ -1,5 +1,72 @@
 //! 画布控件模块
 //! 提供2D绘图功能的画布组件，支持通过 View 的 on_update 生命周期方法进行绘制更新
+/// `draw_rect_with_border` 的参数包，避免长参数列表。
+/// `draw_round_rect_with_border` 的参数包，避免长参数列表。
+/// `draw_ellipse_with_border` 的参数包，避免长参数列表。
+/// `draw_arc` 的参数包，避免长参数列表。
+/// `draw_sector_with_border` 的参数包，避免长参数列表。
+/// `draw_image` 的参数包，避免长参数列表。
+pub struct DrawImageArgs {
+    pub data: StdArc<Vec<u8>>,
+    pub img_width: u32,
+    pub img_height: u32,
+    pub dst_x: f32,
+    pub dst_y: f32,
+    pub dst_width: f32,
+    pub dst_height: f32,
+}
+
+pub struct DrawSectorWithBorderArgs {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub radius: f32,
+    pub start_angle: f32,
+    pub end_angle: f32,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub stroke_width: f32,
+}
+
+pub struct DrawArcArgs {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub radius: f32,
+    pub start_angle: f32,
+    pub end_angle: f32,
+    pub color: Color,
+    pub width: f32,
+}
+
+pub struct DrawEllipseWithBorderArgs {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub radius_a: f32,
+    pub radius_b: f32,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub stroke_width: f32,
+}
+
+pub struct DrawRoundRectWithBorderArgs {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub radius: f32,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub stroke_width: f32,
+}
+
+pub struct DrawRectWithBorderArgs {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub stroke_width: f32,
+}
 
 use crate::component::widget::widget_trait::Widget;
 use huiyu_gui_graphics::render::Render;
@@ -198,7 +265,7 @@ impl Canvas {
     }
 
     /// 清空脏子矩形，恢复整画布绘制路径（全量重绘前应调用）。
-    pub fn clear_damage_rects(&mut self) {
+    pub fn clear_damage_rects(&mut self, ) {
         self.damage_rects.clear();
     }
 
@@ -239,7 +306,8 @@ impl Canvas {
     }
 
     /// 绘制带边框的矩形
-    pub fn draw_rect_with_border(&mut self, x: i32, y: i32, width: i32, height: i32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+    pub fn draw_rect_with_border(&mut self, args: DrawRectWithBorderArgs) {
+    let DrawRectWithBorderArgs { x, y, width, height, fill_color, stroke_color, stroke_width } = args;
         self.mark_paint_origin();
         let rect = Rectangle::new(x, y, width, height);
         let draw_attr = self.bake(
@@ -395,7 +463,7 @@ impl Canvas {
     }
 
     /// 重置为单位矩阵（不清空变换栈）
-    pub fn reset_transform(&mut self) {
+    pub fn reset_transform(&mut self, ) {
         self.transform = Affine::identity();
     }
 
@@ -430,7 +498,8 @@ impl Canvas {
     }
 
     /// 绘制圆角矩形（填充 + 描边）
-    pub fn draw_round_rect_with_border(&mut self, x: i32, y: i32, width: i32, height: i32, radius: f32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+    pub fn draw_round_rect_with_border(&mut self, args: DrawRoundRectWithBorderArgs) {
+    let DrawRoundRectWithBorderArgs { x, y, width, height, radius, fill_color, stroke_color, stroke_width } = args;
         self.mark_paint_origin();
         let rect = Rectangle::new_with_radius(x, y, width, height, Radius::new_with_same(Unit::Px(radius as i32)));
         let draw_attr = self.bake(
@@ -474,7 +543,8 @@ impl Canvas {
     }
 
     /// 绘制椭圆（中心 + 两半轴，填充 + 描边）
-    pub fn draw_ellipse_with_border(&mut self, center_x: f32, center_y: f32, radius_a: f32, radius_b: f32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+    pub fn draw_ellipse_with_border(&mut self, args: DrawEllipseWithBorderArgs) {
+    let DrawEllipseWithBorderArgs { center_x, center_y, radius_a, radius_b, fill_color, stroke_color, stroke_width } = args;
         self.mark_paint_origin();
         let ellipse = Ellipse { center: Point::new(center_x as i32, center_y as i32), radius_a, radius_b };
         let draw_attr = self.bake(
@@ -497,7 +567,8 @@ impl Canvas {
 
     /// 绘制弧线段（仅描边）。角度为弧度，以 x 轴正方向为 0、逆时针为正
     /// （屏幕 y 轴向下，视觉表现为顺时针；与 Sector 一致）。
-    pub fn draw_arc(&mut self, center_x: f32, center_y: f32, radius: f32, start_angle: f32, end_angle: f32, color: Color, width: f32) {
+    pub fn draw_arc(&mut self, args: DrawArcArgs) {
+    let DrawArcArgs { center_x, center_y, radius, start_angle, end_angle, color, width } = args;
         self.mark_paint_origin();
         let arc = Arc { center: Point::new(center_x as i32, center_y as i32), radius: radius.max(0.0) as u32, start_angle, end_angle };
         let draw_attr = self.bake(self.stroke_color(color, width));
@@ -515,7 +586,8 @@ impl Canvas {
     }
 
     /// 绘制扇形（填充 + 描边）
-    pub fn draw_sector_with_border(&mut self, center_x: f32, center_y: f32, radius: f32, start_angle: f32, end_angle: f32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+    pub fn draw_sector_with_border(&mut self, args: DrawSectorWithBorderArgs) {
+    let DrawSectorWithBorderArgs { center_x, center_y, radius, start_angle, end_angle, fill_color, stroke_color, stroke_width } = args;
         self.mark_paint_origin();
         let sector = Sector { center: Point::new(center_x as i32, center_y as i32), radius: radius.max(0.0) as i32, start_angle, end_angle };
         let draw_attr = self.bake(
@@ -631,7 +703,8 @@ impl Canvas {
 
     /// 绘制图像：将 RGBA 像素数据绘制到目标矩形区域（自动缩放）。
     /// `data` 为非预乘 RGBA8；已预乘的数据请用 `add_shape(Shape::Image(ImageData::new_premultiplied(..)))`。
-    pub fn draw_image(&mut self, data: StdArc<Vec<u8>>, img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_width: f32, dst_height: f32) {
+    pub fn draw_image(&mut self, args: DrawImageArgs) {
+    let DrawImageArgs { data, img_width, img_height, dst_x, dst_y, dst_width, dst_height } = args;
         if img_width == 0 || img_height == 0 || dst_width <= 0.0 || dst_height <= 0.0 {
             return;
         }

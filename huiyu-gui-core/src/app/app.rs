@@ -527,8 +527,8 @@ impl Application {
     /// panic 会把当时正持着的 `std::sync::Mutex`（registry / `Window`）污染成 `PoisonError`，
     /// 于是现场里只剩别处 `unwrap()` 的噪声、真正的元凶被淹没。
     /// 现改成：**拦住 → 打全栈（含 panic 现场的位置）→ 泵继续跑下一条消息**；
-    /// 连续 panic（阈值 [`PUMP_PANIC_SHUTDOWN`]）视为锁已不可恢复，走
-    /// [`shutdown_windows_after_panic`](Self::shutdown_windows_after_panic) 拆窗退出，
+    /// 连续 panic（阈值 `PUMP_PANIC_SHUTDOWN`）视为锁已不可恢复，走
+    /// `shutdown_windows_after_panic`` 拆窗退出，
     /// 而不是留一个点不动的界面给使用者（那种「不崩屏的冻结」对排障是最坏组合）。
     pub async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
         install_panic_scene_hook();
@@ -2540,7 +2540,7 @@ impl Application {
     /// 时，无上下文的手动重绘会被投递到非活跃窗口、目标窗口不刷新。改为优先焦点窗口后，
     /// [`Application::request_redraw`] / [`Application::request_redraw_dirty`] 打在用户正在交互的窗口上。
     ///
-    /// **零 panic**：headless 单测 / 应用未启动时经 [`Application::peek_windows`] 拿 `None` 直接返回，
+    /// **零 panic**：headless 单测 / 应用未启动时经 `Application::peek_windows` 拿 `None` 直接返回，
     /// 不再 `get_instance().unwrap()` 打死调用线程——`stream_surface()` 一类探测型入口明确
     /// 把「应用未启动」列为合法 `None` 分支，本函数与之口径一致。
     pub fn get_current_window_id() -> Option<u64> {
@@ -2647,7 +2647,7 @@ impl Application {
     pub(crate) fn get_view_id_by_window_id(window_id: u64) -> Option<ViewId> {
         let handle = {
             let windows = Self::get_instance().windows.try_read().ok()?;
-            windows.get(&window_id).map(|w| w.clone())
+            windows.get(&window_id).cloned()
         };
         let window = handle?;
         window.lock().ok()?.view_id
@@ -2736,18 +2736,16 @@ impl Application {
         // 由调用方重挂 pending（桌面）或等下一次 Resized（移动端）。
         let mut got_view = None;
         for _ in 0..10 {
-            match windows.try_read() {
-                Ok(windows_read) => match windows_read.get(&window_id) {
-                    Some(window) => match window.try_lock() {
-                        Ok(win) => {
-                            got_view = Some(win.view_id);
-                            break;
-                        }
-                        Err(_) => {}
-                    },
-                    None => return true, // 窗口已摘表：没有可重建的对象，视作完成
-                },
-                Err(_) => {}
+            let Ok(windows_read) = windows.try_read() else {
+                crate::common::task::sleep_ms(2).await;
+                continue;
+            };
+            let Some(window) = windows_read.get(&window_id) else {
+                return true; // 窗口已摘表：没有可重建的对象，视作完成
+            };
+            if let Ok(win) = window.try_lock() {
+                got_view = Some(win.view_id);
+                break;
             }
             crate::common::task::sleep_ms(2).await;
         }
@@ -3774,7 +3772,7 @@ pub enum UserEvent {
     CloseWindow(u64),
     /// **OS 级**窗口销毁（携带目标窗口 ID）：Phase 1「统一 UI 执行上下文」新增。
     ///
-    /// 由 UI 泵在处理完 [`UiMessage::CloseRequested`](crate::event::event::UiMessage::CloseRequested)
+    /// 由 UI 泵在处理完 [`UiMessage::CloseRequested`]
     /// 的用户回调（`on_view_leave`）后投递，backend 在 `user_event`（事件循环主线程）里只做
     /// 「无 UI 逻辑」的三件事：丢弃该窗名下主线程持有的 Html WebView、从窗口表移除
     /// （`winit::window::Window` 的 drop 必须在创建线程）、末窗 `event_loop.exit()`。

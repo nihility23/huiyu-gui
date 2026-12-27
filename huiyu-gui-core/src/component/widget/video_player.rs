@@ -124,6 +124,12 @@ impl VideoEngine {
     }
 }
 
+impl Default for VideoEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for VideoEngine {
     fn drop(&mut self) {
         self.quit.store(true, Ordering::SeqCst);
@@ -433,7 +439,7 @@ fn load_source(pb: &mut Playback, data: &[u8], raw_fps: f64, shared: &Arc<Mutex<
 
     // 容器路径：按 EBML magic(1A 45 DF A3) 常驻识别 Matroska/WebM（H.264 MP4 走下方既有链）。
     // VP9 优先（常驻 mkv_demux::demux_vp9 + rusty_vp9），无 V_VP9 轨则回退 MJPEG（常驻 rusty_jpeg）。
-    if data.len() >= 4 && &data[0..4] == &[0x1A, 0x45, 0xDF, 0xA3] {
+    if data.len() >= 4 && data[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
         // 1) 优先尝试 VP9 解封装（WebM/MKV）；命中 V_VP9 轨即走常驻 rusty_vp9 的 Mode::Vp9。
         if let Ok(tr) = crate::media::mkv_demux::demux_vp9(data) {
             let base = tr.frames.iter().map(|(t, _)| *t).min().unwrap_or(0);
@@ -886,7 +892,7 @@ fn decode_mjpeg_rgba(payload: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         // 常态：interleaved RGB → 补 alpha。`rusty_jpeg::Decoder::decode` 恒返回此形态（含灰度已复制为 RGB）。
         n if n == npix * 3 => {
             let mut buf = Vec::with_capacity(npix * 4);
-            for px in rgb.chunks_exact(3) {
+            for px in rgb.as_chunks::<3>().0 {
                 buf.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             buf
@@ -1029,8 +1035,8 @@ fn present_frame(shared: &Arc<Mutex<VideoShared>>, decoded: &Decoded) {
     // 各解码臂统一产出 (width, height, RGBA: Arc<Vec<u8>>)；Jpeg 臂在解码阶段已转好，此处仅 Arc 克隆零转色。
     let (width, height, rgba) = match decoded {
         Decoded::H264(frame) => {
-            let w = frame.width as usize;
-            let h = frame.height as usize;
+            let w = frame.width;
+            let h = frame.height;
             if w == 0 || h == 0 {
                 return;
             }
@@ -1074,8 +1080,8 @@ fn present_frame(shared: &Arc<Mutex<VideoShared>>, decoded: &Decoded) {
 
 /// YUV420(BT.601 limited range) → RGBA8888
 fn yuv420_to_rgba(frame: &YuvFrame) -> Vec<u8> {
-    let w = frame.width as usize;
-    let h = frame.height as usize;
+    let w = frame.width;
+    let h = frame.height;
     let cw = (w / 2).max(1);
     let ch = (h / 2).max(1);
     let y = &frame.y;
@@ -1123,14 +1129,9 @@ fn clamp255(x: i32) -> u8 {
 /// 抽出 VP9 解码器当前可用帧，按帧自带 PTS 插入重排缓冲。
 /// rusty_vp9 `next_frame`：`Again`=需更多输入、`Eof`=已排空，二者皆结束本次抽取（用 `_` break）。
 fn drain_vp9(dec: &mut Vp9Decoder, reorder: &mut VecDeque<(i64, Decoded)>, end_pts: &mut i64) {
-    loop {
-        match dec.next_frame() {
-            Ok(frame) => {
-                let pts = frame.pts.unwrap_or(0);
-                insert_reorder(reorder, end_pts, pts, Decoded::Vp9(Arc::new(frame)));
-            }
-            Err(_) => break,
-        }
+    while let Ok(frame) = dec.next_frame() {
+        let pts = frame.pts.unwrap_or(0);
+        insert_reorder(reorder, end_pts, pts, Decoded::Vp9(Arc::new(frame)));
     }
 }
 
@@ -1154,9 +1155,9 @@ fn vp9_frame_to_rgba(f: &DecodedFrame) -> Option<Vec<u8>> {
         for px in 0..w {
             let cx = px / ssx;
             let cy = py / ssy;
-            let yy = (((y.get(py * ys + px).copied().unwrap_or(16)) as i32 - 16) * 298 >> 8) - 128;
-            let uu = ((u.get(cy * us + cx).copied().unwrap_or(128)) as i32 - 128) * 291 >> 8;
-            let vv = ((v.get(cy * vs + cx).copied().unwrap_or(128)) as i32 - 128) * 291 >> 8;
+            let yy = ((((y.get(py * ys + px).copied().unwrap_or(16)) as i32 - 16) * 298) >> 8) - 128;
+            let uu = (((u.get(cy * us + cx).copied().unwrap_or(128)) as i32 - 128) * 291) >> 8;
+            let vv = (((v.get(cy * vs + cx).copied().unwrap_or(128)) as i32 - 128) * 291) >> 8;
             let r = 128 + yy + ((vv * 403) >> 8);
             let g = 128 + yy - ((uu * 48 + vv * 120) >> 8);
             let b = 128 + yy + ((uu * 475) >> 8);

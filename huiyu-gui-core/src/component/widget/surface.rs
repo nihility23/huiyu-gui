@@ -12,7 +12,7 @@
 //!   `created / changed / destroyed` 生命周期，销毁后不再输出内容。
 //!
 //! **高频刷新（视频 / 摄像头）**：在 wgpu 后端可叠加 GPU **流层**通道
-//! （[`StreamSurface`](huiyu_gui_graphics::render::StreamSurface)）——DSL 里加一行
+//! （[`StreamSurface`]）——DSL 里加一行
 //! `stream: "true"`，`set_frame_premultiplied` 的像素即改走层自持纹理，仅在
 //! present 时与 UI 合成一次，完全绕过 UI 光栅通道；同时提供
 //! [`Surface::stream_handle`] 让**生产者线程**（解码 / 采集）长期持有句柄、
@@ -27,6 +27,17 @@
 //! - **GPU 后端**（wgpu + `stream: "true"` 挂接成功）：`push_frame` 只做一次
 //!   CPU memcpy 到 ring slot，present 门按 `stream_has_pending` 独立放行，
 //!   实际帧率受屏 vsync 封顶（60Hz 屏 → 60 FPS，120Hz 屏 → 120 FPS）。
+
+/// `draw_rect_with_border` 的参数包，避免长参数列表。
+pub struct DrawRectWithBorderArgs {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub stroke_width: f32,
+}
 
 use crate::component::widget::widget_trait::Widget;
 use huiyu_gui_graphics::render::{Render, StreamHandle, StreamSurface};
@@ -83,7 +94,7 @@ impl SurfaceFit {
     }
 
     /// [`parse`](Self::parse) 的反向映射：把档位登记给 GPU 流层
-    /// （[`StreamHandle::set_fit`](huiyu_gui_graphics::render::StreamHandle::set_fit)）时用，
+    /// （[`StreamHandle::set_fit`]）时用，
     /// 两侧共用同一张词表，杜绝「这里写 cover、后端认不出」的静默失配（`advice §6.3`）。
     pub fn as_str(self) -> &'static str {
         match self {
@@ -338,7 +349,8 @@ impl Surface {
     }
 
     /// 绘制带边框的矩形
-    pub fn draw_rect_with_border(&mut self, x: i32, y: i32, width: i32, height: i32, fill_color: Color, stroke_color: Color, stroke_width: f32) {
+    pub fn draw_rect_with_border(&mut self, args: DrawRectWithBorderArgs) {
+    let DrawRectWithBorderArgs { x, y, width, height, fill_color, stroke_color, stroke_width } = args;
         self.mark_paint_origin();
         let rect = Rectangle::new(x, y, width, height);
         let draw_attr = DrawAttr::new()

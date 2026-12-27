@@ -25,6 +25,34 @@
 //! 三端都没有摄像头能力时（未注入后端）[`Camera::open`] 返回 `false` 并记录错误，其余查询/驱动
 //! 方法安全无害。
 
+/// `camera_worker` 的参数包，避免长参数列表。
+/// `spawn_worker` 的参数包，避免长参数列表。
+struct SpawnWorkerArgs {
+    id: String,
+    shared: Arc<Mutex<CameraShared>>,
+    stop: Arc<AtomicBool>,
+    index: usize,
+    width: u32,
+    height: u32,
+    fps: u32,
+    target: Arc<AtomicU64>,
+    recorder: Arc<RecordHandle>,
+    stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
+}
+
+struct CameraWorkerArgs {
+    id: String,
+    shared: Arc<Mutex<CameraShared>>,
+    stop: Arc<AtomicBool>,
+    index: usize,
+    width: u32,
+    height: u32,
+    fps: u32,
+    target: Arc<AtomicU64>,
+    recorder: Arc<RecordHandle>,
+    stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
+}
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -274,18 +302,7 @@ impl Camera {
         // 未注入则确实不支持。
         #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
         let started = {
-            let handle = Self::spawn_worker(
-                id.to_string(),
-                Arc::clone(&shared),
-                Arc::clone(&stop),
-                index,
-                width,
-                height,
-                fps,
-                Arc::clone(&target),
-                Arc::clone(&recorder),
-                Arc::clone(&stream_layer),
-            );
+            let handle = Self::spawn_worker(SpawnWorkerArgs { id: id.to_string(), shared: Arc::clone(&shared), stop: Arc::clone(&stop), index, width, height, fps, target: Arc::clone(&target), recorder: Arc::clone(&recorder), stream_layer: Arc::clone(&stream_layer) });
             if let Some(inst) = CAMERAS.lock().unwrap().get_mut(id) {
                 inst.handle = Some(handle);
             }
@@ -691,7 +708,8 @@ impl Camera {
         // 重试一次幂等挂接。必须**先释放 CAMERAS 锁再挂**——try_attach_stream 会访问
         // widget 注册表，在 CAMERAS 持锁期间调用会形成 CAMERAS→注册表 嵌套锁（与阶段1
         // 「锁内只取数据」的约定相悖）。只收集 (sid, slot)，挂接在锁外做。
-        let need_attach: Vec<(String, Arc<Mutex<Option<Arc<dyn StreamHandle>>>>)> = {
+        type CameraStreamAttach = (String, Arc<Mutex<Option<Arc<dyn StreamHandle>>>>);
+        let need_attach: Vec<CameraStreamAttach> = {
             let reg = CAMERAS.lock().unwrap();
             reg.values()
                 .filter_map(|inst| {
@@ -835,22 +853,12 @@ impl Camera {
 
     /// 原生桌面采集线程：打开流 -> 循环取帧 -> 按源像素格式转 RGBA -> 预降采样 -> 写共享状态。
     #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
-    fn spawn_worker(
-        id: String,
-        shared: Arc<Mutex<CameraShared>>,
-        stop: Arc<AtomicBool>,
-        index: usize,
-        width: u32,
-        height: u32,
-        fps: u32,
-        target: Arc<AtomicU64>,
-        recorder: Arc<RecordHandle>,
-        stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
-    ) -> JoinHandle<()> {
+    fn spawn_worker(args: SpawnWorkerArgs) -> JoinHandle<()> {
+    let SpawnWorkerArgs { id, shared, stop, index, width, height, fps, target, recorder, stream_layer } = args;
         std::thread::Builder::new()
             .name(format!("huiyu-camera-{id}"))
             .spawn(move || {
-                camera_worker(id, shared, stop, index, width, height, fps, target, recorder, stream_layer)
+                camera_worker(CameraWorkerArgs { id, shared, stop, index, width, height, fps, target, recorder, stream_layer })
             })
             .expect("spawn camera worker thread")
     }
@@ -970,18 +978,8 @@ fn deliver_frame(
 
 /// 原生摄像头采集主循环（nokhwa）。线程私有，不跨线程持有 Camera 对象。
 #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
-fn camera_worker(
-    id: String,
-    shared: Arc<Mutex<CameraShared>>,
-    stop: Arc<AtomicBool>,
-    index: usize,
-    width: u32,
-    height: u32,
-    fps: u32,
-    target: Arc<AtomicU64>,
-    recorder: Arc<RecordHandle>,
-    stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
-) {
+fn camera_worker(args: CameraWorkerArgs) {
+    let CameraWorkerArgs { id, shared, stop, index, width, height, fps, target, recorder, stream_layer } = args;
     use nokhwa::pixel_format::RgbAFormat;
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType, Resolution};
     use nokhwa::Camera as NokhwaCamera;
@@ -1065,7 +1063,7 @@ fn camera_worker(
                     fh = sh;
                 }
                 cam_frames += 1;
-                if cam_frames % 30 == 0 {
+                if cam_frames.is_multiple_of(30) {
                     let el = t_last.elapsed();
                     t_last = Instant::now();
                     tracing::debug!(
@@ -1140,7 +1138,7 @@ fn buffer_to_rgba(
                 return None;
             }
             let mut out = Vec::with_capacity(n * 4);
-            for px in data.chunks_exact(3).take(n) {
+            for px in data.as_chunks::<3>().0.iter().take(n) {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             Some(out)
@@ -1152,7 +1150,7 @@ fn buffer_to_rgba(
             }
             // nokhwa 的 BGR 转换按 2x2 宏像素处理且要求偶数分辨率，这里直接三通道交换
             let mut out = Vec::with_capacity(n * 4);
-            for px in data.chunks_exact(3).take(n) {
+            for px in data.as_chunks::<3>().0.iter().take(n) {
                 out.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
             Some(out)

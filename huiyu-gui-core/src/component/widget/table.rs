@@ -9,6 +9,75 @@
 //! - 悬停高亮、选中状态、垂直/水平滚动条
 //! - 排序功能（点击表头列排序）
 //! - 主题颜色（非硬编码）
+/// `render_image_at` 的参数包，避免长参数列表。
+/// `render_button_at` 的参数包，避免长参数列表。
+struct RenderButtonAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    is_hovered: bool,
+    row_data: &'a dyn TableItemData,
+}
+
+struct RenderImageAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    row_data: &'a dyn TableItemData,
+}
+
+struct RenderLabelAtArgs<'a> {
+    render: &'a mut dyn Render,
+    component: &'a Component,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    index: usize,
+    key: &'a str,
+    display_value: &'a str,
+    row_data: &'a dyn TableItemData,
+}
+
+pub struct RenderCellTemplateArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub children: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub index: usize,
+    pub col_index: usize,
+    pub key: &'a str,
+    pub display_value: &'a str,
+    pub is_hovered: bool,
+    pub row_data: &'a dyn TableItemData,
+}
+pub struct RenderHlayoutRowArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub layout: &'a Component,
+    pub item_x: f32,
+    pub item_y: f32,
+    pub item_w: f32,
+    pub item_h: f32,
+    pub index: usize,
+    pub key: &'a str,
+    pub display_value: &'a str,
+    pub is_hovered: bool,
+    pub row_data: &'a dyn TableItemData,
+}
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -54,10 +123,10 @@ pub trait TableItemData: Send + Sync + 'static {
     /// 按字段名设置值（用于双击编辑后写回数据），默认不做任何操作
     fn set_value(&mut self, _field_name: &str, _value: &str) {}
 
-    /// 将自身 clone 为 Box<dyn Any>，用于回调传参时 downcast 为具体类型
+    /// 将自身 clone 为 Box&lt;dyn Any&gt;，用于回调传参时 downcast 为具体类型
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync>;
 
-    /// 将自身 clone 为 Box<dyn TableItemData>，用于缓存
+    /// 将自身 clone 为 Box&lt;dyn TableItemData&gt;，用于缓存
     fn clone_box(&self) -> Box<dyn TableItemData>;
 
     /// 子行数据（树形表格，DSL `tree: true`）：返回非空时该行可展开/折叠。
@@ -153,8 +222,8 @@ fn try_clone_from_any(any: &dyn std::any::Any) -> Option<Box<dyn std::any::Any +
     }
 }
 
-/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box<dyn TableItemData>>
-/// 对于 Vec<T> 类型，将每个元素包装为 AnyTableItemData；对于单个 T 类型，包装为单元素 Vec
+/// 尝试将 Box<dyn Any + Send + Sync> 转为 Vec<Box&lt;dyn TableItemData&gt;>
+/// 对于 Vec&lt;T&gt; 类型，将每个元素包装为 AnyTableItemData；对于单个 T 类型，包装为单元素 Vec
 pub fn try_any_to_table_items(any: Box<dyn std::any::Any + Send + Sync>) -> Option<Vec<Box<dyn TableItemData>>> {
     // 尝试作为 Vec<Box<dyn Any>> 处理
     let result = any.downcast::<Vec<Box<dyn std::any::Any + Send + Sync>>>();
@@ -651,7 +720,7 @@ enum CellSpan {
 
 /// 表格行点击回调类型
 ///
-/// 回调参数为 (key: String, value: ItemValue<Value>)
+/// 回调参数为 (key: String, value: ItemValue&lt;Value&gt;)
 /// - key: 行的唯一标识（由 TableItemData::key() 提供）
 /// - value: 行数据的泛型包装
 pub type TableClickCallback = Box<dyn FnMut(String, ItemValue<Value>) + Send>;
@@ -739,6 +808,8 @@ struct TableGroupBand {
 ///
 /// 仿照 Tree 实现，支持数据绑定、模板布局、滚动、选择、排序，
 /// 点击回调返回 (key, ItemValue) 而非索引。
+/// 缩放图标缓存键：`(图标名, 目标宽, 目标高, tint 颜色 bits)`。
+type IconScaledCacheKey = (String, u32, u32, u32);
 pub struct Table {
     /// 表格控件的 x 坐标位置
     pub x: f32,
@@ -942,7 +1013,7 @@ pub struct Table {
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
     /// 单元格图标的**预缩放 + tint** 位图缓存：`(src, 物理宽, 物理高, tint RGBA)` → 预乘 RGBA。
     /// 与 [`icon_cache` 的原图] 分开存，同一张 256px 源图可按不同 DPI 尺寸 / 皮肤色各留一份。
-    icon_scaled_cache: RefCell<HashMap<(String, u32, u32, u32), Arc<Vec<u8>>>>,
+    icon_scaled_cache: RefCell<HashMap<IconScaledCacheKey, Arc<Vec<u8>>>>,
 
     ///  表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
     /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
@@ -1147,7 +1218,7 @@ impl Table {
         self.set_data_from_items(items);
     }
 
-    /// 从 Box<dyn TableItemData> 列表设置表格数据。
+    /// 从 Box&lt;dyn TableItemData&gt; 列表设置表格数据。
     ///
     /// 树形模式（`tree: true`，或数据自带 children）下先存为顶层数据 `source_data`，
     /// 再按展开态展开为可见扁平行 `data`；普通表格直接搬入 `data`。
@@ -1250,15 +1321,7 @@ impl Table {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn flatten_tree(
-        nodes: &[Box<dyn TableItemData>],
-        depth: usize,
-        expanded: &HashSet<String>,
-        expand_all: bool,
-        out: &mut Vec<Box<dyn TableItemData>>,
-        depths: &mut Vec<usize>,
-        has_children: &mut Vec<bool>,
-    ) {
+    fn flatten_tree(nodes: &[Box<dyn TableItemData>], depth: usize, expanded: &HashSet<String>, expand_all: bool, out: &mut Vec<Box<dyn TableItemData>>, depths: &mut Vec<usize>, has_children: &mut Vec<bool>) {
         for n in nodes {
             let kids = n.children().unwrap_or_default();
             let has = !kids.is_empty();
@@ -1385,7 +1448,7 @@ impl Table {
         let mut items: Vec<TableColumn> = group.iter().map(|&i| self.columns[i].clone()).collect();
         let moved = items.remove(pos);
         items.insert(to, moved);
-        for (slot, item) in group.iter().zip(items.into_iter()) {
+        for (slot, item) in group.iter().zip(items) {
             self.columns[*slot] = item;
         }
         // 以列下标携带的状态（排序列/选中列/编辑列/悬停列/分组列）映射到新下标，仅当它指向可滚组时。
@@ -1543,15 +1606,7 @@ impl Table {
 
     /// 添加列定义（含锁定列属性与可选单元格模板）：DSL 解析统一走此入口，
     /// fixed 为 FixedColumn::None 时行为与旧 add_column_full/add_column_with_template 一致。
-    pub fn add_column_fixed(
-        &mut self,
-        field: &str,
-        title: &str,
-        width: f32,
-        editable: bool,
-        fixed: FixedColumn,
-        template: Vec<Component>,
-    ) {
+    pub fn add_column_fixed(&mut self, field: &str, title: &str, width: f32, editable: bool, fixed: FixedColumn, template: Vec<Component>) {
         self.columns.push(
             TableColumn::new(field, title, width)
                 .with_editable(editable)
@@ -1604,9 +1659,9 @@ impl Table {
 
     /// 某数据行 × 某列的**单元格屏幕矩形**（逻辑像素）。
     ///
-    /// 与渲染链同一批出口取值：x 走 [`col_x`](Self::col_x)（含锁定列带与横向滚动偏移），
-    /// y 走 [`slot_y`](Self::slot_y)（含表头带高与纵向滚动偏移），合并区尺寸与
-    /// [`render_merged_anchor`](Self::render_merged_anchor) 逐字一致。
+    /// 与渲染链同一批出口取值：x 走 `col_x``（含锁定列带与横向滚动偏移），
+    /// y 走 `slot_y``（含表头带高与纵向滚动偏移），合并区尺寸与
+    /// `render_merged_anchor`` 逐字一致。
     ///
     /// 返回 `None` 不是错误，而是「该格当前不可见」：
     /// - 行/列下标越界；
@@ -1834,7 +1889,7 @@ impl Table {
         if self.row_bg_map.is_empty() && self.row_text_map.is_empty() {
             return None;
         }
-        let Some(row) = self.data.get(row_idx) else { return None };
+        let row = self.data.get(row_idx)?;
         let key = row.key();
         let idx = row_idx.to_string();
         let bg = self.row_bg_map.get(key.as_str()).or_else(|| self.row_bg_map.get(&idx)).cloned();
@@ -1877,7 +1932,7 @@ impl Table {
             let map = TABLE_ROW_STYLES.read().unwrap();
             map.get(name).copied()
         };
-        let Some(f) = f else { return None };
+        let f = f?;
         let row = self.data.get(row_idx)?;
         let args = RowStyleArgs {
             row: &**row,
@@ -1908,7 +1963,7 @@ impl Table {
 
     /// 设置行点击回调
     ///
-    /// 回调签名为 FnMut(String, ItemValue<Value>)
+    /// 回调签名为 FnMut(String, ItemValue&lt;Value&gt;)
     /// - key: 被点击行的唯一标识
     /// - value: 行数据的泛型包装（包装为 ItemValue 枚举）
     pub fn set_click_callback<F>(&mut self, callback: F)
@@ -1944,7 +1999,7 @@ impl Table {
         })
     }
 
-    /// 获取选中行数据的 clone（作为 Box<dyn Any>）
+    /// 获取选中行数据的 clone（作为 Box&lt;dyn Any&gt;）
     pub fn get_selected_cloned_any(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         self.selected_row.and_then(|row| {
             self.data.get(row).map(|item| item.clone_any())
@@ -2351,7 +2406,7 @@ impl Table {
         let field = self.columns[col].field.clone();
         let mut order: Vec<usize> = (0..self.data.len()).filter_map(|i| self.row_proxy.view_to_source(i)).collect();
         // 稳定排序：键相等保持原（排序/插入）序，组内成员不被打乱。
-        order.sort_by(|&a, &b| self.group_key_at(a, &field).cmp(&self.group_key_at(b, &field)));
+        order.sort_by_key(|&a| self.group_key_at(a, &field));
         let mut i = 0usize;
         while i < order.len() {
             let key = self.group_key_at(order[i], &field);
@@ -2590,8 +2645,7 @@ impl Table {
 
         let mut positions = Vec::with_capacity(children.len());
         let mut x_offset = padding_left + lead;
-        let mut placed = 0usize;
-        for child in children {
+        for (placed, child) in children.into_iter().enumerate() {
             let w = if layout_util::is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
@@ -2618,7 +2672,6 @@ impl Table {
             }
             positions.push((item_x + x_offset, child_y, w, child));
             x_offset += w;
-            placed += 1;
         }
         positions
     }
@@ -2626,19 +2679,8 @@ impl Table {
     // ========== 模板渲染方法 ==========
 
     /// 渲染 Label 组件
-    fn render_label_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        row_data: &dyn TableItemData,
-    ) {
+    fn render_label_at(&self, args: RenderLabelAtArgs<'_>) {
+    let RenderLabelAtArgs { render, component, x, y, width, height, index, key, display_value, row_data } = args;
         let theme = crate::theme::get_theme();
         let raw_text = component.attributes.get("text")
             .and_then(|v| match v {
@@ -2765,20 +2807,8 @@ impl Table {
     }
 
     /// 渲染 Button 组件
-    fn render_button_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        is_hovered: bool,
-        row_data: &dyn TableItemData,
-    ) {
+    fn render_button_at(&self, args: RenderButtonAtArgs<'_>) {
+    let RenderButtonAtArgs { render, component, x, y, width, height, index, key, display_value, is_hovered, row_data } = args;
         let theme = crate::theme::get_theme();
 
         let raw_text = component.attributes.get("text")
@@ -2931,21 +2961,8 @@ impl Table {
     }
 
     /// 用列模板渲染一个单元格：横向排布子件（Label/Button/Image），各自垂直居中于单元格。
-    fn render_cell_template(
-        &self,
-        render: &mut dyn Render,
-        children: &[Component],
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        col_index: usize,
-        key: &str,
-        display_value: &str,
-        is_hovered: bool,
-        row_data: &dyn TableItemData,
-    ) {
+    fn render_cell_template(&self, args: RenderCellTemplateArgs<'_>) {
+    let RenderCellTemplateArgs { render, children, x, y, width, height, index, col_index, key, display_value, is_hovered, row_data } = args;
         if children.iter().any(super::row_template::has_stack) {
             let mut host = Component::new("HLayout".into());
             host.children = children.to_vec();
@@ -2989,13 +3006,13 @@ impl Table {
             );
             match child.tag.as_str() {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, cx, cy, cw, ch, index, key, display_value, row_data);
+                    self.render_label_at(RenderLabelAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index, key, display_value, row_data });
                 }
                 "Button" => {
-                    self.render_button_at(render, child, cx, cy, cw, ch, index, key, display_value, is_hovered, row_data);
+                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index, key, display_value, is_hovered, row_data });
                 }
                 "Image" => {
-                    self.render_image_at(render, child, cx, cy, cw, ch, index, key, display_value, row_data);
+                    self.render_image_at(RenderImageAtArgs { render, component: child, x: cx, y: cy, width: cw, height: ch, index, key, display_value, row_data });
                 }
                 _ => {}
             }
@@ -3024,19 +3041,8 @@ impl Table {
 
     /// 渲染列模板内的 `Image` 子件（图标）。`src` 支持 `{{field}}` 插值；位图经 `icon_cache`
     /// 缓存，避免每帧每格重复解码。按 Contain 等比缩放并在槽内居中。
-    fn render_image_at(
-        &self,
-        render: &mut dyn Render,
-        component: &Component,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        row_data: &dyn TableItemData,
-    ) {
+    fn render_image_at(&self, args: RenderImageAtArgs<'_>) {
+    let RenderImageAtArgs { render, component, x, y, width, height, index, key, display_value, row_data } = args;
         let raw_src = component.attributes.get("src")
             .and_then(|v| match v {
                 AttrValue::String(s) => Some(s.clone()),
@@ -3114,7 +3120,7 @@ impl Table {
                 let (sw, sh) = (decoded.width as usize, decoded.height as usize);
                 let mut data = super::image::prefilter_icon(decoded.data.as_ref(), sw, sh, tw, th);
                 if let Some(t) = tint {
-                    for px in data.chunks_exact_mut(4) {
+                    for px in data.as_chunks_mut::<4>().0 {
                         let a = px[3];
                         px[0] = ((t.red as u32 * a as u32 + 127) / 255) as u8;
                         px[1] = ((t.green as u32 * a as u32 + 127) / 255) as u8;
@@ -3225,9 +3231,7 @@ impl Table {
         }
 
         // 计算点击的行槽位并映射到数据行（后半：命中分组带行切换折叠、不选中不派发）
-        let Some(slot) = self.y_to_slot(my) else {
-            return None;
-        };
+        let slot = self.y_to_slot(my)?;
         let row_index = match self.row_slots[slot] {
             RowSlot::Group(gi) => {
                 self.toggle_group_collapsed(gi);
@@ -3506,13 +3510,13 @@ impl Table {
                 }
                 if rs > 1 || cs > 1 {
                     grid[r][c] = CellSpan::Anchor { rs, cs };
-                    for rr in r..r + rs {
-                        for cc in c..c + cs {
+                    for (rr, row) in grid.iter_mut().enumerate().skip(r).take(rs) {
+                        for (cc, cell) in row.iter_mut().enumerate().skip(c).take(cs) {
                             if rr == r && cc == c {
                                 continue;
                             }
                             if rr < nr && cc < nc {
-                                grid[rr][cc] = CellSpan::Covered { owner: (r, c) };
+                                *cell = CellSpan::Covered { owner: (r, c) };
                             }
                         }
                     }
@@ -3745,7 +3749,7 @@ impl Table {
         self.checked_rows.iter().filter_map(|&i| self.data.get(i)).map(|d| d.key()).collect()
     }
 
-    /// 已勾选行的数据 clone（作为 Box<dyn Any>）。
+    /// 已勾选行的数据 clone（作为 Box&lt;dyn Any&gt;）。
     pub fn get_checked_cloned_any(&self) -> Vec<Box<dyn std::any::Any + Send + Sync>> {
         self.checked_rows.iter().filter_map(|&i| self.data.get(i)).map(|d| d.clone_any()).collect()
     }
@@ -5187,7 +5191,7 @@ impl Table {
                     title = format!("{} {}", title, if self.sort_ascending { "↑" } else { "↓" });
                 }
                 if Some(c0) == self.group_column {
-                    title.push_str("⊞");
+                    title.push('⊞');
                 }
             }
             let avail_w = (width - 20.0).max(0.0);
@@ -5256,10 +5260,7 @@ impl Table {
         // 分组展开箭头几何绘制（▸/▾ 在 web 字体下缺字）；文本去掉箭头前缀并右移让位。
         let font_size = 13.0;
         let cy = y + self.row_height / 2.0;
-        crate::common::icon_draw::draw_chevron(
-            render, self.x + 12.0, cy, 3.0, 3.0, 1.6, theme.on_surface_color,
-            if collapsed { b'r' } else { b'd' },
-        );
+        crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: self.x + 12.0, cy, half_w: 3.0, half_h: 3.0, w: 1.6, color: theme.on_surface_color, dir: if collapsed { b'r' } else { b'd' } });
         let label = format!("{}（{}）", g.key, g.members.len());
         let avail_w = (self.width - 40.0).max(0.0);
         let text = self.fit_text(&*render, &label, font_size, avail_w);
@@ -5386,20 +5387,7 @@ impl Table {
             // 列自定义模板：按模板横向排布渲染该格（图标 / 标签 / 按钮等），取代默认纯文本
             let key = row_data.key();
             let display = row_data.display_value();
-            self.render_cell_template(
-                render,
-                &col.cell_template,
-                x_offset,
-                y,
-                col.width,
-                self.row_height,
-                row_idx,
-                col_idx,
-                &key,
-                &display,
-                is_hovered,
-                &**row_data,
-            );
+            self.render_cell_template(RenderCellTemplateArgs { render, children: &col.cell_template, x: x_offset, y, width: col.width, height: self.row_height, index: row_idx, col_index: col_idx, key: &key, display_value: &display, is_hovered, row_data: &**row_data });
         } else {
             // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
             let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
@@ -5413,10 +5401,7 @@ impl Table {
                 if has_kids {
                     let ax = x_offset + 4.0 + depth as f32 * 14.0;
                     let ay = y + self.row_height / 2.0;
-                    crate::common::icon_draw::draw_chevron(
-                        render, ax, ay, 3.0, 3.0, 1.6, theme.on_surface_color,
-                        if self.tree_row_expanded(row_idx) { b'd' } else { b'r' },
-                    );
+                    crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: ax, cy: ay, half_w: 3.0, half_h: 3.0, w: 1.6, color: theme.on_surface_color, dir: if self.tree_row_expanded(row_idx) { b'd' } else { b'r' } });
                 }
             }
 
@@ -5519,16 +5504,16 @@ impl Table {
         let tag = template.tag.as_str();
         match tag {
             "HLayout" | "BoxLayout" => {
-                self.render_hlayout_row(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, is_hovered, &**row_data);
+                self.render_hlayout_row(RenderHlayoutRowArgs { render, layout: template, item_x: self.x - self.scroll_offset_x, item_y: y, item_w: self.width, item_h: item_height, index: row_idx, key: &key, display_value: &display, is_hovered, row_data: &**row_data });
             }
             _ => {
                 // 单个组件作为模板
                 match tag {
                     "Label" | "Text" => {
-                        self.render_label_at(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, &**row_data);
+                        self.render_label_at(RenderLabelAtArgs { render, component: template, x: self.x - self.scroll_offset_x, y, width: self.width, height: item_height, index: row_idx, key: &key, display_value: &display, row_data: &**row_data });
                     }
                     "Button" => {
-                        self.render_button_at(render, template, self.x - self.scroll_offset_x, y, self.width, item_height, row_idx, &key, &display, is_hovered, &**row_data);
+                        self.render_button_at(RenderButtonAtArgs { render, component: template, x: self.x - self.scroll_offset_x, y, width: self.width, height: item_height, index: row_idx, key: &key, display_value: &display, is_hovered, row_data: &**row_data });
                     }
                     _ => {}
                 }
@@ -5536,20 +5521,8 @@ impl Table {
         }
     }
 
-    fn render_hlayout_row(
-        &self,
-        render: &mut dyn Render,
-        layout: &Component,
-        item_x: f32,
-        item_y: f32,
-        item_w: f32,
-        item_h: f32,
-        index: usize,
-        key: &str,
-        display_value: &str,
-        is_hovered: bool,
-        row_data: &dyn TableItemData,
-    ) {
+    fn render_hlayout_row(&self, args: RenderHlayoutRowArgs<'_>) {
+    let RenderHlayoutRowArgs { render, layout, item_x, item_y, item_w, item_h, index, key, display_value, is_hovered, row_data } = args;
         // HLayout 背景
         let bg_color = layout.attributes.get("background-color")
             .or(layout.attributes.get("background"))
@@ -5576,10 +5549,10 @@ impl Table {
             let tag = child.tag.as_str();
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, row_data);
+                    self.render_label_at(RenderLabelAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, key, display_value, row_data });
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, row_data);
+                    self.render_button_at(RenderButtonAtArgs { render, component: child, x: child_x, y: child_y, width: child_width, height: child_height, index, key, display_value, is_hovered, row_data });
                 }
                 _ => {}
             }
@@ -6196,9 +6169,9 @@ impl Widget for Table {
 
             // pass 2：合并锚点统一置顶绘制（覆盖跨行/跨列区域，规避被后续行背景覆盖）
             if let Some(grid) = span_grid.as_ref() {
-                for r in 0..self.data.len() {
-                    for c in 0..self.columns.len().min(grid[r].len()) {
-                        if let CellSpan::Anchor { rs, cs } = grid[r][c] {
+                for (r, row) in grid.iter().enumerate().take(self.data.len()) {
+                    for (c, span) in row.iter().enumerate().take(self.columns.len().min(row.len())) {
+                        if let CellSpan::Anchor { rs, cs } = *span {
                             self.render_merged_anchor(render, r, c, rs, cs);
                         }
                     }
@@ -6392,7 +6365,7 @@ impl Hoverable for Table {
 
         // 计算悬停的行槽位并映射到数据行（后半：分组带行无悬停/列悬停态）
         self.hovered_header_col = None;
-        if let Some((_, RowSlot::Data(row_index))) = self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
+        if let Some((_, RowSlot::Data(row_index))) = self.y_to_slot(my).map(|slot| (slot, self.row_slots[slot])) {
             self.hovered_row = Some(row_index);
             // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
             self.hovered_col = self.hit_col(mx);

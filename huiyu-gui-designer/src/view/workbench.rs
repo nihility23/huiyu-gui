@@ -1740,8 +1740,8 @@ impl WorkbenchView {
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
     ///
     /// C4：磁盘遍历已移出 UI 线程——本函数只解析有效根、置「扫描中…」态并**提交后台扫描**，
-    /// 立即返回（不再阻塞事件循环）。真正的树数据由 [`on_frame_tick`] 经
-    /// [`project::take_scan_result`] 取回后调 [`apply_scanned_tree`] 回填。
+    /// 立即返回（不再阻塞事件循环）。真正的树数据由 `on_frame_tick` 经
+    /// [`project::take_scan_result`] 取回后调 `apply_scanned_tree` 回填。
     fn do_open_project(&mut self) {
         let root = self.project_root_input.trim();
         if root.is_empty() {
@@ -1766,7 +1766,7 @@ impl WorkbenchView {
         self.switch_mode(1, "编辑器", "项目");
     }
 
-    /// 把后台扫描取回的项目树回填侧栏（由 [`on_frame_tick`] 在结果就绪那一帧调用）。
+    /// 把后台扫描取回的项目树回填侧栏（由 `on_frame_tick` 在结果就绪那一帧调用）。
     /// 参数 `nodes` 为 [`project::scan_dir`] 的产物；根路径经 [`project::scanned_root`] 同代次取回。
     fn apply_scanned_tree(&mut self, nodes: Vec<ProjectNode>) {
         let root = project::scanned_root();
@@ -1909,7 +1909,7 @@ impl WorkbenchView {
 
     /// D2：据当前工程根构建 Include 引用图，为当前 `.ui` 文档填充「引用关系」行与摘要文本。
     /// 入边（正被谁引用）在前、出边（我引用了谁）在后；每行 `id` = 相关片段绝对路径，点击复用
-    /// [`click_tree_item`] 跳转打开。非 `.ui` 文档 / 引用图无相关边时清空。
+    /// `click_tree_item` 跳转打开。非 `.ui` 文档 / 引用图无相关边时清空。
     fn refresh_include_refs(&mut self) {
         self.include_refs = Vec::new();
         self.include_ref_text = String::new();
@@ -2175,6 +2175,10 @@ impl WorkbenchView {
     /// 视图创建：拉起设备轮询线程（幂等）+ 初始文案。
     async fn on_create(&mut self) {
         debug!("[Workbench] view created");
+        // 断点同步指纹按「尚无当前文件」的稳态初值起跑：首帧 tick 不会在 Tab 页 Code 建件前
+        // 空转一次 `with_widget_by_id("editor_code")`（消除启动期假性「按 DSL id 寻址落空」告警）。
+        // 打开文件 / 切换断点仍会清空指纹并强制同步，红点行为不变。
+        self.bp_sync_sig = format!("{}|{:?}", self.current_file_path, crate::debugger::list());
         // 整屏语义色首帧从全局 Theme 播种（后续切换由设置对话框回调重算+全量重绘）。
         self.refresh_theme_colors();
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
@@ -2878,7 +2882,7 @@ impl WorkbenchView {
                 self.status_label = format!("已启动 {}：{}", tgt.label(), s.command);
                 let crate_label = root.file_name()
                     .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| crate::runner::crate_name());
+                    .unwrap_or_else(crate::runner::crate_name);
                 self.push_output(&format!("== 运行 {}（{}）==\n{}", tgt.label(), crate_label, s.command));
                 crate::runner::store_session(s);
                 self.set_out_tab(1);
@@ -3259,7 +3263,7 @@ impl WorkbenchView {
     /// 项目树节点点击：`key` 为节点 `#[key] id`（绝对路径）。文件→打开；目录→Tree 自行展开/折叠。
     ///
     /// 双击语义（对齐原型 `dblclick` 监听 `#srcFiles .file` 且 `.ui` 结尾 → openFile + go('design')）：
-    /// 框架 [`Tree`] 事件集只有 click/select/change/scroll/drop（无 doubleclick，见 catalog 事件矩阵），
+    /// 框架 `Tree` 事件集只有 click/select/change/scroll/drop（无 doubleclick，见 catalog 事件矩阵），
     /// 故在应用层以「同一路径 + 间隔 <500ms」合成双击；命中后先开文档再原地进设计模式。
     #[callback]
     async fn click_tree_item(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
@@ -3957,8 +3961,8 @@ impl WorkbenchView {
         let mut ui_files = Vec::new();
         crate::diagnostics::collect_ui_files(&root, &mut ui_files);
         for ui in ui_files {
-            if let Ok(text) = std::fs::read_to_string(&ui) {
-                if let Some((line1, _)) = callbacks::ui_lines_for_handler(&text, &name).into_iter().next() {
+            if let Ok(text) = std::fs::read_to_string(&ui)
+                && let Some((line1, _)) = callbacks::ui_lines_for_handler(&text, &name).into_iter().next() {
                     let ui_s = ui.to_string_lossy().to_string();
                     self.pending_preview = false;
                     self.open_file(&ui_s);
@@ -3968,7 +3972,6 @@ impl WorkbenchView {
                         project::file_name_of(&self.current_file_path), project::file_name_of(&ui_s));
                     return;
                 }
-            }
         }
         self.status_label = format!("未在工程 .ui 中找到 {} 的事件绑定", name);
     }
@@ -4028,14 +4031,12 @@ impl WorkbenchView {
         let (ui_part, rust_part) = s.split_once('|').unwrap_or((s, ""));
         let ui_line: usize = ui_part.trim().parse().unwrap_or(1);
         let handler = callbacks::quoted_handler_at_line(&self.current_code_text, ui_line.saturating_sub(1));
-        if let Some((file, line_s)) = rust_part.rsplit_once(':') {
-            if let Ok(line) = line_s.parse::<usize>() {
-                if !file.is_empty() {
+        if let Some((file, line_s)) = rust_part.rsplit_once(':')
+            && let Ok(line) = line_s.parse::<usize>()
+                && !file.is_empty() {
                     self.reveal_rust_fn(file, line, handler.as_deref().unwrap_or(""));
                     return;
                 }
-            }
-        }
         self.reveal_ui_line(ui_line, handler.as_deref());
         self.status_label = format!("回调未实现：已定位到 .ui 第 {ui_line} 行绑定{}",
             handler.as_ref().map(|h| format!("（{h}）")).unwrap_or_default());
@@ -4573,7 +4574,7 @@ mod tests {
         let none: Vec<SplitOpen> = Vec::new();
         assert_eq!(tabs_signature(&files, &none), tabs_signature(&files, &none), "同输入必同签名");
         // 少一个标签 → 签名变。
-        assert_ne!(tabs_signature(&files, &none), tabs_signature(&[b.clone()], &none), "增删标签必须重注");
+        assert_ne!(tabs_signature(&files, &none), tabs_signature(std::slice::from_ref(&b), &none), "增删标签必须重注");
         // 页序变化 → 签名变（`set_pages_from_data` 按序建页，页序即页集合的一部分）。
         assert_ne!(tabs_signature(&files, &none), tabs_signature(&[b.clone(), a.clone()], &none), "换页序必须重注");
         // 加分屏存档 → 签名变（副栏页集合变了）。
@@ -4765,11 +4766,10 @@ mod tests {
         let src = include_str!("workbench.rs");
         let mut fields = std::collections::HashSet::new();
         for line in src.lines() {
-            if let Some(rest) = line.trim().strip_prefix("pub ") {
-                if let Some((name, _)) = rest.split_once(':') {
+            if let Some(rest) = line.trim().strip_prefix("pub ")
+                && let Some((name, _)) = rest.split_once(':') {
                     fields.insert(name.trim().to_string());
                 }
-            }
         }
         let mut checked = 0;
         for line in ui.lines().filter(|l| !l.trim_start().starts_with('#')) {

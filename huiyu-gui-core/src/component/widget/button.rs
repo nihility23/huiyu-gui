@@ -134,12 +134,14 @@ impl ButtonType {
         matches!(self, ButtonType::None)
     }
 
-    /// 该类型在某状态下的三色；[`ButtonType::None`] 返回 `None`（调用方回退主题色）。
+    /// 固定默认主色（#409EFF）下的三色便捷包装，仅用于单测断言；[`ButtonType::None`] 返回 `None`。
+    /// 生产绘制统一走 [`Self::colors_with_primary`] 以跟随当前主题。
+    #[cfg(test)]
     fn colors(&self, plain: bool, state: BtnTypeState) -> Option<TypeColors> {
         self.colors_with_primary(plain, state, Color::rgb(64, 158, 255))
     }
 
-    /// 与 [`Self::colors`] 同口径，但 `primary` / `default` 的主色从当前主题取
+    /// 该类型在某状态下的三色；`primary` / `default` 的主色从当前主题取
     /// （M34 换肤）：`type: "primary"` 按钮的常态/悬停/按下/plain 配色随主题联动，
     /// 业务无需为每套皮肤重写 `:hover` / `:pressed` 伪类。
     fn colors_with_primary(&self, plain: bool, state: BtnTypeState, primary: Color) -> Option<TypeColors> {
@@ -565,7 +567,7 @@ impl Button {
         self.is_disabled = !enabled;
     }
 
-    /// 设置构建期注入的继承底色来源（仅供工厂调用，见 [`apply_inherited_bg`](crate::component::widget::widget_trait::apply_inherited_bg)）。
+    /// 设置构建期注入的继承底色来源（仅供工厂调用，见 `apply_inherited_bg``）。
     pub fn set_inherited_bg(&mut self, src: Option<crate::component::widget::label::BgSource>) {
         self.inherited_bg = src;
     }

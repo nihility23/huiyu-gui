@@ -157,7 +157,7 @@ impl BehaviorAnimation {
     }
 
     /// 核心映射：给定采集到的源值，缓动后返回目标属性值。
-    /// `target_value = t0 + curve((v - s0) / (s1 - s0)) * (t1 - t0)`，输入先钳制到 [0,1]。
+    /// `target_value = t0 + curve((v - s0) / (s1 - s0)) * (t1 - t0)`，输入先钳制到 `0,1`。
     pub fn resolve(&self, source_val: f32) -> f32 {
         let (s0, s1) = self.source_range;
         let span = s1 - s0;

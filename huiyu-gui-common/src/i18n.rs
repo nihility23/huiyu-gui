@@ -10,13 +10,13 @@
 //! - 未登记 / 未命中 ⇒ **原样返回源串本身**（判据「缺失 key 回退源串、绝不出空文本」的落点）；
 //! - 无需为源语言单独准备 catalog（不翻译时 `translate` 恒等）。
 //!
-//! ## 回退链（[`translate`]）
+//! ## 回退链（`translate`）
 //! 当前 locale 精确命中 → 去区域主语言（`zh-Hans`→`zh`、`en_US`→`en`）→ 全局回退语言 → 源串本身。
 //!
 //! ## 资源装载与解析不在本层
 //! 本模块只持有「已解析好的 (lang → map)」与「当前 / 回退语言」，保持**纯 std、无平台依赖、可无头单测**。
 //! 从 `locales/{lang}.toml` 取字节并解析由 core 门面（`global_api::load_locale`）经 `AssetProvider` 完成，
-//! 再回灌 [`register_catalog`]——如此 Web/Android 的内嵌资源表与桌面的文件系统走同一入口（见 asset.rs）。
+//! 再回灌 `register_catalog`——如此 Web/Android 的内嵌资源表与桌面的文件系统走同一入口（见 asset.rs）。
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};

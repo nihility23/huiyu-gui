@@ -1,6 +1,6 @@
 //! -B 显式后台执行形态：把「同步烧 CPU 的长活儿」移出 UI 线程的框架能力。
 //!
-//! ## 这块解决什么，为什么不直接沿用 [`task::run_blocking`]
+//! ## 这块解决什么，为什么不直接沿用 `task::run_blocking`
 //!
 //! `run_blocking` 已经是「把同步重活挪到阻塞线程池」的正确原语，但它有个绕不过去的结构性代价：
 //! 调用点必须 `.await` 取结果，而那行代码写在**回调体**里 —— 回调体执行期间正持着本视图的
@@ -37,7 +37,7 @@
 //! 链路不同源（前者来自后台线程的 `send`，后者来自输入派发）。也就是说同视图 FIFO 全序在
 //! 「跨出 UI 线程」这一步被打断了一次。第一版**不加 generation 比对**：加了就等于要求每次 done
 //! 携带版本号并与模型字段核对，用户侧的书写成本与心智负担都超出本期预算。后果是极小概率的
-//! 「旧结果覆盖新交互」，缓解手段是 [`TaskPolicy::Latest`]（只认最后一次），已列为连续输入
+//! 「旧结果覆盖新交互」，缓解手段是 `TaskPolicy::Latest`（只认最后一次），已列为连续输入
 //! 场景的推荐档。
 //!
 //! ## 平台差别（写在这里，不藏在实现里）
@@ -45,16 +45,16 @@
 //! - **native**（桌面/Android/iOS）：真后台线程（`spawn_blocking` 的阻塞池），UI Runtime 是
 //!   `current_thread` 也照常工作；计算期间 UI 线程完全空闲。
 //! - **web**：JS 单线程无处可去，`Task` 仍然给出**正确的两段结构**，但后台段会**就地执行**并打
-//!   一条 `warn`（等价于没挪）。Web 侧真正的出路是在闭包里用 [`task::chunked`] 分片：结构不变，
+//!   一条 `warn`（等价于没挪）。Web 侧真正的出路是在闭包里用 `task::chunked` 分片：结构不变，
 //!   画面照样能呼吸。
 //! - **无 TaskOps 槽位**（core 单测 / headless）：同样就地执行 + `warn`，绝不静默丢任务
 //!   （`common::task::spawn` 在 wasm 上踩过的坑不在这里重演）。
 //!
 //! ## 取消
 //!
-//! [`Task::cancel`] 是**协作式取消**：它在框架侧立刻完成三件事——从在途表摘除归属、丢弃可能
+//! `Task::cancel` 是**协作式取消**：它在框架侧立刻完成三件事——从在途表摘除归属、丢弃可能
 //! 已算完的结果、回投一条 `UiMessage::TaskCancelled`（done 段照常被调一次，`Task::take` 返回
-//! [`TaskOutcome::Cancelled`]）。这样「取消」与「完成」共用同一种回调形态，业务不必为取消
+//! `TaskOutcome::Cancelled`）。这样「取消」与「完成」共用同一种回调形态，业务不必为取消
 //! 单独排一条路。
 //!
 //! **它不能杀死后台段**（N2 的物理边界）：native 的 `spawn_blocking` 无法中断线程，取消只是
@@ -173,7 +173,7 @@ pub enum TaskOutcome<T> {
     /// 后台段 panic（已折成错误，UI 线程未受影响）。**必须**显示给用户，不得 `let _ =`。
     Failed(TaskPanic),
     /// 本次事件不带有效 token：这条回调不是 `Task` 发起的（handler 被别的 DSL 事件复用）、
-    /// 结果已被 [`TaskPolicy::Latest`] 取代、或超过 [`RESULT_TTL`] 未被取用。
+    /// 结果已被 [`TaskPolicy::Latest`] 取代、或超过 `RESULT_TTL` 未被取用。
     Stale,
     /// 结果在表里，但装箱类型与 `T` 不符（发起端闭包返回类型与 done 端写的 `T` 不一致）。
     /// 结果已**放回**表中，用正确类型再取一次即可命中——写错类型不该丢数据。
@@ -254,7 +254,7 @@ impl Task {
     /// 因为 [`TaskSpec::start`] 只长在 [`TaskSpec`] 上。
     ///
     /// 为什么是「先配置、后 `start(closure)`」，而不是设计草图的 `Task::spawn(rows, f).done(..)`：
-    /// 后者「先起活儿、再登记 done」，登记与后台完成线程的 [`deliver`] 查表构成竞态——算得快的那次
+    /// 后者「先起活儿、再登记 done」，登记与后台完成线程的 `deliver` 查表构成竞态——算得快的那次
     /// `deliver` 会看不到归属而把结果丢掉。顺序反过来（先登记、再起活儿）在类型与实现上都自然
     /// 成立，代价只是配置项写在闭包前面，而这本就是更常见的读法。顺带避开与
     /// [`crate::common::task::spawn`]（裸线程、无上限、无回投）同名带来的混淆。
@@ -279,7 +279,7 @@ impl Task {
 
     /// 在 done 段取回结果，`T` 必须与后台段闭包的返回类型一致。
     ///
-    /// 消费式：取走即从侧表移除（从不消费的结果由 [`RESULT_TTL`] 兜底清理）。类型不符时结果
+    /// 消费式：取走即从侧表移除（从不消费的结果由 `RESULT_TTL` 兜底清理）。类型不符时结果
     /// **放回**表里并返回 [`TaskOutcome::TypeMismatch`]，不会因写错泛型参数而丢数据。
     ///
     /// 取消回投先看事件类型：`TaskCancelled` 恒返回 [`TaskOutcome::Cancelled`]，
@@ -344,7 +344,7 @@ impl Task {
     }
 
     /// 视图注销时清理其全部在途任务与待取结果（由
-    /// [`CallbackScheduler::forget`](callback_pump::CallbackScheduler::forget) 挂钩调用）。
+    /// `CallbackScheduler::forget`` 挂钩调用）。
     ///
     /// 不做的后果：排队中的后台任务算完照样把 done 投给一个已不存在的视图，结果永远无人认领；
     /// `owners` 随导航次数无界增长。
@@ -408,7 +408,7 @@ impl TaskSpec {
         self
     }
 
-    /// 设置本 `(视图, handler)` 的在途上限，默认 [`DEFAULT_IN_FLIGHT`]；`0` 视为 1。
+    /// 设置本 `(视图, handler)` 的在途上限，默认 `DEFAULT_IN_FLIGHT`；`0` 视为 1。
     pub fn in_flight(mut self, limit: usize) -> Self {
         self.in_flight = limit.max(1);
         self

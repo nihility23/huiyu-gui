@@ -1,6 +1,6 @@
 //! Huiyu GUI wgpu 渲染后端
 //!
-//! 与 [`huiyu_gui_render_tiny_skia`] 平级、**完全隔离**的第二个 `Render` 实现：用 wgpu 做
+//! 与 `huiyu_gui_render_tiny_skia` 平级、**完全隔离**的第二个 `Render` 实现：用 wgpu 做
 //! GPU 光栅化、把逐帧栅格从 CPU/主线程卸载。由 core 的 `create_gpu_window_parts`（桌面）/
 //! `create_gpu_window_parts_wasm`（Web）工厂按 feature `"render-wgpu"`（用户侧经门面 feature
 //! `"wgpu"` 开启）装配：**桌面默认 tiny-skia、Web 默认 wgpu**，开 `wgpu` 时走本后端。
@@ -27,7 +27,7 @@
 //!   以 `Zero/Zero` 混合把区域擦为全透明（供 Scene3D `below` 打洞）；`window_id` 采集/合成同源。
 //! - **流层（独立呈现通道）**：`GpuPresent` 实现 `PresentSurface::stream_hub`，高频视频/摄像头帧
 //!   经 [`StreamHub`] 落在**层自持的 ring 纹理**里，绕过 UI 的 msaa→resolve→composite 光栅通道，
-//!   仅在 present 时与 UI 画面合成一次（见 [`gpu_present`](crate::gpu_present) 与 `stream` 模块头）。
+//!   仅在 present 时与 UI 画面合成一次（见 [`gpu_present`] 与 `stream` 模块头）。
 //! - **Web(wasm32)**：异步 `request_device`（去 `pollster::block_on`）+ 由 `<canvas>` 建 WebGPU
 //!   Surface、走同一 `GpuPresent` WebGPU 直出。
 //!

@@ -66,7 +66,7 @@ impl LinkType {
 fn lighten(color: &Color, ratio: f32) -> Color {
     let mix = |c: u8| -> u8 {
         let v = c as f32 + (255.0 - c as f32) * ratio;
-        v.min(255.0).max(0.0) as u8
+        v.clamp(0.0, 255.0) as u8
     };
     Color::rgb(mix(color.red), mix(color.green), mix(color.blue))
 }

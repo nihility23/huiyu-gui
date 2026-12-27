@@ -16,7 +16,7 @@
 //!
 //! # 实现口径
 //!
-//! 在 [`super::tokenizer::parse_layout_unchecked`] 构树后立刻做**语法脱糖**：
+//! 在 `super::tokenizer::parse_layout_unchecked` 构树后立刻做**语法脱糖**：
 //! 摘掉 `Case` / `When` / `Else` 三个结构节点，把命中条件合成 `hidden: {{表达式}}`
 //! 写回各分支的子节点，再把它们平铺回 `Case` 原本所在的位置。因此：
 //! - `locate` / `build_widgets_recursive` 看到的已是普通组件树，`layout_results` 天然逐位对齐，

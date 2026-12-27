@@ -4,21 +4,21 @@
 //! 仅切换强调主色与配套语义色，保持浅色底，不刺眼、逐像素协调。
 //!
 //! # 皮肤怎么生效
-//! [`SkinPalette`] 是皮肤颜色的**唯一真源**，一套语义 token 同时驱动两条链路：
-//! 1. [`register_themes`] 由色板派生三套命名 `Theme`（`blue` / `green` / `purple`），
+//! `SkinPalette` 是皮肤颜色的**唯一真源**，一套语义 token 同时驱动两条链路：
+//! 1. `register_themes` 由色板派生三套命名 `Theme`（`blue` / `green` / `purple`），
 //!    `theme::set_theme_by_name` 切换渲染期控件默认色与 `:hover` / `:active` 伪类回退色；
-//! 2. [`SkinPalette::tokens`] 注册到 `style_sheet::set_style_tokens`，
+//! 2. `SkinPalette::tokens` 注册到 `style_sheet::set_style_tokens`，
 //!    `assets/ui/common/skin_styles.ui` 中按语义角色书写的 `var(--token)` 规则据此展开并重放到
 //!    已建视图（含自绘组件模板），不重建 widget、输入/滚动/分页状态不丢。
 //!
-//! 新增一套皮肤只需在 [`Skin::palette`] 增加一个色板实例；新增一个换肤组件只需在
+//! 新增一套皮肤只需在 `Skin::palette` 增加一个色板实例；新增一个换肤组件只需在
 //! `skin_styles.ui` 选用已有语义 token，无需复制多组色值。
 //!
 //! # 换肤契约
 //! - `Style` 层叠：`inline > #id > .class > tag > theme`；被标 `class` 的组件**不得**再内联
 //!   对应颜色，否则 inline 会压过 Style。inline 若写 `var(--token)` 则仍随 token 重放展开。
 //! - 色板 token 与 `skin_styles.ui` 的 `var(--token)` 引用一一对应，由
-//!   [`tests::all_ui_tokens_match_palette_and_no_hardcoded_skin_colors`] 门禁钉住。
+//!   `tests::all_ui_tokens_match_palette_and_no_hardcoded_skin_colors` 门禁钉住。
 //! - 桌面皮肤偏好落 `<exe 同目录>/data/skin.txt`；Web / 移动端降级为内存态，仅存皮肤名，
 //!   不含任何身份或凭据。
 
@@ -46,7 +46,7 @@ pub const ALL: [Skin; 3] = [Skin::Blue, Skin::Green, Skin::Purple];
 ///
 /// 字段名与 `skin_styles.ui` 中的 `var(--token)` 一一对应（下划线转连字符）：
 /// `bar_bg` → `--bar-bg`、`primary_light_hover` → `--primary-light-hover`。
-/// 同时作为 [`theme_for`] 派生框架 `Theme` 的输入，避免色值在多处漂移。
+/// 同时作为 `theme_for` 派生框架 `Theme` 的输入，避免色值在多处漂移。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkinPalette {
     // ---- 容器与文字 ----
@@ -552,7 +552,7 @@ mod path_animation_token_tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/ui/ac/path_animation.ui"),
         ).unwrap();
         let (comps, _) = huiyu_gui::core::ui::parse_cache::parse_layout_cached("ui/ac/path_animation", &content);
-        fn find_button<'a>(c: &'a [huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component]) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
+        fn find_button(c: &[huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component]) -> Option<&huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component> {
             c.iter().find(|x| x.tag == "Button").or_else(|| c.iter().find_map(|x| find_button(&x.children)))
         }
         let ball = find_button(&comps).expect("path_animation 应有 Button");

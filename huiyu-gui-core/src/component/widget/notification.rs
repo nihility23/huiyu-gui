@@ -1,6 +1,20 @@
 //! 通知提示控件模块
 //! 提供自动消失的通知消息组件，支持多种消息类型和位置
 
+/// `draw_notification_shape` 的参数包，避免长参数列表。
+pub struct DrawNotificationShapeArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub title: &'a str,
+    pub message: &'a str,
+    pub message_type: MessageType,
+    pub opacity: f32,
+    pub show_close_button: bool,
+}
+
 use crate::component::widget::common::MessageType;
 use crate::component::widget::widget_trait::{OverlayEntry, OverlayRenderFn, OverlayClickFn};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
@@ -209,18 +223,7 @@ impl Notification {
         let show_close_button = self.show_close_button;
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
-            draw_notification_shape(
-                render,
-                display_x,
-                display_y,
-                width,
-                height,
-                &title,
-                &message,
-                message_type,
-                opacity,
-                show_close_button,
-            );
+            draw_notification_shape(DrawNotificationShapeArgs { render, x: display_x, y: display_y, width, height, title: &title, message: &message, message_type, opacity, show_close_button });
         });
 
         let click_fn: OverlayClickFn = Box::new(move |mx: f32, my: f32| {
@@ -283,18 +286,8 @@ impl Widget for Notification {
 ///
 /// 版式：浅色调圆角卡片（底色 / 1px 同色系描边）+ 左侧实心圆形图标（白色字形）
 /// + 同色系文字，四种消息类型各一套配色。
-pub fn draw_notification_shape(
-    render: &mut dyn Render,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    title: &str,
-    message: &str,
-    message_type: MessageType,
-    opacity: f32,
-    show_close_button: bool,
-) {
+pub fn draw_notification_shape(args: DrawNotificationShapeArgs<'_>) {
+    let DrawNotificationShapeArgs { render, x, y, width, height, title, message, message_type, opacity, show_close_button } = args;
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
     if alpha == 0 || width < 8.0 || height < 8.0 {
         return;

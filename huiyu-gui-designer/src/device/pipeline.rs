@@ -333,7 +333,7 @@ fn build_apk(root: &Path, pkg: &str, orientation: &str) -> Result<(), String> {
         .map_err(|e| format!("启动打包命令失败：{e}（cargo 是否在 PATH？项目是否在 workspace 根）"))?;
     // 合并读 stdout（stderr 单独线程易丢序，这里只随 stdout 回投；子进程异常退出码单独判定）。
     let stdout = child.stdout.take().ok_or_else(|| "无法捕获构建输出".to_string())?;
-    for line in std::io::BufReader::new(stdout).lines().flatten() {
+    for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
         push(&line);
         if CANCEL.load(Ordering::SeqCst) {
             let _ = child.kill();

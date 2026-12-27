@@ -11,6 +11,30 @@
 //! 图标以矩形/线/文字等绘图原语**手绘矢量图形**，不依赖字体 emoji。
 //! 正文/字号/字体下拉真实生效（标题为段落级字号倍率+加粗，字号/字体为 run 级样式）；表格下拉插入可编辑网格；
 //! 其中代码/引用为外观占位（可点击但暂不落地功能）。
+/// `glyph` 的参数包，避免长参数列表。
+struct GlyphArgs<'a> {
+    render: &'a mut dyn Render,
+    fam: &'a str,
+    x: f32,
+    y: f32,
+    s: &'a str,
+    size: f32,
+    c: Color,
+    bold: bool,
+    italic: bool,
+}
+
+pub struct CenteredArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub fam: &'a str,
+    pub cx: f32,
+    pub cy: f32,
+    pub s: &'a str,
+    pub size: f32,
+    pub c: Color,
+    pub bold: bool,
+    pub italic: bool,
+}
 
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -414,7 +438,7 @@ impl std::fmt::Debug for RichEditor {
     }
 }
 
-/// 工具栏按钮索引常量（多行分组布局，见 [`TB_SPECS`]）
+/// 工具栏按钮索引常量（多行分组布局，见 `TB_SPECS`）
 pub const TB_H1: usize = 0;
 pub const TB_FONTSIZE: usize = 1;
 pub const TB_FONTFAM: usize = 2;
@@ -1838,9 +1862,9 @@ impl RichEditor {
                 LineKind::Text { .. } => {
                     let s = l.line_start(&self.text);
                     let e = line_end(l, &self.text);
-                    for k in s..=e.min(total) {
+                    for (k, slot) in pos.iter_mut().enumerate().take(e.min(total).saturating_add(1)).skip(s) {
                         let x = self.line_char_x(l, k, render).unwrap_or(text_x);
-                        pos[k] = (x, y, h);
+                        *slot = (x, y, h);
                     }
                 }
             }
@@ -2478,7 +2502,8 @@ impl RichEditor {
             render.draw_shape(Shape::Line(ShapeAttr(l,
                 DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(w.max(1.0) as u32).color_style(ColorStyle::Color(c))))));
         }
-        fn glyph(render: &mut dyn Render, fam: &str, x: f32, y: f32, s: &str, size: f32, c: Color, bold: bool, italic: bool) {
+        fn glyph(args: GlyphArgs<'_>) {
+    let GlyphArgs { render, fam, x, y, s, size, c, bold, italic } = args;
             let mut f = Font::new(fam.to_string(), size);
             if bold { f.weight = FontWeight::Bold; }
             if italic { f.style = FontStyle::Italic; }
@@ -2487,9 +2512,10 @@ impl RichEditor {
             render.draw_shape(Shape::Text(ShapeAttr(t,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))))));
         }
-        fn centered(render: &mut dyn Render, fam: &str, cx: f32, cy: f32, s: &str, size: f32, c: Color, bold: bool, italic: bool) {
+        fn centered(args: CenteredArgs<'_>) {
+    let CenteredArgs { render, fam, cx, cy, s, size, c, bold, italic } = args;
             let w = render.get_text_width(s, size);
-            glyph(render, fam, cx - w / 2.0, cy - size * 0.62, s, size, c, bold, italic);
+            glyph(GlyphArgs { render, fam, x: cx - w / 2.0, y: cy - size * 0.62, s, size, c, bold, italic });
         }
 
         match idx {
@@ -2497,28 +2523,28 @@ impl RichEditor {
                 let label = match idx { TB_H1 => "正文", TB_FONTSIZE => "字号", _ => "字体" };
                 let tw = render.get_text_width(label, 12.0);
                 let lx = bx + (bw - (tw + 12.0)) / 2.0;
-                glyph(render, fam, lx, cy - 7.0, label, 12.0, fg, false, false);
+                glyph(GlyphArgs { render, fam, x: lx, y: cy - 7.0, s: label, size: 12.0, c: fg, bold: false, italic: false });
                 let ax = lx + tw + 3.0;
                 tri(render, [(ax, cy - 2.0), (ax + 7.0, cy - 2.0), (ax + 3.5, cy + 3.0)], fg);
             }
-            TB_BOLD => centered(render, fam, cx, cy, "B", 14.0, fg, true, false),
-            TB_ITALIC => centered(render, fam, cx, cy, "I", 14.0, fg, false, true),
+            TB_BOLD => centered(CenteredArgs { render, fam, cx, cy, s: "B", size: 14.0, c: fg, bold: true, italic: false }),
+            TB_ITALIC => centered(CenteredArgs { render, fam, cx, cy, s: "I", size: 14.0, c: fg, bold: false, italic: true }),
             TB_UNDERLINE => {
-                centered(render, fam, cx, cy - 1.0, "U", 13.0, fg, false, false);
+                centered(CenteredArgs { render, fam, cx, cy: cy - 1.0, s: "U", size: 13.0, c: fg, bold: false, italic: false });
                 rect(render, cx - 6.0, cy + 9.0, 12.0, 1.5, fg);
             }
             TB_STRIKE => {
-                centered(render, fam, cx, cy, "S", 13.0, fg, false, false);
+                centered(CenteredArgs { render, fam, cx, cy, s: "S", size: 13.0, c: fg, bold: false, italic: false });
                 rect(render, cx - 6.0, cy, 12.0, 1.5, fg);
             }
             TB_COLOR => {
                 let ind = self.current_color().unwrap_or(Color::rgb(231, 76, 60));
-                centered(render, fam, cx, cy - 1.0, "A", 13.0, fg, false, false);
+                centered(CenteredArgs { render, fam, cx, cy: cy - 1.0, s: "A", size: 13.0, c: fg, bold: false, italic: false });
                 rect(render, cx - 7.0, cy + 9.0, 14.0, 3.0, ind);
             }
             TB_HILITE => {
                 let ind = self.current_hilite().unwrap_or(Color::rgb(255, 212, 59));
-                centered(render, fam, cx, cy - 1.0, "A", 13.0, fg, false, false);
+                centered(CenteredArgs { render, fam, cx, cy: cy - 1.0, s: "A", size: 13.0, c: fg, bold: false, italic: false });
                 rect(render, cx - 7.0, cy + 9.0, 14.0, 3.0, ind);
             }
             TB_LIST_BULLET => {
@@ -2531,7 +2557,7 @@ impl RichEditor {
             TB_LIST_ORDERED => {
                 for k in 0..3 {
                     let ly = cy - 6.0 + k as f32 * 6.0;
-                    glyph(render, fam, bx + 2.0, ly - 4.0, &(k + 1).to_string(), 7.0, fg, false, false);
+                    glyph(GlyphArgs { render, fam, x: bx + 2.0, y: ly - 4.0, s: &(k + 1).to_string(), size: 7.0, c: fg, bold: false, italic: false });
                     rect(render, bx + 9.0, ly - 0.75, bw - 14.0, 1.5, fg);
                 }
             }
@@ -2539,9 +2565,9 @@ impl RichEditor {
                 let fractions = [1.0, 0.6, 1.0, 0.7];
                 let full = bw - 10.0;
                 let x0 = bx + 5.0;
-                for k in 0..4 {
+                for (k, &frac_k) in fractions.iter().enumerate().take(4) {
                     let ly = cy - 7.0 + k as f32 * 4.6;
-                    let frac = if idx == TB_ALIGN_JUSTIFY { 1.0 } else { fractions[k] };
+                    let frac = if idx == TB_ALIGN_JUSTIFY { 1.0 } else { frac_k };
                     let w = full * frac;
                     let xx = match idx {
                         TB_ALIGN_RIGHT => x0 + (full - w),
@@ -2582,7 +2608,7 @@ impl RichEditor {
                 let ax = gx + gw + 3.0;
                 tri(render, [(ax, cy - 2.0), (ax + 6.0, cy - 2.0), (ax + 3.0, cy + 2.0)], fg);
             }
-            TB_CODE => centered(render, fam, cx, cy, "</>", 11.0, fg, false, false),
+            TB_CODE => centered(CenteredArgs { render, fam, cx, cy, s: "</>", size: 11.0, c: fg, bold: false, italic: false }),
             TB_QUOTE => {
                 for dx in [-5.0f32, 4.0] {
                     circ(render, cx + dx, cy - 2.0, 2.3, fg);
@@ -2648,7 +2674,7 @@ impl RichEditor {
         self.ime_preedit = None;
     }
 
-    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
+    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 `Input::finalize_ime_preedit` 一致）。
     /// 幂等：`take()` 令重复调用第二次即空转。返回是否曾有非空合成串（据此标脏 / 重绘）。
     pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
         let preedit = match self.ime_preedit.take() {
@@ -2708,7 +2734,7 @@ impl RichEditor {
             "Backspace" => { if self.is_readonly { false } else { self.backspace(); true } }
             "Delete" => { if self.is_readonly { false } else { self.delete(); true } }
             "Enter" => { if self.is_readonly { false } else { self.insert_newline(); true } }
-            "Escape" => { if self.link_mode { self.cancel_link(); true } else { false } }
+            "Escape" if self.link_mode => { self.cancel_link(); true }
             _ => false,
         }
     }
@@ -2793,7 +2819,7 @@ fn load_image_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
 // （见 clipboard_get/clipboard_put 均为同步 fn），故 RefCell 借用不会跨任务交替点。
 #[cfg(all(feature = "sys-clipboard", any(windows, target_os = "macos", target_os = "linux")))]
 thread_local! {
-    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = std::cell::RefCell::new(None);
+    static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(feature = "sys-clipboard", any(windows, target_os = "macos", target_os = "linux")))]

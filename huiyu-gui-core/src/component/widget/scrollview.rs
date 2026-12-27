@@ -3,6 +3,17 @@
 //! 并提供滚轮滚动、滑块拖拽、轨道点击跳转等交互。
 //! 实现复用了 TabControl 的模板布局 / 内容缓存 / 交互转发机制。
 
+/// `apply_target_local` 的参数包，避免长参数列表。
+pub struct ApplyTargetLocalArgs {
+    pub cid: u64,
+    pub bx: f32,
+    pub by: f32,
+    pub bw: f32,
+    pub bh: f32,
+    pub tp: crate::component::widget::behavior_animation::TargetProperty,
+    pub new_val: f32,
+}
+
 use huiyu_gui_graphics::render::{Render, scroll_blit_band};
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -378,7 +389,7 @@ struct CachedWidget {
 // 而这里根本没有 `.await` 可供插入 → 任何时刻读到的 `IN_SCROLLVIEW` 都来自当前渲染栈，
 // 不会看到别的任务留下的残值。故无需改成视图字段或 task_local。
 thread_local! {
-    static IN_SCROLLVIEW: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static IN_SCROLLVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// RAII 守卫：drop 时恢复 `IN_SCROLLVIEW` 进入前的值，保证 early-return 也安全。
@@ -512,6 +523,8 @@ fn child_coat_enabled() -> bool {
 
 /// ScrollView 滚动容器组件
 /// 将内容模板垂直堆叠，超出容器高度时显示垂直滚动条并支持滚动
+/// 属性动画目标：`(component_id, x, y, w, h)`。
+type AnimTarget = (u64, f32, f32, f32, f32);
 pub struct ScrollView {
     pub x: f32,
     pub y: f32,
@@ -654,7 +667,7 @@ pub struct ScrollView {
     /// 内部子组件的绑定名（id 属性）→ (component_id, 静态布局矩形) 映射。供 PropertyAnimation
     /// 按 target 名解析其动画目标（目标控件同样位于本 ScrollView 内部，不在顶层 registry）。
     /// 记录 component_id 与基准矩形，便于把每帧插值结果写入 anim_rects 覆盖渲染位置。
-    anim_targets: RefCell<HashMap<String, (u64, f32, f32, f32, f32)>>,
+    anim_targets: RefCell<HashMap<String, AnimTarget>>,
 
     /// PropertyAnimation 当前帧覆盖的渲染矩形：component_id → (x, y, w, h)。
     /// render_template_content 默认把子组件复位到静态布局矩形，会覆盖属性动画的位移；
@@ -688,9 +701,9 @@ pub struct ScrollView {
     /// **网格底纹间距**（逻辑像素，`<= 0` 关闭）：由 DSL `grid-size: 24px` 声明，或运行期
     /// [`ScrollView::set_grid`] 改写。用于设计器类「画布」区域——滚动容器自身是不透明铺底
     /// （无 `background-color` 时铺主题 surface 色），故外部叠放的 Canvas 永远被它盖住；
-    /// 网格只能由本容器在自己内容区底色之上自绘（见 [`ScrollView::render_grid`]）。
+    /// 网格只能由本容器在自己内容区底色之上自绘（见 `ScrollView::render_grid`）。
     pub grid_size: f32,
-    /// 网格点色（缺省用 [`GRID_DEFAULT_COLOR`]）：由 DSL `grid-color: #2a2f3a` 声明。
+    /// 网格点色（缺省用 `GRID_DEFAULT_COLOR`）：由 DSL `grid-color: #2a2f3a` 声明。
     pub grid_color: Option<ColorStyle>,
     /// 点阵位图缓存（尺寸/间距/色/DPI 任一变化即失效），避免每帧重光栅化成百上千个点。
     grid_cache: RefCell<Option<CachedGrid>>,
@@ -863,14 +876,14 @@ impl ScrollView {
     /// 这是「Repeater 的行装在 `ScrollView` 里」那一类页面能走增量的前提（分流闸门判据⑧ 当年整类拒掉
     /// 的就是它）：宿主的内容件**不进主注册表**（`build_widgets_recursive` 走到 ScrollView 即止步），
     /// 所以增量档既不能往 `reg` 里塞行件、也不能靠 `apply_widget_rect` 刷它们——那批件的几何归宿主
-    /// 自己的 [`collect_all_widgets`](Self::collect_all_widgets) 算。本方法把「重建内层账」这件必须做的
+    /// 自己的 `collect_all_widgets`` 算。本方法把「重建内层账」这件必须做的
     /// 事交回宿主，同时把**建件**省掉：凡 `reuse` 里有同 id 实例就复用（保住 Select 展开态 / Input 光标 /
     /// 图解码缓存 / 动画进度），只为新增件建件，被摘除的行随集合重建自然消失。
     ///
     /// 返回 `false` = 本次未能安全落地（复用件里有锁不上的），**调用方必须**回落整树重建。两条失败口
     /// 的现场不同，故都不能留「半增量态」：
     /// - **试锁预检**（下面那段）失败时三张账一字未动，回落只是白跑一趟；
-    /// - 万一中途 [`reuse_or_build`](Self::reuse_or_build) 才失败（预检与建件之间被背景线程插进来抢锁），
+    /// - 万一中途 `reuse_or_build`` 才失败（预检与建件之间被背景线程插进来抢锁），
     ///   内层账已按复用臂重排过 ⇒ 回落那条路会连宿主实例一起重造，那份旧账随旧宿主一并作废。
     pub fn sync_content_children_incremental(&self, template: Component, reuse: InnerReuseTable) -> bool {
         // **预检必须先于任何改动**：`ensure_content_widgets` 的下游几条腿用的是**阻塞** `lock()`
@@ -969,7 +982,7 @@ impl ScrollView {
     ///
     /// 与 DSL 声明等价，供设计器一类「工具条开关」在不动 .ui 的前提下即时点亮/关闭画布网格。
     /// 参数确有变化才失效位图缓存并强制整页重绘——网格只在**全量重绘路径**自绘（增量路径复用
-    /// 上一帧像素、不重铺底色），故必须靠 [`needs_full_redraw`](Self::needs_full_redraw) 把它拉回
+    /// 上一帧像素、不重铺底色），故必须靠 `needs_full_redraw`` 把它拉回
     /// 全量路径，否则开关看着「按了没反应」。
     pub fn set_grid(&mut self, step: f32, color: Option<ColorStyle>) {
         let want_color = color.as_ref().map(|c| c.unwrap_or_color(GRID_DEFAULT_COLOR));
@@ -1320,7 +1333,7 @@ impl ScrollView {
     ) -> bool {
         // 本容器命中。
         if let Some((cid, bx, by, bw, bh)) = self.anim_targets.borrow().get(name).cloned() {
-            self.apply_target_local(cid, bx, by, bw, bh, tp, val);
+            self.apply_target_local(ApplyTargetLocalArgs { cid, bx, by, bw, bh, tp, new_val: val });
             return true;
         }
         // 穿透内层 ScrollView。
@@ -1354,16 +1367,8 @@ impl ScrollView {
 
     /// 在本容器作用域内把 target 属性写回：Height/Width 走模板属性回写 + 布局失效触发重排
     /// （下方兄弟补位），X/Y/Opacity 走 anim_rects 覆盖矩形（仅改自身渲染矩形）。置整容器重绘。
-    fn apply_target_local(
-        &self,
-        cid: u64,
-        bx: f32,
-        by: f32,
-        bw: f32,
-        bh: f32,
-        tp: crate::component::widget::behavior_animation::TargetProperty,
-        new_val: f32,
-    ) {
+    fn apply_target_local(&self, args: ApplyTargetLocalArgs) {
+    let ApplyTargetLocalArgs { cid, bx, by, bw, bh, tp, new_val } = args;
         use crate::component::widget::behavior_animation::TargetProperty as TP;
         // Height/Width 与任意数值属性（Custom）均走「模板属性回写 + 布局失效重排」：
         // set_template_size_attr 按属性名把数值写回内容模板对应组件的 attribute，重建时工厂读取新值，
@@ -1515,8 +1520,7 @@ impl ScrollView {
             // hidden 行不创建、不占位、也不占 gap（与 compute_natural_height 的 Form 分支同口径）。
             let children = layout_util::visible_children(template);
             let mut child_y = y + pt;
-            let mut placed = 0usize;
-            for child in &children {
+            for (placed, child) in children.iter().enumerate() {
                 let child = *child;
                 // 相邻行之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
                 if placed > 0 {
@@ -1555,7 +1559,6 @@ impl ScrollView {
                     widgets.extend(self.collect_all_widgets(child, content_x, child_y, content_w, ch));
                     child_y += ch;
                 }
-                placed += 1;
             }
         } else if template.tag == "PathLayout" {
             // 容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
@@ -6774,8 +6777,7 @@ impl ScrollView {
 
         let mut positions = Vec::with_capacity(children.len());
         let mut y_offset = pt + lead;
-        let mut placed = 0usize;
-        for child in children {
+        for (placed, child) in children.into_iter().enumerate() {
             let child_w = if layout_util::is_match_parent(child, "width") {
                 content_w
             } else {
@@ -6799,7 +6801,6 @@ impl ScrollView {
             let x_shift = layout_util::h_shift(child, layout, "left", content_w, child_w);
             positions.push((x + pl + x_shift, y + y_offset, child_w, child_h, child));
             y_offset += child_h;
-            placed += 1;
         }
         positions
     }
@@ -8010,7 +8011,8 @@ mod container_padding_parity_tests {
     #[test]
     fn every_padding_spelling_resolves_identically_to_main_engine() {
         let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
-        let cases: Vec<(&str, Component, (f32, f32, f32, f32))> = vec![
+        type PaddingCase<'a> = (&'a str, Component, (f32, f32, f32, f32));
+        let cases: Vec<PaddingCase<'_>> = vec![
             // 未声明：恒零（改造前后一致，零回归锚点）
             ("bare", box_with("HLayout", &[]), (0.0, 0.0, 0.0, 0.0)),
             // 单值数字：四边等值（改造前后唯一读得通的写法）

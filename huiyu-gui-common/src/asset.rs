@@ -2,17 +2,17 @@
 //!
 //! 把「按路径取字节」这一平台强相关动作收敛到统一 trait 之后，使上层
 //! （字体加载、图片解码、`.ui` 片段读取等）与具体平台解耦：
-//! - 桌面：[`FsAssetProvider`] 从文件系统读取（相对工作目录，失败回退可执行文件目录），
+//! - 桌面：`FsAssetProvider` 从文件系统读取（相对工作目录，失败回退可执行文件目录），
 //!   与改造前行为完全一致，作为默认实现。
-//! - Web / Android：[`EmbeddedAssetProvider`] 从编译期内嵌的字节表读取
-//!   （启动早期经 [`set_provider`] 注入，替换默认实现）。
+//! - Web / Android：`EmbeddedAssetProvider` 从编译期内嵌的字节表读取
+//!   （启动早期经 `set_provider` 注入，替换默认实现）。
 //!
-//! 另有 [`register_dynamic_asset`] 维护的**动态资源表**（虚拟路径 → 字节）：
+//! 另有 `register_dynamic_asset` 维护的**动态资源表**（虚拟路径 → 字节）：
 //! Web/Android 文件选择器拿不到真实路径，选中文件的字节注册进此表后以
-//! `picked://...` 虚拟路径返回，[`FsAssetProvider`] 与 [`EmbeddedAssetProvider`]
+//! `picked://...` 虚拟路径返回，`FsAssetProvider` 与 `EmbeddedAssetProvider`
 //! 的 `load` 都优先查该表，使框架内按路径读取的链路（图片解码/缩略图等）三端不变。
 //!
-//! 上层一律通过 [`global_provider`] 取当前生效的提供者，不直接依赖具体实现，
+//! 上层一律通过 `global_provider` 取当前生效的提供者，不直接依赖具体实现，
 //! 因此新增平台只需实现本 trait 并在入口 `set_provider`，无需改动组件代码。
 
 use std::collections::HashMap;
@@ -34,7 +34,7 @@ fn dynamic_assets() -> &'static RwLock<HashMap<String, Vec<u8>>> {
 
 /// 注册一份动态字节资源，返回归一化后的虚拟路径键。
 ///
-/// `path` 中的 `\` 会统一替换为 `/`（与 [`EmbeddedAssetProvider::normalize`] 同规则）。
+/// `path` 中的 `\` 会统一替换为 `/`（与 `EmbeddedAssetProvider::normalize` 同规则）。
 pub fn register_dynamic_asset(path: &str, bytes: Vec<u8>) -> String {
     let key = path.replace('\\', "/");
     dynamic_assets()

@@ -1,6 +1,6 @@
 //! 富文本编辑器示例（RichEditor）
 //!
-//! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/richtext`）。页面主体是一个 [`RichEditor`]
+//! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/richtext`）。页面主体是一个 `RichEditor`
 //! 组件：顶部为**组件内自绘的多行分组工具栏**（仿 wangEditor：正文/字号/字体下拉 · 加粗/斜体/下划线/删除线 ·
 //! 字色/底色 · 无序/有序/待办列表 · 左中右/两端对齐 · 链接/图片/表格/代码/引用 · 撤销/重做 · 全屏），
 //! 下方为可编辑内容区，编辑/样式/换行/光标/滚动逻辑复用 TextArea 引擎并叠加样式层（详见
@@ -9,9 +9,9 @@
 //! 本 View 仅承担两件事，演示「组件自绘 UI + 事件冒泡到 View」的协作方式：
 //! 1. **图片内联**：点工具栏图片按钮 → RichEditor 派发 `@image` 事件（`event.value` 携带编辑器 `name`）
 //!    本 View 回调调用操作系统**原生**文件选择器 [`global_api::open_native`] 取回图片路径
-//!    经 [`WidgetFactory::richtext_insert_image`] 按 `name` 回插到编辑器光标处（内部 `mark_dirty` 触发重绘）。
+//!    经 `WidgetFactory::richtext_insert_image` 按 `name` 回插到编辑器光标处（内部 `mark_dirty` 触发重绘）。
 //! 2. **字数统计**：编辑器失焦且内容变化时派发 `@change`（携带纯文本）；本 View 读取后刷新底部 `{{status_label}}`。
-//!    图片插入后同样手动读取 [`WidgetFactory::richtext_get_plain`] 统计一次。
+//!    图片插入后同样手动读取 `WidgetFactory::richtext_get_plain` 统计一次。
 //!
 //! 加粗/斜体/对齐/列表/链接（Ctrl+K 自绘 mini 输入行）等样式操作全部在组件内完成，无需 View 参与；
 //! `#[view]` 宏仅支持基元/String 字段，故本视图只保留一个 `status_label` 绑定字段。

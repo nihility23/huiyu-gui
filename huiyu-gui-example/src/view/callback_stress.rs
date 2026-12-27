@@ -2,7 +2,7 @@
 //!
 //! 存在理由：这条指标横跨四个平台、又分「等」与「烧」两种病因，光看代码改没改完是无法验收的。
 //! 本页把两类病因与两条出路做成六个可点的按钮，并当场显示**回调体自己的墙钟与 CPU 占比**
-//! （判据出处见 [`core::common::perf`] 模块头）。
+//! （判据出处见 `core::common::perf` 模块头）。
 //!
 //! ## 「画面有没有被冻住」怎么读（Phase 2 之后口径变过，务必按这里判）
 //!
@@ -29,13 +29,13 @@
 //!   `1,2,3,…`，出现重复或跳号即说明并发化过头了（见决策 D4）。
 //! - `cb_blocking`（⑤ 忙等改 `task::run_blocking`）：native 把同一段忙等挪进 blocking 线程池
 //!   UI 线程空闲、Loading 不顿；**Web 无处可挪**，原地执行并留一条 warn（物理边界，
-//!   [`core::common::task`] 模块头已声明不在此承诺）。
+//!   `core::common::task` 模块头已声明不在此承诺）。
 //! - `cb_chunked`（⑥ `task::chunked` 分片）：同样的总活儿切成 50 片、片间让出，
 //!   总时长不降反升（web 上让出被浏览器钳到 ≥4ms/片），但每一片之间画面都能插进来 ——
 //!   这是 Web 侧对付「在烧」的唯一手段。单片若粗到吃掉一帧，会自己报
 //!   `perf|task.chunk.slow`，照它调小每片件数即可。
 //! - `cb_burn_adaptive`（⑬）：与 ② **同一份活儿**，但改 [`task::chunked_adaptive`]——
-//!   调用方只给「单片该多久」（[`ADAPTIVE_BUDGET_US`]），一片装几件由实测单片墙钟反推。
+//!   调用方只给「单片该多久」（`ADAPTIVE_BUDGET_US`），一片装几件由实测单片墙钟反推。
 //!   与 ② 成对点：② 必留一条 `callback.stall_scale`（error，单次即报、不等累计、不靠看门狗），
 //!   ⑬ 同一份活儿**不应再出现**（每片都让出过）。
 //!
@@ -55,7 +55,7 @@
 //!
 //! 之后追加的按钮：
 //! - `cb_panic`（⑫）：回调体让出 120ms（让心跳排进本视图队列）后 **故意 panic**，验在途兜底
-//!   [`InflightGuard`](huiyu_gui::core::app::callback_pump) 在真端是否既收回 `inflight` 标记、
+//!   `InflightGuard`` 在真端是否既收回 `inflight` 标记、
 //!   又补起一个排水任务把队列跑完（无头门禁只走到「无 TaskOps 槽位 ⇒ 反认领」那半边）。
 //!   期望：一条 `handler=cb_panic 停在 phase=in-callback` 的 error + 后续 `on_tick` 照常 +
 //!   本视图此后仍可点；进程不退出（tokio 逐任务隔离 panic）。取证腿见该脚本 leg D。
@@ -67,19 +67,19 @@
 //!   判死取消恒开（原 `HYGUI_CB_CANCEL_ON_STALL=0` 反向对照开关已删除）。取证腿见
 //!   `scripts/verify_cb_cancel.ps1`。
 //!   **默认档（未开 `cb-hang`）不制造死现场**：默认判死阈值 18s 在这档永远到不了，
-//!   故 park 改成 20s 有界占用（[`NEVER_PARK_MS`]），到点自行返回——否则人手误点一下就把本页弄死。
+//!   故 park 改成 20s 有界占用（`NEVER_PARK_MS`），到点自行返回——否则人手误点一下就把本页弄死。
 //!
 //! 主线程阶段归因：追加的按钮
 //! - `cb_render_hang`（⑮）：**回调全程不干活**，只请求「下一次主线程增量渲染先同步忙等」
-//!   [`RENDER_HANG_MS`]。这是本页唯一一条能制造 D2「渲染卡死」现场的路径：回调侧再慢也只是
+//!   `RENDER_HANG_MS`。这是本页唯一一条能制造 D2「渲染卡死」现场的路径：回调侧再慢也只是
 //!   「泵/回调停摆」，而这条会让泵心跳照常推进、主线程却停在 `incremental-render`。
 //!   判读：`callback.deadlock` 行的 `main=incremental-render;main_held=…` + 措辞为「渲染停摆」，
 //!   且工件/dump 头部同一行读数。`HYGUI_CB_SAMPLE_MS=100` 时检测延迟相应下降。
 //!   ⚠ 仅 debug 构建有动作（release 编译为空），且一次性的——不会污染后续帧。
 //!
 //! 回调内的协作式取消：追加的按钮
-//! - `cb_cancel_scope`（⑰）：回调体里给自己挂一条**超时预算**（[`SCOPE_BUDGET_MS`]），却去 await
-//!   一段明显更长的活儿（[`SCOPE_WORK_MS`]）。到点 ⇒ 令牌置位 ⇒ `run_view_queue` 的 `select!`
+//! - `cb_cancel_scope`（⑰）：回调体里给自己挂一条**超时预算**（`SCOPE_BUDGET_MS`），却去 await
+//!   一段明显更长的活儿（`SCOPE_WORK_MS`）。到点 ⇒ 令牌置位 ⇒ `run_view_queue` 的 `select!`
 //!   取消分支胜出 ⇒ **丢弃本轮 future**：`CancelScope` 的闭包因此被执行（写一条审计进
 //!   [`CallbackStress::audit`]），而 park 之后的状态条/结论区写入永远不会发生。再点一次则从
 //!   `handle.last_phase()` / `rounds()` 回读到上一轮的现场（G5）。

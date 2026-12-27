@@ -150,7 +150,7 @@ pub struct Select {
     /// 过滤方法回调名（通过 @filter-method 设置，为 None 时使用默认过滤）
     pub filter_method: Option<String>,
     /// 过滤后的原始索引列表
-    /// filtered_indices[display_index] 表示第 display_index 个显示选项在原始 options 中的索引
+    /// filtered_indices`display_index` 表示第 display_index 个显示选项在原始 options 中的索引
     pub filtered_indices: Vec<usize>,
     /// 过滤输入框中的光标位置（字符索引）
     #[bind(skip)]
@@ -1468,11 +1468,11 @@ impl Select {
     /// 创建 Overlay 条目（展开时调用）
     ///
     /// 将下拉弹出内容注册到 Overlay 层，使其能覆盖兄弟节点；hovered_index / dropdown_scroll
-    /// 通过 Arc<AtomicI32> 共享，hover / 面板内滚动变化时无需重新注册 overlay。
+    /// 通过 Arc&lt;AtomicI32&gt; 共享，hover / 面板内滚动变化时无需重新注册 overlay。
     ///
     /// `win_w`/`win_h` 是浮层所在视口的逻辑宽高（传 0 = 未知）。据此判断窗口底部是否放得下：
     /// 放不下就翻到主体上方，上下都不够时把面板收进可用空间（余下选项靠面板内滚动查看），
-    /// 保证下拉**整体可见**；算定的矩形钉进 [`Select::dropdown_placed`]，使绘制、命中与
+    /// 保证下拉**整体可见**；算定的矩形钉进 `Select::dropdown_placed`，使绘制、命中与
     /// bounds 三处沿用同一份几何。视口未知时退回旧口径（锚主体下沿），存量场景零回归。
     pub fn create_overlay_entry(
         &mut self,

@@ -147,6 +147,7 @@ fn row_index_within(items: &[ContextMenuItem], rel: f32) -> i32 {
 ///
 /// `path[k]` 为第 `k` 层的悬停行索引；当该行是分支（`children` 非空）时展开下一层子面板。
 /// 子面板默认贴父面板右缘，超出窗口宽度时翻转到左缘；纵向贴该行顶部，超出窗口底部时上移夹取。
+#[allow(clippy::too_many_arguments)] // 递归遍历几何与回调参数天然平铺，泛型 where 子句不宜封装
 fn walk_menus<'a, F>(
     root: &'a [ContextMenuItem],
     rx: f32,
@@ -269,7 +270,7 @@ pub struct ContextMenu {
     /// 菜单树（根层各项）。叶子项点击派发 `@select`、分支项悬停展开级联子菜单、分割线不可交互。
     pub items: Vec<ContextMenuItem>,
     /// 当前展开/悬停路径：`hover_path[k]` 为第 k 层面板的悬停行索引（-1 无）。
-    /// 用共享 Mutex<Vec> 以便 Overlay 渲染闭包读到实时值而无需重注册数据（bounds 变化时才重注册）。
+    /// 用共享 Mutex&lt;Vec&gt; 以便 Overlay 渲染闭包读到实时值而无需重注册数据（bounds 变化时才重注册）。
     pub hover_path: Arc<Mutex<Vec<i32>>>,
 }
 

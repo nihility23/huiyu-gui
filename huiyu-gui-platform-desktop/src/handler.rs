@@ -98,7 +98,7 @@ fn live_scale(win: &WinitWindow) -> f32 {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(handle) = win.window_handle()
             && let RawWindowHandle::Win32(w32) = handle.as_raw()
-                && let Some(s) = crate::dpi_awareness::window_dpi_scale(w32.hwnd.get() as isize) {
+                && let Some(s) = crate::dpi_awareness::window_dpi_scale(w32.hwnd.get()) {
                     return s;
                 }
     }

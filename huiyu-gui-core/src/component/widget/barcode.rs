@@ -61,13 +61,11 @@ fn encode_code128b(data: &str) -> Vec<u8> {
     values.push(START_B);
     // 起始符权重 1，校验和初值即起始符值
     let mut checksum: usize = START_B;
-    let mut weight: usize = 1;
-    for byte in data.bytes() {
+    for (weight, byte) in data.bytes().enumerate() {
         // 超出 Code B 可打印范围的字节按空格处理，避免越界
         let v = if !(32..=127).contains(&byte) { 0usize } else { (byte as usize) - 32 };
         values.push(v);
-        checksum += v * weight;
-        weight += 1;
+        checksum += v * (weight + 1);
     }
     let check_digit = checksum % 103;
     values.push(check_digit);

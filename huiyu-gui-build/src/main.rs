@@ -111,7 +111,7 @@ const GRADLE_WRAPPER: &[(&str, &[u8])] = &[
 ];
 
 /// 内嵌的 Web 宿主页模板（index.html）。每次构建用它生成到 `target/web/<crate>/index.html`，
-/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/<crate>）。
+/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/&lt;crate&gt;）。
 /// 图片等小资源已在 .wasm 内；**字体随产物分发**（见 `stage_web_fonts`），由本页 init() 前预取。
 const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
 
@@ -734,7 +734,7 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     // 权限声明按打包参数重写清单（必须在 gradle 之前）：只改标记块，其余清单内容原样保留。
     if let Some(groups) = &o.permissions {
-        if apply_manifest_permissions(&android_dir, groups)? == true { println!(
+        if apply_manifest_permissions(&android_dir, groups)? { println!(
             "   清单权限 <- {}",
             if groups.is_empty() { "none".to_string() } else { groups.join(",") }
         ) } else {

@@ -214,8 +214,8 @@ pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
             files.push((name, p));
         }
     }
-    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    dirs.sort_by_key(|a| a.0.to_lowercase());
+    files.sort_by_key(|a| a.0.to_lowercase());
 
     for (name, p) in dirs.into_iter().take(MAX_ENTRIES) {
         let children = scan_dir(&p, depth + 1);
@@ -268,7 +268,8 @@ static SCAN_GEN: AtomicU64 = AtomicU64::new(0);
 /// 在途扫描槽：`(代次, 完成标志, 结果)`。后台线程完成后**仅当代次仍是自己那次提交**才写
 /// 标志与结果（新提交覆盖槽后旧线程作废，不会把过期树喂给新代次）；
 /// [`take_scan_result`] 取走即清空，天然一次性消费。
-static SCAN_INFLIGHT: Mutex<Option<(u64, Arc<AtomicBool>, Vec<ProjectNode>)>> = Mutex::new(None);
+type ScanInflight = (u64, Arc<AtomicBool>, Vec<ProjectNode>);
+static SCAN_INFLIGHT: Mutex<Option<ScanInflight>> = Mutex::new(None);
 
 /// 最近一次提交扫描的**有效工程根**（供 tick 回填时组装提示文案，与结果同代次）。
 static SCAN_ROOT: Mutex<String> = Mutex::new(String::new());
@@ -732,7 +733,7 @@ impl IncludeGraph {
         let mut v: Vec<String> = self
             .by_includer
             .iter()
-            .filter(|(_, outs)| outs.iter().any(|o| *o == t))
+            .filter(|(_, outs)| outs.contains(&t))
             .map(|(inc, _)| inc.clone())
             .collect();
         v.sort();

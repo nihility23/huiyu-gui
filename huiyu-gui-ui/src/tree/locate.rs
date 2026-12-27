@@ -171,7 +171,7 @@ pub fn is_flow_container(tag: &str) -> bool {
 
 /// 顺序流容器的主轴方向——方向判定的**唯一权威**（返回 [`Direction`] 枚举）。
 ///
-/// 优先级：`direction` 属性（经 [`attr_enum`] 统一解析：`vertical` / `v` ⇒ 纵向，
+/// 优先级：`direction` 属性（经 `attr_enum` 统一解析：`vertical` / `v` ⇒ 纵向，
 /// `horizontal` / `h` ⇒ 横向；大小写、`_`↔`-` 归一）> 组件 tag 语义。
 ///
 /// - `Layout` 是方向可切换的通用容器：`direction: horizontal` 退化为 HLayout 语义，
@@ -321,7 +321,7 @@ fn is_layout_void_tag(tag: &str) -> bool {
 
 /// 判断组件是否为 `Repeater` 的**模板锚点**（与 [`is_hidden_component`] 同为「自身不参与容器排布」的判据）。
 ///
-/// `Repeater` 本来就是 0 尺寸锚点，框架已在两处写明：[`calculate_children_layout`] 对它直接早退
+/// `Repeater` 本来就是 0 尺寸锚点，框架已在两处写明：`calculate_children_layout` 对它直接早退
 /// （委托模板母版不布局、不建 widget），`calculate_content_size` 对它恒返 `0.0`。真正可见的展开项由
 /// `WidgetFactory::expand_repeaters_in` **克隆成它的兄弟节点**注入同一个 `children` 列表，锚点自身留在原位。
 ///
@@ -532,7 +532,7 @@ pub fn child_v_align(child: &Component, container: &Component, fallback: &str) -
 
 /// 水平对齐取值 → **交叉轴位移**（`center` 取半个余量、`right` 取满余量、`left`/未识别为 0）。
 ///
-/// 交叉轴落位的**唯一算式**：主引擎 [`calculate_children_layout`]、`GridLayout` 的单元格内
+/// 交叉轴落位的**唯一算式**：主引擎 `calculate_children_layout`、`GridLayout` 的单元格内
 /// 对齐与 core 侧自绘容器都经此出口，不再各留一份
 /// `"center" => slack / 2.0` 的副本。`slack` 内部钳 0 ⇒ 内容溢出时绝不把子件往回推。
 ///
@@ -848,17 +848,26 @@ fn flow_overflow_key(parent: &Component, is_vertical: bool) -> String {
     format!("{}:{}", component_site_label(parent), if is_vertical { "height" } else { "width" })
 }
 
+/// 启动期未定尺寸 / 折叠态容器的主轴下限（px）：可用主轴小于它时不做溢出诊断。
+///
+/// 拆分器折叠、隐藏面板首帧与窗口尺寸尚未落定的瞬态布局里，容器会拿到 30px / 78px 一类
+/// 的极小可用长度，而子组件仍按稳态尺寸（201px / 786px）累加。此时「溢出」是过渡态的
+/// 必然结果而非页面缺陷，报出来只会淹没真信号。稳态页面里真正被压到 64px 以下的容器
+/// 用户一眼可见，无需诊断通道再点名。
+const MIN_OVERFLOW_AXIS: f32 = 96.0;
+
 /// 子件累计主轴超出容器多少像素（**纯函数**，返回 `0.0` 表示不值得告警）。
 ///
-/// 三重降噪：
+/// 四重降噪：
 /// - `main_available <= 0.0` ⇒ 容器该轴无参照系（`wrap_content` / 未写），「超出」本就是它的语义；
+/// - `main_available < MIN_OVERFLOW_AXIS` ⇒ 未定尺寸 / 折叠态的瞬态布局，不判稳态溢出；
 /// - 溢出量 ≤ `1.0` 像素与主轴长度 2% 里的较大者 ⇒ 不报：`wrap_content` 子件的文字估宽误差、
 ///   末件 `space` 的累计，都能把游标顶过去一两个像素，报出来只会淹没真信号；
 /// - 数值非有限（上游 `NaN` 传播）⇒ 不报，诊断通道不该替几何错误背书。
 ///
 /// 抽成自由函数而不是内联 `if`：这段阈值是**唯一**会被页面天天触碰的判据，必须能被单测钉住。
 fn flow_overflow_over_main(main_used: f32, main_available: f32) -> f32 {
-    if main_available <= 0.0 || !main_used.is_finite() || !main_available.is_finite() {
+    if main_available < MIN_OVERFLOW_AXIS || !main_used.is_finite() || !main_available.is_finite() {
         return 0.0;
     }
     let over = main_used - main_available;
@@ -1556,15 +1565,15 @@ struct LayoutContext {
     constraint_base_height: f32,
 }
 
-pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
+pub fn locate(tree: &[Component]) -> Vec<LayoutResult> {
     locate_impl(tree)
 }
 
-pub fn locate_with_dpi(tree: &Vec<Component>, _dpi: f32) -> Vec<LayoutResult> {
+pub fn locate_with_dpi(tree: &[Component], _dpi: f32) -> Vec<LayoutResult> {
     locate(tree)
 }
 
-fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
+fn locate_impl(tree: &[Component]) -> Vec<LayoutResult> {
     let mut results = Vec::new();
     for (i, component) in tree.iter().enumerate() {
         if component.tag == "Window" {
@@ -1612,15 +1621,15 @@ fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
     results
 }
 
-pub fn locate_with_window_config(tree: &Vec<Component>) -> LocateResult {
+pub fn locate_with_window_config(tree: &[Component]) -> LocateResult {
     locate_with_window_config_and_size(tree, 0, 0)
 }
 
-pub fn locate_with_window_config_and_dpi(tree: &Vec<Component>, width: u32, height: u32, _dpi: f32) -> LocateResult {
+pub fn locate_with_window_config_and_dpi(tree: &[Component], width: u32, height: u32, _dpi: f32) -> LocateResult {
     locate_with_window_config_and_size(tree, width, height)
 }
 
-pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, height: u32) -> LocateResult {
+pub fn locate_with_window_config_and_size(tree: &[Component], width: u32, height: u32) -> LocateResult {
     tracing::debug!("=== locate_with_window_config_and_size ===");
     tracing::debug!("Window size: {}x{}", width, height);
     
@@ -1926,7 +1935,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
     let id = component.id;
     let name = component.tag.clone();
     
-    let has_weight = component.attributes.get("weight").is_some();
+    let has_weight = component.attributes.contains_key("weight");
     let is_height_zero = height.abs() < 0.0001;
     let is_width_zero = width.abs() < 0.0001;
     
@@ -2480,7 +2489,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
 /// hide-required-asterisk）下沉到其直接子 FormItem 上未显式设置的项。
 /// 这样布局引擎与 widget 构建都能从 FormItem 自身读到一致的有效值，
 /// 无需在两者间传递父容器上下文。
-pub fn propagate_form_attrs(tree: &mut Vec<Component>) {
+pub fn propagate_form_attrs(tree: &mut [Component]) {
     for node in tree.iter_mut() {
         if node.tag == "Form" {
             let lw = node.attributes.get("label-width").cloned();
@@ -2887,9 +2896,9 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             && extra > 0 {
                 occupancy.resize_with(occupancy.len() + extra.max(1), || vec![false; sim_cols]);
             }
-        for rr in r..r + sr {
-            for cc in c..c + sc {
-                occupancy[rr][cc] = true;
+        for row in occupancy.iter_mut().skip(r).take(sr) {
+            for cell in row.iter_mut().skip(c).take(sc) {
+                *cell = true;
             }
         }
         placements.push((r, c, sc, sr));
@@ -3561,7 +3570,7 @@ pub fn estimate_text_width(text: &str, font_size: f32) -> f32 {
 /// 带字距的估算宽度：基础字宽 + `letter_spacing × (字符数 − 1)`（末字之后不加间隔，
 /// 与渲染侧 `Label::draw_line` 的逐字符推进同源）。
 ///
-/// 布局臂（[`calculate_content_size_with_context`] 的 Label 宽度支）与运行期
+/// 布局臂（`calculate_content_size_with_context` 的 Label 宽度支）与运行期
 /// `Label::remeasure_content` 都走这里——字距算式只此一处，否则盒宽会与实际绘制分叉。
 pub fn estimate_text_width_sp(text: &str, font_size: f32, letter_spacing: f32) -> f32 {
     let base = estimate_text_width(text, font_size);
@@ -3615,7 +3624,7 @@ fn label_wrap_content_width(
 ///
 /// 供布局重放（`apply_layout_bindings`）的变更检测做「几何签名」：绑定文本值变了但
 /// 估算宽度不变（如 `心跳 #1 → 心跳 #2`）时可跳过整树重建，由控件自己的增量文本路径刷新。
-/// 与 [`calculate_content_size_with_context`] 的 Label/Button 宽度臂共用同一算式。
+/// 与 `calculate_content_size_with_context` 的 Label/Button 宽度臂共用同一算式。
 pub fn resolved_bound_text_width(component: &Component, text: &str) -> f32 {
     let font_size = {
         let fs = get_attr_as_float(component, "font-size", 0.0);
@@ -4576,7 +4585,7 @@ Window {{
         window.attributes.insert("height".to_string(), AttrValue::Number(600.0, None));
         window.children.push(grid);
 
-        let layouts = locate(&vec![window]);
+        let layouts = locate(std::slice::from_ref(&window));
         let grid_layout = &layouts[0].children[0];
         assert_eq!(grid_layout.name, "GridView");
         assert_eq!(grid_layout.children.len(), 2, "母版与注入件都要有落位，保持与 children 1:1");
@@ -4730,6 +4739,10 @@ Window {
         // 容器该轴无参照系（wrap_content / 未写）⇒ 直接不判，哪怕游标跑到很远
         assert_eq!(flow_overflow_over_main(900.0, 0.0), 0.0);
         assert_eq!(flow_overflow_over_main(900.0, -20.0), 0.0);
+        // 启动期未定尺寸 / 折叠态的极小可用主轴不判稳态溢出（设计器首帧 30 / 78px 实测形状）
+        assert_eq!(flow_overflow_over_main(201.0, 30.0), 0.0);
+        assert_eq!(flow_overflow_over_main(786.0, 78.0), 0.0);
+        assert_eq!(flow_overflow_over_main(201.0, MIN_OVERFLOW_AXIS), 105.0);
         // 刚好用满、以及没用到 ⇒ 不报
         assert_eq!(flow_overflow_over_main(200.0, 200.0), 0.0);
         assert_eq!(flow_overflow_over_main(160.0, 200.0), 0.0);

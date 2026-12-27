@@ -341,6 +341,12 @@ pub enum Handle {
     W,
 }
 
+/// 选中框单个拖拽把手：`(把手类型, x, y)`。
+pub type HandleEntry = (Handle, f32, f32);
+/// 选中框装饰条目：`(矩形, 把手列表)`。
+pub type DecorationEntry = ((f32, f32, f32, f32), Vec<HandleEntry>);
+/// 拖放意图：`(源 ui 路径, 目标下标, 目标插入偏移, 目标矩形, 是否移动)`。
+pub type DropPlan = (String, usize, Option<(f32, f32)>, (f32, f32, f32, f32), bool);
 impl Handle {
     /// 该把手涉及的边 `(left, top, right, bottom)`——拖它时哪几条边跟着走（交给 [`drag_rect`]）。
     fn edges(self) -> (bool, bool, bool, bool) {
@@ -402,7 +408,7 @@ fn decoration_geometry(
     origin: (f32, f32),
     scroll_y: f32,
     viewport: (f32, f32),
-) -> Option<((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)> {
+) -> Option<DecorationEntry> {
     if node.2 <= 0.0 || node.3 <= 0.0 {
         return None;
     }
@@ -439,7 +445,7 @@ fn fill_rect(render: &mut dyn Render, color: (u8, u8, u8, u8), x: f32, y: f32, w
 ///
 /// 只画不拦：本函数由**装饰型 Overlay**（零面积 bounds）调用，不参与任何命中判定，
 /// 选中框盖住的那部分区域依旧能正常点到下面的组件、拖组件（见 core `is_decorative_overlay_bounds`）。
-fn draw_selection_decoration(render: &mut dyn Render, entries: &[((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)]) {
+fn draw_selection_decoration(render: &mut dyn Render, entries: &[DecorationEntry]) {
     for (frame, handles) in entries {
         let (x, y, w, h) = *frame;
         fill_rect(render, DECO_ACCENT, x, y, w, 1.0);
@@ -960,7 +966,7 @@ impl DesignerView {
     /// 每个选中件画一个框，**只有主选**（首位）带 8 向把手——把手拖的是单件几何；多选组整体平移
     /// 走「按住任一成员拖主体」（仅 FloatLayout 同父组，见 [`DesignerView::on_canvas_press`] 的 `group_free`）。
     /// 运行预览态（C3）/未选中/整体滚出 → 空表。
-    fn selection_decoration(&self) -> Vec<((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)> {
+    fn selection_decoration(&self) -> Vec<DecorationEntry> {
         if self.run_mode {
             return Vec::new();
         }
@@ -1269,7 +1275,7 @@ impl DesignerView {
         ui_path: &str,
         lx: f32,
         ly: f32,
-    ) -> Option<(String, usize, Option<(f32, f32)>, (f32, f32, f32, f32), bool)> {
+    ) -> Option<DropPlan> {
         let src_parent = DesignCanvas::parent_ui_path(ui_path);
         let dst = self.drop_container_local(lx, ly);
         if dst == src_parent {
@@ -1968,7 +1974,7 @@ impl DesignerView {
         };
     }
 
-    /// ** 对齐/分布工具条入口**：十个动作各一个回调（与 [`Self::pe_*_edit`] 同样不依赖事件文本，
+    /// ** 对齐/分布工具条入口**：十个动作各一个回调（与 `Self::pe_*_edit` 同样不依赖事件文本，
     /// 顶层 Button 的 `@click` 不携标签）；实体全在第一 `impl` 块的 `do_align`/`do_distribute`/`do_unify`，
     /// 本层只做名字→动作的分发（工具条与菜单两入口才能共一套语义）。
     #[callback]
@@ -3116,7 +3122,7 @@ mod tests {
         // 吸附步长必须等于画布点阵间距（.ui 里声明的 `grid-size`），否则「看得见格、吸不上」。
         assert_eq!(GRID_PX, 24.0);
         // 辅助线阈值小于半格，保证两条候选线不会越过网格抢走中心位
-        assert!(GUIDE_TOL > 0.0 && GUIDE_TOL * 2.0 < GRID_PX);
+        const { assert!(GUIDE_TOL > 0.0 && GUIDE_TOL * 2.0 < GRID_PX); }
         // 绝对落位吸附内核（canvas::snap_to_grid）就近取格，正负对称、关闭时原值放行
         assert_eq!(snap_to_grid(37.0, GRID_PX), 48.0);
         assert_eq!(snap_to_grid(30.0, GRID_PX), 24.0);

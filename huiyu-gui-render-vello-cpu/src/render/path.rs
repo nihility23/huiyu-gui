@@ -9,6 +9,18 @@
 
 // `Shape` 是 kurbo 的展平/包围盒**扩展 trait**（`to_path`/`bounding_box` 都在它上面），
 // 不进作用域就调用不到这些方法。
+/// `rounded_rect_path` 的参数包，避免长参数列表。
+pub struct RoundedRectPathArgs {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub tl: f64,
+    pub tr: f64,
+    pub br: f64,
+    pub bl: f64,
+}
+
 use vello_cpu::kurbo::{
     BezPath, Circle as KurboCircle, Ellipse as KurboEllipse, Point, Shape as KurboShape, Vec2,
 };
@@ -32,16 +44,8 @@ const CURVE_TOLERANCE: f64 = 0.1;
 ///
 /// 半径按半宽/半高钳位：单侧半径超过半边长时相邻两角的圆弧会互相穿插，填充结果
 /// 出现自交空洞（CSS 规范同样要求按比例收缩），故此处收纳到安全区间。
-pub(crate) fn rounded_rect_path(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    tl: f64,
-    tr: f64,
-    br: f64,
-    bl: f64,
-) -> BezPath {
+pub(crate) fn rounded_rect_path(args: RoundedRectPathArgs) -> BezPath {
+    let RoundedRectPathArgs { x, y, w, h, tl, tr, br, bl } = args;
     let max_r = (w * 0.5).min(h * 0.5).max(0.0);
     let clamp = |v: f64| {
         if v.is_finite() {
@@ -92,16 +96,7 @@ pub(crate) fn rectangle_path(rect: &Rectangle) -> BezPath {
     let (x, y) = (rect.x as f64, rect.y as f64);
     let (w, h) = (rect.width as f64, rect.height as f64);
     match rect.radius {
-        Some(r) if !r.is_zero() => rounded_rect_path(
-            x,
-            y,
-            w,
-            h,
-            r.top_left.to_f32() as f64,
-            r.top_right.to_f32() as f64,
-            r.bottom_right.to_f32() as f64,
-            r.bottom_left.to_f32() as f64,
-        ),
+        Some(r) if !r.is_zero() => rounded_rect_path(RoundedRectPathArgs { x, y, w, h, tl: r.top_left.to_f32() as f64, tr: r.top_right.to_f32() as f64, br: r.bottom_right.to_f32() as f64, bl: r.bottom_left.to_f32() as f64 }),
         _ => {
             let mut pb = BezPath::new();
             pb.move_to(Point::new(x, y));

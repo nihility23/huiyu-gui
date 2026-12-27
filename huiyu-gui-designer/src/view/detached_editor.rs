@@ -1,7 +1,7 @@
 //! Huiyu Studio · 独立编辑窗口视图（`ui/detached_editor`）—— 标签页拆出为独立顶层窗。
 //!
 //! 由工作台编辑器标签条右键「拆出为独立窗口」触发：工作台把该文档路径经
-//! [`nav_context`](huiyu_gui::core::app::nav_context)（键 [`DETACHED_DOC_KEY`]）写入后
+//! [`nav_context`]（键 [`DETACHED_DOC_KEY`]）写入后
 //! `navigate_to_view("ui/detached_editor")`。本视图根为 `Window`，桌面多窗支持下框架走
 //! `CreateWindowForView` 新建一个**真实系统顶层窗口**承载它（与 F5 独立窗口预览同源机制）。
 //!

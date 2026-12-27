@@ -2539,10 +2539,7 @@ impl AcCanvas {
 
         canvas.draw_text((x + 14.0) as i32, (y + 26.0) as i32, "基本图形".to_string(), 14.0, white);
         canvas.draw_rect((x + 16.0) as i32, (y + 48.0) as i32, 90, 56, Color::rgb(103, 194, 58));
-        canvas.draw_rect_with_border(
-            (x + 122.0) as i32, (y + 48.0) as i32, 90, 56,
-            Color::rgba(245, 108, 108, 60), Color::rgb(245, 108, 108), 2.0,
-        );
+        canvas.draw_rect_with_border(huiyu_gui::core::component::widget::canvas::DrawRectWithBorderArgs { x: (x + 122.0) as i32, y: (y + 48.0) as i32, width: 90, height: 56, fill_color: Color::rgba(245, 108, 108, 60), stroke_color: Color::rgb(245, 108, 108), stroke_width: 2.0 });
         canvas.draw_circle(x + w - 70.0, y + h * 0.45, 34.0, Color::rgba(64, 158, 255, 220));
         canvas.draw_line(
             (x + 16.0) as i32, (y + h - 24.0) as i32,

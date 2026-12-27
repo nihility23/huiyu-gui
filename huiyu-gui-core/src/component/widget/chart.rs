@@ -1294,7 +1294,7 @@ impl Chart {
         let sweep = 3.0 * std::f32::consts::FRAC_PI_2; // 270°
         let end_angle = start_angle + sweep;
 
-        let arc_width = (radius * 0.18).max(6.0).min(24.0);
+        let arc_width = (radius * 0.18).clamp(6.0, 24.0);
 
         // 背景弧（灰色）
         let bg_arc = Arc {
@@ -1366,8 +1366,8 @@ impl Chart {
         let color1 = self.palette(0);
         let color2 = self.second_color();
 
-        for i in 0..n {
-            let bx = centers[i] - bw / 2.0;
+        for (i, &cx) in centers.iter().enumerate() {
+            let bx = cx - bw / 2.0;
             let v1 = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
             let v2 = self.values2.get(i).copied().unwrap_or(0.0).max(0.0);
             let h1 = v1 / axis_max * plot.h();
@@ -1439,8 +1439,8 @@ impl Chart {
         for (i, &cx) in centers.iter().enumerate() {
             let bx = cx - bw / 2.0;
             let mut acc_h = 0.0f32;
-            for s in 0..count {
-                let v = series[s].get(i).copied().unwrap_or(0.0).max(0.0);
+            for (s, ser) in series.iter().enumerate().take(count) {
+                let v = ser.get(i).copied().unwrap_or(0.0).max(0.0);
                 let h = v / axis_max * plot_h;
                 fill_rect(render, bx, bottom - acc_h - h, bw, h, self.palette(s));
                 if self.show_value && h >= 16.0 {
@@ -1577,7 +1577,7 @@ impl Chart {
             let label = self.categories.get(i).cloned().unwrap_or_default();
             let legend = format!("{} {:.1}%", label, v.max(0.0) / first * 100.0);
             draw_text(render, lx + 16.0, ly - 2.0, legend, 11.0, LABEL_COLOR);
-            ly += (layer_h.max(18.0)).min(26.0);
+            ly += layer_h.clamp(18.0, 26.0);
         }
     }
 
@@ -1772,9 +1772,9 @@ impl Chart {
 
         let n = rows.len();
         let slot = plot.w() / n as f32;
-        let bw = (slot * 0.55).min(18.0).max(2.0);
+        let bw = (slot * 0.55).clamp(2.0, 18.0);
         let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
-        let up_color = self.colors.get(0).copied().unwrap_or(Color::rgb(224, 86, 86));
+        let up_color = self.colors.first().copied().unwrap_or(Color::rgb(224, 86, 86));
         let down_color = self.colors.get(1).copied().unwrap_or(Color::rgb(80, 170, 90));
         for (i, r) in rows.iter().enumerate() {
             let (open, close, low, high) = (r[0], r[1], r[2], r[3]);
@@ -1866,13 +1866,13 @@ impl Chart {
         let centers: Vec<f32> = (0..n).map(|i| slot_center(&plot, i, n)).collect();
         let c1 = self.palette(0);
         let c2 = self.second_color();
-        for i in 0..n {
+        for (i, &cx) in centers.iter().enumerate() {
             let v1 = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
             let v2 = self.values2.get(i).copied().unwrap_or(0.0).max(0.0);
             let total = (v1 + v2).max(1e-6);
             let p1 = v1 / total;
             let h1 = p1 * plot.h();
-            let bx = centers[i] - bw / 2.0;
+            let bx = cx - bw / 2.0;
             // 底段 v1、顶段 v2 填满整柱（高 = plot.h - h1）
             fill_rect(render, bx, plot.bottom - h1, bw, h1, c1);
             fill_rect(render, bx, plot.top, bw, plot.h() - h1, c2);

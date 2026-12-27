@@ -10,7 +10,7 @@
 //! ## 输出格式（沿用框架统一单行）
 //! `perf|<节点>|<耗时us>|<附加指标>`，附加指标为逗号分隔的 `key=value`（纯整数、不带单位后缀，
 //! 时间字段把单位写进键名 `*_us`）。两条节点：
-//! - `gpu.raster`：一次 [`render_pass`](crate::wgpu_render::WgpuRender::render_pass) 落帧批次；
+//! - `gpu.raster`：一次 `render_pass`` 落帧批次；
 //! - `gpu.copy`：一次「纯拷贝型」提交（overlay 背景快照 / 恢复 / 滚动 blit），G4 的直接对象。
 //!
 //! 与 `present.surface` 的差异（`flush=120us` 把单位写在值里）是**有意**的：本模块的字段全部
@@ -236,11 +236,7 @@ impl GpuPhaseCounts {
     /// 这是 G0 验收句「能算出每个字形/图元摊到多少微秒」的直接读数，脚本无需自己算。
     pub fn us_per_draw(&self, encode_us: u128, submit_us: u128) -> u128 {
         let d = self.draws() as u128;
-        if d == 0 {
-            0
-        } else {
-            (encode_us + submit_us) / d
-        }
+        (encode_us + submit_us).checked_div(d).unwrap_or(0)
     }
 
     /// 拼 `gpu.raster` 行的附加指标段。
@@ -355,7 +351,7 @@ mod tests {
     #[test]
     fn extra_line_has_no_pipe_and_all_fields() {
         // 单行格式的生命线：字段里绝不能出现 `|`，否则 `perf|node|us|extra` 三段切分错位。
-        let c = GpuPhaseCounts { draws_shape: 8, draws_image: 2, draws_text: 2, glyph_new: 7, shape_calls: 3, upload_bytes: 48213, tex_upload_bytes: 9216, atlas_upload_bytes: 1024, tex_created: 1, ..Default::default() };
+        let c = GpuPhaseCounts { draws_shape: 8, draws_image: 2, draws_text: 2, glyph_new: 7, shape_calls: 3, upload_bytes: 48213, tex_upload_bytes: 9216, atlas_upload_bytes: 1024, tex_created: 1 };
         let s = c.extra(320, 45, 2, 4, true, 17);
         assert!(!s.contains('|'), "附加指标段含竖线: {s}");
         for key in [

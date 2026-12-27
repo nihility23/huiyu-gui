@@ -8,6 +8,18 @@
 //! 本模块只依赖 `huiyu_gui_graphics` 的 Line/Point 与 `huiyu_gui_ui` 的 Color，
 //! 各 widget 传入 `&mut dyn Render` 与颜色即可，不再自己 new Text。
 
+/// `draw_chevron` 的参数包，避免长参数列表。
+pub struct DrawChevronArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub cx: f32,
+    pub cy: f32,
+    pub half_w: f32,
+    pub half_h: f32,
+    pub w: f32,
+    pub color: Color,
+    pub dir: u8,
+}
+
 use huiyu_gui_graphics::attr::{DrawAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::point::Point;
@@ -59,16 +71,8 @@ pub fn draw_check_point(render: &mut dyn Render, cx: f32, cy: f32, half: f32, w:
 
 /// 方向箭头（chevron），以 (cx, cy) 为中心、half_w/half_h 为半宽半高。
 /// `dir`: b'u' 上 / b'd' 下 / b'l' 左 / b'r' 右。
-pub fn draw_chevron(
-    render: &mut dyn Render,
-    cx: f32,
-    cy: f32,
-    half_w: f32,
-    half_h: f32,
-    w: f32,
-    color: Color,
-    dir: u8,
-) {
+pub fn draw_chevron(args: DrawChevronArgs<'_>) {
+    let DrawChevronArgs { render, cx, cy, half_w, half_h, w, color, dir } = args;
     let (a, tip, b) = match dir {
         b'u' => ((cx - half_w, cy + half_h), (cx, cy - half_h), (cx + half_w, cy + half_h)),
         b'l' => ((cx + half_w, cy - half_h), (cx - half_w, cy), (cx + half_w, cy + half_h)),

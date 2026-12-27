@@ -1,6 +1,6 @@
 //! wgpu GPU 直出呈现表面（本 crate 的呈现层，由 `window_parts` 工厂装配）。
 //!
-//! 配合 [`WgpuRender`](crate::WgpuRender)（GPU 光栅后端）使用的**呈现层**：光栅与出帧都在 GPU（"GPU 直出"），
+//! 配合 [`WgpuRender`]（GPU 光栅后端）使用的**呈现层**：光栅与出帧都在 GPU（"GPU 直出"），
 //! present 不从渲染器读 CPU 像素（无 `render_to_rgba` 回读），而是把渲染器的持久 framebuffer
 //! 帧纹理 blit 到 swapchain。
 //!
@@ -17,7 +17,7 @@
 //! 3D（开 `3d`）：present 改为**单一 swapchain render pass** 全帧合成——
 //! `Clear → composite(below 3D) → 2D blit（采样 framebuffer、预乘混合保 punch 洞）→ composite(above 3D)`。
 //! 3D 视口由 Scene3D 在树渲染阶段推入全局收集器，本 present 按本窗 `window_id` drain；离屏渲染 +
-//! 合成经内嵌的 [`render3d::GpuContext`]（与 WgpuRender 同 device）完成。脏区/视口缓存语义与原
+//! 合成经内嵌的 `render3d::GpuContext`（与 WgpuRender 同 device）完成。脏区/视口缓存语义与原
 //! GPU 呈现面对齐：`Some(空) + 空收集` 整帧跳过；增量帧沿用缓存、整树帧清空/替换缓存防幽灵视口。
 //!
 //! 流层（开与不开 `3d` 都可用）：本呈现面是唯一实作

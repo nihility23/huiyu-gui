@@ -133,11 +133,11 @@ pub struct TextArea {
     /// 获得焦点瞬间的文本快照，用于失焦时判断内容是否改变以决定是否派发 @change
     #[bind(skip)]
     pub text_on_focus: String,
-    /// Web 端已发起异步粘贴读取、等待 [`UiMessage::PasteResult`] 回投的标记
+    /// Web 端已发起异步粘贴读取、等待 `UiMessage::PasteResult` 回投的标记
     /// （浏览器剪贴板读取只能经 Promise，无法在同步按键处理内完成）
     #[bind(skip)]
     pub paste_pending: bool,
-    /// **advice §7.2**：用户是否「正在编辑」本框（闩锁位，与 [`Input::editing`] 同语义）。
+    /// **advice §7.2**：用户是否「正在编辑」本框（闩锁位，与 `Input::editing` 同语义）。
     ///
     /// 多行框同样有 `text: {{…}}` 通道，同样会在绑定重放里被旧模型盖掉正在敲的内容，
     /// 故把 Input 侧的编辑闩镜像过来——否则「单行受保护、多行被盖」的口径分裂比没有保护更糟。
@@ -921,7 +921,7 @@ impl TextArea {
         self.ime_preedit = None;
     }
 
-    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
+    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 `Input::finalize_ime_preedit` 一致）。
     /// 幂等：`take()` 令重复调用第二次即空转。返回是否曾有非空合成串（据此标脏 / 重绘）。
     pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
         let preedit = match self.ime_preedit.take() {
@@ -985,7 +985,7 @@ impl TextArea {
                     if current_wrapped == wrapped_line_idx {
                         logical_line = i;
                         // 在这个子行中找到最近的位置
-                        let sub_chars: Vec<char> = chars[start..end].iter().copied().collect();
+                        let sub_chars: Vec<char> = chars[start..end].to_vec();
                         let mut best_pos = 0;
                         let mut best_diff = relative_x.abs();
                         for j in 0..=sub_chars.len() {

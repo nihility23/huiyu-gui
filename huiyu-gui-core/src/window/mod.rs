@@ -1,6 +1,8 @@
 //! 窗口模块
 //! 提供窗口创建、管理和渲染的功能，基于 winit 和 softbuffer 实现
 
+// 保留历史公共路径，不重命名模块
+#[allow(clippy::module_inception)]
 pub mod window;
 
 // 跨窗模态最小组合——归属（子视图 ↔ 父窗）+ 输入拦截 + 结果回抛。

@@ -61,7 +61,7 @@ impl CodeLang {
     }
 
     /// 按文件路径/URL 的**扩展名**推断语言：应用侧只需把打开文件的路径交给 `Code`，
-    /// 无需自行维护「扩展名→语言键」映射（该决策归框架，与 [`from_str`] 同一别名表）。
+    /// 无需自行维护「扩展名→语言键」映射（该决策归框架，与 `from_str` 同一别名表）。
     ///
     /// 例：`a.rs`→Rust、`b.ui`→Ui、`Cargo.toml`→Toml、无扩展名/未知→Plain。
     pub fn from_path(path: &str) -> CodeLang {
@@ -328,8 +328,8 @@ pub fn visible_line_indices(
     for &(a, b) in regions {
         if collapsed.contains(&a) {
             let hi = b.min(last);
-            for j in (a + 1)..=hi {
-                hidden[j] = true;
+            if a < hi {
+                hidden[a + 1..=hi].fill(true);
             }
         }
     }
@@ -490,11 +490,7 @@ fn classify_word(word: &str, next: Option<char>, lang: CodeLang, _start: usize, 
                 return TokenKind::Property;
             }
         }
-        CodeLang::Toml => {
-            if next == Some('=') {
-                return TokenKind::Property;
-            }
-        }
+        CodeLang::Toml if next == Some('=') => return TokenKind::Property,
         _ => {}
     }
     match lang {
@@ -1448,7 +1444,7 @@ impl Code {
 
     /// 定位并选中 `[byte_start, byte_end)` 命中区间：光标落到起点、高亮该区间、滚动可见。
     /// 选区高亮与当前行高亮均**不依赖焦点**，故查找浮条持有焦点时编辑器里仍能看到命中位置；
-    /// 起止相同则退化为 [`cursor_to`]（只落光标不高亮）。同样不改文本、不触发 `@input`。
+    /// 起止相同则退化为 `cursor_to`（只落光标不高亮）。同样不改文本、不触发 `@input`。
     pub fn reveal_range(&mut self, byte_start: usize, byte_end: usize) {
         let s = Self::byte_to_pos(&self.text, byte_start);
         let e = Self::byte_to_pos(&self.text, byte_end);
@@ -1475,7 +1471,7 @@ impl Code {
     }
 
     ///  折叠/展开光标所在（或最内层包含光标）的花括号块：按 [`foldable_regions`]
-    /// 反查包含 `cursor_line` 的最深锚点后切换其折叠态（[`toggle_fold`] 同一状态模型）。
+    /// 反查包含 `cursor_line` 的最深锚点后切换其折叠态（`toggle_fold` 同一状态模型）。
     /// 光标不在任何跨行块内返回 `false`（调用方可回显提示）。供宿主 UI 命令式触发。
     pub fn toggle_fold_at_cursor(&mut self) -> bool {
         let regions = foldable_regions(&self.owned_lines());
@@ -1591,8 +1587,7 @@ impl Code {
                 out.push_str(&l[b0..b1]);
             }
         } else {
-            for idx in s.0..=e0 {
-                let l = &lines[idx];
+            for (idx, l) in lines.iter().enumerate().take(e0.saturating_add(1)).skip(s.0) {
                 if idx == s.0 {
                     out.push_str(&l[char_to_byte(l, s.1.min(l.chars().count()))..]);
                     out.push('\n');
@@ -1601,7 +1596,7 @@ impl Code {
                     out.push_str(&l[..b1]);
                 } else {
                     out.push_str(l);
-                    if idx + 1 <= e0 {
+                    if idx < e0 {
                         out.push('\n');
                     }
                 }
@@ -1858,10 +1853,13 @@ impl Code {
     }
 }
 
+/// 选区起止（行列）：`(起始, 结束)`，任一为 `None` 表示无选区。
+type CodeSelection = (Option<(usize, usize)>, Option<(usize, usize)>);
+
 struct CodeRuntimeState {
     text: Option<String>,
     cursor: (usize, usize),
-    selection: (Option<(usize, usize)>, Option<(usize, usize)>),
+    selection: CodeSelection,
     scroll_y: f32,
     focused: bool,
     collapsed: std::collections::HashSet<usize>,
@@ -2039,7 +2037,7 @@ impl Widget for Code {
         let digits = (total.max(1).to_string().len()) as f32;
         let char_w = render.get_text_width_font("0", self.font_size, &self.font_family, false, false);
         let gutter_w = if self.show_line_numbers {
-            digits * char_w + self.font_size as f32
+            digits * char_w + self.font_size
         } else {
             0.0
         };
@@ -2064,8 +2062,8 @@ impl Widget for Code {
         // 逐行选区高亮所需的有序选区（等宽假设下直接由列号算像素宽，与光标竖线同一口径）。
         let sel_range = self.sel_ordered();
 
-        for idx in first..last {
-            let line = self.expand_tabs(lines[idx]);
+        for (idx, raw) in lines.iter().enumerate().take(last).skip(first) {
+            let line = self.expand_tabs(raw);
             let top = self.y + idx as f32 * lh - self.scroll_y;
             let baseline = top + (lh - self.font_size) * 0.5;
 

@@ -1,7 +1,7 @@
 //! 模态引导实机演示页 —— **主视图**侧。
 //!
 //! 起窗引导门面已移除；本页只演示标准模态链路：页内按钮调用
-//! [`global_api::open_modal_view`] 打开 [`m107_bootstrap_guard`]，子窗关闭后由
+//! [`global_api::open_modal_view`] 打开 `m107_bootstrap_guard`，子窗关闭后由
 //! `on_modal_result` 接收结果串。可直接用 `--hy-start-view=ui/ac/m107_bootstrap_main`
 //! 进入本页，再点击按钮。
 //!

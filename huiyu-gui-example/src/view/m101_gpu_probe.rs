@@ -7,7 +7,7 @@
 //! 牵不到），`m105_stream_probe` 证的是**绕过** UI 光栅通道的流层（日志里本就不该出 `gpu.raster`）
 //! ⇒ G0 取不到读数 ⇒ §5 的门禁「G0 未出读数前 G1~G6 一律不排期」解不开。本页补的就是这个夹具。
 //!
-//! ## 五段采样（[`PHASE_NAMES`]，顺序即语义；每段只开该开的腿，好让分相行能归因到具体那条腿）
+//! ## 五段采样（`PHASE_NAMES`，顺序即语义；每段只开该开的腿，好让分相行能归因到具体那条腿）
 //! | # | 段名（ASCII，供脚本 grep） | 开的腿 | 这段在量什么 |
 //! |---|---|---|---|
 //! | 1 | `dyn_text` | 每 tick 改一次绑定文本（含中文） | `shape_calls` / `glyph_new` / `atlas_upload_bytes`（G2·G3 的对象） |
@@ -125,7 +125,7 @@ pub struct M101GpuProbe {
     pub dyn_text: String,
     /// 读数（`{{readout_text}}`）——只在段边界与按钮回调里改。
     pub readout_text: String,
-    /// 浮层显隐（`visible: {{ov_shown}}`）——第 3、4 段每 [`OVERLAY_EVERY`] tick 翻一次。
+    /// 浮层显隐（`visible: {{ov_shown}}`）——第 3、4 段每 `OVERLAY_EVERY` tick 翻一次。
     pub ov_shown: bool,
 
     /// 建件以来的总 tick（`#[state]`：写它不标脏）。
@@ -243,7 +243,7 @@ impl M101GpuProbe {
                 debug!("[M101Probe] surface MISS：未命中 gp_video ⇒ 视频帧腿空转");
             }
         }
-        if ov_on && self.tick % OVERLAY_EVERY == 0 {
+        if ov_on && self.tick.is_multiple_of(OVERLAY_EVERY) {
             self.ov_shown = !self.ov_shown;
             self.flips += 1;
         }
@@ -383,9 +383,9 @@ mod tests {
     fn synth_frame_is_opaque_and_deliberately_unaligned() {
         let f = synth_frame(0);
         assert_eq!(f.len(), (FRAME_W * FRAME_H * 4) as usize);
-        assert!(f.chunks_exact(4).all(|p| p[3] == 255), "alpha 必须恒 255");
+        assert!(f.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "alpha 必须恒 255");
         assert_ne!((FRAME_W * 4) % 256, 0, "行宽必须不是 256 的倍数，否则测不到补齐分支");
-        assert!(TICKS_PER_PHASE > OVERLAY_EVERY, "每段 tick 数须大于翻转间隔，否则浮层腿翻不满一轮");
+        const { assert!(TICKS_PER_PHASE > OVERLAY_EVERY, "每段 tick 数须大于翻转间隔，否则浮层腿翻不满一轮"); }
     }
 
     /// 上传口径：`write_image_pixels` 把行宽补齐到 256 的倍数，故一帧的上传量大于原始字节数。
@@ -421,6 +421,6 @@ mod tests {
         assert!(l.contains("name=dyn_text") && l.contains("ticks=40") && l.contains("text_updates=40"));
         let d = dyn_line(7, 1234);
         assert!(d.contains("tick=7") && d.contains("Δ=1234ms"));
-        assert!(d.chars().any(|c| !c.is_ascii()), "动态文本须含中文，否则测不到 CJK shaping：{d}");
+        assert!(!d.is_ascii(), "动态文本须含中文，否则测不到 CJK shaping：{d}");
     }
 }

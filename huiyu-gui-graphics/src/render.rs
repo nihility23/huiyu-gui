@@ -46,9 +46,7 @@ pub fn upload_regions(damage: Option<&[DamageRect]>, width: u32, height: u32) ->
     if width == 0 || height == 0 {
         return Some(Vec::new());
     }
-    let Some(damage) = damage else {
-        return None;
-    };
+    let damage = damage?;
     // 碎到这个数量就别合并了——排序 + 两两试探本身已成负担，直接整幅。
     if damage.len() > MAX_UPLOAD_REGIONS * 4 {
         return None;
@@ -185,7 +183,7 @@ mod force_opaque_tests {
     /// 与整幅扫描逐位等价（局部化的正确性钉子：同 damage 下两种补法结果必须一致）。
     #[test]
     fn c6_damage_fixup_equals_full_scan_on_dirty_pixels() {
-        let mut a = vec![0x00AB_CDu32; 64];
+        let mut a = vec![0x00_AB_CD_u32; 64];
         let mut b = a.clone();
         let damage = [DamageRect { x: 0, y: 2, width: 8, height: 2 }];
         force_opaque_in_damage(&mut a, 8, 8, &damage);
@@ -197,7 +195,7 @@ mod force_opaque_tests {
             if (2..4).contains(&y) {
                 assert_eq!(a[i], b[i], "脏区内应等价: ({x},{y})");
             } else {
-                assert_eq!(a[i], 0x00AB_CD, "脏区外不该被本帧改动: ({x},{y})");
+                assert_eq!(a[i], 0x00_AB_CD, "脏区外不该被本帧改动: ({x},{y})");
             }
         }
     }
@@ -356,6 +354,8 @@ pub struct StaticBitmap {
     pub premul_rgba: Vec<u8>,
 }
 
+/// 渲染器 RGBA 呈现回调：接收预乘像素、逻辑宽高与脏区列表。
+pub type RgbaPresentSink<'a> = &'a mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>);
 /// 渲染器 trait，定义图形渲染的核心抽象接口
 pub trait Render: Send + Sync {
     /// 绘制指定形状到目标表面
@@ -364,6 +364,7 @@ pub trait Render: Send + Sync {
     /// 绘制图像数据到指定矩形区域
     /// `data` 为解码后的 RGBA 像素数据，`img_width`/`img_height` 为图像原始尺寸
     /// `dst_x`/`dst_y`/`dst_w`/`dst_h` 为目标绘制区域（逻辑像素）
+    #[allow(clippy::too_many_arguments)] // Render trait 公共签名，所有后端一致实现
     fn draw_image(&mut self, data: &[u8], img_width: u32, img_height: u32, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32);
 
     /// 调整渲染区域尺寸
@@ -522,7 +523,7 @@ pub trait Render: Send + Sync {
     ///
     /// 默认实现退化为「借一块临时 RGBA 缓冲调 `render_to_buffer_rgba` 再回调」：语义等价、
     /// 只是没有省下那次拷贝；内部持有 RGBA 像素图的渲染器（tiny-skia）应覆写它。
-    fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
+    fn present_rgba(&mut self, sink: RgbaPresentSink<'_>) {
         // 默认实现每帧分配一块全幅 RGBA（1080p 约 8MB）再走整幅拷贝。
         // 保留它以兼容第三方渲染器，但首次命中时告警一次——新增实现若未覆写，Web 呈现
         // 路径会静默吃到这笔开销（无提示、无断言）。不在 trait 里挂内部状态（会破对象安全），
@@ -880,7 +881,7 @@ impl AlphaStack {
     /// 帧首清空：防「渲染中途 panic / 提前 return」漏 pop 后把系数带进下一帧。
     ///
     /// ⚠ **当前三家后端都未接入本方法**（无调用点）：所有站点的 push/pop 严格配对——主递归把 push
-    /// 挪在全部 `continue` 之后、末尾统一 pop，宿主内层件走 [`render_child_in_alpha`]，闭包形态走
+    /// 挪在全部 `continue` 之后、末尾统一 pop，宿主内层件走 `render_child_in_alpha`，闭包形态走
     /// [`with_alpha`]，三处都不存在漏弹路径。故此处只留作 panic 兜底的接入点，后端若要在帧首
     /// 收口（如 `clear` / `resize` 内）直接调用即可，无需另造第二份复位逻辑。
     pub fn reset(&mut self) {

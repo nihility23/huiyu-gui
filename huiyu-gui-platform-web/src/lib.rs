@@ -1,11 +1,11 @@
 //! # HuiYu GUI Web 平台 backend
 //!
 //! 从 `huiyu-gui-core` 拆出的**Web(wasm32) 非阻塞事件循环接缝**：
-//! - [`start`]：构建 winit `EventLoop`、UI 消息通道与三个后台任务（UI 消息循环 /
+//! - `start`：构建 winit `EventLoop`、UI 消息通道与三个后台任务（UI 消息循环 /
 //!   通知定时器 / Loading 定时器），经 `EventLoopExtWebSys::spawn_app` 把控制权交回
 //!   浏览器事件循环；异步原语由 tokio_with_wasm 直接适配 JS 事件循环（不可 `block_on`）；
-//! - [`executor`]：`tokio_with_wasm` 执行器封装（spawn 经 JS 微任务队列永久存活）；
-//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（本地壳 `WebApp` 转发到 core 的
+//! - `executor`：`tokio_with_wasm` 执行器封装（spawn 经 JS 微任务队列永久存活）；
+//! - `handler`：`impl ApplicationHandler<UserEvent>`（本地壳 `WebApp` 转发到 core 的
 //!   `Application` 单例），含启动窗口两段式回投与 `create_window_wasm`。
 //!
 //! 使用方式（应用侧，`wasm-pack build --target web`）：

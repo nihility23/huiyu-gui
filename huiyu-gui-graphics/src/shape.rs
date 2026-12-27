@@ -131,7 +131,7 @@ impl Shape {
         }
     }
 
-    /// 计算形状的**保守**轴对齐包围盒 `[min_x, min_y, max_x, max_y]`（已含 [`translate`] 平移后的位置）。
+    /// 计算形状的**保守**轴对齐包围盒 `[min_x, min_y, max_x, max_y]`（已含 `translate` 平移后的位置）。
     ///
     /// 供 `Canvas::render` 做逐图元裁剪剔除（truncate_shapes）：包围盒整体落在裁剪区之外的图元可安全跳过，
     /// 无需进入后端绘制路径。返回 `None` 表示无法廉价给出可靠上界——包括文本（未测量宽高）与烘焙了

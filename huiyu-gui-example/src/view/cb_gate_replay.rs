@@ -14,7 +14,7 @@
 //!
 //! - `--cb-gate-replay=await`：`task::sleep_ms(300)`，期间必然让出 ⇒ `yields > 0` ⇒
 //!   [`perf::is_blocking_slow`] 不成立 ⇒ 门禁**必须沉默**（假阳性控制）。
-//! - `--cb-gate-replay=burn`：同步忙等 [`INJECT_BURN_MS`]（≫ 16ms 阈值、≪ 3s 停摆阈值）⇒
+//! - `--cb-gate-replay=burn`：同步忙等 `INJECT_BURN_MS`（≫ 16ms 阈值、≪ 3s 停摆阈值）⇒
 //!   必进 L1 ⇒ `fail` 档**必须退 2**（真正拦住）。
 //! - 豁免腿：预热窗（`HYGUI_CB_GATE_WARMUP_MS`）、名单（`HYGUI_CB_GATE_EXEMPT`）、
 //!   一次性（`--cb-gate-once-exempt` ⇒ [`perf::exempt_once`]）都必须「不判死 + 留痕」。
@@ -56,7 +56,7 @@ const AWAIT_MS: u64 = 300;
 /// 回放自身超时的退出码（与门禁的 `perf::GATE_FAIL_EXIT_CODE = 2` 区分开）。
 const EXIT_TIMEOUT: i32 = 5;
 
-/// 回放计划：由 `--cb-gate-replay=<await|burn>` 装配（args 见 [`plan_from_args`]）。
+/// 回放计划：由 `--cb-gate-replay=<await|burn>` 装配（args 见 `plan_from_args`）。
 pub struct ReplayPlan {
     /// true = 注入同步忙等（期望被判死）；false = 跑等待型回调（期望沉默）。
     inject_burn: bool,

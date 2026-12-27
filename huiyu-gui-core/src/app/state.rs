@@ -3,7 +3,7 @@
 //! 视图内以三个非可视结构标签声明「视觉状态」与其过渡动画：
 //!
 //! - `VisualState { name  when  <属性覆盖块> }`——一个命名状态：`when`（可空）为  `{{}}`/裸字段
-//!   表达式，运行期经 [`crate::ui::widget_factory::WidgetFactory::eval_binding_expr`] 求值为真则该态激活；
+//!   表达式，运行期经 `crate::ui::widget_factory::WidgetFactory::eval_binding_expr` 求值为真则该态激活；
 //!   其余属性即「覆盖块」，跃变到该态时逐条下发到宿主自身属性。
 //! - `VisualStateTransition { from  to  property  duration  easing }`——声明从 `from` 态到 `to` 态、
 //!   针对 `property`（可空 = 全部覆盖属性）的补间过渡；`from`/`to` 支持通配 `"*"`（任意源/目标）。

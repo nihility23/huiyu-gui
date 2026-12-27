@@ -6,12 +6,12 @@
 //! 令牌表、看门狗入口。业务能看见的只有列在下面这几样东西，把它们抬到 `pub` 就等于把整个泵也邀请进
 //! 公开 API，后来任何一次内部重构都成了破坏性变更。故这里只做 **re-export**：
 //!
-//! - [`CancelHandle`]：回调体内取到的句柄，`is_cancelled()` / `cancelled().await` / `view_id()`，
+//! - `CancelHandle`：回调体内取到的句柄，`is_cancelled()` / `cancelled().await` / `view_id()`，
 //!   以及  的现场回传 `last_cancel()` / `last_phase()` / `rounds()`；
-//! - [`current_cancel_handle`]：唯一取法，作用域外恒为 `None`；
-//! - [`CancelScope`]：登记式清理，被 drop 时若令牌已置位就执行闭包； 起它还能挂
-//!   **超时预算**（[`CancelScope::deadline`] 只挂预算、[`CancelScope::arm_deadline`] 追加/续期）；
-//! - [`CancelReport`]：一次取消丢掉了多少积压、当时停在哪，供业务补偿。
+//! - `current_cancel_handle`：唯一取法，作用域外恒为 `None`；
+//! - `CancelScope`：登记式清理，被 drop 时若令牌已置位就执行闭包； 起它还能挂
+//!   **超时预算**（`CancelScope::deadline` 只挂预算、`CancelScope::arm_deadline` 追加/续期）；
+//! - `CancelReport`：一次取消丢掉了多少积压、当时停在哪，供业务补偿。
 //!
 //! 四者背后是**同一条**  取消链（同一个 `Arc<CancelToken>`）， 没有新增第二套取消机制，
 //! 也没有新增事件类型或消息变体——看门狗怎么触发，这里就怎么被感知；G4 的预算到点也只是把

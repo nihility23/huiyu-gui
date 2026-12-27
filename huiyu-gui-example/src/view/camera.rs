@@ -1,6 +1,6 @@
 //!
 //! 从启动中心（`ac/launcher`）/ 组件示例库进入的演示页（`ac/camera`）。
-//! 演示**非 DSL 组件** [`Camera`]（core 内静态门面，四端各有一套采集后端）与 DSL `Surface` 的配合：
+//! 演示**非 DSL 组件** `Camera`（core 内静态门面，四端各有一套采集后端）与 DSL `Surface` 的配合：
 //!
 //! 1. 「打开摄像头」→ `global_api::camera_open` 发出打开请求（0 号设备，1280x720）。
 //!    ⚠ **本调用是异步受理**：返回 true 只代表「请求已发出」——桌面要重开设备、Web 要走
@@ -176,7 +176,7 @@ impl CameraView {
     #[callback]
     async fn on_frame_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        if self.tick % RECORD_EVERY != 0 {
+        if !self.tick.is_multiple_of(RECORD_EVERY) {
             return;
         }
         if !global_api::camera_is_recording(CAM_ID) {

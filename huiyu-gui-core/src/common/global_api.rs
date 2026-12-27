@@ -1,12 +1,12 @@
 //! 全局静态 API 门面（global facade）
 //!
-//! 本文件把散落在 [`WidgetFactory`] / [`Application`] 上、**无 `self` 参数、操作进程级
+//! 本文件把散落在 `WidgetFactory` / `Application` 上、**无 `self` 参数、操作进程级
 //! 全局静态状态**（视图注册表、工厂表、全局快捷键、应用单例等）的静态关联函数，统一收敛
 //! 为一个公开的自由函数入口。定位：给 `#[view]`/`#[callback]` 宏展开出的用户代码、示例、
 //! 以及各平台 backend 提供一个稳定、集中的「全局操作 API」，替代直接依赖 god-object
 //! `WidgetFactory` 的公开方法面。
 //!
-//! 约定：这些方法在 [`WidgetFactory`] / [`Application`] 上的**原方法体保持不变**、仅降级为
+//! 约定：这些方法在 `WidgetFactory` / `Application` 上的**原方法体保持不变**、仅降级为
 //! `pub(crate)`（core crate 内部仍可直接调用）；对外一律经由本模块的 `pub` 门面转发。
 //! 门面只做参数透传，不含业务逻辑，故与 `common` 下其它纯工具（dpi/global 等）同层。
 
@@ -69,7 +69,7 @@ pub fn get_default_window_icon() -> String {
 
 // ==================== 视图工厂 / 注册表 ====================
 
-/// 通过 `ui_name` 创建一个已注册的视图实例（转发 [`WidgetFactory::create_view`]）。
+/// 通过 `ui_name` 创建一个已注册的视图实例（转发 `WidgetFactory::create_view`）。
 pub fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
     WidgetFactory::create_view(ui_name)
 }
@@ -80,12 +80,12 @@ pub fn registered_view_names() -> Vec<String> {
     WidgetFactory::registered_view_names()
 }
 
-/// 判断指定 `ui_name` 的 `.ui` 根节点是否为 `Window`（转发 [`WidgetFactory::check_ui_is_window_root`]）。
+/// 判断指定 `ui_name` 的 `.ui` 根节点是否为 `Window`（转发 `WidgetFactory::check_ui_is_window_root`）。
 pub fn check_ui_is_window_root(ui_name: &str) -> bool {
     WidgetFactory::check_ui_is_window_root(ui_name)
 }
 
-/// 编程式注册一条应用内全局快捷键（转发 [`WidgetFactory::register_global_shortcut`]）。
+/// 编程式注册一条应用内全局快捷键（转发 `WidgetFactory::register_global_shortcut`）。
 ///
 /// `combo` 接受 [`Shortcut`] 枚举（推荐，拼写错误在编译期暴露），也兼容原有 DSL 文本
 /// 写法（`"Ctrl+s"` 等，内部经 [`Shortcut::parse`] 解析）。
@@ -139,12 +139,12 @@ pub fn global_callback_count() -> usize {
     crate::event::callback::global_callback_count()
 }
 
-/// 注册一个视图工厂函数（转发 [`WidgetFactory::register_view_factory`]，`#[view]` 宏展开代码调用）。
+/// 注册一个视图工厂函数（转发 `WidgetFactory::register_view_factory`，`#[view]` 宏展开代码调用）。
 pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
     WidgetFactory::register_view_factory(ui_name, factory)
 }
 
-/// 运行期登记一个「内容视图」（F5，转发 [`WidgetFactory::register_content_view`]）：
+/// 运行期登记一个「内容视图」（F5，转发 `WidgetFactory::register_content_view`）：
 /// 把任意 `.ui` 文本以 `ui_name` 注册，之后 [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view)
 /// 即可据此建视图——`Window` 根在支持多窗口的桌面/iOS 上会**新开一个独立顶层窗口**（Web 为新标签页）。
 /// 供设计器「打开预览」把当前 `.ui` 作只读顶层窗口呈现，无需预定义 `#[view]` 结构体。
@@ -319,7 +319,7 @@ pub fn clear_persistent_retention_for_window(window: u64) {
 
 // ==================== 视图注册表查询 ====================
 
-/// 取指定视图的 `ViewRef` 句柄（转发 [`WidgetFactory::get_view_ref`]）。
+/// 取指定视图的 `ViewRef` 句柄（转发 `WidgetFactory::get_view_ref`）。
 pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
     WidgetFactory::get_view_ref(view_id)
 }
@@ -376,7 +376,7 @@ where
 /// ```
 ///
 /// **取锁语义是「必达」而非「让路」**：这里 `lock().await` 而不是 `try_lock`——改数据属于
-/// [`WidgetFactory::lock_for_render`] 分类里的「结果不可丢路径」（渲染跳一帧有下一帧补，
+/// `WidgetFactory::lock_for_render` 分类里的「结果不可丢路径」（渲染跳一帧有下一帧补，
 /// 这行状态改晚了就是改丢了）。框架侧统一 try_lock 的那些站点是渲染/取值路径，别拿来当先例。
 ///
 /// ⚠ **锁环警告**（本函数唯一真实的坑）：`#[callback]` 回调体在整轮内**持着自己视图的锁**，
@@ -412,12 +412,12 @@ pub fn view_id_by_ui_name(ui_name: &str) -> Option<ViewId> {
     WidgetFactory::view_id_by_ui_name(ui_name)
 }
 
-/// 同步版取视图组件注册表（转发 [`WidgetFactory::get_widget_registry_sync`]）。
+/// 同步版取视图组件注册表（转发 `WidgetFactory::get_widget_registry_sync`）。
 pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
     WidgetFactory::get_widget_registry_sync(view_id)
 }
 
-/// 异步版取视图组件注册表（转发 [`WidgetFactory::get_widget_registry`]）。
+/// 异步版取视图组件注册表（转发 `WidgetFactory::get_widget_registry`）。
 pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
     WidgetFactory::get_widget_registry(view_id).await
 }
@@ -624,17 +624,17 @@ pub fn stop_current_propagation() {
 }
 
 
-/// 取指定视图的组件列表快照（转发 [`WidgetFactory::get_view_components`]）。
+/// 取指定视图的组件列表快照（转发 `WidgetFactory::get_view_components`）。
 pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {
     WidgetFactory::get_view_components(view_id)
 }
 
-/// 标记指定视图首帧已渲染（转发 [`WidgetFactory::set_first_render_done`]）。
+/// 标记指定视图首帧已渲染（转发 `WidgetFactory::set_first_render_done`）。
 pub fn set_first_render_done(view_id: ViewId) {
     WidgetFactory::set_first_render_done(view_id)
 }
 
-/// 查询指定视图的窗口逻辑尺寸 `(宽, 高)`（转发 [`WidgetFactory::view_window_size`]）。
+/// 查询指定视图的窗口逻辑尺寸 `(宽, 高)`（转发 `WidgetFactory::view_window_size`）。
 pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
     WidgetFactory::view_window_size(view_id)
 }
@@ -695,131 +695,131 @@ pub fn query_accessibility_tree(view_id: ViewId) -> Vec<crate::component::widget
 
 // ==================== 浮层 / 弹窗按 ui_name 派发 ====================
 
-/// 通过 ui_name 显示 Popup（转发 [`WidgetFactory::show_popup_by_ui_name`]）。
+/// 通过 ui_name 显示 Popup（转发 `WidgetFactory::show_popup_by_ui_name`）。
 pub fn show_popup_by_ui_name(ui_name: &str) {
     WidgetFactory::show_popup_by_ui_name(ui_name)
 }
 
-/// 通过 ui_name 显示 Dialog（转发 [`WidgetFactory::show_dialog_by_ui_name`]）。
+/// 通过 ui_name 显示 Dialog（转发 `WidgetFactory::show_dialog_by_ui_name`）。
 pub fn show_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_dialog_by_ui_name(ui_name)
 }
 
-/// 按 Dialog 的 `name` 显示对话框（转发 [`WidgetFactory::show_dialog_by_name`]）。
+/// 按 Dialog 的 `name` 显示对话框（转发 `WidgetFactory::show_dialog_by_name`）。
 /// DSL 里给 Dialog 写 `name: "xxx"` 即可用本入口按名打开（区别于忽略名称的 [`show_dialog_by_ui_name`]）。
 pub fn show_dialog_by_name(name: &str) {
     WidgetFactory::show_dialog_by_name(name)
 }
 
-/// 按 Dialog 的 `name` 隐藏对话框（转发 [`WidgetFactory::hide_dialog_by_name`]）。
+/// 按 Dialog 的 `name` 隐藏对话框（转发 `WidgetFactory::hide_dialog_by_name`）。
 pub fn hide_dialog_by_name(name: &str) {
     WidgetFactory::hide_dialog_by_name(name)
 }
 
-/// 按 Dialog 的 `name` 切换对话框显隐（转发 [`WidgetFactory::toggle_dialog_by_name`]）。
+/// 按 Dialog 的 `name` 切换对话框显隐（转发 `WidgetFactory::toggle_dialog_by_name`）。
 pub fn toggle_dialog_by_name(name: &str) {
     WidgetFactory::toggle_dialog_by_name(name)
 }
 
-/// 通过 ui_name 显示 Drawer 侧滑抽屉（转发 [`WidgetFactory::show_drawer_by_ui_name`]）。
+/// 通过 ui_name 显示 Drawer 侧滑抽屉（转发 `WidgetFactory::show_drawer_by_ui_name`）。
 pub fn show_drawer_by_ui_name(ui_name: &str) {
     WidgetFactory::show_drawer_by_ui_name(ui_name)
 }
 
-/// 通过 ui_name 隐藏 Drawer 侧滑抽屉（转发 [`WidgetFactory::hide_drawer_by_ui_name`]）。
+/// 通过 ui_name 隐藏 Drawer 侧滑抽屉（转发 `WidgetFactory::hide_drawer_by_ui_name`）。
 pub fn hide_drawer_by_ui_name(ui_name: &str) {
     WidgetFactory::hide_drawer_by_ui_name(ui_name)
 }
 
-/// 按 FloatLayout 的 `name` 显示悬浮窗（转发 [`WidgetFactory::show_float_layout_by_name`]）。
+/// 按 FloatLayout 的 `name` 显示悬浮窗（转发 `WidgetFactory::show_float_layout_by_name`）。
 pub fn show_float_layout_by_name(name: &str) {
     WidgetFactory::show_float_layout_by_name(name)
 }
 
-/// 按 FloatLayout 的 `name` 隐藏悬浮窗（转发 [`WidgetFactory::hide_float_layout_by_name`]）。
+/// 按 FloatLayout 的 `name` 隐藏悬浮窗（转发 `WidgetFactory::hide_float_layout_by_name`）。
 pub fn hide_float_layout_by_name(name: &str) {
     WidgetFactory::hide_float_layout_by_name(name)
 }
 
-/// 按 FloatLayout 的 `name` 切换悬浮窗显隐（转发 [`WidgetFactory::toggle_float_layout_by_name`]）。
+/// 按 FloatLayout 的 `name` 切换悬浮窗显隐（转发 `WidgetFactory::toggle_float_layout_by_name`）。
 pub fn toggle_float_layout_by_name(name: &str) {
     WidgetFactory::toggle_float_layout_by_name(name)
 }
 
-/// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 [`WidgetFactory::show_speed_dial_by_name`]）。
+/// 按 SpeedDial 的 `name` 显示悬浮按钮（转发 `WidgetFactory::show_speed_dial_by_name`）。
 /// 声明式等价写法为 `visible: {{字段}}`（由框架在绑定重放中自动同步），本命令式入口供
 /// 无法用模型字段表达的临时触发场景使用。
 pub fn show_speed_dial_by_name(name: &str) {
     WidgetFactory::show_speed_dial_by_name(name)
 }
 
-/// 按 SpeedDial 的 `name` 隐藏悬浮按钮（转发 [`WidgetFactory::hide_speed_dial_by_name`]）。
+/// 按 SpeedDial 的 `name` 隐藏悬浮按钮（转发 `WidgetFactory::hide_speed_dial_by_name`）。
 pub fn hide_speed_dial_by_name(name: &str) {
     WidgetFactory::hide_speed_dial_by_name(name)
 }
 
-/// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 [`WidgetFactory::toggle_speed_dial_by_name`]）。
+/// 按 SpeedDial 的 `name` 切换悬浮按钮显隐（转发 `WidgetFactory::toggle_speed_dial_by_name`）。
 /// 常规“按页/按状态显隐”请优先用 DSL 的 `visible: {{字段}}` 声明式绑定，避免逐帧命令式比对。
 pub fn toggle_speed_dial_by_name(name: &str) {
     WidgetFactory::toggle_speed_dial_by_name(name)
 }
 
-/// 按 Dropdown 的 `name` 显示下拉菜单（展开面板并注册 Overlay，转发 [`WidgetFactory::show_dropdown_by_name`]）。
+/// 按 Dropdown 的 `name` 显示下拉菜单（展开面板并注册 Overlay，转发 `WidgetFactory::show_dropdown_by_name`）。
 /// 声明式等价写法为 `is_expanded: {{字段}}`（由框架在绑定重放中自动同步），本命令式入口供
 /// 无法用模型字段表达的临时触发场景使用。
 pub fn show_dropdown(name: &str) {
     WidgetFactory::show_dropdown_by_name(name)
 }
 
-/// 按 Dropdown 的 `name` 隐藏下拉菜单（收起面板并注销 Overlay，转发 [`WidgetFactory::hide_dropdown_by_name`]）。
+/// 按 Dropdown 的 `name` 隐藏下拉菜单（收起面板并注销 Overlay，转发 `WidgetFactory::hide_dropdown_by_name`）。
 pub fn hide_dropdown(name: &str) {
     WidgetFactory::hide_dropdown_by_name(name)
 }
 
-/// 按 Dropdown 的 `name` 切换下拉菜单显隐（转发 [`WidgetFactory::toggle_dropdown_by_name`]）。
+/// 按 Dropdown 的 `name` 切换下拉菜单显隐（转发 `WidgetFactory::toggle_dropdown_by_name`）。
 /// 常规“按页/按状态显隐”请优先用 DSL 的 `is_expanded: {{字段}}` 声明式绑定，避免逐帧命令式比对。
 pub fn toggle_dropdown(name: &str) {
     WidgetFactory::toggle_dropdown_by_name(name)
 }
 
-/// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
+/// 通过 ui_name 显示 MessageBox（转发 `WidgetFactory::show_message_box_by_ui_name`）。
 pub fn show_message_box_by_ui_name(ui_name: &str) {
     WidgetFactory::show_message_box_by_ui_name(ui_name)
 }
 
-/// 通过 ui_name 显示 ProgressDialog（转发 [`WidgetFactory::show_progress_dialog_by_ui_name`]）。
+/// 通过 ui_name 显示 ProgressDialog（转发 `WidgetFactory::show_progress_dialog_by_ui_name`）。
 pub fn show_progress_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_progress_dialog_by_ui_name(ui_name)
 }
 
-/// 通过 ui_name 显示 AnimalDialog（转发 [`WidgetFactory::show_animal_dialog_by_ui_name`]）。
+/// 通过 ui_name 显示 AnimalDialog（转发 `WidgetFactory::show_animal_dialog_by_ui_name`）。
 pub fn show_animal_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_animal_dialog_by_ui_name(ui_name)
 }
 
-/// 在指定窗口坐标弹出名为 `name` 的上下文菜单（转发 [`WidgetFactory::show_context_menu`]）。
+/// 在指定窗口坐标弹出名为 `name` 的上下文菜单（转发 `WidgetFactory::show_context_menu`）。
 pub fn show_context_menu(name: &str, x: f32, y: f32) -> bool {
     WidgetFactory::show_context_menu(name, x, y)
 }
 
-/// 按 ui_name 隐藏当前 Popup（[`show_popup_by_ui_name`] 的反操作，转发 [`WidgetFactory::hide_popup_by_ui_name`]）。
+/// 按 ui_name 隐藏当前 Popup（[`show_popup_by_ui_name`] 的反操作，转发 `WidgetFactory::hide_popup_by_ui_name`）。
 pub fn hide_popup_by_ui_name(ui_name: &str) {
     WidgetFactory::hide_popup_by_ui_name(ui_name)
 }
 
-/// 按 ui_name 隐藏当前 Dialog（[`show_dialog_by_ui_name`] 的反操作，转发 [`WidgetFactory::hide_dialog_by_ui_name`]）。
+/// 按 ui_name 隐藏当前 Dialog（[`show_dialog_by_ui_name`] 的反操作，转发 `WidgetFactory::hide_dialog_by_ui_name`）。
 pub fn hide_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::hide_dialog_by_ui_name(ui_name)
 }
 
-/// 按 ui_name 打开文件对话框（转发 [`WidgetFactory::show_file_dialog_by_ui_name`]）。
+/// 按 ui_name 打开文件对话框（转发 `WidgetFactory::show_file_dialog_by_ui_name`）。
 pub fn show_file_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_file_dialog_by_ui_name(ui_name)
 }
 
 // ==================== Canvas 分发 / 只读 ====================
 
-/// 遍历所有视图的全部 Canvas 分发绘制并自动重绘（转发 [`WidgetFactory::update_all_canvases`]）。
+/// 遍历所有视图的全部 Canvas 分发绘制并自动重绘（转发 `WidgetFactory::update_all_canvases`）。
 pub fn update_all_canvases<F>(f: F) -> usize
 where
     F: FnMut(&mut Canvas),
@@ -827,7 +827,7 @@ where
     WidgetFactory::update_all_canvases(f)
 }
 
-/// [`update_all_canvases`] 的增量变体（转发 [`WidgetFactory::update_all_canvases_incremental`]）。
+/// [`update_all_canvases`] 的增量变体（转发 `WidgetFactory::update_all_canvases_incremental`）。
 pub fn update_all_canvases_incremental<F>(f: F) -> usize
 where
     F: FnMut(&mut Canvas),
@@ -835,7 +835,7 @@ where
     WidgetFactory::update_all_canvases_incremental(f)
 }
 
-/// [`update_all_canvases`] 的限定视图变体（转发 [`WidgetFactory::update_canvases_in_view`]）。
+/// [`update_all_canvases`] 的限定视图变体（转发 `WidgetFactory::update_canvases_in_view`）。
 pub fn update_canvases_in_view<F>(view_id: ViewId, f: F) -> usize
 where
     F: FnMut(&mut Canvas),
@@ -843,7 +843,7 @@ where
     WidgetFactory::update_canvases_in_view(view_id, f)
 }
 
-/// [`update_canvases_in_view`] 的增量变体（转发 [`WidgetFactory::update_canvases_in_view_incremental`]）。
+/// [`update_canvases_in_view`] 的增量变体（转发 `WidgetFactory::update_canvases_in_view_incremental`）。
 pub fn update_canvases_in_view_incremental<F>(view_id: ViewId, f: F) -> usize
 where
     F: FnMut(&mut Canvas),
@@ -851,7 +851,7 @@ where
     WidgetFactory::update_canvases_in_view_incremental(view_id, f)
 }
 
-/// 只读查询指定 `id` 的 Canvas 状态（转发 [`WidgetFactory::read_canvas_by_id`]）。
+/// 只读查询指定 `id` 的 Canvas 状态（转发 `WidgetFactory::read_canvas_by_id`）。
 pub fn read_canvas_by_id<R, F>(id: &str, f: F) -> Option<R>
 where
     F: FnMut(&Canvas) -> R,
@@ -859,7 +859,7 @@ where
     WidgetFactory::read_canvas_by_id(id, f)
 }
 
-/// [`read_canvas_by_id`] 的限定视图变体（转发 [`WidgetFactory::read_canvas_by_id_in_view`]）。
+/// [`read_canvas_by_id`] 的限定视图变体（转发 `WidgetFactory::read_canvas_by_id_in_view`）。
 pub fn read_canvas_by_id_in_view<R, F>(view_id: ViewId, id: &str, f: F) -> Option<R>
 where
     F: FnMut(&Canvas) -> R,
@@ -867,7 +867,7 @@ where
     WidgetFactory::read_canvas_by_id_in_view(view_id, id, f)
 }
 
-/// 限定某 ui_name 视图内的 Canvas 分发绘制（转发 [`WidgetFactory::update_canvas_by_ui_name`]）。
+/// 限定某 ui_name 视图内的 Canvas 分发绘制（转发 `WidgetFactory::update_canvas_by_ui_name`）。
 pub fn update_canvas_by_ui_name<F>(ui_name: &str, f: F) -> bool
 where
     F: FnMut(&mut Canvas),
@@ -875,19 +875,19 @@ where
     WidgetFactory::update_canvas_by_ui_name(ui_name, f)
 }
 
-/// 为指定 `id` 的 Canvas 登记一个脏矩形（局部重绘，转发 [`WidgetFactory::set_canvas_damage_rect`]）。
+/// 为指定 `id` 的 Canvas 登记一个脏矩形（局部重绘，转发 `WidgetFactory::set_canvas_damage_rect`）。
 pub fn set_canvas_damage_rect(id: &str, x: f32, y: f32, width: f32, height: f32) {
     WidgetFactory::set_canvas_damage_rect(id, x, y, width, height)
 }
 
-/// 清空指定 `id` 的 Canvas 的全部脏矩形（转发 [`WidgetFactory::clear_canvas_damage_rects`]）。
+/// 清空指定 `id` 的 Canvas 的全部脏矩形（转发 `WidgetFactory::clear_canvas_damage_rects`）。
 pub fn clear_canvas_damage_rects(id: &str) {
     WidgetFactory::clear_canvas_damage_rects(id)
 }
 
 // ==================== Surface / Video ====================
 
-/// 遍历所有视图的全部 Surface 分发绘制并自动重绘（转发 [`WidgetFactory::update_all_surfaces`]）。
+/// 遍历所有视图的全部 Surface 分发绘制并自动重绘（转发 `WidgetFactory::update_all_surfaces`）。
 pub fn update_all_surfaces<F>(f: F) -> usize
 where
     F: FnMut(&mut Surface),
@@ -896,7 +896,7 @@ where
 }
 
 /// **定向更新单个 Surface**：按 DSL `id` 精确命中一个曲面并回调（转发
-/// [`WidgetFactory::update_surface`]）。相较 [`update_all_surfaces`] 遍历全应用所有曲面，
+/// `WidgetFactory::update_surface`）。相较 [`update_all_surfaces`] 遍历全应用所有曲面，
 /// 本入口走 `dsl_index` 的 O(1) 查表 + 只标脏**该**曲面（走增量重绘、**不**登记
 /// `needs_full_render`），适合**少量目标 + 高频 tick** 的场景（视频/实时曲线/动画帧
 /// 每 tick 只需刷 1~N 格时）；宿主内部件（放进 ScrollView / Tab / Splitter / Dialog
@@ -918,7 +918,7 @@ where
     WidgetFactory::update_surface(id, f)
 }
 
-/// [`update_surface`] 的**多 id 版**（转发 [`WidgetFactory::update_surfaces`]）：按给定
+/// [`update_surface`] 的**多 id 版**（转发 `WidgetFactory::update_surfaces`）：按给定
 /// id 列表逐个命中并回调，命中即各自标脏走增量重绘；返回**实际命中数量**（用于兜底
 /// 判定，为 0 时可退回 [`update_all_surfaces`] 全量遍历）。
 pub fn update_surfaces<F>(ids: &[&str], f: F) -> usize
@@ -928,7 +928,7 @@ where
     WidgetFactory::update_surfaces(ids, f)
 }
 
-/// [`update_surface`] 的**限定视图**变体（转发 [`WidgetFactory::update_surface_in_view`]）：
+/// [`update_surface`] 的**限定视图**变体（转发 `WidgetFactory::update_surface_in_view`）：
 /// 只在指定视图注册表内查找，规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误
 /// 视图的歧义。
 pub fn update_surface_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -939,7 +939,7 @@ where
 }
 
 /// 一等「图像/视频曲面」入口：按 DSL `id` 命中一个 Surface 并贴上一帧 RGBA
-///（**未预乘**，转发 [`WidgetFactory::set_surface_frame`]）。缩放模式取该曲面 DSL 声明的
+///（**未预乘**，转发 `WidgetFactory::set_surface_frame`）。缩放模式取该曲面 DSL 声明的
 /// `fit`（未声明默认 `contain`）——`Surface::set_frame*` 已把 `lock_canvas → clear →
 /// add_shape(Shape::Image) → unlock_canvas_and_post` 的四步样板合并成一次调用，同时
 /// 处理 object-fit / 居中 / clear / post，避免业务侧重复手写易错代码。
@@ -957,7 +957,7 @@ pub fn set_surface_frame(id: &str, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) -> bool
 }
 
 /// [`set_surface_frame`] 的**已预乘**变体（转发
-/// [`WidgetFactory::set_surface_frame_premultiplied`]）：跳过每帧整幅 alpha 转换，
+/// `WidgetFactory::set_surface_frame_premultiplied`）：跳过每帧整幅 alpha 转换，
 /// 直接把 `premultiplied=true` 交给渲染后端。视频/摄像头帧 alpha 常恒为 255，源
 /// 像素即预乘结果——走这条入口可为连续帧场景省下数 MB / 帧的转换开销。
 pub fn set_surface_frame_premultiplied(id: &str, rgba: Arc<Vec<u8>>, fw: u32, fh: u32) -> bool {
@@ -967,7 +967,7 @@ pub fn set_surface_frame_premultiplied(id: &str, rgba: Arc<Vec<u8>>, fw: u32, fh
 // ==================== Surface 高频刷新（GPU 流层桥）====================
 
 /// 按 DSL `id` 挂接一个 Surface 的 **GPU 流层**（转发
-/// [`WidgetFactory::attach_surface_stream`]）。挂接成功后，同一 Surface 的
+/// `WidgetFactory::attach_surface_stream`）。挂接成功后，同一 Surface 的
 /// [`set_surface_frame_premultiplied`] 会自动改走 GPU 直传（层自持纹理 + present 时
 /// 与 UI 合成一次），**绕过 UI 的 msaa→resolve→composite 光栅通道**；一次 hover
 /// 触发整页重画 + 顺带重传视频纹理的浪费就此切断。返回 `true` = 命中且挂接成功；
@@ -987,7 +987,7 @@ pub fn attach_surface_stream(id: &str) -> bool {
     WidgetFactory::attach_surface_stream(id)
 }
 
-/// 按 DSL `id` 解挂 GPU 流层（转发 [`WidgetFactory::detach_surface_stream`]）；
+/// 按 DSL `id` 解挂 GPU 流层（转发 `WidgetFactory::detach_surface_stream`）；
 /// 后续 `set_surface_frame*` 回到 CPU 双缓冲通路。幂等：未挂接时为无害 no-op。
 pub fn detach_surface_stream(id: &str) -> bool {
     WidgetFactory::detach_surface_stream(id)
@@ -1015,7 +1015,7 @@ pub fn set_surface_stream_below_ui(id: &str, below_ui: bool) -> bool {
 }
 
 /// 按 DSL `id` **只读**取出 Surface 的 GPU 流层句柄拷贝（转发
-/// [`WidgetFactory::surface_stream_handle`]）；这是「高频刷新」的**正解**入口：
+/// `WidgetFactory::surface_stream_handle`）；这是「高频刷新」的**正解**入口：
 /// 视频/摄像头**生产者线程**（openh264 解码 / MediaRecorder / 采集回调）拿到
 /// `Arc<dyn StreamHandle>` 之后即可**脱离 UI 锁、脱离 widget 生命周期**长期持有，
 /// 每帧直接 `layer.push_frame(&pixels, w, h)` +
@@ -1039,13 +1039,13 @@ pub fn surface_stream_handle(id: &str) -> Option<Arc<dyn huiyu_gui_graphics::ren
 }
 
 /// 按 DSL `id` 只读探测：该 Surface 是否已成功挂接 GPU 流层
-/// （转发 [`WidgetFactory::is_surface_stream_attached`]）。用于业务在 tick 里判断
+/// （转发 `WidgetFactory::is_surface_stream_attached`）。用于业务在 tick 里判断
 /// 「GPU 直传通了吗」并相应切换帧提交策略。未命中 id / 未挂接均返回 `false`。
 pub fn is_surface_stream_attached(id: &str) -> bool {
     WidgetFactory::is_surface_stream_attached(id)
 }
 
-/// 列出当前呈现面上**在册**的 GPU 流层 id（转发 [`WidgetFactory::stream_layers`]）。
+/// 列出当前呈现面上**在册**的 GPU 流层 id（转发 `WidgetFactory::stream_layers`）。
 ///
 /// 这是「不必自持一份名单与呈现面对账」的那半答案（`advice §4.3`）：切布局 / 分支重建后拿它
 /// 核对一次，就知道有没有层还在白占名额。后端不支持流层或未起窗 ⇒ 空表。
@@ -1058,7 +1058,7 @@ pub fn stream_layers() -> Vec<String> {
     WidgetFactory::stream_layers()
 }
 
-/// 当前后端愿意承接的最大流层数（转发 [`WidgetFactory::stream_layer_capacity`]，
+/// 当前后端愿意承接的最大流层数（转发 `WidgetFactory::stream_layer_capacity`，
 /// `advice §6.3`）。档位由 `HYGUI_STREAM_MAX_LAYERS` 或 [`Application`] 建表时的
 /// `StreamHub::with_max_layers` 决定，本接口读的是**实际生效值**，可据此提前决定降几路而不必
 /// 等挂接失败。返回 `0` = 后端不支持流层（此时 `set_surface_frame_premultiplied` 走 CPU 双缓冲）。
@@ -1068,17 +1068,17 @@ pub fn stream_layer_capacity() -> usize {
     WidgetFactory::stream_layer_capacity()
 }
 
-/// 只读探测当前视图是否存在前台缓冲为空的 Surface（转发 [`WidgetFactory::any_surface_blank`]）。
+/// 只读探测当前视图是否存在前台缓冲为空的 Surface（转发 `WidgetFactory::any_surface_blank`）。
 pub fn any_surface_blank() -> bool {
     WidgetFactory::any_surface_blank()
 }
 
-/// 让视图中的 Video 加载并播放指定路径（转发 [`WidgetFactory::video_load_and_play`]）。
+/// 让视图中的 Video 加载并播放指定路径（转发 `WidgetFactory::video_load_and_play`）。
 pub fn video_load_and_play(path: &str) -> usize {
     WidgetFactory::video_load_and_play(path)
 }
 
-/// 向视图中的全部 Video 发送播放控制命令（转发 [`WidgetFactory::video_command`]）。
+/// 向视图中的全部 Video 发送播放控制命令（转发 `WidgetFactory::video_command`）。
 pub fn video_command(cmd: &str) -> usize {
     WidgetFactory::video_command(cmd)
 }
@@ -1086,7 +1086,7 @@ pub fn video_command(cmd: &str) -> usize {
 // ==================== 按 id / name 命中特定组件 ====================
 
 /// 通配版：按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调（转发
-/// [`WidgetFactory::with_widget_by_id`]）。三条命中依据：
+/// `WidgetFactory::with_widget_by_id`）。三条命中依据：
 ///
 /// ① **主注册表内一律命中**：构建期 `WidgetFactory::build_widgets_recursive` 会把 `id:`
 /// 登记进 `WidgetRegistry` 的 `dsl_id → widget_id` 索引，任何 tag 只要写了 `id:` 即可，
@@ -1095,7 +1095,7 @@ pub fn video_command(cmd: &str) -> usize {
 /// ② 主表按 `Widget::dsl_id()` 的兼容比对（旧路径，索引未命中时兜底）。
 /// ③ **宿主内部件**同理可寻址：ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、
 /// FloatLayout 内容区的子件不进主表，改由宿主自持「DSL id → 子件」明细，经
-/// [`Widget::inner_dsl_entries`] 统一交出，容器实现内部已递归下钻（多层嵌套同样覆盖）。
+/// `Widget::inner_dsl_entries` 统一交出，容器实现内部已递归下钻（多层嵌套同样覆盖）。
 /// 明细里的 id 取自模板的 `id:` 属性，与内部件是否覆写 `dsl_id` 无关。
 ///
 /// 于是**任何组件、在任何位置，只要写了 `id:` 即可被命中**，无需自带 `id` 字段。
@@ -1113,7 +1113,7 @@ where
 }
 
 /// 按 `(view_id, DSL id)` 通配命中视图内任意组件类型 `T`（转发
-/// [`WidgetFactory::with_widget_by_id_in_view`]）。只在指定视图注册表内查找，规避多视图
+/// `WidgetFactory::with_widget_by_id_in_view`）。只在指定视图注册表内查找，规避多视图
 /// Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义；常配合 [`get_current_view_id`]
 /// 精确定位当前视图内的组件。
 pub fn with_widget_by_id_in_view<T, F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -1124,7 +1124,7 @@ where
     WidgetFactory::with_widget_by_id_in_view::<T, F>(view_id, id, f)
 }
 
-/// 按 DSL 字符串 `id` **只读**取一个组件并求值（转发 [`WidgetFactory::peek_widget_by_id`]）。
+/// 按 DSL 字符串 `id` **只读**取一个组件并求值（转发 `WidgetFactory::peek_widget_by_id`）。
 ///
 /// 与 [`with_widget_by_id`] 的分工就在「只读」二字：那条**命中即自动标脏宿主 widget**（改完属性
 /// 当然要重画），本条**不标脏、不改状态、不逼出一次重绘**。于是「每帧都要查一次几何、但又不该
@@ -1149,7 +1149,7 @@ where
 // ==================== 进程内事件注入 ====================
 
 /// 把 `.ui` 里写的字符串 `id:` 换成事件派发用的**数值 widget id**
-///（转发 [`WidgetFactory::dsl_widget_id`]）。主表件与宿主内部件（Dialog 内、Tab 页内、
+///（转发 `WidgetFactory::dsl_widget_id`）。主表件与宿主内部件（Dialog 内、Tab 页内、
 /// ScrollView 内、Splitter 面板内）同样可寻址，口径与 [`with_widget_by_id`] 的寻址一致。
 ///
 /// 它是 [`trigger_widget_event`] 的前置入口：拿到一次数值 id 后可以反复用（同一视图未重建前
@@ -1194,7 +1194,7 @@ pub async fn trigger_widget_event_by_id(view_id: ViewId, id: &str, event_type: E
 // ==================== Table 几何查询====================
 
 /// 按 DSL `id` **只读**查询表格单元格的屏幕矩形（转发
-/// [`WidgetFactory::table_cell_rect`]）。
+/// `WidgetFactory::table_cell_rect`）。
 ///
 /// 为什么需要它：DSL 里的 `Column width` 是**比例而非像素**（列总宽小于容器宽时被等比
 /// 撑满），按字面值算出的 x 根本点不中；以前既无文档也无入口可验证，只能靠截图反推。
@@ -1213,7 +1213,7 @@ pub fn table_cell_rect(id: &str, row: usize, col: usize) -> Option<crate::compon
 }
 
 /// 按 DSL `id` 取出表格**拉伸后实际生效**的各列宽（转发
-/// [`WidgetFactory::table_column_widths`]）。顺序与 DSL 声明一致（含锁定列）。
+/// `WidgetFactory::table_column_widths`）。顺序与 DSL 声明一致（含锁定列）。
 /// `None` = 未命中该 id 的 Table（空表为 `Some(vec![])`）。行步进/行高直接读
 /// [`Table::row_pitch`](crate::component::widget::table::Table::row_pitch) 等同出口。
 pub fn table_column_widths(id: &str) -> Option<Vec<f32>> {
@@ -1227,7 +1227,7 @@ pub fn table_row_y(id: &str, row: usize) -> Option<f32> {
         .flatten()
 }
 
-/// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（转发 [`WidgetFactory::with_tree_by_id`]）。
+/// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（转发 `WidgetFactory::with_tree_by_id`）。
 pub fn with_tree_by_id<F>(id: &str, f: F) -> bool
 where
     F: FnMut(&mut Tree),
@@ -1235,7 +1235,7 @@ where
     WidgetFactory::with_tree_by_id(id, f)
 }
 
-/// 按 `(view_id, DSL id)` 精确定位一个 Tree（转发 [`WidgetFactory::with_tree_by_id_in_view`]）。
+/// 按 `(view_id, DSL id)` 精确定位一个 Tree（转发 `WidgetFactory::with_tree_by_id_in_view`）。
 /// 相较 [`with_tree_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
 /// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
 pub fn with_tree_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -1245,7 +1245,7 @@ where
     WidgetFactory::with_tree_by_id_in_view(view_id, id, f)
 }
 
-/// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（转发 [`WidgetFactory::with_tab_by_id`]）。
+/// 按 DSL 字符串 `id` 命中一个 Tab 并执行回调（转发 `WidgetFactory::with_tab_by_id`）。
 /// 用于运行时命令式切换标签栏方位等（见示例「标签页」页 tab_position 切换按钮）。
 pub fn with_tab_by_id<F>(id: &str, f: F) -> bool
 where
@@ -1254,7 +1254,7 @@ where
     WidgetFactory::with_tab_by_id(id, f)
 }
 
-/// 按 `(view_id, DSL id)` 精确定位一个 Tab（转发 [`WidgetFactory::with_tab_by_id_in_view`]）。
+/// 按 `(view_id, DSL id)` 精确定位一个 Tab（转发 `WidgetFactory::with_tab_by_id_in_view`）。
 /// 相较 [`with_tab_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
 /// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
 /// 常配合 [`get_current_view_id`] 定位当前焦点视图内的 Tab。
@@ -1265,7 +1265,7 @@ where
     WidgetFactory::with_tab_by_id_in_view(view_id, id, f)
 }
 
-/// 按 DSL 字符串 `id` 命中一个 List 并执行回调（转发 [`WidgetFactory::with_list_by_id`]）。
+/// 按 DSL 字符串 `id` 命中一个 List 并执行回调（转发 `WidgetFactory::with_list_by_id`）。
 pub fn with_list_by_id<F>(id: &str, f: F) -> bool
 where
     F: FnMut(&mut List),
@@ -1273,7 +1273,7 @@ where
     WidgetFactory::with_list_by_id(id, f)
 }
 
-/// 按 `(view_id, DSL id)` 精确定位一个 List（转发 [`WidgetFactory::with_list_by_id_in_view`]）。
+/// 按 `(view_id, DSL id)` 精确定位一个 List（转发 `WidgetFactory::with_list_by_id_in_view`）。
 /// 相较 [`with_list_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
 /// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
 pub fn with_list_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -1283,7 +1283,7 @@ where
     WidgetFactory::with_list_by_id_in_view(view_id, id, f)
 }
 
-/// 按 DSL 字符串 `id` 命中一个 ScrollView 并执行回调（转发 [`WidgetFactory::with_scrollview_by_id`]）。
+/// 按 DSL 字符串 `id` 命中一个 ScrollView 并执行回调（转发 `WidgetFactory::with_scrollview_by_id`）。
 /// 供分屏对比里同步两条滚动条、程序化横向复位等命令式操作 —— 回调里可写 `scroll_offset_x`
 /// 或调 `restore_scroll_offset_x`（后者对 offset<=0 早退，需要回零时请直接改字段）。
 /// 依赖 widget_factory 在 ScrollView 创建时把 DSL `id` 属性写入 `ScrollView::id` 字段。
@@ -1294,7 +1294,7 @@ where
     WidgetFactory::with_scrollview_by_id(id, f)
 }
 
-/// 按 `(view_id, DSL id)` 精确定位一个 ScrollView（转发 [`WidgetFactory::with_scrollview_by_id_in_view`]）。
+/// 按 `(view_id, DSL id)` 精确定位一个 ScrollView（转发 `WidgetFactory::with_scrollview_by_id_in_view`）。
 /// 相较 [`with_scrollview_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
 /// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
 pub fn with_scrollview_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -1304,7 +1304,7 @@ where
     WidgetFactory::with_scrollview_by_id_in_view(view_id, id, f)
 }
 
-/// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（转发 [`WidgetFactory::with_menu_bar_by_id`]）。
+/// 按 DSL 字符串 `id` 命中一个 MenuBar 并执行回调（转发 `WidgetFactory::with_menu_bar_by_id`）。
 pub fn with_menu_bar_by_id<F>(id: &str, f: F) -> bool
 where
     F: FnMut(&mut MenuBar),
@@ -1312,7 +1312,7 @@ where
     WidgetFactory::with_menu_bar_by_id(id, f)
 }
 
-/// 按 `(view_id, DSL id)` 精确定位一个 MenuBar（转发 [`WidgetFactory::with_menu_bar_by_id_in_view`]）。
+/// 按 `(view_id, DSL id)` 精确定位一个 MenuBar（转发 `WidgetFactory::with_menu_bar_by_id_in_view`）。
 /// 相较 [`with_menu_bar_by_id`] 遍历所有视图、首个命中即返回，本函数只在指定视图注册表内查找，
 /// 规避多视图 Include 同名 `id`（或导航残留旧视图）命中错误视图的歧义。
 pub fn with_menu_bar_by_id_in_view<F>(view_id: ViewId, id: &str, f: F) -> bool
@@ -1338,7 +1338,7 @@ where
     crate::ui::widget_factory::WidgetFactory::with_scene3d_by_id(id, f)
 }
 
-/// 按 `name` 命中一个 ContextMenu 并执行回调（转发 [`WidgetFactory::with_context_menu_by_name`]）。
+/// 按 `name` 命中一个 ContextMenu 并执行回调（转发 `WidgetFactory::with_context_menu_by_name`）。
 pub fn with_context_menu_by_name<F>(name: &str, f: F) -> bool
 where
     F: FnMut(&mut ContextMenu),
@@ -1346,24 +1346,24 @@ where
     WidgetFactory::with_context_menu_by_name(name, f)
 }
 
-/// 编程式替换名为 `name` 的 ContextMenu 的全部菜单项（转发 [`WidgetFactory::set_context_menu_items`]）。
+/// 编程式替换名为 `name` 的 ContextMenu 的全部菜单项（转发 `WidgetFactory::set_context_menu_items`）。
 pub fn set_context_menu_items(name: &str, items: Vec<ContextMenuItem>) -> bool {
     WidgetFactory::set_context_menu_items(name, items)
 }
 
 // ==================== RichText ====================
 
-/// 向指定 `name` 的 RichEditor 光标处内联插入一张图片（转发 [`WidgetFactory::richtext_insert_image`]）。
+/// 向指定 `name` 的 RichEditor 光标处内联插入一张图片（转发 `WidgetFactory::richtext_insert_image`）。
 pub fn richtext_insert_image(name: &str, path: &str) -> bool {
     WidgetFactory::richtext_insert_image(name, path)
 }
 
-/// 只读取指定 `name` 的 RichEditor 当前纯文本（转发 [`WidgetFactory::richtext_get_plain`]）。
+/// 只读取指定 `name` 的 RichEditor 当前纯文本（转发 `WidgetFactory::richtext_get_plain`）。
 pub fn richtext_get_plain(name: &str) -> Option<String> {
     WidgetFactory::richtext_get_plain(name)
 }
 
-/// 按 DSL `name` 命中一个 RichEditor 并执行回调（转发 [`WidgetFactory::richtext_hit_by_name`]）。
+/// 按 DSL `name` 命中一个 RichEditor 并执行回调（转发 `WidgetFactory::richtext_hit_by_name`）。
 pub fn richtext_hit_by_name<F>(name: &str, f: F) -> bool
 where
     F: FnMut(&mut RichEditor),
@@ -1373,29 +1373,29 @@ where
 
 // ==================== Form 校验 ====================
 
-/// 校验当前视图的表单（转发 [`WidgetFactory::validate_form_by_ui_name`]）。
+/// 校验当前视图的表单（转发 `WidgetFactory::validate_form_by_ui_name`）。
 pub fn validate_form_by_ui_name(ui_name: &str) -> bool {
     WidgetFactory::validate_form_by_ui_name(ui_name)
 }
 
-/// 重置当前视图表单的所有字段（转发 [`WidgetFactory::reset_form_fields_by_ui_name`]）。
+/// 重置当前视图表单的所有字段（转发 `WidgetFactory::reset_form_fields_by_ui_name`）。
 pub fn reset_form_fields_by_ui_name(ui_name: &str) {
     WidgetFactory::reset_form_fields_by_ui_name(ui_name)
 }
 
-/// 清除当前视图表单的校验状态（转发 [`WidgetFactory::clear_form_validate_by_ui_name`]）。
+/// 清除当前视图表单的校验状态（转发 `WidgetFactory::clear_form_validate_by_ui_name`）。
 pub fn clear_form_validate_by_ui_name(ui_name: &str) {
     WidgetFactory::clear_form_validate_by_ui_name(ui_name)
 }
 
 // ==================== Application 单例 / 全局状态 ====================
 
-/// 获取已初始化的应用单例实例（转发 [`Application::get_instance`]，必须在 `Application::new()` 之后调用）。
+/// 获取已初始化的应用单例实例（转发 `Application::get_instance`，必须在 `Application::new()` 之后调用）。
 pub fn get_instance() -> &'static mut Application {
     Application::get_instance()
 }
 
-/// 显示全局通知（转发 [`Application::notification`]）。
+/// 显示全局通知（转发 `Application::notification`）。
 pub fn notification(
     title: &str,
     message: &str,
@@ -1405,9 +1405,9 @@ pub fn notification(
     Application::notification(title, message, message_type, duration_ms)
 }
 
-/// 显示全局通知并指定弹出位置（六向，转发 [`Application::notification_with_position`]）。
+/// 显示全局通知并指定弹出位置（六向，转发 `Application::notification_with_position`）。
 ///
-/// `position` 取 [`NotificationPosition`] 枚举（TopRight/BottomRight/TopLeft/
+/// `position` 取 `NotificationPosition` 枚举（TopRight/BottomRight/TopLeft/
 /// BottomLeft/TopCenter/BottomCenter）。
 pub fn notification_with_position(
     title: &str,
@@ -1419,7 +1419,7 @@ pub fn notification_with_position(
     Application::notification_with_position(title, message, message_type, duration_ms, position)
 }
 
-/// 获取当前窗口所绑定视图的逻辑尺寸 `(宽, 高)`（转发 [`Application::get_current_view_size`]）。
+/// 获取当前窗口所绑定视图的逻辑尺寸 `(宽, 高)`（转发 `Application::get_current_view_size`）。
 pub fn get_current_view_size() -> Option<(f32, f32)> {
     Application::get_current_view_size()
 }
@@ -1434,33 +1434,33 @@ pub fn get_focused_window_id() -> Option<u64> {
     Application::get_focused_window_id()
 }
 
-/// 获取当前窗口所绑定的视图 id（转发 [`Application::get_current_view_id`]）。
+/// 获取当前窗口所绑定的视图 id（转发 `Application::get_current_view_id`）。
 pub fn get_current_view_id() -> Option<ViewId> {
     Application::get_current_view_id()
 }
 
-/// 按视图 id 反查其所在窗口 id（转发 [`Application::get_window_id_by_view_id`]）。
+/// 按视图 id 反查其所在窗口 id（转发 `Application::get_window_id_by_view_id`）。
 pub fn get_window_id_by_view_id(view_id: ViewId) -> Option<u64> {
     Application::get_window_id_by_view_id(view_id)
 }
 
-/// 获取全部存活窗口 id（转发 [`Application::get_all_window_ids`]）。
+/// 获取全部存活窗口 id（转发 `Application::get_all_window_ids`）。
 pub fn get_all_window_ids() -> Vec<u64> {
     Application::get_all_window_ids()
 }
 
-/// 请求指定视图所在窗口全量重绘（转发 [`Application::request_redraw_for_view`]）。
+/// 请求指定视图所在窗口全量重绘（转发 `Application::request_redraw_for_view`）。
 pub fn request_redraw_for_view(view_id: ViewId) {
     Application::request_redraw_for_view(view_id)
 }
 
-/// 请求指定视图所在窗口按脏区重绘（转发 [`Application::request_redraw_dirty_for_view`]）。
+/// 请求指定视图所在窗口按脏区重绘（转发 `Application::request_redraw_dirty_for_view`）。
 pub fn request_redraw_dirty_for_view(view_id: ViewId) {
     Application::request_redraw_dirty_for_view(view_id)
 }
 
 /// 请求把某视图模型的**数据绑定字段**（`data:`/options：List/Table/Tree/Cascader 行 Vec、
-/// Select options）回推到组件，并刷新该视图所在窗口（转发 [`WidgetFactory::request_data_sync`]）。
+/// Select options）回推到组件，并刷新该视图所在窗口（转发 `WidgetFactory::request_data_sync`）。
 ///
 /// 非阻塞、线程安全，**在回调内调用亦安全**（只投一条 UI 消息，不取视图锁）。需先拿到自己的
 /// `view_id`（如 [`get_current_view_id`]，或导航的返回值）。
@@ -2532,7 +2532,7 @@ impl Default for MeasureStyle {
 /// **写文本一律走这里**，不要再用 `with_widget_by_id(|l: &mut Label| l.set_text(..))`
 /// 直接改字段：那条路绕过 C8 判据，会出现「旧字形残影叠加」或「画面停在旧值」
 /// （`advice 10.9③`）。本入口与 `{{text}}` 绑定重放同一条腿——判据、去重、标脏、
-/// 是否请整帧都由 [`Label::text_change_needs_full_render`] 一处决定。
+/// 是否请整帧都由 `Label::text_change_needs_full_render` 一处决定。
 ///
 /// 返回 `false` = 该 `id` 未命中 Label（写错 id / 尚未建件 / 宿主内部件）。
 pub fn set_label_text(id: &str, text: &str) -> bool {

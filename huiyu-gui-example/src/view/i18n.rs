@@ -13,7 +13,7 @@
 //! - 首选运行期资源装载：[`global_api::load_locale`] 经 `AssetProvider` 读 `assets/locales/{lang}.toml`
 //!   （桌面文件系统命中）；
 //! - Web/Android/iOS 的 `.toml` 未进 build.rs 内嵌白名单 ⇒ `load_locale` 返回 `false` ⇒ 回退到 `include_str!`
-//!   的**编译期 baked catalog**（同样走 [`common::i18n::parse_catalog`]），四端一致可用、无头测试可断言。
+//!   的**编译期 baked catalog**（同样走 `common::i18n::parse_catalog`），四端一致可用、无头测试可断言。
 //!
 //! 根为 `VLayout`（非 `Window`）：进入本页为原地替换，「← 返回首页」走
 //! `navigate_to_view_in_place("ui/ac/launcher")`。UI 见 `assets/ui/ac/i18n.ui`。
@@ -70,6 +70,7 @@ impl I18nDemo {
 
     /// 切到中文：`set_locale` 触发全视图 `{{tr}}` 重放 + 整帧重绘（不重建）。
     #[callback]
+    #[allow(clippy::wrong_self_convention)] // DSL 回调名固定
     async fn to_zh(&mut self) {
         global_api::set_locale("zh").await;
         self.refresh_derived();
@@ -77,6 +78,7 @@ impl I18nDemo {
 
     /// 切到英文。
     #[callback]
+    #[allow(clippy::wrong_self_convention)] // DSL 回调名固定
     async fn to_en(&mut self) {
         global_api::set_locale("en").await;
         self.refresh_derived();

@@ -73,7 +73,7 @@ pub use android_activity;
 /// 在内嵌表外再包一层预取表（见 `huiyu-gui-platform-web::web_asset`）。
 ///
 /// **调用位置：应用 crate 的 `src/lib.rs` crate 根**（`[lib] crate-type = ["cdylib", "rlib"]`：
-/// cdylib 承载 wasm / Android 入口，桌面 bin 调用生成的 [`desktop_main`]）：
+/// cdylib 承载 wasm / Android 入口，桌面 bin 调用生成的 `desktop_main`）：
 ///
 /// ```ignore
 /// // src/lib.rs
@@ -90,7 +90,7 @@ pub use android_activity;
 /// ```
 ///
 /// 生成规则（按 target cfg 互斥编译，未命中目标下零开销）：
-/// - [`desktop_main`]：非 wasm32 / android / ios 的原生桌面，阻塞运行 `platform_desktop::run()`；
+/// - `desktop_main`：非 wasm32 / android / ios 的原生桌面，阻塞运行 `platform_desktop::run()`；
 /// - `__huiyu_web_entry::__huiyu_start`：带 `#[wasm_bindgen(start)]`，模块实例化自动执行，
 ///   `platform_web::start()` 非阻塞立即返回（JS 事件循环接管）；
 /// - `android_main(AndroidApp)`：android-activity native-activity 导出符号，
@@ -177,7 +177,7 @@ macro_rules! app_main {
             #[wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]
             pub fn __huiyu_start() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有；否则桌面式回退不生效）。
-                crate::__huiyu_install_embedded_assets_if_any();
+                $crate::__huiyu_install_embedded_assets_if_any();
                 // 宿主页预取表包一层：Web 的字体不再内嵌（省掉 wasm 里约 19MB），
                 // 改由 index.html 在 init() 前 fetch；必须紧跟在内嵌表装配之后。
                 $crate::platform_web::install_prefetched_assets();
@@ -196,7 +196,7 @@ macro_rules! app_main {
             #[unsafe(no_mangle)]
             pub fn android_main(app: $crate::android_activity::AndroidApp) {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
-                crate::__huiyu_install_embedded_assets_if_any();
+                $crate::__huiyu_install_embedded_assets_if_any();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
@@ -214,7 +214,7 @@ macro_rules! app_main {
             #[unsafe(no_mangle)]
             pub extern "C" fn huiyu_ios_main() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
-                crate::__huiyu_install_embedded_assets_if_any();
+                $crate::__huiyu_install_embedded_assets_if_any();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);

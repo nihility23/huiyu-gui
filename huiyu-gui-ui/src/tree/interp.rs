@@ -647,10 +647,10 @@ fn truth(v: &Value) -> bool {
 
 /// 把「已求值的属性文本」按表达式的真值口径折成布尔。
 ///
-/// 存在理由：`rail-visible: {{…}}` 这类**以布尔语义消费绑定结果**的场合需要一个与 [`truth`]
+/// 存在理由：`rail-visible: {{…}}` 这类**以布尔语义消费绑定结果**的场合需要一个与 `truth`
 /// 同源的判据。自行再写一份 `matches!(s, "true" | "1" | "yes")` 会立刻漂移——尤其漏掉
 /// 「数值 0 为假」这条：`rail-visible: {{rows}}` 取到的是行数文本，`"0"` 非空、按纯文本判真
-/// 就成了「表空着也显示常驻层」。故本函数按 [`Value::String`] 走同一个 [`truth`] 实现，
+/// 就成了「表空着也显示常驻层」。故本函数按 [`Value::String`] 走同一个 `truth` 实现，
 /// 自动获得「可转数 ⇒ 按数值、`"true"`/`"false"` ⇒ 按字面、其余非空 ⇒ 真」的既有分级。
 pub fn truth_of_text(value: &str) -> bool {
     truth(&Value::String(value.to_string()))
@@ -873,9 +873,9 @@ fn eval_call(f: Function, vals: &[Value]) -> Result<Value, Diag> {
         Function::Tr => Ok(Value::String(huiyu_gui_common::i18n::translate(&txt(0)))),
         Function::TrFmt => {
             let mut s = huiyu_gui_common::i18n::translate(&txt(0));
-            for i in 1..vals.len() {
+            for (i, val) in vals.iter().enumerate().skip(1) {
                 let ph = format!("{{{}}}", i - 1);
-                s = s.replace(&ph, &text(&vals[i]));
+                s = s.replace(&ph, &text(val));
             }
             Ok(Value::String(s))
         }

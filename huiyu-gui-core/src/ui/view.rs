@@ -8,6 +8,7 @@ use crate::component::widget::select::SelectOption;
 /// 视图 trait
 /// 定义了 UI 视图的完整生命周期和交互接口
 /// 实现此 trait 的结构体可以作为一个完整的视图页面使用
+#[allow(clippy::double_must_use)] // async_trait 展开自带 #[must_use]
 #[async_trait]
 pub trait View: Send + CallbackHandler {
     /// 视图创建时的回调
@@ -111,11 +112,11 @@ pub trait View: Send + CallbackHandler {
     /// 返回选项列表，如果没有则返回 None
     fn get_select_options(&self, _field_name: &str) -> Option<Vec<SelectOption>> { None }
 
-    /// 获取 Vec<T> 字段的值转为 Vec<Box<dyn ListItemData>>，用于 List 数据绑定
+    /// 获取 Vec&lt;T&gt; 字段的值转为 Vec&lt;Box&lt;dyn ListItemData&gt;>，用于 List 数据绑定
     /// 
     /// # 参数
     /// - `name`: 字段名
-    /// 获取字段值作为 Vec<Box<dyn ListItemData>>（用于 List 数据绑定）
+    /// 获取字段值作为 Vec<Box&lt;dyn ListItemData&gt;>（用于 List 数据绑定）
     fn get_field_as_any_vec(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::list::ListItemData>>> { None }
 
     /// 数据视图的按需读取协议；返回 None 的手写 View 继续使用完整快照。
@@ -126,9 +127,9 @@ pub trait View: Send + CallbackHandler {
     /// 返回 Box<dyn Any + Send + Sync>，调用方通过 downcast 获取具体类型
     fn get_field_any(&self, _name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> { None }
 
-    /// 获取字段值作为 Vec<Box<dyn TreeItemData>>（用于 Tree 数据绑定）
+    /// 获取字段值作为 `Vec<Box<dyn TreeItemData>>`（用于 Tree 数据绑定）
     /// 对于非 Vec 字段（如 tree_data: T），返回包含单个元素的 Vec
-    /// 此方法能正确递归构建子树，因为返回的是 Box<dyn TreeItemData>
+    /// 此方法能正确递归构建子树，因为返回的是 `Box<dyn TreeItemData>`
     /// 默认实现：通过 get_field_any 获取原始值，然后尝试构造 AnyTreeItemData
     fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn crate::component::widget::tree::TreeItemData>>> {
         // 默认实现：尝试通过 get_field_any 获取值，然后包装为 AnyTreeItemData
@@ -138,7 +139,7 @@ pub trait View: Send + CallbackHandler {
         None
     }
 
-    /// 获取字段值作为 Vec<Box<dyn TableItemData>>（用于 Table 数据绑定）
+    /// 获取字段值作为 Vec<Box&lt;dyn TableItemData&gt;>（用于 Table 数据绑定）
     fn get_field_as_table_items(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::table::TableItemData>>> { None }
 
     ///  按字段名重排 `Vec<T>` 绑定模型的行：把 `from` 处元素取出插到 `to` 处（`to` 为**移除后**的目标索引）。
@@ -204,9 +205,7 @@ pub trait View: Send + CallbackHandler {
     /// - 本方法是**比较**，不消费快照——快照由 [`Self::commit_collection_snapshot`] 在
     /// 回灌**确实做完**后推进，早退轮（让路 / 重入转投）不推进，与 [`Self::clear_dirty`] 同口径；
     /// - 返回值只作**增量标脏**（并进脏集 ⇒ 多回灌），从不作过滤判据「没变所以不回灌」——
-    /// 「未知 ⇒ 全量」的  定案不因本方法改变，见 [`callback_pump::merge_collection_diff`]。
-    ///
-    /// [`callback_pump::merge_collection_diff`]: crate::app::callback_pump::merge_collection_diff
+    /// 「未知 ⇒ 全量」的  定案不因本方法改变，见 `callback_pump::merge_collection_diff`。
     fn collection_diff(&self) -> Vec<String> {
         Vec::new()
     }

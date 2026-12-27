@@ -910,31 +910,28 @@ fn type_to_string(ty: &Type) -> String {
     fn push_type(ty: &Type, s: &mut String) {
         match ty {
             Type::Path(p) => {
-                for (_i, seg) in p.path.segments.iter().enumerate() {
+                for seg in p.path.segments.iter() {
                     if !s.is_empty() { s.push_str(" :: "); }
                     s.push_str(&seg.ident.to_string());
                     // 保留泛型参数，如 ItemValue<Data> → ItemValue<Data>
                     if !seg.arguments.is_empty() {
                         let args = &seg.arguments;
-                        match args {
-                            syn::PathArguments::AngleBracketed(ab) => {
-                                s.push('<');
-                                for (j, arg) in ab.args.iter().enumerate() {
-                                    if j > 0 { s.push_str(", "); }
-                                    match arg {
-                                        syn::GenericArgument::Type(inner_ty) => {
-                                            push_type(inner_ty, s);
-                                        }
-                                        syn::GenericArgument::Lifetime(lt) => {
-                                            s.push('\'');
-                                            s.push_str(&lt.ident.to_string());
-                                        }
-                                        _ => { s.push('_'); }
+                        if let syn::PathArguments::AngleBracketed(ab) = args {
+                            s.push('<');
+                            for (j, arg) in ab.args.iter().enumerate() {
+                                if j > 0 { s.push_str(", "); }
+                                match arg {
+                                    syn::GenericArgument::Type(inner_ty) => {
+                                        push_type(inner_ty, s);
                                     }
+                                    syn::GenericArgument::Lifetime(lt) => {
+                                        s.push('\'');
+                                        s.push_str(&lt.ident.to_string());
+                                    }
+                                    _ => { s.push('_'); }
                                 }
-                                s.push('>');
                             }
-                            _ => {}
+                            s.push('>');
                         }
                     }
                 }
@@ -944,7 +941,7 @@ fn type_to_string(ty: &Type) -> String {
                 if r.lifetime.is_some() { s.push('\''); }
                 push_type(&r.elem, s);
             }
-            _ => { s.push_str("_"); }
+            _ => { s.push('_'); }
         }
     }
     push_type(ty, &mut s);
@@ -1487,13 +1484,13 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// 
 /// 用于包含回调方法的 impl 块的属性宏。
 /// 扫描 UI 文件以收集 @ 前缀属性中的处理函数名称，
-/// 然后与 impl 块中标记了 #[callback] 的方法进行匹配。
+/// 然后与 impl 块中标记了 #`callback` 的方法进行匹配。
 /// 
 /// # 功能说明
-/// - 标记了 #[callback] 的方法会被注册为回调处理器
+/// - 标记了 #`callback` 的方法会被注册为回调处理器
 /// - 如果方法签名包含 &Event 参数，事件对象会被传递给方法
 /// - 如果方法签名没有额外参数，则不传递事件对象
-/// - 所有标记了 #[callback] 的方法都会被分发（含 update_region 片段 .ui 中引用的回调）
+/// - 所有标记了 #`callback` 的方法都会被分发（含 update_region 片段 .ui 中引用的回调）
 /// 
 /// UI 文件路径会自动从同一源文件中结构体的 #[view("...")] 属性解析，
 /// 无需再次指定。

@@ -90,7 +90,7 @@ pub struct FallbackFontSpec {
 
 /// 平台回退字体族清单（CJK → 彩色 emoji → 符号/图标 的顺序）。
 ///
-/// 供 cosmic-text 自定义 [`Fallback`] 的 `common_fallback` 使用：在主选字体缺字形时
+/// 供 cosmic-text 自定义 `Fallback` 的 `common_fallback` 使用：在主选字体缺字形时
 /// 先按本清单挑族，再退到库内其余字面。跨平台各有一份，顺序与文档一致。
 ///
 /// 注意 emoji 族必须排在符号/图标族**之前**：`Segoe UI Symbol` 等符号字体同样收录了
@@ -337,7 +337,7 @@ pub fn fallback_font_specs() -> &'static [FallbackFontSpec] {
 /// 成功读到的文件，返回 `(族名, 字体字节)` 列表。
 ///
 /// 路径逐条经 [`font_storage_variants`] 展开（原路径 → `.br` → `.gz`）并由
-/// [`read_stored_font_candidate`] 读取（先 [`crate::asset::global_provider`]，再 `std::fs::read`
+/// `read_stored_font_candidate` 读取（先 [`crate::asset::global_provider`]，再 `std::fs::read`
 /// 直读系统绝对路径；Web 的嵌入式 provider 读不到系统目录，直读在 wasm 上返回 Err 优雅跳过），
 /// 压缩字体在读取后自动解压。全部 miss 时返回空表；调用方据此静默降级（无回退字体时退到库内其余字面）。
 pub fn load_fallback_font_data() -> Vec<(String, Vec<u8>)> {
@@ -415,11 +415,13 @@ fn detect_font_compression(path: &str, data: &[u8]) -> FontCompression {
 /// 解压缓存键：（存储路径、压缩字节长度、压缩字节 hash）。
 type DecompressedFontKey = (String, usize, u64);
 
-/// 进程级解压缓存（按插入顺序淘汰最旧条目，总预算 [`DECOMPRESSED_FONT_CACHE_BUDGET`]）。
-static DECOMPRESSED_FONT_CACHE: OnceLock<RwLock<Vec<(DecompressedFontKey, Vec<u8>)>>> =
-    OnceLock::new();
+/// 进程级解压缓存条目：缓存键 + 解压后的字节。
+type DecompressedFontEntry = (DecompressedFontKey, Vec<u8>);
 
-fn decompressed_font_cache() -> &'static RwLock<Vec<(DecompressedFontKey, Vec<u8>)>> {
+/// 进程级解压缓存（按插入顺序淘汰最旧条目，总预算 [`DECOMPRESSED_FONT_CACHE_BUDGET`]）。
+static DECOMPRESSED_FONT_CACHE: OnceLock<RwLock<Vec<DecompressedFontEntry>>> = OnceLock::new();
+
+fn decompressed_font_cache() -> &'static RwLock<Vec<DecompressedFontEntry>> {
     DECOMPRESSED_FONT_CACHE.get_or_init(|| RwLock::new(Vec::new()))
 }
 

@@ -18,6 +18,7 @@ use crate::ui::view::View;
 /// 选择 Promise），单线程世界无需 Send；调用链（tokio_with_wasm LocalSet）不要求。
 /// 原生目标保持 `Send` box（多线程 Runtime spawn 需要）。
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[allow(clippy::double_must_use)] // async_trait 展开自带 #[must_use]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait CallbackHandler: Send {
     /// 处理回调事件
@@ -55,7 +56,7 @@ pub trait CallbackHandler: Send {
 /// —— 公共片段「只维护一处」的初衷在 handler 这一环被拆回 N 处。
 ///
 /// 本 trait 把那条缺失的「自由实现」槽补上：逻辑写在宿主之外并**按名登记一次**，
-/// [`crate::ui::widget_factory::WidgetFactory::invoke_callback`] 在宿主未认领该名字时回落到它。
+/// `crate::ui::widget_factory::WidgetFactory::invoke_callback` 在宿主未认领该名字时回落到它。
 /// 派发末端本就是「按名字找到一个可调用的东西跑掉」，全局快捷键（`register_global_shortcut`）
 /// 早已证明这条链可行，此处只是把同一套机制对「跨视图共享的实现」开放出来。
 ///
@@ -66,6 +67,7 @@ pub trait CallbackHandler: Send {
 /// wasm 下的 `?Send` 口径与 [`CallbackHandler`] 完全一致（Web 端可 await web-sys 的 !Send future）；
 /// 但**登记表本身**要求实现 `Send + Sync`，因为原生目标会把 `Arc<dyn SharedCallback>` 跨任务共享。
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[allow(clippy::double_must_use)] // async_trait 展开自带 #[must_use]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 pub trait SharedCallback: Send + Sync {
     /// 执行共享回调。

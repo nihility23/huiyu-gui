@@ -1,4 +1,4 @@
-//! 离屏光栅化：不建窗、不进组件树，把一段 [`Canvas`] 绘制指令直接画成位图。
+//! 离屏光栅化：不建窗、不进组件树，把一段 `Canvas` 绘制指令直接画成位图。
 //!
 //! 适合「报告 / 缩略图 / 分享图 / 静态层预热」这类**没有窗口也要出图**的场景：调用方照常用
 //! `Canvas` 的绘图原语排版（与屏上同一套 API、同一套坐标约定），本模块负责渲染器的创建、
@@ -36,7 +36,7 @@ impl OffscreenFrame {
     /// 取 RGB 三通道（丢掉 alpha）。整页不透明时即为最终色，可直接喂 PNG / JPEG 编码器。
     pub fn into_rgb(self) -> Vec<u8> {
         let mut rgb = Vec::with_capacity(self.rgba.len() / 4 * 3);
-        for p in self.rgba.chunks_exact(4) {
+        for p in self.rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&p[..3]);
         }
         rgb
@@ -64,12 +64,12 @@ pub fn render_offscreen(
     scale_factor: f32,
     paint: impl FnOnce(&mut Canvas),
 ) -> Result<OffscreenFrame, String> {
-    if !(logical_width > 0.0) || !(logical_height > 0.0) {
+    if !logical_width.is_finite() || logical_width <= 0.0 || !logical_height.is_finite() || logical_height <= 0.0 {
         return Err(format!(
             "离屏光栅化的逻辑尺寸必须为正：{logical_width} × {logical_height}"
         ));
     }
-    if !(scale_factor > 0.0) {
+    if !scale_factor.is_finite() || scale_factor <= 0.0 {
         return Err(format!("离屏光栅化的伸缩因子必须为正：{scale_factor}"));
     }
     let width = (logical_width * scale_factor) as u32;

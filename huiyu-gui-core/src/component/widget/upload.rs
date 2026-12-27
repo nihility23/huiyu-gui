@@ -369,7 +369,7 @@ impl Widget for UploadComponent {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 
     /// 声明为可点击组件：注册表基座（顶层）点击路径以 `as_clickable().is_some()` 作为门禁，
-    /// 未覆写则顶层 Upload（不在 ScrollView/Tab 内）点击永远进不了 [`widget_trait`] 里
+    /// 未覆写则顶层 Upload（不在 ScrollView/Tab 内）点击永远进不了 `widget_trait` 里
     /// `UploadComponent` 的 downcast 分支、无法调起选择器。真正的点击逻辑仍走本组件已实现的
     /// `operation::clickable::Clickable::handle_mouse_click`；此处仅需满足门禁，与 Slider 同款惯例。
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {

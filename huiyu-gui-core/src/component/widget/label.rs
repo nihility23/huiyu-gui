@@ -871,10 +871,10 @@ impl Label {
     /// **C8 判据（框架唯一出口）**：本件文本改成 `new_text` 后，增量帧能否自擦净上一帧像素。
     ///
     /// `true` ⇒ 仍需 `needs_full_render`（整帧 clear + 整树重画）；`false` ⇒ 只标脏本件走增量
-    /// （注册表侧还要用 [`Self::text_change_footprint`] 确认新足迹不与 z-order 更后的兄弟相交）。
+    /// （注册表侧还要用 `Self::text_change_footprint` 确认新足迹不与 z-order 更后的兄弟相交）。
     ///
     /// 为什么只查「上一帧足迹是否被本帧足迹完整包含」：
-    /// - [`Label::render`] 把底色矩形与擦除条带都画在自身盒裁剪矩形（[`Self::clip_box`]）里，
+    /// - [`Label::render`] 把底色矩形与擦除条带都画在自身盒裁剪矩形（`Self::clip_box`）里，
     ///   且覆盖**整块**裁剪足迹（含单行字形下伸的 `font_size + 2` 余量与 `wrap_content`
     ///   宽度的实测余量）。旧足迹 ⊂ 新足迹时，本帧不透明底把旧像素整块盖掉再按新文本重画，
     ///   与「清屏后整树重画」逐像素相同。
@@ -1119,7 +1119,7 @@ impl Label {
             let area_x0 = er_x;
             let area_y0 = er_y;
             let mut area_x1 = bg_right as f32;
-            let area_y1 = (er_y + er_h) as f32;
+            let area_y1 = er_y + er_h;
             if prev_w > 0.0 && prev_h > 0.0 && prev_right > bg_right {
                 // 只把本帧真正要擦的右侧条带并进来（与下面 strip_rect 的几何同源）。
                 // 不能把上一帧的 y 并进来：滚动帧里本件位置已变，上一帧坐标是陈旧值，

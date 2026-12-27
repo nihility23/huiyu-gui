@@ -3,6 +3,70 @@
 //! 实现基于 tiny-skia 库的 2D 矢量图形渲染器，
 //! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
 //! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
+/// `downscale_region_serial` 的参数包，避免长参数列表。
+/// `downscale_row_swizzle` 的参数包，避免长参数列表。
+/// `downscale_region_parallel` 的参数包，避免长参数列表。
+/// `sharpen_0rgb_region` 的参数包，避免长参数列表。
+struct Sharpen0rgbRegionArgs<'a> {
+    buffer: &'a mut [u32],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    k: i32,
+}
+
+struct DownscaleRegionParallelArgs<'a> {
+    pixmap_data: &'a [u8],
+    pw: usize,
+    out_w: usize,
+    ytaps: &'a [Vec<(usize, f32)>],
+    xtaps: &'a [Vec<(usize, f32)>],
+    buffer: &'a mut [u32],
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+struct DownscaleRegionSerialArgs<'a> {
+    pixmap_data: &'a [u8],
+    pw: usize,
+    out_w: usize,
+    ytaps: &'a [Vec<(usize, f32)>],
+    xtaps: &'a [Vec<(usize, f32)>],
+    buffer: &'a mut [u32],
+    dst_y0: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+pub struct RoundRectPathXywhArgs {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub tl: f32,
+    pub tr: f32,
+    pub br: f32,
+    pub bl: f32,
+}
+
+pub struct ArcToArgs<'a> {
+    pub path: &'a mut PathBuilder,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub start_angle: f64,
+    pub radius_a: f32,
+    pub radius_b: f32,
+    pub large_arc: bool,
+    pub sweep: bool,
+}
 
 use huiyu_gui_graphics::render::{Render, DamageRect, StaticBitmap, ShapeKind};
 #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
@@ -47,6 +111,8 @@ use std::time::Instant;
 /// 
 /// 核心渲染引擎，管理像素缓冲区、字体系统和图层栈，
 /// 支持高 DPI 缩放和裁剪区域管理。
+/// 需要恢复的背景区域：`(脏区矩形, 原始像素)`。
+type SavedBackgroundRegions = Vec<(DamageRect, Vec<u8>)>;
 pub struct TinySkiaRender {
     /// 渲染区域宽度（逻辑像素）
     width: u32,
@@ -79,7 +145,7 @@ pub struct TinySkiaRender {
     saved_background: RwLock<Option<Pixmap>>,
     /// **C2′** 区域背景快照：`(物理像素矩形, 预乘 RGBA 字节)`。与整幅 `saved_background`
     /// 互斥（同一时刻只有一个有效）；restore 只读借用、不取走，允许一帧多次恢复。
-    saved_background_regions: RwLock<Option<Vec<(DamageRect, Vec<u8>)>>>,
+    saved_background_regions: RwLock<Option<SavedBackgroundRegions>>,
     /// 裁剪 Mask 缓存（多槽 LRU）：每槽 = 遮罩本体 + clip 矩形签名 + 被写脏的区域。
     /// 避免每次带 clip 绘制都分配/整幅清零全屏 mask：同帧内多个 shape 共用同一 clip 矩形
     /// 时直接复用；不同视口（ScrollView + Table + Tab 等）交替裁剪时按 LRU 保留最近的几个
@@ -957,15 +1023,7 @@ fn downscale_axis_taps(dst: usize, src: usize) -> Vec<Vec<(usize, f32)>> {
 /// 这样 `render_scale>1` 时字形轮廓与细线条图标以更细网格光栅化后平滑收敛，
 /// 而不是被 `upscale_axis_map` 的最近邻抽样丢掉像素。
 #[inline]
-fn downscale_row_swizzle(
-    pixmap_data: &[u8],
-    pw: usize,
-    ytaps: &[(usize, f32)],
-    xtaps: &[Vec<(usize, f32)>],
-    dst_row: &mut [u32],
-    x0: usize,
-    x1: usize,
-) {
+fn downscale_row_swizzle(pixmap_data: &[u8], pw: usize, ytaps: &[(usize, f32)], xtaps: &[Vec<(usize, f32)>], dst_row: &mut [u32], x0: usize, x1: usize) {
     for ox in x0..x1 {
         let (mut rs, mut gs, mut bs, mut wsum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for &(sy, wy) in ytaps {
@@ -998,33 +1056,14 @@ fn downscale_row_swizzle(
 /// 串行降采样一个输出矩形。整幅与脏区两条路径共用此函数，保证并行接管前后
 /// 使用完全相同的 taps、累加顺序与 0RGB 打包口径（逐字节等价）。
 #[inline]
-fn downscale_region_serial(
-    pixmap_data: &[u8],
-    pw: usize,
-    out_w: usize,
-    ytaps: &[Vec<(usize, f32)>],
-    xtaps: &[Vec<(usize, f32)>],
-    buffer: &mut [u32],
-    dst_y0: usize,
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
-) {
-    for oy in y0..y1 {
+fn downscale_region_serial(args: DownscaleRegionSerialArgs<'_>) {
+    let DownscaleRegionSerialArgs { pixmap_data, pw, out_w, ytaps, xtaps, buffer, dst_y0, x0, y0, x1, y1 } = args;
+    for (oy, ytap) in ytaps.iter().enumerate().skip(y0).take(y1 - y0) {
         let base = (oy - dst_y0) * out_w;
         if base + out_w > buffer.len() {
             break;
         }
-        downscale_row_swizzle(
-            pixmap_data,
-            pw,
-            &ytaps[oy],
-            xtaps,
-            &mut buffer[base..base + out_w],
-            x0,
-            x1,
-        );
+        downscale_row_swizzle(pixmap_data, pw, ytap, xtaps, &mut buffer[base..base + out_w], x0, x1);
     }
 }
 
@@ -1061,16 +1100,8 @@ fn sharpen_load_row(buffer: &[u32], w: usize, y: usize, sx0: usize, dst: &mut [u
 
 /// 串行锐化 `[x0,x1)×[y0,y1)`：在 0RGB 缓冲上做 4 邻域 USM，`k = amount×256`。
 #[inline]
-fn sharpen_0rgb_region(
-    buffer: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
-    k: i32,
-) {
+fn sharpen_0rgb_region(args: Sharpen0rgbRegionArgs<'_>) {
+    let Sharpen0rgbRegionArgs { buffer, w, h, x0, y0, x1, y1, k } = args;
     if k <= 0 || w == 0 || h == 0 {
         return;
     }
@@ -1184,7 +1215,7 @@ fn lighten_light_text(bmp: &mut [u8], base: (u8, u8, u8), ss_n: usize) {
     let lut: Vec<u8> = (0..=255u32)
         .map(|a| (255.0 * (a as f64 / 255.0).powf(1.0 / gamma as f64)).round() as u8)
         .collect();
-    for px in bmp.chunks_exact_mut(4) {
+    for px in bmp.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 0 {
             continue;
@@ -1193,8 +1224,8 @@ fn lighten_light_text(bmp: &mut [u8], base: (u8, u8, u8), ss_n: usize) {
         if a2 == a {
             continue;
         }
-        for c in 0..3 {
-            px[c] = (((px[c] as u64 * a2 as u64 + a as u64 / 2) / a as u64).min(255)) as u8;
+        for ch in px.iter_mut().take(3) {
+            *ch = (((*ch as u64 * a2 as u64 + a as u64 / 2) / a as u64).min(255)) as u8;
         }
         px[3] = a2 as u8;
     }
@@ -1239,13 +1270,13 @@ fn read_downscale_sharpen_k() -> i32 {
 /// 画面就是这里的输出，任何一位偏移都会表现为整屏色偏，故钉成测试而非肉眼验收。
 #[inline]
 fn swizzle_rgba_to_0rgb(src: &[u8], dst: &mut [u32]) {
-    for (slot, rgba) in dst.iter_mut().zip(src.chunks_exact(4)) {
+    for (slot, rgba) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
         // `chunks_exact(4)` 的块长恒为 4，转换不可能失败；写成 from_le_bytes 是为了
         // 让编译器看到「一次 4 字节加载」而不是四次字节加载（后者会阻断向量化）。
         // 内存字节 [R,G,B,A] 按小端解释 = R | G<<8 | B<<16 | A<<24；
         // `from_le_bytes` 在小端平台上是恒等（会被优化掉），在大端上补齐「按字节序读」
         // 的语义，两条平台结果一致。
-        let v = u32::from_le_bytes(rgba.try_into().unwrap());
+        let v = u32::from_le_bytes(*rgba);
         *slot = ((v & 0x00FF_0000) >> 16) | (v & 0x0000_FF00) | ((v & 0x0000_00FF) << 16);
     }
 }
@@ -1782,19 +1813,8 @@ impl TinySkiaRender {
     /// 调用方必须走串行兜底。`HYGUI_PAR_RASTER=0` 与
     /// `HYGUI_PAR_RASTER_BANDS=1` 均可一键回退。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-    fn downscale_region_parallel(
-        &self,
-        pixmap_data: &[u8],
-        pw: usize,
-        out_w: usize,
-        ytaps: &[Vec<(usize, f32)>],
-        xtaps: &[Vec<(usize, f32)>],
-        buffer: &mut [u32],
-        x0: usize,
-        y0: usize,
-        x1: usize,
-        y1: usize,
-    ) -> bool {
+    fn downscale_region_parallel(&self, args: DownscaleRegionParallelArgs<'_>) -> bool {
+    let DownscaleRegionParallelArgs { pixmap_data, pw, out_w, ytaps, xtaps, buffer, x0, y0, x1, y1 } = args;
         if !self.par_raster_requested() || out_w == 0 {
             return false;
         }
@@ -1822,19 +1842,7 @@ impl TinySkiaRender {
                 let sy0 = y0 + band * band_rows;
                 let sy1 = (sy0 + band_rows).min(y1);
                 s.spawn(move || {
-                    downscale_region_serial(
-                        pixmap_data,
-                        pw,
-                        out_w,
-                        ytaps,
-                        xtaps,
-                        dst,
-                        sy0,
-                        x0,
-                        sy0,
-                        x1,
-                        sy1,
-                    );
+                    downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data, pw, out_w, ytaps, xtaps, buffer: dst, dst_y0: sy0, x0, y0: sy0, x1, y1: sy1 });
                 });
             }
         });
@@ -2006,8 +2014,8 @@ impl TinySkiaRender {
                 }
                 let first = (lo.max(0) / bh).clamp(0, bands as i32 - 1) as usize;
                 let last = ((hi - 1).max(0) / bh).clamp(0, bands as i32 - 1) as usize;
-                for i in first..=last {
-                    band_work[i] = true;
+                for slot in &mut band_work[first..=last] {
+                    *slot = true;
                 }
             }
         }
@@ -2502,7 +2510,7 @@ impl TinySkiaRender {
 
     /// 裁剪遮罩缓存的累计 `(命中, 未命中)` 次数（插桩）。
     ///
-    /// 命中率偏低说明 [`CLIP_MASK_SLOTS`] 不够或页面在更多视口间高频交替裁剪；
+    /// 命中率偏低说明 `CLIP_MASK_SLOTS` 不够或页面在更多视口间高频交替裁剪；
     /// 供性能诊断与单测断言使用。
     pub fn clip_mask_stats(&self) -> (usize, usize) {
         (
@@ -2773,14 +2781,14 @@ impl TinySkiaRender {
             return;
         }
 
-        let path;
-        if !has_radius {
-            path = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
+        
+        let path = if !has_radius {
+            PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
                 tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
-            }));
+            }))
         } else {
-            path = self.round_rectangle_path(rectangle);
-        }
+            self.round_rectangle_path(rectangle)
+        };
         self.draw_path(&path, draw_attr, false);
     }
 
@@ -2793,16 +2801,7 @@ impl TinySkiaRender {
     /// 顺时针方向绘制：左上 → 右上 → 右下 → 左下
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
-        Self::round_rect_path_xywh(
-            rectangle.x as f32,
-            rectangle.y as f32,
-            rectangle.width as f32,
-            rectangle.height as f32,
-            radius.top_left.to_f32(),
-            radius.top_right.to_f32(),
-            radius.bottom_right.to_f32(),
-            radius.bottom_left.to_f32(),
-        )
+        Self::round_rect_path_xywh(RoundRectPathXywhArgs { x: rectangle.x as f32, y: rectangle.y as f32, w: rectangle.width as f32, h: rectangle.height as f32, tl: radius.top_left.to_f32(), tr: radius.top_right.to_f32(), br: radius.bottom_right.to_f32(), bl: radius.bottom_left.to_f32() })
     }
 
     /// 四角半径独立的圆角矩形路径（逻辑坐标）。
@@ -2810,21 +2809,13 @@ impl TinySkiaRender {
     /// 供 [`round_rectangle_path`](Self::round_rectangle_path)（原矩形整路径）与
     /// [`fill_clipped_round_rect`](Self::fill_clipped_round_rect)（被视口切掉一侧、该侧圆角归零
     /// 的可见区）共用同一份几何口径——两处若各写一套，切口会比遮罩硬切错开半像素。
-    fn round_rect_path_xywh(
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        tl: f32,
-        tr: f32,
-        br: f32,
-        bl: f32,
-    ) -> Path {
+    fn round_rect_path_xywh(args: RoundRectPathXywhArgs) -> Path {
+    let RoundRectPathXywhArgs { x, y, w, h, tl, tr, br, bl } = args;
         let mut pb = PathBuilder::new();
 
         // 单段三次贝塞尔逼近 90° 圆弧的 kappa 常数：K = 4(√2−1)/3 ≈ 0.5522847。
         // 控制点沿圆弧两端切线方向外延 K*r，即可让曲线最大径向误差降到约 0.027%。
-        const K: f32 = 0.5522847498;
+        const K: f32 = 0.552_284_8;
 
         // 从左上角圆弧的起点开始（顺时针方向）
         pb.move_to(x, y + tl);
@@ -3027,10 +3018,9 @@ impl TinySkiaRender {
         }
 
         let (iw, ih) = (ix1 - ix0, iy1 - iy0);
-        let path = Self::round_rect_path_xywh(ix0, iy0, iw, ih, tl, tr, br, bl);
+        let path = Self::round_rect_path_xywh(RoundRectPathXywhArgs { x: ix0, y: iy0, w: iw, h: ih, tl, tr, br, bl });
         self.add_damage_logical(ix0, iy0, iw, ih, None);
-        let mut paint = Paint::default();
-        paint.anti_alias = true;
+        let mut paint = Paint { anti_alias: true, ..Default::default() };
         paint.set_color(tiny_skia::Color::from_rgba8(
             color.red, color.green, color.blue, color.alpha,
         ));
@@ -3052,54 +3042,10 @@ impl TinySkiaRender {
     fn draw_ellipse(&self, ellipse: &Ellipse, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(ellipse.center.x as f32 - ellipse.radius_a, ellipse.center.y as f32);
-        Self::arc_to(
-            &mut path_builder,
-            ellipse.center.x as f32 - ellipse.radius_a,
-            ellipse.center.y as f32,
-            ellipse.center.x as f32,
-            ellipse.center.y as f32 - ellipse.radius_b,
-            -180.0,
-            ellipse.radius_a,
-            ellipse.radius_b,
-            false,
-            true,
-        );
-        Self::arc_to(
-            &mut path_builder,
-            ellipse.center.x as f32,
-            ellipse.center.y as f32 - ellipse.radius_b,
-            ellipse.center.x as f32 + ellipse.radius_a,
-            ellipse.center.y as f32,
-            -90.0,
-            ellipse.radius_b,
-            ellipse.radius_a,
-            false,
-            true,
-        );
-        Self::arc_to(
-            &mut path_builder,
-            ellipse.center.x as f32 + ellipse.radius_a,
-            ellipse.center.y as f32,
-            ellipse.center.x as f32,
-            ellipse.center.y as f32 + ellipse.radius_b,
-            0.0,
-            ellipse.radius_a,
-            ellipse.radius_b,
-            false,
-            true,
-        );
-        Self::arc_to(
-            &mut path_builder,
-            ellipse.center.x as f32,
-            ellipse.center.y as f32 + ellipse.radius_b,
-            ellipse.center.x as f32 - ellipse.radius_a,
-            ellipse.center.y as f32,
-            -180.0,
-            ellipse.radius_b,
-            ellipse.radius_a,
-            false,
-            true,
-        );
+        Self::arc_to(ArcToArgs { path: &mut path_builder, x1: ellipse.center.x as f32 - ellipse.radius_a, y1: ellipse.center.y as f32, x2: ellipse.center.x as f32, y2: ellipse.center.y as f32 - ellipse.radius_b, start_angle: -180.0, radius_a: ellipse.radius_a, radius_b: ellipse.radius_b, large_arc: false, sweep: true });
+        Self::arc_to(ArcToArgs { path: &mut path_builder, x1: ellipse.center.x as f32, y1: ellipse.center.y as f32 - ellipse.radius_b, x2: ellipse.center.x as f32 + ellipse.radius_a, y2: ellipse.center.y as f32, start_angle: -90.0, radius_a: ellipse.radius_b, radius_b: ellipse.radius_a, large_arc: false, sweep: true });
+        Self::arc_to(ArcToArgs { path: &mut path_builder, x1: ellipse.center.x as f32 + ellipse.radius_a, y1: ellipse.center.y as f32, x2: ellipse.center.x as f32, y2: ellipse.center.y as f32 + ellipse.radius_b, start_angle: 0.0, radius_a: ellipse.radius_a, radius_b: ellipse.radius_b, large_arc: false, sweep: true });
+        Self::arc_to(ArcToArgs { path: &mut path_builder, x1: ellipse.center.x as f32, y1: ellipse.center.y as f32 + ellipse.radius_b, x2: ellipse.center.x as f32 - ellipse.radius_a, y2: ellipse.center.y as f32, start_angle: -180.0, radius_a: ellipse.radius_b, radius_b: ellipse.radius_a, large_arc: false, sweep: true });
         path_builder.close();
         let path = path_builder.finish().unwrap();
         self.draw_path(&path, draw_attr, false);
@@ -3122,7 +3068,7 @@ impl TinySkiaRender {
 
     fn draw_polygon(&self, polygon: &Polygon, draw_attr: &DrawAttr) {
         let mut path_builder = PathBuilder::new();
-        let p = polygon.points.iter().next().unwrap();
+        let p = polygon.points.first().unwrap();
         path_builder.move_to(p.x as f32, p.y as f32);
         for p in &polygon.points {
             path_builder.line_to(p.x as f32, p.y as f32);
@@ -3328,8 +3274,7 @@ impl TinySkiaRender {
                     pattern_transform,
                 );
 
-                let mut paint = Paint::default();
-                paint.shader = pattern;
+                let paint = Paint { shader: pattern, ..Default::default() };
 
                 // 登记脏区：目标绘制矩形（逻辑）与 clip 求交
                 {
@@ -3440,7 +3385,7 @@ impl TinySkiaRender {
             text.font.style as u32,
             self.scale_factor.to_bits(),
             text.max_width.map(|w| (w as f32).to_bits()).unwrap_or(u32::MAX),
-            ((flags.bits() as u32) << 4) | mode,
+            (flags.bits() << 4) | mode,
         )
     }
 
@@ -3889,7 +3834,7 @@ impl TinySkiaRender {
         if dropped > 0 {
             perf::bump_by(&perf::TEXT_EVICT, dropped);
             // 抽样打点：逐条淘汰时每次都打会把长会话日志刷到几十 MB。
-            if perf::perf_enabled() && perf::peek(&perf::TEXT_EVICT) % 600 == 0 {
+            if perf::perf_enabled() && perf::peek(&perf::TEXT_EVICT).is_multiple_of(600) {
                 perf::mark("text.cache.evict", 0, &format!("cap={} dropped={} total={}", cap, dropped, perf::peek(&perf::TEXT_EVICT)));
             }
         }
@@ -4237,7 +4182,7 @@ impl TinySkiaRender {
         }
         // 带与整幅无交集：直接算「已接管但不写」。这条早退让带外的大面积渐变（典型是
         // 整窗背景只覆盖顶部两带）在其余带上几乎零成本。
-        let y_off = self.band_y0.unwrap_or(0) as i32;
+        let y_off = self.band_y0.unwrap_or(0);
         let band_h = self.height as i32;
         if py1 <= y_off || py0 >= y_off + band_h {
             return true;
@@ -4383,8 +4328,7 @@ impl TinySkiaRender {
         // 快速分支：纯色/透明无需缓存，直接构造（成本近零、且占绝大多数图元）。
         match color_style {
             ColorStyle::Color(color) => {
-                let mut paint = Paint::default();
-                paint.anti_alias = true;
+                let mut paint = Paint { anti_alias: true, ..Default::default() };
                 paint.set_color(tiny_skia::Color::from_rgba8(color.red, color.green, color.blue, color.alpha));
                 return Some(paint);
             }
@@ -4422,8 +4366,7 @@ impl TinySkiaRender {
 
     /// 无缓存的原始 Paint 构造（串行路径或注册表 miss 时调用）。
     fn build_paint(color_style: &ColorStyle, bounds: Rect) -> Option<Paint<'static>> {
-        let mut paint = Paint::default();
-        paint.anti_alias = true;
+        let mut paint = Paint { anti_alias: true, ..Default::default() };
         match color_style {
             ColorStyle::Gradient(grad) => {
                 paint.shader = Self::gradient_shader(grad, bounds)?;
@@ -4502,18 +4445,8 @@ impl TinySkiaRender {
     }
 
     /// 向路径添加圆弧段（使用 kurbo 库进行 SVG 弧线到贝塞尔曲线的转换）
-    fn arc_to(
-        path: &mut PathBuilder,
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
-        start_angle: f64,
-        radius_a: f32,
-        radius_b: f32,
-        large_arc: bool,
-        sweep: bool,
-    ) {
+    fn arc_to(args: ArcToArgs<'_>) {
+    let ArcToArgs { path, x1, y1, x2, y2, start_angle, radius_a, radius_b, large_arc, sweep } = args;
         let svg_arc = kurbo::SvgArc {
             from: kurbo::Point::new(f64::from(x1), f64::from(y1)),
             to: kurbo::Point::new(f64::from(x2), f64::from(y2)),
@@ -5093,19 +5026,15 @@ impl Render for TinySkiaRender {
                     // 矢量超采样降采样：整幅按面积加权收敛到呈现面尺寸。输出行互不重叠，
                     // 达到工作量门槛时按行切带并行；未接管则走同一串行核，像素逐位一致。
                     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                    let parallel = self.downscale_region_parallel(
-                        pixmap_data, pw, out_w, yt, xt, buffer, 0, 0, out_w, out_h,
-                    );
+                    let parallel = self.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data, pw, out_w, ytaps: yt, xtaps: xt, buffer, x0: 0, y0: 0, x1: out_w, y1: out_h });
                     #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                     let parallel = false;
                     if !parallel {
-                        downscale_region_serial(
-                            pixmap_data, pw, out_w, yt, xt, buffer, 0, 0, 0, out_w, out_h,
-                        );
+                        downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data, pw, out_w, ytaps: yt, xtaps: xt, buffer, dst_y0: 0, x0: 0, y0: 0, x1: out_w, y1: out_h });
                     }
-                    sharpen_0rgb_region(buffer, out_w, out_h, 0, 0, out_w, out_h, sharpen_k);
+                    sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer, w: out_w, h: out_h, x0: 0, y0: 0, x1: out_w, y1: out_h, k: sharpen_k });
                 } else if resample {
-                    for oy in 0..out_h {
+                    for (oy, &sy) in ymap.iter().enumerate().take(out_h) {
                         let base = oy * out_w;
                         // 边界判据必须是 buffer.len()：输出比 pixmap 大时若拿 pixmap 字节数
                         // 做上限，会在第一行就 continue，结果只铺满顶部一小条（0.5 档实测
@@ -5113,7 +5042,6 @@ impl Render for TinySkiaRender {
                         if base + out_w > buffer.len() {
                             break;
                         }
-                        let sy = ymap[oy];
                         let src_row = &pixmap_data[sy * pw * 4..(sy * pw + pw) * 4];
                         upscale_row_swizzle(src_row, &mut buffer[base..base + out_w], &xmap, 0, out_w);
                     }
@@ -5136,7 +5064,7 @@ impl Render for TinySkiaRender {
                     }
                     // 1.0× 整幅：重排后按同一强度锐化（k=0 时为空操作）。
                     let buf_h = buffer.len() / out_w.max(1);
-                    sharpen_0rgb_region(buffer, out_w, buf_h, 0, 0, out_w, buf_h, sharpen_k);
+                    sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer, w: out_w, h: buf_h, x0: 0, y0: 0, x1: out_w, y1: buf_h, k: sharpen_k });
                 }
                 // 包围盒触发的整幅拷贝：像素虽整幅重排，实际变化的只有包围盒那一块，
                 // 提交它即可，避免合成器整屏重传（滚动段 present 峰值的主要来源）。
@@ -5176,25 +5104,18 @@ impl Render for TinySkiaRender {
                             // 每个输出矩形独立切带；滚动脏带覆盖大半个视口时，避免串行
                             // 面积平均把输入帧率拉低。阈值以下仍走零线程开销的串行核。
                             #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-                            let parallel = self.downscale_region_parallel(
-                                pixmap_data, pw, out_w, yt, xt, buffer,
-                                ox0, oy0, ox1, oy1,
-                            );
+                            let parallel = self.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data, pw, out_w, ytaps: yt, xtaps: xt, buffer, x0: ox0, y0: oy0, x1: ox1, y1: oy1 });
                             #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                             let parallel = false;
                             if !parallel {
-                                downscale_region_serial(
-                                    pixmap_data, pw, out_w, yt, xt, buffer, 0,
-                                    ox0, oy0, ox1, oy1,
-                                );
+                                downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data, pw, out_w, ytaps: yt, xtaps: xt, buffer, dst_y0: 0, x0: ox0, y0: oy0, x1: ox1, y1: oy1 });
                             }
                         } else {
-                            for oy in oy0..oy1 {
+                            for (oy, &sy) in ymap.iter().enumerate().take(oy1).skip(oy0) {
                                 let base = oy * out_w;
                                 if base + out_w > buf_len {
                                     break;
                                 }
-                                let sy = ymap[oy];
                                 let src_row = &pixmap_data[sy * pw * 4..(sy * pw + pw) * 4];
                                 upscale_row_swizzle(
                                     src_row,
@@ -5208,7 +5129,7 @@ impl Render for TinySkiaRender {
                         if dtaps.is_some() {
                             // 与整幅同一口径：只对本次降采样写过的区域做锐化，界外一行/一列
                             // 仅作邻域读取（仍是上一帧已锐化过的有效画面），提交矩形不必扩大。
-                            sharpen_0rgb_region(buffer, out_w, out_h, ox0, oy0, ox1, oy1, sharpen_k);
+                            sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer, w: out_w, h: out_h, x0: ox0, y0: oy0, x1: ox1, y1: oy1, k: sharpen_k });
                         }
                         perf::bump_by(&perf::SWIZZLE_PX, ((ox1 - ox0) * (oy1 - oy0)) as u64);
                         out.push(DamageRect {
@@ -5234,7 +5155,7 @@ impl Render for TinySkiaRender {
                     // 1.0× 脏区：只锐化本矩形（界外一行/一列仅读，见 `sharpen_0rgb_region`）。
                     if sharpen_k > 0 {
                         let buf_h = buffer.len() / pw.max(1);
-                        sharpen_0rgb_region(buffer, pw, buf_h, rx, ry, rx + rw, ry + rh, sharpen_k);
+                        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer, w: pw, h: buf_h, x0: rx, y0: ry, x1: rx + rw, y1: ry + rh, k: sharpen_k });
                     }
                     out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
                 }
@@ -6074,7 +5995,7 @@ mod p2_9_font_fallback_tests {
     fn light_text_gets_lifted_coverage() {
         let t = Text::new(0, 0, "管理Mg".to_string());
         let sum = |bmp: &CachedTextBitmap| -> u64 {
-            bmp.data.chunks_exact(4).map(|p| p[3] as u64).sum()
+            bmp.data.as_chunks::<4>().0.iter().map(|p| p[3] as u64).sum()
         };
         // 超采样路径（scale_factor=1.0 ⇒ 2×）
         let r = TinySkiaRender::new(160, 64);
@@ -6087,7 +6008,7 @@ mod p2_9_font_fallback_tests {
         assert!(sum(&black) > 0, "字形应排出非透明像素");
         assert!(sum(&white) > sum(&black), "近白色字覆盖度应被提亮");
         // 提亮不改字色：白字的三个预乘通道始终相等（不被染色）。
-        for p in white.data.chunks_exact(4) {
+        for p in white.data.as_chunks::<4>().0 {
             assert_eq!(p[0], p[1]);
             assert_eq!(p[1], p[2]);
         }
@@ -6704,12 +6625,12 @@ mod sharpen_output_tests {
         let vals: Vec<u8> = (0..40).map(|i| (i * 7 % 256) as u8).collect();
         let mut buf: Vec<u32> = vals.iter().map(|&v| gray(v)).collect();
         let before = buf.clone();
-        sharpen_0rgb_region(&mut buf, 10, 4, 0, 0, 10, 4, 0);
+        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut buf, w: 10, h: 4, x0: 0, y0: 0, x1: 10, y1: 4, k: 0 });
         assert_eq!(buf, before, "k=0 必须逐位等价未锐化基线");
 
         // 平坦区拉普拉斯为 0，即使开锐化也不改颜色。
         let mut flat = vec![gray(180); 10 * 4];
-        sharpen_0rgb_region(&mut flat, 10, 4, 0, 0, 10, 4, 102);
+        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut flat, w: 10, h: 4, x0: 0, y0: 0, x1: 10, y1: 4, k: 102 });
         assert!(flat.iter().all(|&p| p == gray(180)), "平坦区不应被改色");
     }
 
@@ -6723,7 +6644,7 @@ mod sharpen_output_tests {
         }
         let w = 10usize;
         let before: Vec<u32> = buf[w..2 * w].to_vec();
-        sharpen_0rgb_region(&mut buf, w, 4, 0, 0, w, 4, 102); // 0.4 温和档
+        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut buf, w, h: 4, x0: 0, y0: 0, x1: w, y1: 4, k: 102 }); // 0.4 温和档
         let after: Vec<u32> = buf[w..2 * w].to_vec();
 
         assert!(red(after[2]) < red(before[2]), "过渡带下沿应被推向暗端");
@@ -6882,7 +6803,7 @@ mod par_raster_tests {
         let mut layers = render.layers.write().unwrap();
         let shapes = &mut layers[0].shapes;
         for i in 0..24 {
-            let y = (i * 24) as i32;
+            let y = i * 24;
             shapes.push(Shape::Rectangle(ShapeAttr(
                 Rectangle::new(4, y, W as i32 - 8, 10),
                 solid(200, 200, 200),
@@ -6985,7 +6906,7 @@ mod par_raster_tests {
         // 做不到平移豁免）。
         let mut diff_px = 0usize;
         let mut max_delta = 0u16;
-        for (a, b) in seq_bytes.chunks_exact(4).zip(par_bytes.chunks_exact(4)) {
+        for (a, b) in seq_bytes.as_chunks::<4>().0.iter().zip(par_bytes.as_chunks::<4>().0) {
             let d = a[..3]
                 .iter()
                 .zip(b[..3].iter())
@@ -7209,7 +7130,7 @@ mod par_raster_tests {
         let max_x = rects.iter().map(|&(x, _, w, _)| x + w).max().unwrap();
         assert!(min_x >= 1, "内容从 x=4 起，脏区左缘不该贴到画布左边缘：{min_x}");
         assert!(
-            max_x <= W as i32 - 1,
+            max_x < W as i32,
             "内容到 x=W-4 止，脏区右缘不该贴到画布右边缘：{max_x}"
         );
         for &(x, y, w, h) in &rects {
@@ -7498,7 +7419,7 @@ mod par_raster_tests {
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
 
         // 串行参照：与 render_to_buffer use_full 分支同一份逐像素重排
-        for (i, rgba) in src.chunks_exact(4).enumerate() {
+        for (i, rgba) in src.as_chunks::<4>().0.iter().enumerate() {
             ser[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
         }
         assert_eq!(par, ser, "并行/串行 swizzle 必须逐字节一致");
@@ -7533,10 +7454,10 @@ mod par_raster_tests {
         let mut ser = vec![0u32; out_w * out_h];
         PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
         assert!(
-            r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut par, 0, 0, out_w, out_h),
+            r.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut par, x0: 0, y0: 0, x1: out_w, y1: out_h }),
             "达门槛+强制开：整幅降采样应被并行接管"
         );
-        downscale_region_serial(&src, pw, out_w, &yt, &xt, &mut ser, 0, 0, 0, out_w, out_h);
+        downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut ser, dst_y0: 0, x0: 0, y0: 0, x1: out_w, y1: out_h });
         assert_eq!(par, ser, "整幅降采样并行/串行必须逐字节一致");
 
         // 局部脏区：非带数整除，且矩形界外像素必须原样保留。
@@ -7544,16 +7465,16 @@ mod par_raster_tests {
         let mut par = vec![0xAABBCCDDu32; out_w * out_h];
         let mut ser = par.clone();
         assert!(
-            r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut par, x0, y0, x1, y1),
+            r.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut par, x0, y0, x1, y1 }),
             "达门槛+强制开：局部降采样应被并行接管"
         );
-        downscale_region_serial(&src, pw, out_w, &yt, &xt, &mut ser, 0, x0, y0, x1, y1);
+        downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut ser, dst_y0: 0, x0, y0, x1, y1 });
         assert_eq!(par, ser, "局部降采样并行/串行必须逐字节一致（含矩形界外）");
 
         // 关闭并行：不得接管，也不得触碰 dst。
         let mut off = vec![0x12345678u32; out_w * out_h];
         PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
-        assert!(!r.downscale_region_parallel(&src, pw, out_w, &yt, &xt, &mut off, 0, 0, out_w, out_h));
+        assert!(!r.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut off, x0: 0, y0: 0, x1: out_w, y1: out_h }));
         assert!(off.iter().all(|&v| v == 0x12345678), "并行关闭时不得改写 dst");
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
     }
@@ -7574,10 +7495,10 @@ mod par_raster_tests {
             }
         }
         let mut sharpened = src.clone();
-        sharpen_0rgb_region(&mut sharpened, w, h, 0, 0, w, h, 102);
+        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut sharpened, w, h, x0: 0, y0: 0, x1: w, y1: h, k: 102 });
         assert_ne!(sharpened, src, "锐化 0.4 档应改变边缘像素");
         let mut zero = src.clone();
-        sharpen_0rgb_region(&mut zero, w, h, 0, 0, w, h, 0);
+        sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut zero, w, h, x0: 0, y0: 0, x1: w, y1: h, k: 0 });
         assert_eq!(zero, src, "k=0 应逐位不变");
     }
 
@@ -7609,10 +7530,10 @@ mod par_raster_tests {
             }
             // 采样表构建：应用内每帧都重建一次，单独计时看它占多少。
             let mut t_taps = [0u128; N];
-            for i in 0..N {
+            for (i, slot) in t_taps.iter_mut().enumerate() {
                 let t = std::time::Instant::now();
                 let (xt, yt) = (downscale_axis_taps(out_w, pw), downscale_axis_taps(out_h, ph));
-                t_taps[i] = t.elapsed().as_micros();
+                *slot = t.elapsed().as_micros();
                 if i == 0 {
                     assert!(!xt.is_empty() && !yt.is_empty());
                 }
@@ -7625,35 +7546,12 @@ mod par_raster_tests {
             let mut t_parallel = [0u128; N];
             for i in 0..N {
                 let t = std::time::Instant::now();
-                downscale_region_serial(
-                    &src,
-                    pw,
-                    out_w,
-                    &yt,
-                    &xt,
-                    &mut serial,
-                    0,
-                    0,
-                    0,
-                    out_w,
-                    out_h,
-                );
+                downscale_region_serial(DownscaleRegionSerialArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut serial, dst_y0: 0, x0: 0, y0: 0, x1: out_w, y1: out_h });
                 t_serial[i] = t.elapsed().as_micros();
 
                 PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
                 let t = std::time::Instant::now();
-                let took = r.downscale_region_parallel(
-                    &src,
-                    pw,
-                    out_w,
-                    &yt,
-                    &xt,
-                    &mut parallel,
-                    0,
-                    0,
-                    out_w,
-                    out_h,
-                );
+                let took = r.downscale_region_parallel(DownscaleRegionParallelArgs { pixmap_data: &src, pw, out_w, ytaps: &yt, xtaps: &xt, buffer: &mut parallel, x0: 0, y0: 0, x1: out_w, y1: out_h });
                 t_parallel[i] = t.elapsed().as_micros();
                 PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
                 assert!(took, "并行应接管 {label} 整幅降采样");
@@ -7661,10 +7559,10 @@ mod par_raster_tests {
             assert_eq!(serial, parallel, "{label}: 并行与串行结果必须逐字节一致");
             // 锐化（0.4 档 = 定点 102）：应用内紧跟降采样之后整幅执行，单独计时。
             let mut t_sharp = [0u128; N];
-            for i in 0..N {
+            for slot in &mut t_sharp {
                 let t = std::time::Instant::now();
-                sharpen_0rgb_region(&mut parallel, out_w, out_h, 0, 0, out_w, out_h, 102);
-                t_sharp[i] = t.elapsed().as_micros();
+                sharpen_0rgb_region(Sharpen0rgbRegionArgs { buffer: &mut parallel, w: out_w, h: out_h, x0: 0, y0: 0, x1: out_w, y1: out_h, k: 102 });
+                *slot = t.elapsed().as_micros();
             }
             t_taps.sort_unstable();
             t_sharp.sort_unstable();
@@ -7714,7 +7612,7 @@ mod par_raster_tests {
             xs[xs.len() / 2]
         }
         fn swizzle(src: &[u8], d: &mut [u32]) {
-            for (i, rgba) in src.chunks_exact(4).enumerate() {
+            for (i, rgba) in src.as_chunks::<4>().0.iter().enumerate() {
                 d[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
             }
         }
@@ -7741,7 +7639,7 @@ mod par_raster_tests {
                 for (k, chunk) in dst.chunks_mut(band_px).enumerate() {
                     let sub = &src[k * band_px * 4..(k + 1) * band_px * 4];
                     handles.push(s.spawn(move || {
-                        for (i, rgba) in sub.chunks_exact(4).enumerate() {
+                        for (i, rgba) in sub.as_chunks::<4>().0.iter().enumerate() {
                             chunk[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
                         }
                     }));
@@ -7802,7 +7700,7 @@ mod swizzle_copy_tests {
         // 伪随机但可复现的图案：保证 R/G/B/A 四路各自都取到 0 与 255
         let src: Vec<u8> = (0..n * 4).map(|i| ((i * 37 + i / 13) % 256) as u8).collect();
         let reference = |bytes: &[u8], out: &mut [u32]| {
-            for (i, rgba) in bytes.chunks_exact(4).enumerate() {
+            for (i, rgba) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 out[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
             }
         };
@@ -7862,7 +7760,7 @@ mod swizzle_copy_tests {
         }
 
         let old = median(15, || {
-            for (i, rgba) in src.chunks_exact(4).enumerate() {
+            for (i, rgba) in src.as_chunks::<4>().0.iter().enumerate() {
                 dst[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
             }
             // 落地写入必须被消费掉，否则整循环会被判为死代码消除（首轮实测 0.04us 即此坑）
@@ -8065,8 +7963,7 @@ mod image_draw_perf_tests {
         );
         let area = (img.dst_w * sf) * (img.dst_h * sf);
         let q = if area >= 300_000.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Bicubic };
-        let mut paint = Paint::default();
-        paint.shader = tiny_skia::Pattern::new(src_ref, tiny_skia::SpreadMode::Pad, q, 1.0, pt);
+        let paint = Paint { shader: tiny_skia::Pattern::new(src_ref, tiny_skia::SpreadMode::Pad, q, 1.0, pt), ..Default::default() };
         pixmap.fill_rect(dst_rect, &paint, r.scale_transform(), clip.as_ref());
     }
 

@@ -11,7 +11,7 @@
 //! ## 与 UI 通路的关键差异
 //! - **不进 msaa→resolve→composite 那条光栅通道**：层自持一张（ring 深度 2 的）纹理，
 //!   UI 页面重画、脏区变化都不触碰它；
-//! - **生产者不碰 GPU**：[`StreamHandle::push_frame`](huiyu_gui_graphics::render::StreamHandle::push_frame)
+//! - **生产者不碰 GPU**：[`StreamHandle::push_frame`]
 //!   只把 CPU 像素放进槽位并递增序号，present 时发现序号变了才 `write_texture`。于是采集 /
 //!   解码线程无需 device 归属、无需 `Send` 约束以外的任何协调；
 //! - **最新帧优先、允许跳帧**：未被 present 消费的旧槽位直接被新帧覆盖，符合视频语义，
@@ -702,7 +702,7 @@ impl StreamHandle for StreamLayer {
             return false;
         }
         // 4:2:0 要求偶数尺寸（UV 为半分辨率）。
-        if width % 2 != 0 || height % 2 != 0 {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return false;
         }
         if y.len() < (width as usize) * (height as usize)
@@ -800,7 +800,7 @@ pub struct StreamHub {
 impl StreamHub {
     /// 由呈现面已有的 [`GpuContext`] 建表（管线尺寸无关，全生命周期只建一次）。
     ///
-    /// 层数上限走 `HYGUI_STREAM_MAX_LAYERS`（未设置为 [`DEFAULT_MAX_LAYERS`]）；需要程序化
+    /// 层数上限走 `HYGUI_STREAM_MAX_LAYERS`（未设置为 `DEFAULT_MAX_LAYERS`）；需要程序化
     /// 指定档位（测试、按窗口规格分档）请用 [`with_max_layers`](Self::with_max_layers)。
     pub fn new(ctx: &GpuContext) -> Arc<Self> {
         Self::with_max_layers(ctx, default_max_layers())
@@ -808,7 +808,7 @@ impl StreamHub {
 
     /// 指定层数上限建表（`advice §6.3`：上限须是**可配的**，而不是埋在常量里等重编）。
     ///
-    /// `0` 与超 [`MAX_LAYERS_HARD_CAP`] 的档位由 [`clamp_max_layers`] 夹住，调用方拿到的
+    /// `0` 与超 `MAX_LAYERS_HARD_CAP` 的档位由 `clamp_max_layers` 夹住，调用方拿到的
     /// 实际档位可从 [`StreamSurface::max_layers`] 读回。
     pub fn with_max_layers(ctx: &GpuContext, max_layers: usize) -> Arc<Self> {
         let max_layers = clamp_max_layers(max_layers, true);
@@ -1098,7 +1098,7 @@ impl StreamHub {
         any
     }
 
-    /// 刷新各层的显示矩形 uniform（**开 render pass 之前**调，理由见 [`StreamLayer::prepare`]）。
+    /// 刷新各层的显示矩形 uniform（**开 render pass 之前**调，理由见 `StreamLayer::prepare`）。
     /// 上下两侧的层一并处理：present 里 pass 会先后画两侧，uniform 必须都已就位。
     pub fn prepare(&self, scale: f32, target_w: u32, target_h: u32) {
         for e in self.live_layers().iter() {

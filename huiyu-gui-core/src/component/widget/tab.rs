@@ -1,5 +1,36 @@
 //! Tab 选项卡组件模块
 //! 支持多标签页切换，通过 UI 文件定义标签页，支持子组件布局
+/// `render_tab_item` 的参数包，避免长参数列表。
+struct RenderTabItemArgs<'a> {
+    render: &'a mut dyn Render,
+    comp: &'a Component,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    title: &'a str,
+    selected: bool,
+}
+
+pub struct RenderTemplateContentArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub pane: TabPane,
+    pub template: &'a Component,
+    pub content_x: f32,
+    pub content_y: f32,
+    pub content_w: f32,
+    pub content_h: f32,
+}
+
+pub struct RenderChildComponentArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub pane: TabPane,
+    pub component: &'a Component,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -367,6 +398,7 @@ pub struct TabPage {
 }
 
 /// 渲染内容时使用的信息（避免持有 RefCell borrow）
+#[allow(clippy::large_enum_variant)] // 页签缓存枚举布局稳定
 enum ContentInfo {
     // Widgets 载荷带上 `content_widget_ids`（按索引对齐，缺位给 0 = 恒等），
     // 渲染腿要能按 component.id 取每个页内子件自身的 `opacity`。
@@ -401,7 +433,7 @@ impl TabPage {
 }
 
 ///  分屏落点方位：把标签拖到内容区某一侧即请求向该方向分栏（`Center`＝落在中间，不分屏）。
-/// 结构上以「嵌套 Tab 表达分栏」（DSL 无原生 Dock）：被拖页移入副栏 [`TabControl::split_pages`]，
+/// 结构上以「嵌套 Tab 表达分栏」（DSL 无原生 Dock）：被拖页移入副栏 `TabControl::split_pages`，
 /// 内容区据 [`TabControl::split_vertical`] 与 [`TabControl::split_ratio`] 分左右/上下两块。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitZone {
@@ -449,7 +481,7 @@ pub struct TabControl {
     /// `Some(px)` 时标签条收窄/缩短到该长度，内容区（[`content_rect`](Self::content_rect)）不受影响、仍占全宽。
     /// px 与 % 均可（% 在构建期按 Tab 自身主轴尺寸换算），见 `create_widget` 的 `tab-width` 消费臂。
     pub tab_width: Option<f32>,
-    ///  页签内边距（DSL `tab-padding`，页签宽 = 文字宽 + 2×该值，下限 [`TAB_ITEM_MIN_WIDTH`]）。
+    ///  页签内边距（DSL `tab-padding`，页签宽 = 文字宽 + 2×该值，下限 `TAB_ITEM_MIN_WIDTH`）。
     /// 改造前是死字段（`16.0` 全仓零消费点、DSL 写了不报错也不生效），本批接通；
     /// `None`（未声明）时沿用缺省算式 `20 + estimate_text_width`（存量零回归）。
     pub tab_padding: Option<f32>,
@@ -513,11 +545,11 @@ pub struct TabControl {
     /// 选中标签文本色（DSL `tab-text-active-color`）：选中页签的文字色。
     /// 未声明时用主题主色（与选中强调条/下划线同源），存量零回归。
     pub tab_text_active_color: Option<String>,
-    /// 页签字号（DSL `tab-font-size`）：缺省 [`TAB_FONT`]，同时作用于宽度估算与文字绘制。
+    /// 页签字号（DSL `tab-font-size`）：缺省 `TAB_FONT`，同时作用于宽度估算与文字绘制。
     pub tab_font_size: f32,
     /// 选中页签加粗（DSL `tab-active-font-weight: "bold"`）：缺省 false（零回归）。
     pub tab_active_font_weight: bool,
-    /// 页签间距（DSL `tab-item-spacing`）：缺省 [`TAB_GAP`]，同时作用于布局与命中。
+    /// 页签间距（DSL `tab-item-spacing`）：缺省 `TAB_GAP`，同时作用于布局与命中。
     pub tab_item_spacing: f32,
     /// 选中页签底色（DSL `tab-active-bg-color`）：可选，用于白底行内标签的选中/按压高亮。
     pub tab_active_bg_color: Option<String>,
@@ -895,22 +927,22 @@ impl TabControl {
     }
 
     /// T3：竖向标签项主轴（垂直）固有高度：内容节点高度 + 上下内边距（12px），下限 32px。
-    fn estimate_item_height(&self, comp: &Component, title: &str) -> f32 {
-        (self.estimate_node_height(comp, title) + 12.0).max(32.0)
+    fn estimate_item_height(&self, comp: &Component) -> f32 {
+        (self.estimate_node_height(comp) + 12.0).max(32.0)
     }
 
     /// 递归估算一个模板节点的固有高度（竖向标签栏主轴折算，不依赖 render 上下文）。
-    fn estimate_node_height(&self, comp: &Component, title: &str) -> f32 {
+    fn estimate_node_height(&self, comp: &Component) -> f32 {
         match comp.tag.as_str() {
             "VLayout" => {
                 let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
-                let sum: f32 = comp.children.iter().map(|c| self.estimate_node_height(c, title)).sum();
+                let sum: f32 = comp.children.iter().map(|c| self.estimate_node_height(c)).sum();
                 sum + space * comp.children.len().saturating_sub(1) as f32
             }
             "HLayout" | "BoxLayout" => comp
                 .children
                 .iter()
-                .map(|c| self.estimate_node_height(c, title))
+                .map(|c| self.estimate_node_height(c))
                 .fold(0.0f32, f32::max),
             "Label" | "Text" => self.get_attr_px(comp, "font-size").unwrap_or(self.font_size()),
             _ => self.get_attr_px(comp, "height").unwrap_or(self.font_size()),
@@ -971,17 +1003,8 @@ impl TabControl {
 
     /// 即时渲染标签项模板子树于给定矩形区。`selected` 驱动未显式配色文字的主色/常规色切换，
     /// 实现选中/未选中两态。未知 tag 回退到 `render_child_component`（可渲染 Image/Badge 等）。
-    fn render_tab_item(
-        &self,
-        render: &mut dyn Render,
-        comp: &Component,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        title: &str,
-        selected: bool,
-    ) {
+    fn render_tab_item(&self, args: RenderTabItemArgs<'_>) {
+    let RenderTabItemArgs { render, comp, x, y, w, h, title, selected } = args;
         let theme = crate::theme::get_theme();
         match comp.tag.as_str() {
             "HLayout" | "BoxLayout" => {
@@ -989,7 +1012,7 @@ impl TabControl {
                 let mut cx = x;
                 for (i, c) in comp.children.iter().enumerate() {
                     let cw = self.estimate_node_width(c, title);
-                    self.render_tab_item(render, c, cx, y, cw, h, title, selected);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x: cx, y, w: cw, h, title, selected });
                     if i + 1 < comp.children.len() {
                         cx += cw + space;
                     }
@@ -1001,7 +1024,7 @@ impl TabControl {
                 let mut cy = y;
                 for (i, c) in comp.children.iter().enumerate() {
                     let ch = self.get_attr_px(c, "height").unwrap_or(h / n.max(1) as f32);
-                    self.render_tab_item(render, c, x, cy, w, ch, title, selected);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x, y: cy, w, h: ch, title, selected });
                     if i + 1 < n {
                         cy += ch + space;
                     }
@@ -1048,17 +1071,17 @@ impl TabControl {
                 render.pop_alpha();
             }
             // 标签项模板仅用于主标签条头部，缓存归属主栏
-            _ => self.render_child_component(render, TabPane::Main, comp, x, y, w, h),
+            _ => self.render_child_component(RenderChildComponentArgs { render, pane: TabPane::Main, component: comp, x, y, width: w, height: h }),
         }
     }
 
-    /// 页签字号（DSL `tab-font-size`，缺省 [`TAB_FONT`]）。
+    /// 页签字号（DSL `tab-font-size`，缺省 `TAB_FONT`）。
     #[inline]
     pub fn font_size(&self) -> f32 {
         self.tab_font_size
     }
 
-    /// 页签间距（DSL `tab-item-spacing`，缺省 [`TAB_GAP`]）。
+    /// 页签间距（DSL `tab-item-spacing`，缺省 `TAB_GAP`）。
     #[inline]
     pub fn item_spacing(&self) -> f32 {
         self.tab_item_spacing
@@ -1384,7 +1407,7 @@ impl TabControl {
     ///
     /// 未分屏：`Main` 返回与 [`content_rect`](Self::content_rect) 逐字一致的整体矩形（零回归），
     /// `Split` 返回空矩形。已分屏：按 [`split_vertical`](TabControl::split_vertical)（`true`＝左右）与
-    /// [`split_ratio`](TabControl::split_ratio) 把内容区切成两块，中间扣除 [`SPLIT_BAR_PX`] 分隔条。
+    /// [`split_ratio`](TabControl::split_ratio) 把内容区切成两块，中间扣除 `SPLIT_BAR_PX` 分隔条。
     pub fn pane_rect(&self, pane: TabPane) -> (f32, f32, f32, f32) {
         let (cx, cy, cw, ch) = self.content_rect();
         if !self.has_split() {
@@ -1471,7 +1494,7 @@ impl TabControl {
         }
     }
     
-    /// 副栏迷你标签条矩形（副块顶部 [`SPLIT_STRIP_H`] 高的一带）。
+    /// 副栏迷你标签条矩形（副块顶部 `SPLIT_STRIP_H` 高的一带）。
     pub fn split_strip_rect(&self) -> Option<(f32, f32, f32, f32)> {
         if !self.has_split() {
             return None;
@@ -1593,7 +1616,7 @@ impl TabControl {
     }
 
     /// 分隔条按下：进入分屏比例拖拽（指针跟随的「自理拖拽」，与标签条滚动滑块同类，不进 DnD 总线）。
-    /// 命中带向四周各扩 2px，便于抓取 [`SPLIT_BAR_PX`] 细分隔条。
+    /// 命中带向四周各扩 2px，便于抓取 `SPLIT_BAR_PX` 细分隔条。
     pub fn begin_split_bar_drag(&mut self, x: f32, y: f32) -> bool {
         let Some((bx, by, bw, bh)) = self.split_bar_rect() else {
             return false;
@@ -1669,7 +1692,7 @@ impl TabControl {
         self.drag_preview_zone
     }
     
-    /// 按占比设置分屏比例（夹到 [`SPLIT_RATIO_MIN`]=..[`SPLIT_RATIO_MAX`]），返回是否变化（需重排重绘）。
+    /// 按占比设置分屏比例（夹到 `SPLIT_RATIO_MIN`=..`SPLIT_RATIO_MAX`），返回是否变化（需重排重绘）。
     pub fn set_split_ratio(&mut self, ratio: f32) -> bool {
         let clamped = ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
         if (self.split_ratio - clamped).abs() < 0.001 {
@@ -1747,7 +1770,7 @@ impl TabControl {
     
 
     /// T2/T3：标签条矩形 (x, y, w, h)。交叉轴厚度取 `tab_height`，主轴长度取
-    /// [`strip_main_extent`](Self::strip_main_extent)（即 `tab_width` 生效处）——声明 `tab-width` 后
+    /// `strip_main_extent``（即 `tab_width` 生效处）——声明 `tab-width` 后
     /// 条带沿主轴收窄/缩短，起点恒贴组件起始缘（Top/Left 贴左上、Bottom/Right 贴对侧），
     /// 内容区矩形不受影响。未声明时 `strip_main_extent` 回退组件主轴尺寸，与历史逐字等价（零回归）。
     pub fn strip_rect(&self) -> (f32, f32, f32, f32) {
@@ -1775,7 +1798,7 @@ impl TabControl {
     fn page_main_extent(&self, page: &TabPage) -> f32 {
         if self.is_vertical() {
             if let Some(it) = &self.item_template {
-                self.estimate_item_height(it, &page.title)
+                self.estimate_item_height(it)
             } else {
                 TAB_ITEM_H
             }
@@ -2743,7 +2766,7 @@ impl TabControl {
     pub fn clear_input_focus(&self) -> bool {
         let mut any_changed = false;
         let pages = self.pages.borrow();
-        for (_page_idx, page) in pages.iter().enumerate() {
+        for page in pages.iter() {
             for c in &page.cached_widgets {
                 if let Ok(mut w) = c.widget.lock() {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -2794,7 +2817,7 @@ impl TabControl {
                         && button.is_hovered { button.is_hovered = false; any_changed = true; }
                 }
             }
-            for (_key, widget_ptr) in &page.cached_widget_map {
+            for widget_ptr in page.cached_widget_map.values() {
                 if let Ok(mut w) = widget_ptr.lock() {
                     if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                         if input.is_focused { input.set_focused(false); any_changed = true; }
@@ -3230,7 +3253,7 @@ impl TabControl {
     }
 
     ///  按 DSL `id:` 取页内子件指针（供 `WidgetRegistry::with_widget_by_id` 穿透）。
-    /// 同模板多页共享同一 id，故按 [`page_search_order`](Self::page_search_order) 遍历（当前页优先）；
+    /// 同模板多页共享同一 id，故按 `page_search_order`` 遍历（当前页优先）；
     /// 缓存未建时先触发全页构建。命中后类型筛选由调用方（泛型下转）完成。
     pub fn find_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
         if dsl_id.is_empty() {
@@ -3564,9 +3587,7 @@ impl TabControl {
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     pub fn handle_content_click(&mut self, mx: f32, my: f32) -> Option<String> {
         // 按点所属栏位取内容矩形/滚动偏移，使分屏副栏内容与主栏走同一条交互链路。
-        let Some(pane) = self.pane_at_content(mx, my) else {
-            return None;
-        };
+        let pane = self.pane_at_content(mx, my)?;
         self.ensure_pane_widgets(pane);
 
         {
@@ -4163,8 +4184,7 @@ impl TabControl {
             layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
 
         let mut x_offset = padding_left + lead;
-        let mut placed = 0usize;
-        for child in &children {
+        for (placed, child) in children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -4186,7 +4206,6 @@ impl TabControl {
             let y = item_y + layout_util::v_shift(child, layout, "top", item_h, h);
             positions.push((item_x + x_offset, y, w, h, *child));
             x_offset += w;
-            placed += 1;
         }
         positions
     }
@@ -4237,8 +4256,7 @@ impl TabControl {
 
         let mut positions = Vec::new();
         let mut y_offset = padding_top + lead;
-        let mut placed = 0usize;
-        for child in &children {
+        for (placed, child) in children.iter().enumerate() {
             let h = if self.is_match_parent(child, "height") {
                 inner_h
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -4262,7 +4280,6 @@ impl TabControl {
             let x = item_x + padding_left + layout_util::h_shift(child, layout, "left", inner_w, w);
             positions.push((x, item_y + y_offset, w, h, *child));
             y_offset += h;
-            placed += 1;
         }
         positions
     }
@@ -4271,16 +4288,8 @@ impl TabControl {
 
     /// 渲染标签页内容模板（使用缓存的布局位置，避免每帧重新计算）
     /// 布局缓存按**栏位**的内容矩形重算（分屏拖动分隔条会改变宽/高）。
-    fn render_template_content(
-        &self,
-        render: &mut dyn Render,
-        pane: TabPane,
-        template: &Component,
-        content_x: f32,
-        content_y: f32,
-        content_w: f32,
-        content_h: f32,
-    ) {
+    fn render_template_content(&self, args: RenderTemplateContentArgs<'_>) {
+    let RenderTemplateContentArgs { render, pane, template, content_x, content_y, content_w, content_h } = args;
         let index = self.pane_index(pane);
         // 检查是否可以使用缓存的布局
         let need_recalc = {
@@ -4342,7 +4351,7 @@ impl TabControl {
                     // 需要从模板中找到对应 component
                     if let Some(comp) = self.find_component_by_id(template, comp_id) {
                         drop(pages);
-                        self.render_child_component(render, pane, comp, x, y, w, h);
+                        self.render_child_component(RenderChildComponentArgs { render, pane, component: comp, x, y, width: w, height: h });
                         return;
                     }
                 }
@@ -4394,7 +4403,8 @@ impl TabControl {
     }
 
     /// 渲染子组件：优先使用 cached_widgets 中的缓存实例，否则创建临时实例
-    fn render_child_component(&self, render: &mut dyn Render, pane: TabPane, component: &Component, x: f32, y: f32, width: f32, height: f32) {
+    fn render_child_component(&self, args: RenderChildComponentArgs<'_>) {
+    let RenderChildComponentArgs { render, pane, component, x, y, width, height } = args;
         // hidden 组件：不渲染。本函数对 Label/Button 走 render_label_at/render_button_at 直绘路径，
         // 它们绕过 create_widget 的 hidden 收口，故此处显式截断。
         if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
@@ -4644,7 +4654,7 @@ impl TabControl {
                 // 交叉轴=条带厚 sw（水平居中），主轴=main_extent（垂直堆叠）
                 if let Some(it) = &self.item_template {
                     let pad = 6.0;
-                    self.render_tab_item(render, it, sx + pad, main_pos, (sw - pad * 2.0).max(0.0), main_extent, &page.title, is_selected);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: sx + pad, y: main_pos, w: (sw - pad * 2.0).max(0.0), h: main_extent, title: &page.title, selected: is_selected });
                 } else {
                     // 竖向：× 占交叉轴(x)末侧，标题在剩余宽度 [sx, 关闭区左缘] 内水平居中
                     let title_right = self.vertical_close_x().map(|(a, _)| a).unwrap_or(sx + sw);
@@ -4689,7 +4699,7 @@ impl TabControl {
                 // 纯文字标题（无卡片底 / 无边框）：实测字宽水平居中，垂直以标签条高度居中
                 // T1：若声明了标签项模板，则改由模板子树渲染该标签外观（含选中态配色）。
                 if let Some(it) = &self.item_template {
-                    self.render_tab_item(render, it, main_pos, sy, main_extent, sh, &page.title, is_selected);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: main_pos, y: sy, w: main_extent, h: sh, title: &page.title, selected: is_selected });
                 } else {
                     let shown = self.display_title(&*render, &page.title, main_extent);
                     let tw = render.get_text_width(&shown, self.font_size());
@@ -4960,7 +4970,7 @@ impl TabControl {
                 }
             }
             ContentInfo::Template(template) => {
-                self.render_template_content(render, pane, &template, px, py, pw, ph);
+                self.render_template_content(RenderTemplateContentArgs { render, pane, template: &template, content_x: px, content_y: py, content_w: pw, content_h: ph });
             }
             ContentInfo::Title(title) => {
                 let content_text = Text::new((px + 16.0) as i32, (py + 16.0) as i32, title)
@@ -5194,7 +5204,7 @@ impl Widget for TabControl {
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
     /// 页内子件 id 明细：主/副两栏所有页按 `page_search_order`（当前页优先）逐页交出
-    /// 建件时旁挂的 DSL `id:`（[`CachedWidget::dsl_id`] / [`TabPage::content_dsl_ids`]），
+    /// 建件时旁挂的 DSL `id:`（`CachedWidget::dsl_id` / `TabPage::content_dsl_ids`），
     /// 并逐子件**继续下钻**——页内再套 ScrollView/Splitter 等容器时其内部件同样可命中。
     /// 缓存未建时先触发全页构建（否则切页前寻址会落空）。
     fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
@@ -5592,7 +5602,7 @@ impl Widget for TabControl {
                     (main_pos, cross_lo_sel, main_extent, uh)
                 };
                 if let Some(it) = &self.item_template {
-                    self.render_tab_item(render, it, ta_x, ta_y, ta_w, ta_h, &page.title, is_selected);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: ta_x, y: ta_y, w: ta_w, h: ta_h, title: &page.title, selected: is_selected });
                 } else {
                 let shown = self.display_title(&*render, &page.title, ta_w);
                 let text_y = ta_y + (ta_h - self.font_size()) / 2.0;

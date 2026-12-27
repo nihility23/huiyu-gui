@@ -3,8 +3,8 @@
 //! 从 `huiyu-gui-core` 拆出的**桌面（Windows/Linux/macOS）事件循环接缝**：
 //! - [`run`]：构建 winit `EventLoop`、创建 UI 消息通道与三个后台任务
 //!   （UI 消息循环 / 通知定时器 / Loading 定时器），阻塞运行 `ApplicationHandler`；
-//! - [`executor`]：原生多线程 tokio Runtime 封装（回调内 `block_on` 合法）；
-//! - [`handler`]：`impl ApplicationHandler<UserEvent>`（经 orphan rule 以本地壳
+//! - `executor`：原生多线程 tokio Runtime 封装（回调内 `block_on` 合法）；
+//! - `handler`：`impl ApplicationHandler<UserEvent>`（经 orphan rule 以本地壳
 //!   `DesktopApp` 转发到 core 的 `Application` 单例）；
 //! - [`dpi_awareness`]：Windows 进程 DPI 感知声明（CRT 启动期 `#[ctor]`）。
 //!

@@ -72,6 +72,9 @@ struct DecodedImage {
     height: u32,
 }
 
+/// 着色缓存条目：`(源宽, 源高, tint 颜色 bits, 预乘标记, 像素)`。
+type TintCacheEntry = (usize, usize, u32, bool, Arc<Vec<u8>>);
+
 /// 图像控件结构体
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Image {
@@ -123,7 +126,7 @@ pub struct Image {
     /// tint 着色结果缓存（键 = 源数据指针 + 字节数 + tint RGBA + 是否预乘）。
     /// 只与「源像素 + tint + 尺寸」有关，与绘制位置无关；逐帧重绘时零重算。
     /// 私有字段不进 `BindableWidget` 宏的字段表。
-    tint_cache: RefCell<Option<(usize, usize, u32, bool, Arc<Vec<u8>>)>>,
+    tint_cache: RefCell<Option<TintCacheEntry>>,
     /// 按当前显示尺寸缩放并预乘后的位图缓存。
     ///
     /// 图片缩放重采样与 RGBA→预乘转换都只取决于「源像素 + 目标尺寸」，
@@ -331,7 +334,7 @@ impl Image {
                 return Arc::clone(&c.4);
             }
         let mut out = vec![0u8; src.len()];
-        for (i, px) in src.chunks_exact(4).enumerate() {
+        for (i, px) in src.as_chunks::<4>().0.iter().enumerate() {
             let a = (px[3] as u32 * t.alpha as u32 + 127) / 255;
             let o = i * 4;
             if premultiplied {
@@ -631,7 +634,7 @@ impl Image {
         // - 源图 alpha 恒 255（不透明照片）→ 无透明区，保底无意义，跳过以免白付 solid_cov 统计。
         let preserve_thin_lines = tw <= THIN_LINE_MAX_TARGET
             && th <= THIN_LINE_MAX_TARGET
-            && spix[3..(sw * sh * 4)].chunks_exact(4).any(|p| p[3] < 255);
+            && spix[3..(sw * sh * 4)].as_chunks::<4>().0.iter().any(|p| p[3] < 255);
         let slim = if preserve_thin_lines { slim_radius(spix, sw, sh, tw, th) } else { 0 };
         let premultiplied = resample_icon(spix, sw, sh, twu, thu, slim, preserve_thin_lines);
         let data = Arc::new(premultiplied);
@@ -911,7 +914,7 @@ pub fn clear_scaled_cache() -> usize {
     SCALED_CACHE.lock().unwrap().drop_matching(|_| true)
 }
 
-/// 该路径此刻是否**正在**后台解码（[`Image::spawn_background_decode`] 的去重集合）。
+/// 该路径此刻是否**正在**后台解码（`Image::spawn_background_decode` 的去重集合）。
 ///
 /// 供 `asset_image::is_decoding` 转发：调用方失效缓存后若看到本值为 true，说明已有线程
 /// 在解（它结束前会因世代号变化自己补一次），无需再手动重触发加载。
@@ -951,7 +954,7 @@ const THIN_LINE_MAX_TARGET: u32 = 64;
 pub(crate) fn prefilter_icon(spix: &[u8], sw: usize, sh: usize, tw: u32, th: u32) -> Vec<u8> {
     let preserve_thin_lines = tw <= THIN_LINE_MAX_TARGET
         && th <= THIN_LINE_MAX_TARGET
-        && spix[3..(sw * sh * 4)].chunks_exact(4).any(|p| p[3] < 255);
+        && spix[3..(sw * sh * 4)].as_chunks::<4>().0.iter().any(|p| p[3] < 255);
     let slim = if preserve_thin_lines { slim_radius(spix, sw, sh, tw, th) } else { 0 };
     resample_icon(spix, sw, sh, tw as usize, th as usize, slim, preserve_thin_lines)
 }
@@ -1160,7 +1163,7 @@ mod tests {
         let plain = box_resample_premultiplied(&src, sw, sh, t, t, false);
         let kept = box_resample_premultiplied(&src, sw, sh, t, t, true);
         // 统计可见像素（alpha Channel）；保底为实心线 alpha 的 35%，阈值取保底值以下。
-        let visible = |buf: &[u8]| buf.chunks_exact(4).filter(|p| p[3] >= 80).count();
+        let visible = |buf: &[u8]| buf.as_chunks::<4>().0.iter().filter(|p| p[3] >= 80).count();
         let v_plain = visible(&plain);
         let v_kept = visible(&kept);
         assert!(v_plain < v_kept, "保底前可见像素 {v_plain} 应少于保底后 {v_kept}");
@@ -1176,7 +1179,7 @@ mod tests {
     #[test]
     fn transparent_thin_line_keeps_its_color_on_downsample() {
         let mut src = thin_ring_src();
-        for px in src.chunks_exact_mut(4) {
+        for px in src.as_chunks_mut::<4>().0 {
             if px[3] == 255 {
                 px[0] = 255;
                 px[1] = 255;
@@ -1185,7 +1188,7 @@ mod tests {
         }
         let out = box_resample_premultiplied(&src, 256, 256, 14, 14, true);
         let mut checked = 0;
-        for p in out.chunks_exact(4) {
+        for p in out.as_chunks::<4>().0 {
             let a = p[3] as i32;
             if a == 0 || a == 255 {
                 continue;

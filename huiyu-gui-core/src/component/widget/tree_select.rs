@@ -890,10 +890,7 @@ impl TreeSelect {
                 let (ax, ay) = (indent_x + Self::ARROW_W / 2.0, row_y + Self::ROW_H / 2.0);
                 let arrow_color = Color::rgb(120, 120, 120);
                 // 展开：向下 V；收起：向右 >。统一走几何工具，不依赖字形。
-                crate::common::icon_draw::draw_chevron(
-                    render, ax, ay, 3.0, 3.0, 1.0, arrow_color,
-                    if row.expanded { b'd' } else { b'r' },
-                );
+                crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: ax, cy: ay, half_w: 3.0, half_h: 3.0, w: 1.0, color: arrow_color, dir: if row.expanded { b'd' } else { b'r' } });
             }
             // 无条件预留箭头列宽：叶子虽无箭头也占位，否则叶子复选框会与父复选框同列对齐、
             // 逐层缩进被「吞掉」（因 INDENT == ARROW_W，深度偏移恰被抵消）
@@ -1060,10 +1057,7 @@ impl Widget for TreeSelect {
             let (cx, cy) = (self.x + self.width - 16.0, self.y + self.height / 2.0);
             let color = Color::rgb(150, 150, 150);
             // 展开朝上、收起朝下（与 chevron_points 旧口径一致）；统一几何工具，不依赖字形。
-            crate::common::icon_draw::draw_chevron(
-                render, cx, cy, 4.0, 3.0, 2.0, color,
-                if self.is_expanded { b'u' } else { b'd' },
-            );
+            crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx, cy, half_w: 4.0, half_h: 3.0, w: 2.0, color, dir: if self.is_expanded { b'u' } else { b'd' } });
         }
     }
 

@@ -22,5 +22,5 @@ pub fn is_number(s: &str) -> bool {
 
 pub fn is_all_digits(s: &str) -> bool {
     if s.is_empty() { return false;};
-    s.chars().all(|c| c.is_digit(10))
+    s.chars().all(|c| c.is_ascii_digit())
 }

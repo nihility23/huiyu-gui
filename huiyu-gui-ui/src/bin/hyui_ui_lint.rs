@@ -3,7 +3,7 @@
 //! 对给定目录（可多个，缺省为当前目录）递归收集全部 `*.ui` 文件，逐个执行
 //! [`huiyu_gui_ui::tree::diagnostics::diagnose_source`]（结构 + CST 层统一诊断），
 //! 一次打印**全部** `行:列 [级别][码] 原因（建议）`，而非首错即返；带 catalog 语义的
-//! 完整诊断由 `huiyu_gui_core::ui::diagnostics::diagnose_ui` 提供，二者共享 [`Diagnostic`] 契约。
+//! 完整诊断由 `huiyu_gui_core::ui::diagnostics::diagnose_ui` 提供，二者共享 `Diagnostic` 契约。
 //!
 //! 任何文件存在 Error 即打印并以非 0 退出码结束；全部通过退出 0。
 //!
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     let roots: Vec<PathBuf> = if roots.is_empty() {
         vec![PathBuf::from(".")]
     } else {
-        roots.iter().map(|p| PathBuf::from(p)).collect()
+        roots.iter().map(PathBuf::from).collect()
     };
     let mut files = Vec::new();
     for root in &roots {

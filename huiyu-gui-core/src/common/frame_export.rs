@@ -16,7 +16,7 @@
 //! - 缩放与底色优先取活窗口渲染器的实际值（`get_logical_size` / `get_scale_factor` +
 //!   `WindowAttr::clear_color`），无活窗口时回退视图注册表尺寸（scale = 1.0）与主题底色；
 //! - 导出使用**独立**离屏渲染器，不改写、不消费屏幕渲染器的帧缓冲与脏区记账；
-//! - 面积/边长有上限（[`MAX_FRAME_PIXELS`] / [`MAX_FRAME_EDGE`]），超限或视图未注册、
+//! - 面积/边长有上限（`MAX_FRAME_PIXELS` / `MAX_FRAME_EDGE`），超限或视图未注册、
 //!   尺寸为 0 时返回 `None` / `false` 而不是 panic。
 
 use huiyu_gui_graphics::render::Render;
@@ -59,8 +59,11 @@ fn theme_clear_color() -> (u8, u8, u8, u8) {
     (bg.red, bg.green, bg.blue, bg.alpha)
 }
 
+/// 活窗口渲染快照：`(逻辑宽高, 缩放因子, 背景 RGBA)`。
+type LiveWindowFrame = ((f32, f32), f32, Option<(u8, u8, u8, u8)>);
+
 /// 读活窗口渲染器的实际几何/缩放/底色（全 `try_*`、不持锁外溢，headless 安全）。
-fn live_window_frame(window_id: u64) -> Option<((f32, f32), f32, Option<(u8, u8, u8, u8)>)> {
+fn live_window_frame(window_id: u64) -> Option<LiveWindowFrame> {
     let windows = crate::app::app::Application::peek_windows()?;
     let handle = {
         let guard = windows.try_read().ok()?;
@@ -99,7 +102,7 @@ fn resolve_frame_params(view_id: ViewId) -> Option<FrameParams> {
 /// 与 [`crate::common::asset_image`] 的 SVG 解码同口径：`alpha == 0` 保 RGB 为 0、
 /// `alpha == 255` 无需处理，其余按 `255/a` 还原，避免半透明边缘二次乘 alpha 变暗。
 fn unpremultiply_rgba(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a == 0 || a == 255 {
             continue;

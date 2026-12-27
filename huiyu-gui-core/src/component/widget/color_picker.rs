@@ -3,6 +3,18 @@
 //! SV 饱和度/明度面板、色相滑条、透明度滑条、预览色块、HEX/HSB/RGB 格式切换与数值显示
 //! 点击色块弹出面板，面板内拖拽取色，收起时若有变化则派发 @change（值为 hex 字符串）
 
+/// `render_value_box` 的参数包，避免长参数列表。
+pub struct RenderValueBoxArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub text: &'a str,
+    pub theme: &'a crate::theme::Theme,
+    pub font: &'a Font,
+    pub editing: bool,
+}
+
 use std::sync::{Arc, Mutex};
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -150,7 +162,7 @@ pub struct ColorPicker {
     /// 边框圆角
     pub border_radius: f32,
     // ===== §84 数值框键盘编辑态 =====
-    /// 正在编辑的数值框索引；透明度格的编号见 [`Self::alpha_field_index`]。
+    /// 正在编辑的数值框索引；透明度格的编号见 `Self::alpha_field_index`。
     #[bind(skip)]
     pub editing_field: Option<usize>,
     /// 编辑缓冲区（用户键入的原始文本，回车/失焦时解析回写）。
@@ -824,10 +836,7 @@ impl ColorPicker {
         ).with_font(font.clone());
         render.draw_shape(Shape::Text(ShapeAttr(chip_text_shape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
-        crate::common::icon_draw::draw_chevron(
-            render, chip_cx + chip_tw / 2.0 + 5.0, box_y + Self::BOX_H / 2.0,
-            3.0, 2.0, 1.4, theme.on_surface_color, b'd',
-        );
+        crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: chip_cx + chip_tw / 2.0 + 5.0, cy: box_y + Self::BOX_H / 2.0, half_w: 3.0, half_h: 2.0, w: 1.4, color: theme.on_surface_color, dir: b'd' });
 
         // 数值框：正在编辑的格子显示输入缓冲区（§84），否则显示当前颜色值。
         let (r, g, b) = (cr, cg, cb);
@@ -854,7 +863,7 @@ impl ColorPicker {
         for (i, txt) in value_texts.iter().enumerate() {
             let bx = start_x + i as f32 * (bw + gap);
             let editing = edit.map(|(f, _)| *f == i).unwrap_or(false);
-            Self::render_value_box(render, bx, box_y, bw, txt, &theme, &font, editing);
+            Self::render_value_box(RenderValueBoxArgs { render, x: bx, y: box_y, w: bw, text: txt, theme: &theme, font: &font, editing });
         }
 
         // 透明度百分比框
@@ -864,21 +873,13 @@ impl ColorPicker {
                 _ => format!("{}%", (vis.a * 100.0).round() as i32),
             };
             let editing = edit.map(|(f, _)| *f == alpha_idx).unwrap_or(false);
-            Self::render_value_box(render, panel_x + 196.0, box_y, 56.0, &pct, &theme, &font, editing);
+            Self::render_value_box(RenderValueBoxArgs { render, x: panel_x + 196.0, y: box_y, w: 56.0, text: &pct, theme: &theme, font: &font, editing });
         }
     }
 
     /// 渲染单个数值框（editing 时用主色边框标出当前输入目标）
-    fn render_value_box(
-        render: &mut dyn Render,
-        x: f32,
-        y: f32,
-        w: f32,
-        text: &str,
-        theme: &crate::theme::Theme,
-        font: &Font,
-        editing: bool,
-    ) {
+    fn render_value_box(args: RenderValueBoxArgs<'_>) {
+    let RenderValueBoxArgs { render, x, y, w, text, theme, font, editing } = args;
         let rect = Rectangle::new_with_radius(
             x as i32, y as i32, w as i32, Self::BOX_H as i32,
             Radius::new_with_same(Unit::Px(3)),

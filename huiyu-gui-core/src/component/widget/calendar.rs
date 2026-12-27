@@ -684,12 +684,9 @@ impl Widget for Calendar {
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         // 本组件未派生 BindableWidget，可绑定字段需在此逐个接手，否则 `{{}}` 绑定与设计器实时编辑会默默失效
-        match attr_name {
-            "clearable" => {
-                self.clearable = crate::ui::attr_parse::parse_bool(value);
-                return;
-            }
-            _ => {}
+        if attr_name == "clearable" {
+            self.clearable = crate::ui::attr_parse::parse_bool(value);
+            return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
     }

@@ -1,6 +1,30 @@
 //! 通用对话框模块
 //! 支持模态/非模态对话框，通过 Overlay 层渲染，可覆盖兄弟组件
 
+/// `emit_horizontal` 的参数包，避免长参数列表。
+/// `emit_vertical` 的参数包，避免长参数列表。
+pub struct EmitVerticalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+    pub chain: &'a mut Vec<String>,
+}
+
+pub struct EmitHorizontalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+    pub chain: &'a mut Vec<String>,
+}
+
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr, render_child_in_alpha};
 use crate::event::event::{Event, EventType};
@@ -63,7 +87,7 @@ pub struct DialogChild {
 /// ======================== ：内置按钮 chrome 的几何常量 ========================
 ///
 /// 下面每个数都是**改造前写死在两段绘制/命中代码里的字面量**收口而来的具名版：
-/// 缺省档（`button-width: 70`、面板宽 ≥ 170）下 [`Dialog::button_slots`] 算出的坐标
+/// 缺省档（`button-width: 70`、面板宽 ≥ 170）下 `Dialog::button_slots` 算出的坐标
 /// 与改造前的 `x + width - 160` / `x + width - 80` / `y + height - 45` **逐位相等**，
 /// 于是本批改判据只动「文字在槽内怎么摆」，不动「槽在面板哪儿」。
 ///
@@ -178,7 +202,7 @@ pub struct Dialog {
     /// 内容子树的继承底色映射（`component.id → BgSource`）。
     ///
     /// 由 [`build_content_children`](Dialog::build_content_children) 每次重建时重算（seed = 面板自身底色，
-    /// 未声明时为主题浮层量），供 [`create_and_push`](Dialog::create_and_push) 逐项注入。与
+    /// 未声明时为主题浮层量），供 `create_and_push`` 逐项注入。与
     /// ScrollView / Tab 内层同构 —— 以前这里是空的，所以弹窗里每条 Label 都退回 `surface_color`（白）。
     pub content_bg_map: std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
@@ -272,7 +296,7 @@ impl Dialog {
     // ======================== ：内置按钮几何出口 ========================
 
     /// 生效的内置按钮宽度（`button-width` 未声明时取 [`DIALOG_BUTTON_WIDTH`]）。
-    /// 这里只钳下限；上限要看面板宽，故留给 [`Self::button_slots`]。
+    /// 这里只钳下限；上限要看面板宽，故留给 `Self::button_slots`。
     pub fn button_width_px(&self) -> f32 {
         self.button_width.unwrap_or(DIALOG_BUTTON_WIDTH).max(DIALOG_BUTTON_MIN_WIDTH)
     }
@@ -941,7 +965,7 @@ impl Dialog {
             self.emit_subtree(&children[0], cx, cy, cw, ch, &mut Vec::new());
         } else {
             // 隐式竖排：space 默认 8，逐个子件按 VLayout 布局，容器级声明取宿主节点
-            self.emit_vertical(host, children, cx, cy, cw, ch, 8.0, &mut Vec::new());
+            self.emit_vertical(EmitVerticalArgs { container: host, kids: children, x: cx, y: cy, w: cw, h: ch, space: 8.0, chain: &mut Vec::new() });
         }
         self.position_children();
     }
@@ -959,11 +983,11 @@ impl Dialog {
             // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
             // `padding-left/top/right/bottom` 在对话框内容里静默失效）。
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_vertical(EmitVerticalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_horizontal(EmitHorizontalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
         } else if layout_util::is_stack_family(tag) {
             // 同族扩散面：叠放族此前在本白名单里没有分支 ⇒ 一路掉到下面的叶子分支，
             // 只 `create_and_push` 出容器自身（背景/边框照画），页子件**一个都不建**。
@@ -992,7 +1016,8 @@ impl Dialog {
     /// 此前这里只做 space/weight/padding，子件恒贴内容框左上角，同一份声明写在顶层 VLayout
     /// 上却由 `locate.rs` 生效。缺省档（未声明时的 `(0, 0)` 与 `"left"`）逐字等于改造前行为：
     /// 未写宽度的子件本就撑满内容框，`h_shift` 无余量可移，恒返 0。
-    fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    fn emit_vertical(&mut self, args: EmitVerticalArgs<'_>) {
+    let EmitVerticalArgs { container, kids, x, y, w, h, space, chain } = args;
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -1014,8 +1039,7 @@ impl Dialog {
         let main_slack = if mp_height_present { 0.0 } else { weight_available };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_y = y + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             // 先定交叉轴宽度，再量主轴高度：`height: wrap_content` 的多行 Label 需要
             // **实际落位宽度**才能算准行数（`size_or` 的无上下文版本会让多行说明文字
             // 回退单行高、溢出压到后续兄弟，见 [`layout_util::size_or_w`] 注释）。
@@ -1035,7 +1059,6 @@ impl Dialog {
             let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
             self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_y += child_h;
-            placed += 1;
         }
     }
 
@@ -1047,7 +1070,8 @@ impl Dialog {
     ///
     /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
-    fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    fn emit_horizontal(&mut self, args: EmitHorizontalArgs<'_>) {
+    let EmitHorizontalArgs { container, kids, x, y, w, h, space, chain } = args;
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -1068,8 +1092,7 @@ impl Dialog {
         let main_slack = if mp_width_present { 0.0 } else { remaining };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_x = x + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -1087,7 +1110,6 @@ impl Dialog {
             let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
             self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_x += child_w;
-            placed += 1;
         }
     }
 
@@ -1164,7 +1186,7 @@ impl Dialog {
 
     /// 下钻设置内容子组件属性（{{}} 绑定推送到 Dialog 内部组件时经 registry 兜底调用）
     ///
-    /// `text` 推送到**多行 Label** 时额外触发一次重排（[`Self::reflow_after_text_change`]）：
+    /// `text` 推送到**多行 Label** 时额外触发一次重排（`Self::reflow_after_text_change`）：
     /// 绑定文本（如 ecg-mis VIP 密码框的 `{{vip_pwd_hint}}` / `{{vip_pwd_error}}`）在建件期
     /// 还是 `Interpolation`、拿不到真实内容，盒高按单行（或兜底）落位；文本在开框前后才
     /// 经本口推入，若只改字符串不重排，说明文字按真实宽度软换行后溢出盒外、压到后续
@@ -1494,7 +1516,7 @@ impl Widget for Dialog {
     }
 
     ///  交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：按内容子件**树序**，
-    /// 命中 [`focus_util::is_focusable_tag`] 者入列；子件再套容器时下钻其 `focusable_inner_ids`——
+    /// 命中 `focus_util::is_focusable_tag` 者入列；子件再套容器时下钻其 `focusable_inner_ids`——
     /// 浮层内部件**不进主注册表**，K1 的 `collect_focus_chain` 收不到，只能经本钩子交出（判据 1 封闭作用域来源）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
@@ -1515,7 +1537,7 @@ impl Widget for Dialog {
         self.content_children.iter().map(|dc| (dc.id, dc.widget.clone())).collect()
     }
 
-    /// 命中口径与 [`Self::hit_content_child`] 逐字一致：子件坐标已是窗口绝对坐标
+    /// 命中口径与 `Self::hit_content_child` 逐字一致：子件坐标已是窗口绝对坐标
     ///（= 面板原点 + `base_x/base_y`），无需再加宿主偏移。
     fn host_content_hit(&self, x: f32, y: f32) -> bool {
         if !self.is_visible {

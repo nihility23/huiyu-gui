@@ -13,6 +13,49 @@
 //! 与  的 `GridLayout` 的分别：那是**静态容器**（子件写死在 DSL 里、无模型、无虚拟化），
 //! 本件是**模型驱动 + 虚拟化**（一万张卡片只遍历屏幕上那两三行）。
 
+/// `render_cell_image` 的参数包，避免长参数列表。
+/// `render_cell_label` 的参数包，避免长参数列表。
+/// `render_fallback_text` 的参数包，避免长参数列表。
+/// `render_delegate` 的参数包，避免长参数列表。
+struct RenderDelegateArgs<'a> {
+    render: &'a mut dyn Render,
+    node: &'a Component,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    index: usize,
+}
+
+pub struct RenderFallbackTextArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub cx: f32,
+    pub cy: f32,
+    pub cw: f32,
+    pub ch: f32,
+    pub index: usize,
+}
+
+pub struct RenderCellLabelArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub node: &'a Component,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub index: usize,
+}
+
+pub struct RenderCellImageArgs<'a> {
+    pub render: &'a mut dyn Render,
+    pub node: &'a Component,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub index: usize,
+}
+
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
@@ -57,7 +100,7 @@ pub use huiyu_gui_ui::tree::tokenizer::{
 
 /// 委托单元的渲染档位（DSL `delegate-mode`）。
 ///
-/// - [`DelegateMode::Draw`]（缺省）：单元由宿主**自绘**——[`GridView::render_delegate`] 按 tag 白名单
+/// - [`DelegateMode::Draw`]（缺省）：单元由宿主**自绘**——`GridView::render_delegate` 按 tag 白名单
 ///   画 Label / Image / 一层容器。一万个单元也只有一份 `Component` 树，快且省内存；代价是白名单外
 ///   的标签不会落屏（会提示一次），且单元内不能有交互件与伪类。
 /// - [`DelegateMode::Widgets`]：单元是**真实件**——工厂按 [`GridView::visible_cells`] 的窗口把委托模板
@@ -88,6 +131,8 @@ pub enum GridSyncAction {
 ///
 /// 状态口径与 List 的  保持一致：**选中按源数据下标存**（本件暂无排序/过滤代理，
 /// 源下标 == 视图单元号），**悬停按视图单元号存**（鼠标位置的投影），@click 回调报源下标。
+/// 行顶坐标缓存：`(列数, 行高, 行数, 行顶列表)`。
+type RowTopsCache = (usize, f32, usize, Arc<Vec<f32>>);
 pub struct GridView {
     /// DSL 字符串 id（供命令式定位）。
     pub id: String,
@@ -160,7 +205,7 @@ pub struct GridView {
     /// 变高行顶缘缓存（§25 建议 4「单元高度按数据插值」）：`Some` = 模板高度是数据插值
     /// （如 `height: {{text_h}}`），行步进逐行可变，顶缘前缀表按 (列数, 宽度, 单元数) 记账，
     /// 数据 / 模板 / 几何任一变化即失效重建；`None` = 等距档（走基座原式，零回归）。
-    row_tops_cache: RefCell<Option<(usize, f32, usize, Arc<Vec<f32>>)>>,
+    row_tops_cache: RefCell<Option<RowTopsCache>>,
 }
 
 impl GridView {
@@ -281,7 +326,7 @@ impl GridView {
         self.injected_window
     }
 
-    /// 本次该注入的单元窗口 = 可视区间**上下各多烘 [`BAKE_BUFFER_ROWS`] 行**。
+    /// 本次该注入的单元窗口 = 可视区间**上下各多烘 `BAKE_BUFFER_ROWS` 行**。
     ///
     /// 为什么不是“可视区间要多少烘多少”：注入件的代价不在数量，而在**整树重建**（一次 `locate` +
     /// 全量 `build_widgets_for_view_sync`，实测约 1.6–2ms）。按可视区间精确烘，滚轮每跨一行就重建
@@ -353,7 +398,7 @@ impl GridView {
         self.baked_offset = self.scroll_offset;
     }
 
-    /// 真实件档：单元不由本件自绘，故 [`GridView::render`] 只铺底；外框与滚动条挪到注入件**之上**
+    /// 真实件档：单元不由本件自绘，故 `GridView::render` 只铺底；外框与滚动条挪到注入件**之上**
     /// 由 [`GridView::draw_top_chrome`] 画。自绘档不存在这个问题（它本来就是先铺底再逐格画）。
     pub fn draw_delegate_backdrop(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
@@ -920,8 +965,8 @@ impl GridView {
             }
 
             match &self.delegate {
-                Some(template) => self.render_delegate(render, template, cx, cy, cw, ch, index),
-                None => self.render_fallback_text(render, cx, cy, cw, ch, index),
+                Some(template) => self.render_delegate(RenderDelegateArgs { render, node: template, x: cx, y: cy, w: cw, h: ch, index }),
+                None => self.render_fallback_text(RenderFallbackTextArgs { render, cx, cy, cw, ch, index }),
             }
         }
 
@@ -931,7 +976,8 @@ impl GridView {
 
     /// 无委托模板时的兜底：把 `display_value` 居中画在单元里（空数据时退化为单元序号，
     /// 与 List 无模板时的既有口径一致）。
-    fn render_fallback_text(&self, render: &mut dyn Render, cx: f32, cy: f32, cw: f32, ch: f32, index: usize) {
+    fn render_fallback_text(&self, args: RenderFallbackTextArgs<'_>) {
+    let RenderFallbackTextArgs { render, cx, cy, cw, ch, index } = args;
         let theme = crate::theme::get_theme();
         let text = self
             .get_item_display_value(index)
@@ -950,10 +996,11 @@ impl GridView {
     ///
     /// 主轴分布复用 `layout_util`（`space` / `padding-*` / `justify-content` / 权重），
     /// 交叉轴复用 `layout_util::v_shift`/`h_shift` ⇒ 与 List 行模板同一套对齐口径，不再各写一份。
-    fn render_delegate(&self, render: &mut dyn Render, node: &Component, x: f32, y: f32, w: f32, h: f32, index: usize) {
+    fn render_delegate(&self, args: RenderDelegateArgs<'_>) {
+    let RenderDelegateArgs { render, node, x, y, w, h, index } = args;
         match node.tag.as_str() {
-            "Label" | "Text" => self.render_cell_label(render, node, x, y, w, h, index),
-            "Image" => self.render_cell_image(render, node, x, y, w, h, index),
+            "Label" | "Text" => self.render_cell_label(RenderCellLabelArgs { render, node, x, y, w, h, index }),
+            "Image" => self.render_cell_image(RenderCellImageArgs { render, node, x, y, w, h, index }),
             "Layout" | "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
                 // 容器自身底纹（如卡片色块）
                 if let Some(bg) = node
@@ -1071,7 +1118,7 @@ impl GridView {
                         let shift = layout_util::h_shift(kid, node, "center", inner_w, kw);
                         (inner_x + shift, cursor)
                     };
-                    self.render_delegate(render, kid, kx, ky, kw, kh, index);
+                    self.render_delegate(RenderDelegateArgs { render, node: kid, x: kx, y: ky, w: kw, h: kh, index });
                     cursor += if horizontal { kw } else { kh };
                     if i + 1 < kids.len() {
                         cursor += space + extra;
@@ -1096,7 +1143,8 @@ impl GridView {
     }
 
     /// 单元内 `Label`：文本走 List 的同一套插值（`$index` / `$name` / `$字段` / `{{字段}}`）。
-    fn render_cell_label(&self, render: &mut dyn Render, node: &Component, x: f32, y: f32, w: f32, h: f32, index: usize) {
+    fn render_cell_label(&self, args: RenderCellLabelArgs<'_>) {
+    let RenderCellLabelArgs { render, node, x, y, w, h, index } = args;
         let theme = crate::theme::get_theme();
         let raw = node
             .attributes
@@ -1160,7 +1208,8 @@ impl GridView {
     }
 
     /// 单元内 `Image`：`src` 支持 `$字段` 插值，Contain 等比缩放居中（与 List 行内图标同口径）。
-    fn render_cell_image(&self, render: &mut dyn Render, node: &Component, x: f32, y: f32, w: f32, h: f32, index: usize) {
+    fn render_cell_image(&self, args: RenderCellImageArgs<'_>) {
+    let RenderCellImageArgs { render, node, x, y, w, h, index } = args;
         let raw = node
             .attributes
             .get("src")

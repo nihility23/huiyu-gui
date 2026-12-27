@@ -282,8 +282,7 @@ mod tests {
         assert_eq!(reg.focused_widget_id(), Some(chain[0]), "链尾 Tab 应环绕至链首");
 
         // Shift-Tab 反向：链首 → 链尾。
-        let mut shift = KeyMods::default();
-        shift.shift = true;
+        let shift = KeyMods { shift: true, ..Default::default() };
         reg.handle_key_event("Tab", shift);
         assert_eq!(reg.focused_widget_id(), Some(chain[chain.len() - 1]), "Shift-Tab 应反向环绕");
 

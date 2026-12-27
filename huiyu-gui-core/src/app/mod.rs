@@ -6,6 +6,8 @@
 //! winit 事件循环接缝（阻塞/非阻塞回调、建窗、运行时 Executor）已拆入
 //! 独立成员：`huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` / `huiyu-gui-platform-web`。
 
+// 保留历史公共路径，不重命名模块
+#[allow(clippy::module_inception)]
 pub mod app;
 ///  声明式 Action 注册表（进程级）：视图内 `Action` 结构标签构建期折叠进此表，
 /// 供 `Button`/`MenuItem`/`ToolButton` 以 `action:` 引用同一 id ⇒ 同一 handler + 同一快捷键。
@@ -40,5 +42,5 @@ pub(crate) mod watchdog;
 pub mod nav_context;
 ///  命令行 argv 预解析（`--hy-*` 框架预留 / `--` 透传 / 其余入应用可读表）+ 进程级应用参数。
 pub mod argv;
-///  单实例（桌面专属）：loopback TCP 锁、次实例 argv 转发、首实例 accept 线程投 [`UserEvent::SecondaryArgs`]。
+///  单实例（桌面专属）：loopback TCP 锁、次实例 argv 转发、首实例 accept 线程投 `UserEvent::SecondaryArgs`。
 pub mod single_instance;

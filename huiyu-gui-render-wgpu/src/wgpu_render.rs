@@ -28,6 +28,28 @@
 //! WebGPU Surface，走同一 `GpuPresent` 直出；web 默认已由 tiny-skia 切至本后端（与桌面默认
 //! 仍 tiny-skia 相反）。本后端与 tiny-skia 互斥：开 `wgpu` 时依赖图内无 CPU 光栅。
 
+/// `image_entry` 的参数包，避免长参数列表。
+/// `write_glyph` 的参数包，避免长参数列表。
+pub struct WriteGlyphArgs<'a> {
+    pub queue: &'a wgpu::Queue,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub data: &'a [u8],
+    pub bpr: u32,
+}
+
+struct ImageEntryArgs<'a> {
+    key: Option<ImageKey>,
+    src: Option<&'a Arc<Vec<u8>>>,
+    data: &'a [u8],
+    width: u32,
+    height: u32,
+    premul: bool,
+    alpha: u8,
+}
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -359,7 +381,8 @@ impl Atlas {
     }
 
     /// 上传一帧覆盖度到 atlas 的 `(x,y)` 子矩形（`data` 行按 `bpr` 对齐，R8 单通道）。
-    fn write_glyph(&self, queue: &wgpu::Queue, x: u32, y: u32, w: u32, h: u32, data: &[u8], bpr: u32) {
+    fn write_glyph(&self, args: WriteGlyphArgs<'_>) {
+    let WriteGlyphArgs { queue, x, y, w, h, data, bpr } = args;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -438,7 +461,7 @@ impl PersistentBuffer {
         // `write_buffer` 要求长度按 COPY_BUFFER_ALIGNMENT(4) 对齐：顶点/索引/Uniform 本就都是
         // 4 字节的整数倍，这里的补齐只为异常输入（如按半字节打包的自定义数据）兜底。
         let aligned;
-        let bytes = if data.len() % 4 == 0 {
+        let bytes = if data.len().is_multiple_of(4) {
             data
         } else {
             let mut v = data.to_vec();
@@ -452,6 +475,12 @@ impl PersistentBuffer {
 }
 
 /// wgpu GPU 光栅后端。
+/// 文本宽度缓存键：`(文本, 字号 bits, 加粗, 斜体, 字体族)`。
+type TextWidthCacheKey = (String, u32, bool, bool, Option<String>);
+/// 文本排版缓存键：`(文本, 字体族, 字号 bits, 字重, 样式, 最大宽, 行高)`。
+type TextLayoutCacheKey = (String, String, u32, u16, String, u32, Option<u32>);
+/// 文本排版缓存值：字形条目 `(CacheKey, x, y)` 列表。
+type TextLayoutCacheValue = Arc<Vec<(CacheKey, i32, i32)>>;
 pub struct WgpuRender {
     ctx: GpuContext,
     width: u32,
@@ -522,8 +551,8 @@ pub struct WgpuRender {
     text_vertices: Vec<TextVertex>,
     text_indices: Vec<u32>,
     /// 文本宽度测量缓存（与光栅解耦，纯 CPU shaping）：`(文本, 字号 bits, 加粗, 斜体, 字体族)` → 逻辑宽。
-    text_width_cache: Mutex<HashMap<(String, u32, bool, bool, Option<String>), f32>>,
-    text_layout_cache: HashMap<(String, String, u32, u16, String, u32, Option<u32>), Arc<Vec<(CacheKey, i32, i32)>>>,
+    text_width_cache: Mutex<HashMap<TextWidthCacheKey, f32>>,
+    text_layout_cache: HashMap<TextLayoutCacheKey, TextLayoutCacheValue>,
     /// 命令合并（**已固化恒开**，原 `HYGUI_GPU_BATCH` 环境变量旋钮删除；单测直接改字段做 A/B）。
     batch_enabled: bool,
     /// 文本布局缓存（**已固化恒开**，原 `HYGUI_GPU_TEXT_CACHE` 环境变量旋钮删除；单测直接改字段做 A/B）。
@@ -910,7 +939,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         drop(mapped);
         buffer.unmap();
-        if bgra { for px in rgba.chunks_exact_mut(4) { px.swap(0, 2); } }
+        if bgra { for px in rgba.as_chunks_mut::<4>().0 { px.swap(0, 2); } }
         Ok(rgba)
     }
 
@@ -1319,7 +1348,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     ///
     /// `src` 是 `key` 那份像素的源 `Arc`（与 [`ImageKey`] 第一位同源），用于 [`CachedImage`] 判活：
     /// **传了 key 就必须传 src**，否则缓存无从判定「同地址是否同图」而宁可不缓存。
-    fn image_entry(&mut self, key: Option<ImageKey>, src: Option<&Arc<Vec<u8>>>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
+    fn image_entry(&mut self, args: ImageEntryArgs<'_>) -> Arc<ImageEntry> {
+    let ImageEntryArgs { key, src, data, width, height, premul, alpha } = args;
         if let Some(k) = key {
             // 命中需同时满足「键相同」与「源仍存活」：后者排除了地址复用导致的陈旧纹理，
             // 这正是摄像头/视频预览偶发卡历史帧的根因（M104·S1 修复的正是它）。
@@ -1442,7 +1472,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             queue.write_texture(target, data, layout, extent);
             return;
         }
-        if self.shader_premultiply && self.premultiply_pipeline.is_some() && (!premul || alpha != 255) && data.len() >= src_bpr * height as usize {
+        if self.shader_premultiply && (!premul || alpha != 255) && data.len() >= src_bpr * height as usize
+            && let Some(premul_pipeline) = self.premultiply_pipeline.as_ref()
+        {
             let renew = self.raw_upload_texture.as_ref().is_none_or(|t| t.width() != width || t.height() != height);
             if renew {
                 self.raw_upload_texture = Some(self.ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -1456,7 +1488,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             queue.write_buffer(&self.premultiply_params, 0, bytemuck::cast_slice(&[u32::from(premul), alpha as u32, 0, 0]));
             let raw_view = raw.create_view(&Default::default());
             let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None, layout: &self.premultiply_pipeline.as_ref().unwrap().get_bind_group_layout(0), entries: &[
+                label: None, layout: &premul_pipeline.get_bind_group_layout(0), entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&raw_view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&entry._view) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.premultiply_params.as_entire_binding() },
@@ -1593,7 +1625,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             Some(s) => s,
             None => return,
         };
-        let entry = self.image_entry(key, src, data, iw, ih, premul, alpha);
+        let entry = self.image_entry(ImageEntryArgs { key, src, data, width: iw, height: ih, premul, alpha });
         let sf = self.scale_factor.max(f32::MIN_POSITIVE);
         let (rw, rh) = (self.width as f32, self.height as f32);
         let (x0, y0) = (dst.0 * sf, dst.1 * sf);
@@ -2262,7 +2294,7 @@ fn ensure_glyph(
             }
         }
     }
-    atlas.write_glyph(queue, ax, ay, w, h, &buf, bpr);
+    atlas.write_glyph(WriteGlyphArgs { queue, x: ax, y: ay, w, h, data: &buf, bpr });
     Some(GlyphInfo { x: ax, y: ay, w, h, left: image.placement.left, top: image.placement.top })
 }
 
@@ -2373,7 +2405,7 @@ impl Render for WgpuRender {
                 let (cx, cy) = (g.center.x as f32, g.center.y as f32);
                 let r = g.radius as f32;
                 let pts = arc_pts(cx, cy, r, g.start_angle, g.end_angle);
-                let path = build_open(&[pts.clone()]);
+                let path = build_open(std::slice::from_ref(&pts));
                 let bbox = bbox_of(&pts);
                 let clip = self.clip_for(&a.1);
                 self.paint_path(&path, bbox, &a.1, false, clip);
@@ -2486,8 +2518,8 @@ impl Render for WgpuRender {
         self.rendered = false;
         self.pending = false;
         self.flush_shapes();
-        let cw = (old_fb.width().min(width)).max(0);
-        let ch = (old_fb.height().min(height)).max(0);
+        let cw = old_fb.width().min(width);
+        let ch = old_fb.height().min(height);
         if cw > 0 && ch > 0 {
             let mut enc = self
                 .ctx
@@ -3741,7 +3773,7 @@ mod readback_tests {
     /// 经图像合成路径回读会接近纯白（实测 (254,254)），帧内容核对就失去意义。
     fn opaque_frame(v: u8, px: usize) -> Vec<u8> {
         let mut d = vec![0u8; px];
-        for c in d.chunks_exact_mut(4) {
+        for c in d.as_chunks_mut::<4>().0 {
             c[0] = v;
             c[1] = v;
             c[2] = v;

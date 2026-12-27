@@ -625,9 +625,7 @@ impl SpeedDial {
                     None => continue,
                 };
                 let is_hover = hovered == Some(i);
-                let base_bg = item
-                    .background_color
-                    .unwrap_or_else(|| item_bg);
+                let base_bg = item.background_color.unwrap_or(item_bg);
                 let fill = if is_hover { item_hover_bg } else { base_bg };
 
                 let fg = if item.enabled {

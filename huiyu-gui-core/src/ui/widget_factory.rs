@@ -2,6 +2,59 @@
 //! 提供视图注册、组件管理、事件处理和渲染的核心功能
 //! 是 UI 系统的中枢模块，负责协调视图、组件和渲染之间的关系
 
+/// `expand_repeaters_in` 的参数包，避免长参数列表。
+/// `repeater_incremental_plan` 的参数包，避免长参数列表。
+/// `build_widgets_recursive` 的参数包，避免长参数列表。
+struct BuildWidgetsRecursiveArgs<'a> {
+    components: &'a [Component],
+    layout_results: &'a [LayoutResult],
+    registry: &'a mut WidgetRegistry,
+    callback_handlers: &'a mut HashMap<(u64, EventType), String>,
+    bindings: &'a mut HashMap<String, u64>,
+    reverse_bindings: &'a mut HashMap<u64, String>,
+    options_bindings: &'a mut Vec<(String, u64)>,
+    attr_bindings: &'a mut HashMap<u64, Vec<(String, String)>>,
+    layout_bindings: &'a mut HashMap<u64, Vec<(String, String)>>,
+    dpi: f32,
+    bg_map: &'a HashMap<u64, crate::component::widget::label::BgSource>,
+    parent_id: Option<u64>,
+}
+
+pub struct RepeaterIncrementalPlanArgs<'a> {
+    pub updates: &'a [(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
+    pub old_sigs: &'a HashMap<u64, String>,
+    pub old_index: &'a HashMap<u64, (u64, usize)>,
+    pub new_index: &'a HashMap<u64, (u64, usize)>,
+    pub enclosing: &'a HashMap<u64, (u64, usize)>,
+    pub state: &'a HashMap<u64, RepeaterRenderState>,
+    pub components: &'a [Component],
+    pub page_size: usize,
+}
+
+struct ExpandRepeatersInArgs<'a> {
+    children: &'a mut Vec<Component>,
+    source: &'a ItemSource<'a>,
+    repeater_state: &'a mut HashMap<u64, RepeaterRenderState>,
+    parent_tag: Option<&'a str>,
+    depth: usize,
+    enclosing: Option<(u64, usize)>,
+    changed: &'a mut bool,
+    index_map: &'a mut HashMap<u64, (u64, usize)>,
+    enclosing_map: &'a mut HashMap<u64, (u64, usize)>,
+    items_log: &'a mut HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
+}
+
+pub struct RegisterDialogInnerBindingsArgs<'a> {
+    pub components: &'a [Component],
+    pub bindings: &'a mut HashMap<String, u64>,
+    pub reverse_bindings: &'a mut HashMap<u64, String>,
+    pub options_bindings: &'a mut Vec<(String, u64)>,
+    pub callback_handlers: &'a mut HashMap<(u64, EventType), String>,
+    pub attr_bindings: &'a mut HashMap<u64, Vec<(String, String)>>,
+    pub layout_bindings: &'a mut HashMap<u64, Vec<(String, String)>>,
+    pub include_click: bool,
+}
+
 use std::sync::Arc;
 use std::sync::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
@@ -203,7 +256,7 @@ pub struct RepeaterDelta {
     /// 本轮新出现的注入 id（右有左无）：C 侧走全路径建件并登记四张绑定表。
     pub created: Vec<u64>,
     /// 两侧都在的 id。⚠ 它**只代表 id 层面可复用**——件表里有没有实例要 C 用 `registry.get(id)`
-    /// 复核，内容有没有变更要 A 的烘值指纹才知道（口径见 [`WidgetFactory::diff_repeater_slots`]）。
+    /// 复核，内容有没有变更要 A 的烘值指纹才知道（口径见 `WidgetFactory::diff_repeater_slots`）。
     pub survivor: Vec<u64>,
     /// 左有右无的 id：C 侧摘 registry 条目与 attr/options/layout/data 四张绑定表登记。
     pub removed: Vec<u64>,
@@ -216,7 +269,7 @@ pub struct RepeaterDelta {
     /// **M106·X1**：锚点所在的**直接父宿主**节点 id（仅 `ScrollView`；`None` = 锚点不在任何宿主内层）。
     ///
     /// 由闸门判据⑧ 沿祖先链算出后随差分交下来，C 据此决定走不走「通知宿主」那条腿（见
-    /// [`Self::build_widgets_incremental_for_view_sync`]）。放进本结构而不是让 C 自己重算，是因为
+    /// `Self::build_widgets_incremental_for_view_sync`）。放进本结构而不是让 C 自己重算，是因为
     /// 「能不能增量」与「怎么落地」必须是**同一个判定**的两半：两处各自 `find_host_chain` 一旦漂移
     /// （一边收表、一边不收），出来的不是慢一点的等价画面，而是两档不等价的画面。
     /// ⚠ 只由闸门填充：绕过闸门手造一个 `RepeaterDelta` 的调用方拿到的是 `None`，即「按顶层件表做」。
@@ -398,6 +451,12 @@ pub struct MinReplay {
 
 /// 视图信息结构体
 /// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
+/// 已应用的布局快照：`(属性覆盖表, 窗口宽, 窗口高)`。
+pub type AppliedLayout = (HashMap<u64, Vec<(String, String)>>, u32, u32);
+/// 重建后 survivor 分类：`(可复用 id, 待重建 id, 宿主内层 id)`。
+type RebuildSurvivorIds = (Vec<u64>, Vec<u64>, Vec<u64>);
+/// 定位结果：`(布局列表, 可选的 persistent inset)`。
+type LocateContentResult = (Vec<huiyu_gui_ui::tree::locate::LayoutResult>, Option<(f32, f32, f32, f32)>);
 pub struct ViewInfo {
     /// 视图唯一标识符
     pub id: ViewId,
@@ -436,7 +495,7 @@ pub struct ViewInfo {
     /// 上一次 [`WidgetFactory::apply_layout_bindings`] 实际应用的布局绑定解析值 + 当时的窗口尺寸。
     /// 用于变更检测：解析值与窗口尺寸均未变时跳过「整树重建」——否则每帧回调（如常驻帧 tick）
     /// 后都会触发一次全量重排/重建，造成严重性能损耗与交互态抖动。
-    pub applied_layout: Option<(HashMap<u64, Vec<(String, String)>>, u32, u32)>,
+    pub applied_layout: Option<AppliedLayout>,
     ///  **字段倒排索引**：字段名 → 绑它的 (组件, 属性, 原文) 列表。
     ///
     /// 与 `attr_bindings`/`layout_bindings` 的关系是**派生**，不是并列维护：本表由
@@ -476,7 +535,7 @@ pub struct ViewInfo {
     /// [`apply_baked_attrs_if_changed`]: crate::component::widget::widget_trait::apply_baked_attrs_if_changed
     pub(crate) baked_fingerprints: HashMap<u64, Vec<(String, String)>>,
     /// 保存 List 组件的数据（用于 resize 重建后恢复）
-    /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
+    /// 存储 Arc&lt;dyn ListItemData&gt; 保留原始类型信息，恢复时调用原始类型的 clone_any()
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
     /// 保存 Tree 组件的数据（用于 resize 重建后恢复）
     pub tree_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>>>,
@@ -588,7 +647,7 @@ impl ViewInfo {
         self
     }
 
-    /// 设置布局属性绑定（builder 风格，紧接 [`with_view_data`] 调用）。
+    /// 设置布局属性绑定（builder 风格，紧接 `with_view_data` 调用）。
     pub fn with_layout_bindings(mut self, layout_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
         self.layout_bindings = layout_bindings;
         // 失效点：布局绑定的字段集也进了倒排索引（B3 的前置门要用），一并作废。
@@ -925,6 +984,12 @@ impl ViewRegistry {
     }
 }
 
+impl Default for ViewRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 static VIEW_REGISTRY: Lazy<Arc<RwLock<ViewRegistry>>> = Lazy::new(|| {
     Arc::new(RwLock::new(ViewRegistry::new()))
 });
@@ -1072,7 +1137,8 @@ fn attr_text(map: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
 ///
 /// 锁序：本表是**叶子锁**——临界区内只碰 `HashMap`，绝不取 `VIEW_REGISTRY` / `view_ref` /
 /// `widget_registry`（补做的 `set_field` 在锁外做），故与任何既有锁嵌套都不构成反转。
-static PENDING_INPUT_SYNC: Lazy<RwLock<HashMap<ViewId, Vec<(String, String)>>>> =
+type PendingInputSync = HashMap<ViewId, Vec<(String, String)>>;
+static PENDING_INPUT_SYNC: Lazy<RwLock<PendingInputSync>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 
 /// 「表里是否可能有条目」的原子旁路：常态为空 ⇒ 每轮回调只付一次 relaxed 读，不去抢表锁。
@@ -1183,7 +1249,7 @@ static INPUT_EDIT_GUARD: huiyu_gui_common::knob::TriKnob =
 /// 文本输入控件是否应在此刻**拒绝**一次 model→widget 的覆盖。
 ///
 /// 三个条件缺一不可，各自挡掉一类误伤：
-/// - [`INPUT_EDIT_GUARD`] 关 ⇒ 一律放行（逃生阀，行为与改动前逐字一致）；
+/// - `INPUT_EDIT_GUARD` 关 ⇒ 一律放行（逃生阀，行为与改动前逐字一致）；
 /// - 不在重放作用域 ⇒ 应用主动 `set_widget_attr` / DSL 构建期初值一律照旧生效（零回归）；
 /// - 控件自报「焦点内且自上次推入后有过编辑」⇒ 才跳过（失焦即解除，见各控件 `set_focused`）。
 pub fn should_guard_text_edit(editing_and_focused: bool) -> bool {
@@ -1351,7 +1417,7 @@ impl WidgetFactory {
                     None
                 }
             })
-            .map(|s| s.clone());
+            .cloned();
         // ③ 兜底：仅 Click 的 value 才算 handler 名（List 子件点击 / Dialog 子件路由等）。
         //    键盘 / 输入 / 变化等事件的 value 是按键名或数据，不得当 handler——逐键打
         //    「回调无人处理」并污染停摆快照键名。收口判据见 `value_is_handler_name`。
@@ -1394,8 +1460,8 @@ impl WidgetFactory {
     ///
     /// ⚠ **唯一需要区分「受理 / 跑完」的是泵侧紧接着要做收尾的地方**（点击派发后的
     /// `sync_view_data` + 渲染）：那种收尾在已入队的事件上做的全是「回调前」的状态，白付一次
-    /// 整表数据回灌并逼出一帧陈旧重绘。这类调用点请改用 [`Self::dispatch_event_status`]，
-    /// 只在 [`DispatchOutcome::RanInline`]（无 TaskOps 槽位的串行兜底）时保留原有收尾。
+    /// 整表数据回灌并逼出一帧陈旧重绘。这类调用点请改用 `Self::dispatch_event_status`，
+    /// 只在 `DispatchOutcome::RanInline`（无 TaskOps 槽位的串行兜底）时保留原有收尾。
     ///
     /// 返回是否命中 handler（false = 该件未注册此事件回调，调用方据此决定是否继续冒泡）。
     pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool {
@@ -1494,7 +1560,7 @@ impl WidgetFactory {
     ///
     /// 返回 `false` 的三种情形：该视图不存在 / 该 `id:` 当前寻不到（未写 `id:`、宿主缓存未建、
     /// 已被整树重建淘汰）/ 该件未注册这一事件的回调。后一种与 [`Self::trigger_event`] 同语义，
-    /// **不**代表失败（真实鼠标点上去同样不会跑回调）；需要区分请改走 [`Self::dispatch_event_status`]。
+    /// **不**代表失败（真实鼠标点上去同样不会跑回调）；需要区分请改走 `Self::dispatch_event_status`。
     pub async fn trigger_event_by_dsl_id(view_id: ViewId, dsl_id: &str, event_type: EventType) -> bool {
         if let Some(widget_id) = Self::dsl_widget_id(view_id, dsl_id) { Self::trigger_event(view_id, widget_id, event_type).await } else {
             tracing::debug!("trigger_event_by_dsl_id: view={view_id:?} 内未找到 DSL id `{dsl_id}`，本次注入未派发");
@@ -1680,7 +1746,7 @@ impl WidgetFactory {
                 // 均复用唯一求值器 `eval_binding_expr`，注册表不自建第二求值器。
                 if let Some(v) = Self::lock_for_render(view_id, &view_ref) {
                     let mut eval = |expr: &str| -> Option<String> {
-                        WidgetFactory::eval_binding_expr(&v, expr)
+                        WidgetFactory::eval_binding_expr(&**v, expr)
                     };
                     let is_bound =
                         |id: u64, attr: &str| bound_attrs.contains(&(id, attr.to_string()));
@@ -3657,7 +3723,7 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
+            Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &components, layout_results: &layout_results, registry: &mut reg, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 96.0, bg_map: &bg_map, parent_id: None });
             reg.set_reverse_bindings(reverse_bindings);
             // 写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
@@ -4302,7 +4368,7 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
+            Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &components, layout_results: &layout_results, registry: &mut reg, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 96.0, bg_map: &bg_map, parent_id: None });
             reg.set_reverse_bindings(reverse_bindings);
             // 写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
@@ -4355,7 +4421,7 @@ impl WidgetFactory {
     /// 局部刷新后各调一次，幂等）。
     ///
     /// ⚠ 另一条硬约束：调用方**不得持有任一窗口的 `Mutex<Window>` 守卫**。阶段 2 的
-    /// [`crate::app::app::Application::get_window_id_by_view_id`] 会逐个 `lock()` 窗口 Mutex 以读取 `view_id`，
+    /// `crate::app::app::Application::get_window_id_by_view_id` 会逐个 `lock()` 窗口 Mutex 以读取 `view_id`，
     /// 而同线程对非重入 `std::sync::Mutex` 二次加锁是永久挂起（不是 `Err`），表现为
     /// 「新窗口刚建出来、还没画出首帧，点任何位置整个进程都假死」。
     pub fn sync_html_for_view(view_id: ViewId) {
@@ -4384,7 +4450,7 @@ impl WidgetFactory {
     }
 
     /// 关闭指定视图内全部 Html 叠加层（视图移除/窗口关闭时调用，防原生子窗口泄漏）。
-    /// 与 [`sync_html_for_view`] 同款锁序，须在释放 `VIEW_REGISTRY` 写锁前调用（视图仍存活时收集 handle）。
+    /// 与 `sync_html_for_view` 同款锁序，须在释放 `VIEW_REGISTRY` 写锁前调用（视图仍存活时收集 handle）。
     pub fn close_html_for_view(view_id: ViewId) {
         if !crate::platform::webview_available() {
             return;
@@ -4413,7 +4479,7 @@ impl WidgetFactory {
     /// 未注入视频后端（非 Web 平台）时 [`crate::platform::video_available`] 为 false，
     /// 直接早退，桌面/Android 行为零回归、零额外开销。
     ///
-    /// 调用契约与 [`sync_html_for_view`] 相同：**必须在释放 `VIEW_REGISTRY` 写锁之后调用**，
+    /// 调用契约与 `sync_html_for_view` 相同：**必须在释放 `VIEW_REGISTRY` 写锁之后调用**，
     /// 锁序：VIEW(读,瞬时) → widget_registry → windows，均为取快照后即释放。建树/resize/
     /// 局部刷新后各调一次，幂等。
     pub fn sync_video_for_view(view_id: ViewId) {
@@ -4442,7 +4508,7 @@ impl WidgetFactory {
     }
 
     /// 关闭指定视图内全部 Video 叠加层（视图移除/窗口关闭时调用，防 objectURL/DOM 泄漏）。
-    /// 与 [`sync_video_for_view`] 同款锁序，须在视图仍存活时收集 handle。
+    /// 与 `sync_video_for_view` 同款锁序，须在视图仍存活时收集 handle。
     pub fn close_video_for_view(view_id: ViewId) {
         if !crate::platform::video_available() {
             return;
@@ -4658,7 +4724,7 @@ impl WidgetFactory {
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map, None);
+            Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components, layout_results, registry: &mut widget_registry, callback_handlers: &mut view_info.callback_handlers, bindings: &mut view_info.bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut view_info.options_bindings, attr_bindings: &mut view_info.attr_bindings, layout_bindings: &mut view_info.layout_bindings, dpi, bg_map: &bg_map, parent_id: None });
             widget_registry.set_reverse_bindings(reverse_bindings);
             // 整树重建（resize/热重载）后刷新焦点链源树快照（结构同折叠树，保证链与活体建件一致）。
             widget_registry.set_focus_source(components);
@@ -4718,17 +4784,16 @@ impl WidgetFactory {
                                     .collect();
                                 if widget_registry.set_cascader_data(*widget_id, cascader_items) {
                                     tracing::debug!("RE-SYNC: field='{}' got {} Cascader items for widget={}", field_name, count, widget_id);
-                                } else if {
+                                } else {
                                     // Cascader 也失败，尝试 TreeSelect（目标 widget 是 TreeSelect 才成功）
                                     let ts_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
                                         .unwrap_or_default()
                                         .into_iter()
                                         .map(|item| item.clone_any())
                                         .collect();
-                                    widget_registry.set_tree_select_data(*widget_id, ts_items)
-                                } {
-                                    tracing::debug!("RE-SYNC: field='{}' got {} TreeSelect items for widget={}", field_name, count, widget_id);
-                                } else {
+                                    if widget_registry.set_tree_select_data(*widget_id, ts_items) {
+                                        tracing::debug!("RE-SYNC: field='{}' got {} TreeSelect items for widget={}", field_name, count, widget_id);
+                                    } else {
                                     // TreeSelect 也失败，尝试 Tree（从 Vec 数据转换）
                                     let tree_items: Vec<Box<dyn std::any::Any + Send + Sync>> = v.get_field_as_any_vec(field_name)
                                         .unwrap_or_default()
@@ -4746,6 +4811,7 @@ impl WidgetFactory {
                                             tracing::debug!("RE-SYNC: field='{}' restored Table items for widget={}", field_name, widget_id);
                                         }
                                     }
+                                }
                                 }
                             } else {
                                 tracing::debug!("RE-SYNC: field='{}' got {} List items for widget={}", field_name, count, widget_id);
@@ -4801,7 +4867,7 @@ impl WidgetFactory {
                             // 旧的 `v.get_field(field_name)` 只认裸字段名 ⇒ `{{表达式}}` 与反引号模板
                             // 在 resize/热重载后取不到值（属性停留在 get_attr_string 烘的标记原文上），
                             // 表现为「最大化后表达式绑定的 Label 显示 {{w * 0.6}}」。
-                            if let Some(value) = Self::eval_binding_expr(&v, expr) {
+                            if let Some(value) = Self::eval_binding_expr(&**v, expr) {
                                 widget_registry.set_widget_attr(*widget_id, attr_name, &value);
                             }
                         }
@@ -5282,20 +5348,7 @@ impl WidgetFactory {
                             Self::find_layout_ref(layout_results, root_id),
                         ) else { return Err("created-rect-missing") };
                         let mut reverse = HashMap::new();
-                        Self::build_widgets_recursive(
-                            std::slice::from_ref(node),
-                            std::slice::from_ref(layout),
-                            &mut reg,
-                            &mut view_info.callback_handlers,
-                            &mut view_info.bindings,
-                            &mut reverse,
-                            &mut view_info.options_bindings,
-                            &mut view_info.attr_bindings,
-                            &mut view_info.layout_bindings,
-                            dpi,
-                            &bg_map,
-                            parent_id,
-                        );
+                        Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: std::slice::from_ref(node), layout_results: std::slice::from_ref(layout), registry: &mut reg, callback_handlers: &mut view_info.callback_handlers, bindings: &mut view_info.bindings, reverse_bindings: &mut reverse, options_bindings: &mut view_info.options_bindings, attr_bindings: &mut view_info.attr_bindings, layout_bindings: &mut view_info.layout_bindings, dpi, bg_map: &bg_map, parent_id });
                         // 关键区别于 `set_reverse_bindings`：增量档只能**并**入新子树那张，整表覆盖
                         // 会抹掉其它区域早已登记的反向绑定（`update_region` 当年就是靠这条出口活的）。
                         reg.extend_reverse_bindings(reverse);
@@ -5387,7 +5440,7 @@ impl WidgetFactory {
         reg: &crate::component::widget::widget_trait::WidgetRegistry,
         inner_live: &HashSet<u64>,
         host_inner_ids: &HashSet<u64>,
-    ) -> Result<(Vec<u64>, Vec<u64>, Vec<u64>), &'static str> {
+    ) -> Result<RebuildSurvivorIds, &'static str> {
         // 「上一轮有没有实例」的权威口径：主注册表 ∪ 宿主内层账本（X1 之前只有前者）。
         let has_instance = |id: u64| reg.contains(id) || inner_live.contains(&id);
         // 「可见 survivor 有没有落地归属」：宿主内容子树内的结构节点（透明布局容器 / 无底色行根）
@@ -5666,7 +5719,7 @@ impl WidgetFactory {
                 if let Some(layout) = rect_of.get(&node.id)
                     && let Some(ptr) = reg.get(node.id) {
                         let Ok(mut w) = ptr.try_lock() else { return false };
-                        apply_widget_rect(&mut **w, *layout);
+                        apply_widget_rect(&mut **w, layout);
                     }
             }
             if !node.children.is_empty() && !Self::apply_rects_outside_scope(&node.children, rect_of, scoped, reg) {
@@ -5750,16 +5803,8 @@ impl WidgetFactory {
     /// 入参口径：`old_sigs`/`old_index` 必须是**展开前**从 `ViewInfo` 拷出来的（`repeater_item_index`
     /// 每轮新建、建完件才整体覆盖回去，B 阶段就是这么拿到左集的）；`new_index`/`state`/`enclosing`/
     /// `components` 则一律取 `expand_repeaters_in` 跑完后的那份新账。
-    pub(crate) fn repeater_incremental_plan(
-        updates: &[(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
-        old_sigs: &HashMap<u64, String>,
-        old_index: &HashMap<u64, (u64, usize)>,
-        new_index: &HashMap<u64, (u64, usize)>,
-        enclosing: &HashMap<u64, (u64, usize)>,
-        state: &HashMap<u64, RepeaterRenderState>,
-        components: &[Component],
-        page_size: usize,
-    ) -> Option<RepeaterDelta> {
+    pub(crate) fn repeater_incremental_plan(args: RepeaterIncrementalPlanArgs<'_>) -> Option<RepeaterDelta> {
+    let RepeaterIncrementalPlanArgs { updates, old_sigs, old_index, new_index, enclosing, state, components, page_size } = args;
         // ---- ① 本轮恰有一个顶层 Repeater 变化 ----
         // 「变化」= 展开后的签名与展开前不同（签名覆盖行数 + 模板引用字段的值，见 `repeater_signature`）。
         // 只看结构差会漏掉「行数没变、文本变了」那一类（它在 `already_built` 判据之外），所以必须比签名。
@@ -6130,7 +6175,7 @@ impl WidgetFactory {
                     let diff = crate::ui::parse_cache::diff_components(&old_components, &new_components);
                     let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
                     
-                    if !update.full_rebuild && update.preserved_ids.len() > 0 {
+                    if !update.full_rebuild && !update.preserved_ids.is_empty() {
                         tracing::debug!("Incremental reload for view {}: {} preserved, {} rebuild",
                             view_id, update.preserved_ids.len(), update.rebuild_ids.len());
                     } else {
@@ -6225,7 +6270,7 @@ impl WidgetFactory {
                     let diff = crate::ui::parse_cache::diff_components(&old_components, &new_components);
                     let update = crate::ui::parse_cache::compute_incremental_update(&old_components, &new_components, &diff);
                     
-                    if !update.full_rebuild && update.preserved_ids.len() > 0 {
+                    if !update.full_rebuild && !update.preserved_ids.is_empty() {
                         tracing::debug!("Incremental reload for view {}: {} preserved, {} rebuild",
                             view_id, update.preserved_ids.len(), update.rebuild_ids.len());
                     } else {
@@ -6444,10 +6489,10 @@ impl WidgetFactory {
     /// `window`：该视图所在的 winit 运行期窗口 id。传 `Some(id)` 是首选（渲染/resize/事件派发
     /// 这些站点手上本就有）；传 `None` 时本函数做一次**非阻塞**反查当提示。
     ///
-    /// 为何绝不在此调阻塞版 [`Application::get_window_id_by_view_id`](crate::app::app::Application::get_window_id_by_view_id)：
+    /// 为何绝不在此调阻塞版 `Application::get_window_id_by_view_id``：
     /// 本函数的调用点里有正持着某个窗口锁的（如 `RenderRequest` 与导航首帧叠加在
     /// `window.lock()` 之内），阻塞版会反过来再锁同一窗口⇒ 同线程自死锁。故只用全程 `try_*`
-    /// 的 [`Application::try_window_id_of_view`](crate::app::app::Application::try_window_id_of_view)：
+    /// 的 `Application::try_window_id_of_view``：
     /// 拿不到锁就当作「未知窗口」⇒ 不看窗口级、改走界面级声明与进程级名单（只可能让门控变宽松，不会错乱画面）。
     ///
     /// 视图未注册（如初次建窗早期、headless 无 `ViewInfo`）时默认 `true`——保零回归，与引入本特性前一致。
@@ -6631,7 +6676,7 @@ impl WidgetFactory {
         let Some(view) = Self::lock_for_resync(&view_ref) else {
             return false;
         };
-        let resolved = Self::eval_rail_visible_expr(&view, &expr);
+        let resolved = Self::eval_rail_visible_expr(&**view, &expr);
         drop(view);
         let Some(text) = resolved else { return false };
         let want = huiyu_gui_ui::tree::interp::truth_of_text(&text);
@@ -6658,7 +6703,7 @@ impl WidgetFactory {
     ///
     /// 真值判据取自 `interp::truth_of_text`（与表达式内 `truth` 同源），其中「可转数 ⇒ 按数值」
     /// 这一档正是让行数 `"0"` 判假的依据；若漏掉它，空表会因「非空文本 ⇒ 真」而凭空显示一条常驻层。
-    fn eval_rail_visible_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
+    fn eval_rail_visible_expr(view: &dyn View, expr: &str) -> Option<String> {
         let get = |name: &str| -> Option<String> {
             view.get_field(name).or_else(|| view.collection_row_count(name).map(|n| n.to_string()))
         };
@@ -6734,7 +6779,7 @@ impl WidgetFactory {
     ///
     ///  多例化：遍历全部已登记规格，逐条构建「尚未构建」的常驻层（按 `ui_name` 判重），
     /// 单条旧用例仍只登记一条 → 行为与改造前完全一致（零回归）。
-    /// rail 落位经 [`resolved_rail_rect`]（多带并存时水平带让出角落，各 rail 互不相交）。
+    /// rail 落位经 `resolved_rail_rect`（多带并存时水平带让出角落，各 rail 互不相交）。
     ///
     /// **窗口级门控（A 档）**：`window` + `content_view_id` 表明「本次是**哪个窗口的哪个界面**在触发
     /// 构建」。该窗口不显示常驻层时**整函数早退**——rail 视图按 `ui_name` 全局去重、是进程单例，
@@ -6877,11 +6922,11 @@ impl WidgetFactory {
     pub fn locate_content_with_persistent_inset(
         window: Option<u64>,
         view_id: ViewId,
-        components: &Vec<Component>,
+        components: &[Component],
         win_w: u32,
         win_h: u32,
         dpi: Option<f32>,
-    ) -> (Vec<huiyu_gui_ui::tree::locate::LayoutResult>, Option<(f32, f32, f32, f32)>) {
+    ) -> LocateContentResult {
         let anchors = Self::persistent_anchors_for(window, view_id);
         Self::locate_content_with_anchors(&anchors, components, win_w, win_h, dpi)
     }
@@ -6892,11 +6937,11 @@ impl WidgetFactory {
     /// （那会连带污染同进程其他「无常驻层」用例）。
     pub fn locate_content_with_anchors(
         anchors: &[crate::ui::persistent_layer::LayerAnchor],
-        components: &Vec<Component>,
+        components: &[Component],
         win_w: u32,
         win_h: u32,
         dpi: Option<f32>,
-    ) -> (Vec<huiyu_gui_ui::tree::locate::LayoutResult>, Option<(f32, f32, f32, f32)>) {
+    ) -> LocateContentResult {
         let locate = |w: u32, h: u32| match dpi {
             Some(d) => {
                 huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(components, w, h, d).layouts
@@ -7068,7 +7113,7 @@ impl WidgetFactory {
 
     /// 在 `Component` 树中按 `id` 写一个属性（深度优先，命中即返回）。
     fn write_attr_into_components(
-        components: &mut Vec<Component>,
+        components: &mut [Component],
         id: u64,
         attr: &str,
         value: AttrValue,
@@ -7144,7 +7189,7 @@ impl WidgetFactory {
     /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
     ///
     ///  多例 + D3 独立高亮：遍历全部已构建常驻层，但**仅对真正拥有该 `active-value` 的 rail**
-    /// 施加高亮（[`WidgetRegistry::has_active_key`] 成员资格守卫）。因 [`set_active_by_key`] 会把整条
+    /// 施加高亮（[`WidgetRegistry::has_active_key`] 成员资格守卫）。因 `set_active_by_key` 会把整条
     /// rail 的同组按钮按「是否等于 key」整体设值，若不守卫而施加到不含该 key 的 rail 上，会清空其当前
     /// 高亮——即「第二条 rail 被第一条的导航污染」。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；
     /// designer 单 rail 时该 rail 必含当前 key，守卫恒真 → 行为与改造前完全一致（零回归）。
@@ -7306,13 +7351,13 @@ impl WidgetFactory {
     /// 全量重绘那条臂根本不叫它。显式催刷请用 [`crate::common::global_api::request_view_update`]
     /// （它按「先顶门、后投递」的正确顺序做完这两步）。
     ///
-    /// 取锁是**让路版**（[`Self::lock_for_render`]）：本函数属渲染路径，回调在途时跳一帧，
+    /// 取锁是**让路版**（`Self::lock_for_render`）：本函数属渲染路径，回调在途时跳一帧，
     /// 由回调收尾的补投找回；不阻塞渲染节拍。
     ///
     /// `on_update` 里对本视图调 `sync_view_data` /
     /// `apply_attr_bindings` / `apply_layout_bindings` 过去是**静默空操作**（锁被自己持着，
     /// 让路版取锁直接失败）。现在框架记下请求、在 guard 释放后**就地补做**这几步；
-    /// 判据与「为什么不转投消息」见 [`crate::app::callback_pump::defer_service_if_reentrant`]。
+    /// 判据与「为什么不转投消息」见 `crate::app::callback_pump::defer_service_if_reentrant`。
     pub async fn on_dirty_update(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -7427,7 +7472,7 @@ impl WidgetFactory {
                     // [`Self::eval_binding_expr`]（本函数原先自带一份手写 `{{}}` 字节扫描，
                     // 与 `eval_layout_expr` 各写一遍、改一处漏一处）。
                     // 返回 `None` ⇒ 缺字段或表达式诊断失败 ⇒ **保持属性原值**（不拿空串去覆盖）。
-                    let Some(value) = Self::eval_binding_expr(&v, expr) else { continue };
+                    let Some(value) = Self::eval_binding_expr(&**v, expr) else { continue };
                     // 门内才查 memo（一次 `String` 键分配的代价留在仪表里）；
                     // 无论命中与否都**照常下发**，本计数只观测、不改变行为。
                     if perf_on && reg.is_binding_value_unchanged(*widget_id, attr_name, &value) {
@@ -7541,7 +7586,7 @@ impl WidgetFactory {
                 let mut refused_any = false;
                 for b in bindings.iter().filter(|b| !b.layout) {
                     // 求值口径与全量重放**同一个出口**：失败（缺字段 / 表达式诊断）保持属性原值。
-                    let Some(value) = Self::eval_binding_expr(&v, &b.expr) else { continue };
+                    let Some(value) = Self::eval_binding_expr(&**v, &b.expr) else { continue };
                     if !seen
                         .get_or_insert_with(HashSet::new)
                         .insert((b.widget_id, b.attr.clone(), b.expr.clone()))
@@ -7851,7 +7896,7 @@ impl WidgetFactory {
 
     /// 递归地把已解析的布局值写回组件树：按组件 id 命中，将对应属性从
     /// `Interpolation/Template` 覆盖为具体 [`AttrValue`]，供随后的 locate 消费。
-    fn substitute_layout_attrs(components: &mut Vec<Component>, resolved: &HashMap<u64, Vec<(String, String)>>) {
+    fn substitute_layout_attrs(components: &mut [Component], resolved: &HashMap<u64, Vec<(String, String)>>) {
         for c in components.iter_mut() {
             if let Some(attrs) = resolved.get(&c.id) {
                 for (name, val) in attrs {
@@ -7869,20 +7914,20 @@ impl WidgetFactory {
     /// 就地补齐布局绑定。
     ///
     /// 根因：`hidden: {{表达式}}` 折叠/登记后，在 `view_info.components` 里仍是**未解析的
-    /// `Expression`**；只有 [`Self::apply_layout_bindings`] 会把它「解析 → [`Self::substitute_layout_attrs`]
+    /// `Expression`**；只有 [`Self::apply_layout_bindings`] 会把它「解析 → `Self::substitute_layout_attrs`
     /// 写回具体值」再重排。而 [`super::super::app::app::Application::handle_window_resize`] 出于常驻层
     /// 按窗门控（不同锚定口径）的考虑，自己 `locate_with_size` + `build_widgets_for_view_sync`，
     /// **从不重放这条布局通道**——于是 resize 后 `is_hidden_component` 对未解析 `Expression` 返
     /// `false`，互斥分支（如四张 `hidden: {{appt_tab != N}}` 的表）整屏同显。
     ///
     /// 本函数严格复用与 `apply_layout_bindings` 阶段 2/3 **同一张 `layout_bindings`、同一个求值出口
-    /// [`Self::eval_binding_expr`]、同一个 [`Self::substitute_layout_attrs`]**（即「两处共用一套
+    /// `Self::eval_binding_expr`、同一个 `Self::substitute_layout_attrs`**（即「两处共用一套
     /// RE-SYNC 清单」），把传入的 `components` 就地烘成具体布局值。调用点务必在 `locate_with_size`
     /// **之前**：隐藏件在几何计算阶段即被截断为零尺寸，无需二次整树重建。
     ///
-    /// 视图锁被在途回调持着时返回 `false`（本轮维持传入原样）——与 [`Self::lock_for_resync`] 同口径的
+    /// 视图锁被在途回调持着时返回 `false`（本轮维持传入原样）——与 `Self::lock_for_resync` 同口径的
     /// 非阻塞 `try_lock`，绝不在 resize 热路径 park。无布局绑定的视图直接返回 `true`（无需解析）。
-    pub fn resolve_layout_bindings_for_rebuild(view_id: ViewId, components: &mut Vec<Component>) -> bool {
+    pub fn resolve_layout_bindings_for_rebuild(view_id: ViewId, components: &mut [Component]) -> bool {
         let (view_ref, mut layout_bindings) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
@@ -7931,7 +7976,7 @@ impl WidgetFactory {
         let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         for (id, attrs) in &layout_bindings {
             for (attr_name, expr) in attrs {
-                if let Some(val) = Self::eval_binding_expr(&v, expr) {
+                if let Some(val) = Self::eval_binding_expr(&**v, expr) {
                     resolved.entry(*id).or_default().push((attr_name.clone(), val));
                 }
             }
@@ -8026,14 +8071,14 @@ impl WidgetFactory {
     /// `hidden`，使其既不进布局（`is_hidden_component` → 零尺寸空占位）、也不建控件 / 不进渲染
     /// （`build_widgets_recursive` 直接 `continue`）——即「只布局并只渲染当前页」的懒渲染语义。
     ///
-    /// 与解析期 `case_when::fold_case_when` 同构：复用同一 [`Self::condition_text`] 归一 +
+    /// 与解析期 `case_when::fold_case_when` 同构：复用同一 `Self::condition_text` 归一 +
     /// 同一 `hidden` 反应式通道，**不新写求值器、不新增第二套显隐链路**。落笔后 locate 侧只需把
     /// `StackLayout` 路由到 `calculate_box_layout`（无 current 分支），叠放主体天然只放当前页：
     /// - `current: {{i}}`（Interpolation/Expression）⇒ 各子件折叠为 `hidden: Expression((i) != {j})`，
     ///   随既有 layout_bindings 登记，`i` 变化时 `apply_layout_bindings` 自动重解析 + 重排 + 重建；
     /// - `current: 1`（Number）或缺省（0）⇒ 非当前页直接 `hidden: Bool(true)`，无绑定、首次构建即截断。
     ///
-    /// 浮层子件（[`is_floating_component`] 词表，locate 侧唯一来源）跳过折叠：它们本就以 overlay
+    /// 浮层子件（`is_floating_component` 词表，locate 侧唯一来源）跳过折叠：它们本就以 overlay
     /// 呈现、不占叠放位，语义上不受 `current` 约束。折叠后从容器移除 `current` 属性（locate 不再需要，
     /// 留着会被 catalog 门禁③判为「有属性无消费点」）。
     ///
@@ -8431,7 +8476,7 @@ impl WidgetFactory {
     ///
     /// 本函数取代了 `apply_attr_bindings` 的内联字节扫描与旧的 `eval_layout_expr`（已删）两份
     /// 重复实现——同一套语义此前要维护两处，是「改一处漏一处」的温床（立项理由）。
-    fn eval_binding_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
+    fn eval_binding_expr(view: &dyn View, expr: &str) -> Option<String> {
         let out = if !expr.contains("{{") {
             view.get_field(expr)?
         } else {
@@ -8479,7 +8524,7 @@ impl WidgetFactory {
     /// 删任一层都会带来重复重建或漏重建。两层同时保留 = 只多一次布尔分支。
     ///
     /// 边界：只有布局绑定、没有属性绑定的视图，其字段同样登记在倒排索引里
-    /// （[`BoundAttr::layout`]）⇒ 门能正确打开；若把布局字段排除在索引外，这类页面会变成
+    /// （`BoundAttr::layout`）⇒ 门能正确打开；若把布局字段排除在索引外，这类页面会变成
     /// 「改了字段画面不动」的静默 bug。
     pub async fn apply_layout_bindings_gated(view_id: ViewId, bound_fields_dirty: Option<bool>) {
         if bound_fields_dirty == Some(false) {
@@ -8490,7 +8535,7 @@ impl WidgetFactory {
 
     /// 应用**布局属性绑定**：模型字段变化后，把 `width/height/padding/...` 等布局类 `{{}}`
     /// 绑定解析为具体值，写回组件属性树，按当前窗口尺寸重跑 locate，再经
-    /// [`build_widgets_for_view_sync`] 整树重建——复用其与 resize 相同的「重排 + 状态保留 +
+    /// `build_widgets_for_view_sync` 整树重建——复用其与 resize 相同的「重排 + 状态保留 +
     /// 全量重绘」管线，使 `width: {{w}}` 等随模型实时重排而不丢滚动/焦点等状态。
     ///
     /// 锁序：全程严格「先短锁快照、释放后再取下一把锁」——读 VIEW_REGISTRY 快照后释放，
@@ -8555,7 +8600,7 @@ impl WidgetFactory {
             let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::new();
             for (id, attrs) in &layout_bindings {
                 for (attr_name, expr) in attrs {
-                    if let Some(val) = Self::eval_binding_expr(&v, expr) {
+                    if let Some(val) = Self::eval_binding_expr(&**v, expr) {
                         out.entry(*id).or_default().push((attr_name.clone(), val));
                     }
                 }
@@ -8735,18 +8780,7 @@ impl WidgetFactory {
         let mut repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>> = HashMap::new();
 
         let source = ItemSource::View(&update_map);
-        Self::expand_repeaters_in(
-            &mut components,
-            &source,
-            &mut repeater_state,
-            None,
-            0,
-            None,
-            &mut changed,
-            &mut repeater_item_index,
-            &mut repeater_enclosing,
-            &mut repeater_items,
-        );
+        Self::expand_repeaters_in(ExpandRepeatersInArgs { children: &mut components, source: &source, repeater_state: &mut repeater_state, parent_tag: None, depth: 0, enclosing: None, changed: &mut changed, index_map: &mut repeater_item_index, enclosing_map: &mut repeater_enclosing, items_log: &mut repeater_items });
 
         if !changed {
             return;
@@ -8773,20 +8807,9 @@ impl WidgetFactory {
         // 原 `HYGUI_REPEATER_STRICT=1` 的「闸门短路成永不过」对照通道已固化删除（做成率 0/7、
         // 两档逐帧像素全等，见 [`crate::common::perf::repeater_strict`]），此处恒走闸门分流。
         let strict = crate::common::perf::repeater_strict();
-        let plan = strict.then_some(None).unwrap_or_else(|| {
-            Self::repeater_incremental_plan(
-                updates,
-                &old_sigs,
-                &old_item_index,
-                &repeater_item_index,
-                &repeater_enclosing,
-                &repeater_state,
-                &components,
-                // ⑦ 的分母 = 整页件数。⚠ 不是 `new_layouts.len()`——那是**嵌套布局树的根条数**（单根页面
-                // 恒为 1），拿它当分母会让任何 churn>0 的轮次都被判成「不划算」而增量档永久失守。
-                Self::count_layouts(&new_layouts),
-            )
-        });
+        let plan = if strict { None } else {
+            Self::repeater_incremental_plan(RepeaterIncrementalPlanArgs { updates, old_sigs: &old_sigs, old_index: &old_item_index, new_index: &repeater_item_index, enclosing: &repeater_enclosing, state: &repeater_state, components: &components, page_size: Self::count_layouts(&new_layouts) })
+        };
         // E 要采的两个数全部落在这行 `perf|repeater.*` 里：**同口径的建件腿墙钟**（两档严格可比）
         // 与三列计数（能直接算出「省下了多少件」）。门关时 `now_opt()` 返回 `None` ⇒ 读数恒 0 且不
         // 多打一行（与 `pump.lag` 同一范式）。
@@ -9059,7 +9082,7 @@ impl WidgetFactory {
     /// [`Self::expand_grid_content`] 的改树递归体。摘旧注入件的判据是**有没有 `grid-cell` 标记**，
     /// 不看标签、不看 id：注入件的标签就是模板根的标签（可能任意），而 id 每轮都换发新的。
     fn expand_grids_in(
-        nodes: &mut Vec<Component>,
+        nodes: &mut [Component],
         plans: &HashMap<u64, GridBakePlan>,
         index_map: &mut HashMap<u64, (u64, usize)>,
         landed: &mut std::collections::HashSet<u64>,
@@ -9214,7 +9237,7 @@ impl WidgetFactory {
             };
             let eval = |expr: &str| -> Option<String> {
                 match &view_guard {
-                    Some(view) => Self::eval_binding_expr(view, expr),
+                    Some(view) => Self::eval_binding_expr(&***view, expr),
                     // 视图句柄不可得（未注册/被回调持着）⇒ 按「求值失败」走冻结档，绝不猜。
                     None => None,
                 }
@@ -9503,7 +9526,7 @@ impl WidgetFactory {
     }
 
     /// 在 `nodes` 这一层递归找到 id 匹配的那个 Loader 节点并返回其可变引用。
-    fn find_loader_slot(nodes: &mut Vec<Component>, id: u64) -> Option<&mut Component> {
+    fn find_loader_slot(nodes: &mut [Component], id: u64) -> Option<&mut Component> {
         use crate::component::widget::loader;
         for node in nodes.iter_mut() {
             if node.id == id && loader::is_loader(node) {
@@ -9713,18 +9736,8 @@ impl WidgetFactory {
     /// 增量策略：顶层保留既有 `repeater_state` 记账与按 index 的骨架复用；**无嵌套**时启用
     /// `already_built` 快路径。含内层 Repeater 时顶层强制重建（仅复用外层骨架保号），内层则每次
     /// 全新换发 id、不做 state 记账（v1）。静态模板深度有限，`depth` 上限仅作异常兜底。
-    fn expand_repeaters_in(
-        children: &mut Vec<Component>,
-        source: &ItemSource,
-        repeater_state: &mut HashMap<u64, RepeaterRenderState>,
-        parent_tag: Option<&str>,
-        depth: usize,
-        enclosing: Option<(u64, usize)>,
-        changed: &mut bool,
-        index_map: &mut HashMap<u64, (u64, usize)>,
-        enclosing_map: &mut HashMap<u64, (u64, usize)>,
-        items_log: &mut HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
-    ) {
+    fn expand_repeaters_in(args: ExpandRepeatersInArgs<'_>) {
+    let ExpandRepeatersInArgs { children, source, repeater_state, parent_tag, depth, enclosing, changed, index_map, enclosing_map, items_log } = args;
         use crate::component::widget::repeater as repeater_mod;
 
         // 深度上限保护：静态模板深度有限、正常必然终止；异常自引用模板据此兜底。
@@ -9884,18 +9897,7 @@ impl WidgetFactory {
                                 Self::collect_ids_into(&children[pos], rid, i, index_map);
                                 if nested {
                                     let child_tag = children[pos].tag.clone();
-                                    Self::expand_repeaters_in(
-                                        &mut children[pos].children,
-                                        &ItemSource::Outer(&items[i]),
-                                        repeater_state,
-                                        Some(&child_tag),
-                                        depth + 1,
-                                        Some((rid, i)),
-                                        changed,
-                                        index_map,
-                                        enclosing_map,
-                                        items_log,
-                                    );
+                                    Self::expand_repeaters_in(ExpandRepeatersInArgs { children: &mut children[pos].children, source: &ItemSource::Outer(&items[i]), repeater_state, parent_tag: Some(&child_tag), depth: depth + 1, enclosing: Some((rid, i)), changed, index_map, enclosing_map, items_log });
                                 }
                                 pos += 1;
                             }
@@ -9929,18 +9931,7 @@ impl WidgetFactory {
             }
             // 普通子节点：以同一 source 下探其子树找更内层的 Repeater。
             let child_tag = children[idx].tag.clone();
-            Self::expand_repeaters_in(
-                &mut children[idx].children,
-                source,
-                repeater_state,
-                Some(&child_tag),
-                depth,
-                enclosing,
-                changed,
-                index_map,
-                enclosing_map,
-                items_log,
-            );
+            Self::expand_repeaters_in(ExpandRepeatersInArgs { children: &mut children[idx].children, source, repeater_state, parent_tag: Some(&child_tag), depth, enclosing, changed, index_map, enclosing_map, items_log });
             idx += 1;
         }
     }
@@ -10025,7 +10016,7 @@ impl WidgetFactory {
         let Some(index_map) = index_map else { return Vec::new() };
         // 两趟遍历：先探槽数上界，再按槽装填。折成一趟 `Vec<(u64, usize)>` 收集再多排一次反而多一次分配。
         let mut last: Option<usize> = None;
-        for (_, (r, slot)) in index_map {
+        for (r, slot) in index_map.values() {
             if *r == rid {
                 last = Some(last.map_or(*slot, |m| m.max(*slot)));
             }
@@ -10269,7 +10260,7 @@ impl WidgetFactory {
     /// 反查注入子件所属 Repeater 的**完整嵌套链**（outer → inner）：
     /// `[(最外层 rid, index), …, (就近 rid, index)]`。
     ///
-    /// 从就近 rid（[`repeater_context`]）出发，沿 `repeater_enclosing` 逐层上溯至顶层，再反转。
+    /// 从就近 rid（`repeater_context`）出发，沿 `repeater_enclosing` 逐层上溯至顶层，再反转。
     /// 单层 Repeater 时返回单元素；非注入子件返回 `None`。
     pub fn repeater_context_path(view_id: ViewId, widget_id: u64) -> Option<Vec<(u64, usize)>> {
         let nearest = Self::repeater_context(view_id, widget_id)?;
@@ -10376,7 +10367,7 @@ impl WidgetFactory {
     /// HashMap 随机迭代序下，resize 重绘契约可能读到孤儿那棵从未随窗口 resize 的旧尺寸画布而漏判
     /// 重绘，导致窗口最大化后其 Canvas 被 `build_widgets_for_view_sync` 清空 shapes 后无人补画、持续空白。
     ///
-    /// 与 [`unregister_view`] 的区别：本方法**绝不调用 `on_destroy`**。因孤儿视图与窗口视图共享同一个
+    /// 与 `unregister_view` 的区别：本方法**绝不调用 `on_destroy`**。因孤儿视图与窗口视图共享同一个
     /// 模型 `Arc`，若走 `unregister_view` 会在仍存活的窗口模型上误触发销毁钩子。此处只丢弃孤儿的组件树
     /// （其 `ViewInfo` 随 `unregister` 返回后 drop，模型 `Arc` 仍由窗口视图持有而不被释放）。
     pub fn remove_orphan_view(view_id: ViewId) {
@@ -10513,7 +10504,7 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
+            Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &components, layout_results: &layout_results, registry: &mut reg, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 96.0, bg_map: &bg_map, parent_id: None });
                     reg.set_reverse_bindings(reverse_bindings);
                     // 新视图建表后写入焦点链源树快照。
                     reg.set_focus_source(&components);
@@ -10749,21 +10740,7 @@ impl WidgetFactory {
             // 插槽通常是自带底色的独立区域，如 ScrollView），使片段内无显式底色的 Label 不再铺白。
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(&comp), None, &mut bg_map);
-            Self::build_widgets_recursive(
-                std::slice::from_ref(&comp),
-                std::slice::from_ref(&lay),
-                &mut reg,
-                &mut view_info.callback_handlers,
-                &mut view_info.bindings,
-                &mut reverse,
-                &mut view_info.options_bindings,
-                &mut view_info.attr_bindings,
-                &mut view_info.layout_bindings,
-                dpi,
-                &bg_map,
-                // 插槽局部重建，片段根无主表父链（其宿主为 ScrollView 等），传 None。
-                None,
-            );
+            Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: std::slice::from_ref(&comp), layout_results: std::slice::from_ref(&lay), registry: &mut reg, callback_handlers: &mut view_info.callback_handlers, bindings: &mut view_info.bindings, reverse_bindings: &mut reverse, options_bindings: &mut view_info.options_bindings, attr_bindings: &mut view_info.attr_bindings, layout_bindings: &mut view_info.layout_bindings, dpi, bg_map: &bg_map, parent_id: None });
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
             reg.mark_dirty(slot_id);
@@ -10792,7 +10769,7 @@ impl WidgetFactory {
     }
 
     /// 递归查找 `id` 属性等于 `slot` 的组件节点（可变）。
-    fn find_component_mut_by_id<'a>(components: &'a mut Vec<Component>, slot: &str) -> Option<&'a mut Component> {
+    fn find_component_mut_by_id<'a>(components: &'a mut [Component], slot: &str) -> Option<&'a mut Component> {
         for component in components.iter_mut() {
             let matches = match component.attributes.get("id") {
                 Some(AttrValue::String(s)) => s == slot,
@@ -10864,27 +10841,13 @@ impl WidgetFactory {
     //     }
     // }
 
-    fn build_widgets_recursive(
-        components: &[Component], 
-        layout_results: &[LayoutResult], 
-        registry: &mut WidgetRegistry,
-        callback_handlers: &mut HashMap<(u64, EventType), String>,
-        bindings: &mut HashMap<String, u64>,
-        reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut Vec<(String, u64)>,
-        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-        dpi: f32,
-        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
-        // （Option C）：本层组件的直接父容器 widget id（顶层/Window 内为 None）。
-        // 主递归落入注册表后据此登记父链，供 `WidgetRegistry::bubble_events` 自内向外冒泡检测。
-        parent_id: Option<u64>,
-    ) {
+    fn build_widgets_recursive(args: BuildWidgetsRecursiveArgs<'_>) {
+    let BuildWidgetsRecursiveArgs { components, layout_results, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, parent_id } = args;
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
                     // Window 非 widget，不作为父节点：子件沿用当前 parent_id（顶层为 None）。
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, parent_id);
+                    Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &component.children, layout_results: &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, parent_id });
                 }
                 continue;
             }
@@ -10915,7 +10878,7 @@ impl WidgetFactory {
                     // 同一口径。此前 Tab 页页内件的 @click 只靠 value 冒泡，而 `handle_content_press` 的
                     // 通用按下兜底臂是「以子件 id 冒泡 Click、value 留空」——B 通道自定义组件
                     // 写在 Tab 页里时 id 直查与 value 兜底两条路都取不到 handler，静默失效。跳过臂一并扫全。
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
+                    Self::register_dialog_inner_bindings(RegisterDialogInnerBindingsArgs { components: &component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click: true });
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
                 if component.tag == "TabPage" || component.tag == "TabItem" {
@@ -11018,8 +10981,7 @@ impl WidgetFactory {
             }
             
             for (attr_name, attr_value) in &component.attributes {
-                if attr_name.starts_with('@') {
-                    let event_name = &attr_name[1..];
+                if let Some(event_name) = attr_name.strip_prefix('@') {
                     // 特殊处理 @filter-method：映射为 EventType::Filter 回调
                     if event_name == "filter-method" {
                         if let AttrValue::String(handler) = attr_value {
@@ -11144,7 +11106,7 @@ impl WidgetFactory {
                 // 冒泡现在只对未换表的面板 chrome/✕/遮罩成立。不登记 (子件 id, Click) ⇒ callback_route
                 // 两条路（id 直查 / value 兜底）都取不到 handler ⇒ 抽屉·对话框里的按钮 @click 静默失效。
                 if !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
+                    Self::register_dialog_inner_bindings(RegisterDialogInnerBindingsArgs { components: &component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click: true });
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Splitter" {
@@ -11155,7 +11117,7 @@ impl WidgetFactory {
                 // 使 SplitterPanel 内 Tree/Table 的行级 @click（如项目树 click_tree_item）能被派发，
                 // 且事件 value 留空保证回调 `key` 从 item_data 正确取到行数据路径。
                 if !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
+                    Self::register_dialog_inner_bindings(RegisterDialogInnerBindingsArgs { components: &component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click: true });
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "MenuBar" || component.tag == "ToolBar" || component.tag == "SpeedDial" || component.tag == "Dropdown" {
@@ -11165,7 +11127,7 @@ impl WidgetFactory {
                 // 主递归到此必须止步——否则对这些结构子件调 create_widget 会落  A6「未知标签」告警。
                 // 宿主自身节点属性的 @event/绑定已在上面一轮循环按 layout.id 登记，无需在此下钻。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, Some(layout.id));
+                Self::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &component.children, layout_results: &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, parent_id: Some(layout.id) });
             }
 
             // Tab 控件的子组件（TabPage/TabItem/TabTemplate）不走主布局引擎，layout.children 为空，
@@ -11178,7 +11140,7 @@ impl WidgetFactory {
                     }
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
                         // 与上面主递归跳过臂同步改为 include_click=true（两处同语义、易漏其一）。
-                        Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
+                        Self::register_dialog_inner_bindings(RegisterDialogInnerBindingsArgs { components: &tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click: true });
                         // 页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
                         Self::register_dnd_caps_tree(&tab_page.children, registry);
                     }
@@ -11507,13 +11469,13 @@ impl WidgetFactory {
                                     Self::push_layout_binding(out, component.id, attr_name, &wrapped);
                                 }
                         }
-                        AttrValue::Template(tmpl) => {
-                            if tmpl.contains("{{") && !is_data_slot
+                        AttrValue::Template(tmpl)
+                            if tmpl.contains("{{")
+                                && !is_data_slot
                                 && (Self::is_layout_attr(attr_name)
-                                    || Self::is_wrap_bound_text_candidate(attr_name, component))
-                                {
-                                    Self::push_layout_binding(out, component.id, attr_name, tmpl);
-                                }
+                                    || Self::is_wrap_bound_text_candidate(attr_name, component)) =>
+                        {
+                            Self::push_layout_binding(out, component.id, attr_name, tmpl);
                         }
                         _ => {}
                     }
@@ -11563,17 +11525,8 @@ impl WidgetFactory {
     /// 的 value 冒泡，而  的通用按下兜底臂是「`w.on_mouse_press` 自述已消费 → 以子件 id
     /// 冒泡 `Event::Click`、value 留空」——B 通道自定义组件写在 Tab 页里时，不登记 (子件 id, Click)
     /// 同样静默失效，故两处调用都已改为 true。判据不变：直查命中即返回、不看 value，双路径不会双触发。
-    fn register_dialog_inner_bindings(
-        components: &[Component],
-        bindings: &mut HashMap<String, u64>,
-        reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut Vec<(String, u64)>,
-        callback_handlers: &mut HashMap<(u64, EventType), String>,
-        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-        // 布局类属性通道，与 register_scrollview_inner_bindings 同口径。
-        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-        include_click: bool,
-    ) {
+    fn register_dialog_inner_bindings(args: RegisterDialogInnerBindingsArgs<'_>) {
+    let RegisterDialogInnerBindingsArgs { components, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click } = args;
         for component in components {
             // 跳过纯数据模板标签（其本身不是可交互/可绑定控件）
             // 补 `GridItemLayout`（与 ListItemLayout 同族，判据见主递归处的说明）——
@@ -11642,7 +11595,7 @@ impl WidgetFactory {
 
             // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记；Repeater 委托子节点不下探（同上）。
             if component.tag != "Repeater" && !component.children.is_empty() {
-                Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click);
+                Self::register_dialog_inner_bindings(RegisterDialogInnerBindingsArgs { components: &component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, include_click });
             }
         }
     }
@@ -12534,11 +12487,7 @@ mod tab_inner_binding_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &components, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &components, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         assert_eq!(
             callback_handlers.get(&(2, EventType::Input)).map(String::as_str),
@@ -12581,11 +12530,7 @@ mod tab_inner_binding_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &[tab], &[tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[tab], layout_results: &[tab_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         assert_eq!(
             callback_handlers.get(&(5, EventType::Change)).map(String::as_str),
@@ -12629,11 +12574,7 @@ mod tab_inner_binding_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &[tab], &[tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[tab], layout_results: &[tab_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         assert!(registry.get(9).is_none(), "TabTemplate 命名模板池节点不应进主注册表");
         assert!(registry.get(2).is_none(), "命名模板内层 Code 不应泄漏进主注册表（否则覆盖标签条）");
@@ -12673,11 +12614,7 @@ mod inner_container_binding_tests {
         let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &[root], &[root_layout], &mut registry, &mut handlers, &mut fields,
-            &mut reverse, &mut options, &mut attr, &mut layout,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[root], layout_results: &[root_layout], registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         Tables { attr, layout, fields, handlers }
     }
 
@@ -12833,11 +12770,7 @@ mod overlay_child_click_route_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &[host], &[host_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[host], layout_results: &[host_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let calls = Arc::new(Mutex::new(Vec::new()));
         let view_ref: ViewRef = Arc::new(AsyncMutex::new(
@@ -13023,11 +12956,7 @@ mod rebuild_resync_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         // 4 支的 hidden 都应进 layout_bindings（唯一真源），且不得留在 attr_bindings。
         for n in 0..4u64 {
@@ -13110,7 +13039,7 @@ mod table_content_height_tests {
     fn fixed_height_table_is_untouched() {
         let mut comps = vec![table(8, AttrValue::Number(240.0, Some("px".to_string())))];
         assert!(!WidgetFactory::set_table_row_count(&mut comps, 8, 12));
-        assert!(comps[0].attributes.get("item-count").is_none(), "固定高表不应被写入行数");
+        assert!(!comps[0].attributes.contains_key("item-count"), "固定高表不应被写入行数");
     }
 
     /// 嵌在容器里的表同样能按 id 命中（页面内容多包在 VLayout/ScrollView 里）。
@@ -13161,11 +13090,7 @@ mod dsl_index_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            comps, layouts, &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: comps, layout_results: layouts, registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         registry
     }
 
@@ -13279,11 +13204,7 @@ mod bubbling_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &[layout], &[layout_result], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[layout], layout_results: &[layout_result], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         registry
     }
 
@@ -13362,11 +13283,7 @@ mod bubbling_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &[layout], &[layout_result], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[layout], layout_results: &[layout_result], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         assert!(registry.is_stop_configured(101, EventType::Click), "DSL stop-propagation: \"click\" 应登记该件 Click 阻断");
         assert!(!registry.is_stop_configured(101, EventType::Change), "只阻断 click，不应波及 Change");
@@ -14397,11 +14314,7 @@ mod min_replay_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &[root], &[root_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[root], layout_results: &[root_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let mut info = ViewInfo::new(
             0,
@@ -14495,7 +14408,7 @@ mod min_replay_tests {
         let mut seed = 0x2025_1125_u64;
         for step in 0..200usize {
             // 每步随机改写一个字段。
-            let name = if lcg(&mut seed) % 2 == 0 { "a" } else { "b" };
+            let name = if lcg(&mut seed).is_multiple_of(2) { "a" } else { "b" };
             let value = pool[(lcg(&mut seed) as usize) % pool.len()];
             full_fx.set(name, value);
             min_fx.set(name, value);
@@ -14551,7 +14464,7 @@ mod min_replay_tests {
         let mut prev = [("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())];
         let mut seed = 0x2026_1111_u64;
         for step in 0..60usize {
-            let name = if lcg(&mut seed) % 2 == 0 { "a" } else { "b" };
+            let name = if lcg(&mut seed).is_multiple_of(2) { "a" } else { "b" };
             let old = prev.iter_mut().find(|(k, _)| k == name).unwrap();
             let mut idx = (lcg(&mut seed) as usize) % pool.len();
             if pool[idx] == old.1 {
@@ -14669,7 +14582,7 @@ mod min_replay_tests {
             fp_names: &[],
         });
         assert_eq!(
-            WidgetFactory::eval_binding_expr(&view, SRC),
+            WidgetFactory::eval_binding_expr(&*view, SRC),
             None,
             "下发口按定案 A 冻成整条不动（同一段原文：库层合成出带洞串，下发层回 None）"
         );
@@ -14866,9 +14779,11 @@ mod min_replay_tests {
     ///
     /// 与 [`register`] 的分工：`register` 只建 Label，够不到 `Input::set_attr` 的三条早退与
     /// 编辑态护栏；`advice §8.1` 的判据必须在真实 `Input` 上验。
+    type InputTestHarness = (ViewId, Arc<Mutex<WidgetRegistry>>, Arc<Mutex<HashMap<String, String>>>);
+
     fn register_input_fixture(
         text: &str,
-    ) -> (ViewId, Arc<Mutex<WidgetRegistry>>, Arc<Mutex<HashMap<String, String>>>) {
+    ) -> InputTestHarness {
         use crate::component::widget::input::Input;
         let mut registry = WidgetRegistry::new();
         let mut inp = Input::new();
@@ -14980,6 +14895,7 @@ mod min_replay_tests {
     /// 与隔离环 `border-color`：切蓝/绿/紫主题时 `side_active` 不变，若沿用字段求值快照跳过，
     /// 竖条与隔离环就会停在旧主题色，而只有文字色（表达式还引用了 `side_hover`）跟着变。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // 测试串行锁，临界区内无 await
     async fn token_change_replays_bindings_whose_fields_did_not_change() {
         use huiyu_gui_ui::style::color_style::ColorStyle;
         let _serial = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap();
@@ -15151,10 +15067,7 @@ mod repeater_expand_tests {
         let mut changed = false;
         let mut enclosing_map = HashMap::new();
         let mut items_log = HashMap::new();
-        WidgetFactory::expand_repeaters_in(
-            children, &source, state, Some("VLayout"), 0, None, &mut changed, index_map,
-            &mut enclosing_map, &mut items_log,
-        );
+        WidgetFactory::expand_repeaters_in(ExpandRepeatersInArgs { children, source: &source, repeater_state: state, parent_tag: Some("VLayout"), depth: 0, enclosing: None, changed: &mut changed, index_map, enclosing_map: &mut enclosing_map, items_log: &mut items_log });
         changed
     }
 
@@ -15279,11 +15192,7 @@ mod repeater_expand_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         assert!(options_bindings.contains(&("items".to_string(), FID + 60u64)), "model 应登记 options 绑定");
         assert!(options_bindings.contains(&("rows".to_string(), FID + 61u64)), "data 应登记 options 绑定");
@@ -15352,10 +15261,7 @@ mod repeater_expand_tests {
         let mut enclosing_map = HashMap::new();
         let mut items_log = HashMap::new();
         let mut changed = false;
-        WidgetFactory::expand_repeaters_in(
-            &mut children, &source, &mut state, None, 0, None, &mut changed,
-            &mut index_map, &mut enclosing_map, &mut items_log,
-        );
+        WidgetFactory::expand_repeaters_in(ExpandRepeatersInArgs { children: &mut children, source: &source, repeater_state: &mut state, parent_tag: None, depth: 0, enclosing: None, changed: &mut changed, index_map: &mut index_map, enclosing_map: &mut enclosing_map, items_log: &mut items_log });
         assert!(changed);
         assert_eq!(children.len(), 3, "外层应为 Repeater + 2 行");
 
@@ -15473,10 +15379,7 @@ mod repeater_expand_tests {
         let mut index_map = HashMap::new();
         let mut enclosing_map = HashMap::new();
         let mut items_log = HashMap::new();
-        WidgetFactory::expand_repeaters_in(
-            &mut children, &source, &mut state, None, 0, None, &mut changed,
-            &mut index_map, &mut enclosing_map, &mut items_log,
-        );
+        WidgetFactory::expand_repeaters_in(ExpandRepeatersInArgs { children: &mut children, source: &source, repeater_state: &mut state, parent_tag: None, depth: 0, enclosing: None, changed: &mut changed, index_map: &mut index_map, enclosing_map: &mut enclosing_map, items_log: &mut items_log });
         assert!(state.get(&(FID + 50)).unwrap().nested, "记账应记下 nested=true");
 
         let mut seen = std::collections::HashSet::new();
@@ -15525,10 +15428,7 @@ mod repeater_expand_tests {
         let mut changed = false;
         let mut enclosing_map = HashMap::new();
         let mut items_log = HashMap::new();
-        WidgetFactory::expand_repeaters_in(
-            children, &source, state, None, 0, None, &mut changed, index_map,
-            &mut enclosing_map, &mut items_log,
-        );
+        WidgetFactory::expand_repeaters_in(ExpandRepeatersInArgs { children, source: &source, repeater_state: state, parent_tag: None, depth: 0, enclosing: None, changed: &mut changed, index_map, enclosing_map: &mut enclosing_map, items_log: &mut items_log });
     }
 
     /// 三列划分与行位登记：survivor = 两集之交、created = 右减左、removed = 左减右。
@@ -15704,7 +15604,7 @@ mod repeater_expand_tests {
         }) as Arc<dyn ListItemData>];
 
         let mut state = HashMap::new();
-        assert!(state.get(&(FID + 50)).is_none(), "首轮前无记账");
+        assert!(!state.contains_key(&(FID + 50)), "首轮前无记账");
         let mut round1 = HashMap::new();
         run_nested(&mut children, &groups, &mut state, &mut round1);
         assert!(state.get(&(FID + 50)).unwrap().nested, "夹具必须是含内层的形态");
@@ -15911,10 +15811,7 @@ mod repeater_incremental_tests {
     }
 
     fn state_of(sig: &str, nested: bool) -> HashMap<u64, RepeaterRenderState> {
-        let mut st = RepeaterRenderState::default();
-        st.signature = sig.to_string();
-        st.nested = nested;
-        st.template_scanned = true;
+        let st = RepeaterRenderState { signature: sig.to_string(), nested, template_scanned: true, ..Default::default() };
         [(RID, st)].into_iter().collect()
     }
 
@@ -15944,16 +15841,7 @@ mod repeater_incremental_tests {
     }
 
     fn plan(c: &GateCase) -> Option<RepeaterDelta> {
-        WidgetFactory::repeater_incremental_plan(
-            &c.updates,
-            &c.old_sigs,
-            &c.old_index,
-            &c.new_index,
-            &c.enclosing,
-            &c.state,
-            &c.components,
-            c.page_size,
-        )
+        WidgetFactory::repeater_incremental_plan(RepeaterIncrementalPlanArgs { updates: &c.updates, old_sigs: &c.old_sigs, old_index: &c.old_index, new_index: &c.new_index, enclosing: &c.enclosing, state: &c.state, components: &c.components, page_size: c.page_size })
     }
 
     #[test]
@@ -15970,8 +15858,7 @@ mod repeater_incremental_tests {
     #[test]
     fn gate_rejects_when_more_than_one_repeater_changed() {
         let mut c = gate_case();
-        let mut other = RepeaterRenderState::default();
-        other.signature = "9".to_string();
+        let other = RepeaterRenderState { signature: "9".to_string(), ..Default::default() };
         c.updates.push((FID + 20, rows(&["X"])));
         c.old_sigs.insert(FID + 20, "8".to_string());
         c.state.insert(FID + 20, other);
@@ -16341,10 +16228,7 @@ mod repeater_incremental_tests {
         let mut options: Vec<(String, u64)> = Vec::new();
         let mut attr = HashMap::new();
         let mut layout = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &layouts, &mut registry, &mut handlers, &mut fields, &mut reverse,
-            &mut options, &mut attr, &mut layout, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(Box::new(IncPage) as Box<dyn View>));
         let view_id = next_test_view_id();
@@ -17529,11 +17413,7 @@ mod case_when_integration_tests {
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
 
-        WidgetFactory::build_widgets_recursive(
-            &comps, &[sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &[sv_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         // 折叠出的 hidden 必须进 layout_bindings（按内层 Label 的 component.id），且不得留在 attr_bindings。
         for id in [3u64, 4] {
@@ -17593,11 +17473,7 @@ mod case_when_integration_tests {
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         // 具名持有组件树：下方的「烘值 → 复量高度」还要回头取件（`&[sv]` 会把 sv 移进临时数组）。
         let comps = vec![sv];
-        WidgetFactory::build_widgets_recursive(
-            &comps, &[sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &[sv_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let has_text = |id: u64, table: &HashMap<u64, Vec<(String, String)>>| {
             table.get(&id).map(|v| v.iter().any(|(k, _)| k == "text")).unwrap_or(false)
@@ -17681,11 +17557,7 @@ mod case_when_integration_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &[sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &[sv_layout], registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         // 模拟 apply_layout_bindings 的「解析」步（mode=0）：对每条 hidden 走**同一出口**
         // `interp::render_template` 求成具体文本，组装 `resolved`（id → [(attr,val)]）。
@@ -17898,7 +17770,7 @@ mod stack_layout_tests {
         let mut comps = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
         WidgetFactory::fold_stack_layouts(&mut comps);
         let s = &comps[0];
-        assert!(s.attributes.get("current").is_none(), "折叠后须移除 current");
+        assert!(!s.attributes.contains_key("current"), "折叠后须移除 current");
         for j in 0..3usize {
             assert_eq!(
                 hidden_expr(&s.children[j]).as_deref(),
@@ -17914,9 +17786,9 @@ mod stack_layout_tests {
         let mut comps = vec![stack(Some(AttrValue::Number(1.0, None)), 3)];
         WidgetFactory::fold_stack_layouts(&mut comps);
         let s = &comps[0];
-        assert!(s.attributes.get("current").is_none());
+        assert!(!s.attributes.contains_key("current"));
         assert!(matches!(s.children[0].attributes.get("hidden"), Some(AttrValue::Bool(true))));
-        assert!(s.children[1].attributes.get("hidden").is_none(), "当前页不应被写 hidden");
+        assert!(!s.children[1].attributes.contains_key("hidden"), "当前页不应被写 hidden");
         assert!(matches!(s.children[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
     }
 
@@ -17926,7 +17798,7 @@ mod stack_layout_tests {
         let mut comps = vec![stack(None, 3)];
         WidgetFactory::fold_stack_layouts(&mut comps);
         let s = &comps[0];
-        assert!(s.children[0].attributes.get("hidden").is_none());
+        assert!(!s.children[0].attributes.contains_key("hidden"));
         assert!(matches!(s.children[1].attributes.get("hidden"), Some(AttrValue::Bool(true))));
         assert!(matches!(s.children[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
     }
@@ -17941,7 +17813,7 @@ mod stack_layout_tests {
         let mut comps = vec![s];
         WidgetFactory::fold_stack_layouts(&mut comps);
         assert!(
-            comps[0].children[2].attributes.get("hidden").is_none(),
+            !comps[0].children[2].attributes.contains_key("hidden"),
             "浮层子件必须跳过折叠（保持 overlay 可见）"
         );
     }
@@ -17977,9 +17849,9 @@ mod stack_layout_tests {
         assert!(matches!(comps[0].children[1].attributes.get("hidden"), Some(AttrValue::Bool(true))));
         // 内层：静态页 1 ⇒ 内层第 0 页 hidden、第 1 页不写；内层 current 已移除。
         let nested = &comps[0].children[1];
-        assert!(nested.attributes.get("current").is_none(), "内层 current 也应被移除");
+        assert!(!nested.attributes.contains_key("current"), "内层 current 也应被移除");
         assert!(matches!(nested.children[0].attributes.get("hidden"), Some(AttrValue::Bool(true))));
-        assert!(nested.children[1].attributes.get("hidden").is_none());
+        assert!(!nested.children[1].attributes.contains_key("hidden"));
     }
 
     #[test]
@@ -18055,10 +17927,7 @@ mod stack_layout_tests {
         let mut options: Vec<(String, u64)> = Vec::new();
         let mut attr_b: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_b: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, std::slice::from_ref(&stack_layout), &mut registry, &mut ch, &mut bindings,
-            &mut reverse, &mut options, &mut attr_b, &mut layout_b, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: std::slice::from_ref(&stack_layout), registry: &mut registry, callback_handlers: &mut ch, bindings: &mut bindings, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr_b, layout_bindings: &mut layout_b, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         for j in [10u64, 11, 12] {
             assert!(
                 layout_b.get(&j).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
@@ -18096,10 +17965,7 @@ mod stack_layout_tests {
         let mut o2 = Vec::new();
         let mut ab2: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut lb2: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, std::slice::from_ref(&stack_layout), &mut reg2, &mut ch2, &mut b2,
-            &mut r2, &mut o2, &mut ab2, &mut lb2, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: std::slice::from_ref(&stack_layout), registry: &mut reg2, callback_handlers: &mut ch2, bindings: &mut b2, reverse_bindings: &mut r2, options_bindings: &mut o2, attr_bindings: &mut ab2, layout_bindings: &mut lb2, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         assert!(reg2.get(11).is_some(), "当前页 id=11 必须建件");
         assert!(reg2.get(10).is_none(), "非当前页 id=10 不得建件（懒渲染判据5）");
         assert!(reg2.get(12).is_none(), "非当前页 id=12 不得建件（懒渲染判据5）");
@@ -18290,10 +18156,7 @@ mod stack_layout_runtime_switch_tests {
         let mut o = Vec::new();
         let mut ab: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut lb: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, std::slice::from_ref(&root_layout), &mut reg, &mut ch, &mut b,
-            &mut r, &mut o, &mut ab, &mut lb, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: std::slice::from_ref(&root_layout), registry: &mut reg, callback_handlers: &mut ch, bindings: &mut b, reverse_bindings: &mut r, options_bindings: &mut o, attr_bindings: &mut ab, layout_bindings: &mut lb, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         assert!(reg.get(12).is_some(), "page=2 时第 2 页须建件");
         assert!(reg.get(10).is_none(), "page=2 时第 0 页不得建件");
         assert!(reg.get(11).is_none(), "page=2 时第 1 页不得建件");
@@ -18347,10 +18210,7 @@ mod button_inherited_bg_tests {
         let mut options: Vec<(String, u64)> = Vec::new();
         let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &[root_layout], &mut registry, &mut handlers, &mut fields,
-            &mut reverse, &mut options, &mut attr, &mut layout, 1.0, &bg_map, None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &[root_layout], registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &bg_map, parent_id: None });
         registry
     }
 
@@ -18774,10 +18634,7 @@ mod inner_layout_binding_tests {
         let mut options: Vec<(String, u64)> = Vec::new();
         let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &[root], &[root_layout], &mut registry, &mut handlers, &mut fields,
-            &mut reverse, &mut options, &mut attr, &mut layout, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[root], layout_results: &[root_layout], registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         Built { registry, attr, layout, fields }
     }
 
@@ -18983,7 +18840,7 @@ mod inner_layout_binding_tests {
         let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         for (id, attrs) in &built.layout {
             for (attr_name, expr) in attrs {
-                if let Some(val) = WidgetFactory::eval_binding_expr(&view, expr) {
+                if let Some(val) = WidgetFactory::eval_binding_expr(&*view, expr) {
                     resolved.entry(*id).or_default().push((attr_name.clone(), val));
                 }
             }
@@ -19965,11 +19822,7 @@ mod select_keep_selection_repro_tests {
             id: 100, name: "VLayout".to_string(), x: 0.0, y: 0.0, width: 400.0, height: 120.0,
             children: vec![lay(101, "Select"), lay(102, "Button")],
         }];
-        WidgetFactory::build_widgets_recursive(
-            &[root.clone()], &layouts, &mut registry, &mut handlers, &mut fields,
-            &mut reverse, &mut options, &mut attr, &mut layout,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &[root.clone()], layout_results: &layouts, registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(
@@ -20233,10 +20086,7 @@ mod grid_delegate_e2e_tests {
         let mut options: Vec<(String, u64)> = Vec::new();
         let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &layouts, &mut registry, &mut handlers, &mut fields, &mut reverse,
-            &mut options, &mut attr, &mut layout, 1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse, options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
 
         let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(Box::new(GridPage) as Box<dyn View>));
         let view_id = next_test_view_id();
@@ -20362,7 +20212,7 @@ mod grid_delegate_e2e_tests {
             "注入件 {} 格比烘窗 {bs}..{be} 多出两行以上 ⇒ 缓冲/几何滞后失控",
             cells.len()
         );
-        assert!((end as usize) <= 40, "1200×900 下三列 137px 的行窗不该超过 40 格，实得 {end}");
+        assert!(end <= 40, "1200×900 下三列 137px 的行窗不该超过 40 格，实得 {end}");
         assert!(cells.len() * 4 < 128, "判据 ① 破产：注入了 {} 件，与数据量同阶 ⇒ 视口封顶没生效", cells.len());
 
         // 判据 ③：模板根是 VLayout，其内 Button 必须活成真件（不再是「只认 Label 的自绘字符串」）
@@ -20822,7 +20672,7 @@ mod advice7_state_tests {
         let blocker = view_ref.try_lock().expect("预置：视图锁此刻应空闲");
         WidgetFactory::sync_bindings_to_view(view_id).await;
         assert_eq!(
-            PENDING_INPUT_SYNC.read().unwrap().get(&view_id).map(|v| v.clone()),
+            PENDING_INPUT_SYNC.read().unwrap().get(&view_id).cloned(),
             Some(vec![("nick".to_string(), "刚打的字".to_string())]),
             "让路时必须把刚取到的全量快照记入 pending（advice §7.1 的核心断言）"
         );
@@ -21463,6 +21313,7 @@ mod nesting_compatibility_tests {
     /// `Repeater` 模板内嵌任意组件 + `Case/When/Else` + 嵌套 `Repeater`，
     /// 真实展开后行作用域互斥分支、内层 Repeater 与 `@click` 回调均须生效。
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // 测试同步断言后即 drop 读锁
     async fn repeater_template_embeds_case_nested_repeater_and_arbitrary_widgets() {
         let dsl = r#"VLayout { width: 400px height: 600px
             Repeater { model: {{rows}}
@@ -21534,11 +21385,7 @@ mod nesting_compatibility_tests {
         let mut options_bindings: Vec<(String, u64)> = Vec::new();
         let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
         let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
-        WidgetFactory::build_widgets_recursive(
-            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
-            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(), None,
-        );
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs { components: &comps, layout_results: &layouts, registry: &mut registry, callback_handlers: &mut callback_handlers, bindings: &mut bindings, reverse_bindings: &mut reverse_bindings, options_bindings: &mut options_bindings, attr_bindings: &mut attr_bindings, layout_bindings: &mut layout_bindings, dpi: 1.0, bg_map: &HashMap::new(), parent_id: None });
         assert_eq!(comps[0].children.len(), 8, "Case 折叠后所有分支子节点应平铺保留");
         for child in &comps[0].children {
             assert!(

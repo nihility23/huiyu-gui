@@ -437,7 +437,7 @@ pub enum TweenValue {
 }
 
 impl TweenValue {
-    /// 在 `self`→`target` 间按缓动后进度 `e`（∈[0,1]）插值。
+    /// 在 `self`→`target` 间按缓动后进度 `e`（∈`0,1`）插值。
     /// 双方类型不一致时保守返回 `target`（不 panic；类型由属性名判定，正常路径必同型）。
     pub fn lerp(&self, target: &TweenValue, e: f32) -> TweenValue {
         match (self, target) {
@@ -472,7 +472,7 @@ impl TweenValue {
 
 /// 把 `set_attr` 侧的字符串按属性值类型解析为 `TweenValue`。
 ///
-/// - 颜色（[`AttrKind::Color`]）走框架唯一颜色口 [`crate::ui::builder::parse_color`]（含 `#rgb`/
+/// - 颜色（`AttrKind::Color`）走框架唯一颜色口 [`crate::ui::builder::parse_color`]（含 `#rgb`/
 ///   `#rrggbb`/`#rrggbbaa`/命名色），失败即返回 `None`（调用方落「立即赋值」，不补间）。
 /// - 其余尝试按数值解析：**剥离可选单位后缀**（`px`/`hx`/`dp`/`pt`/`%`）后取前导数字
 ///   （覆盖 DSL 字面量 `400px`、基态回读值等带单位形态）；不可解析者（文本/枚举/布尔）
@@ -591,8 +591,8 @@ mod m26_tween_tests {
         let white = TweenValue::Rgba([1.0, 1.0, 1.0, 1.0]);
         let mid = black.lerp(&white, 0.5);
         if let TweenValue::Rgba(c) = mid {
-            for i in 0..3 {
-                assert!((c[i] - 0.5).abs() < 1e-5, "通道 {} 中值应 0.5，实际 {}", i, c[i]);
+            for (i, &ch) in c.iter().enumerate().take(3) {
+                assert!((ch - 0.5).abs() < 1e-5, "通道 {} 中值应 0.5，实际 {}", i, ch);
             }
             assert!((c[3] - 1.0).abs() < 1e-5);
         } else {

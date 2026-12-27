@@ -47,7 +47,7 @@ impl CascaderNode {
 /// 与 Overlay render_fn 共享的面板视觉状态（选择/悬停变化仅需 overlay_dirty 重绘，无需重注册）
 #[derive(Clone, Default)]
 pub struct CascVisual {
-    /// 当前各列展示的数据（columns[0] 为第一列）
+    /// 当前各列展示的数据（columns`0` 为第一列）
     pub columns: Vec<Vec<CascaderNode>>,
     /// 各列高亮选中项索引（None 表示该列未选）
     pub selected: Vec<Option<usize>>,

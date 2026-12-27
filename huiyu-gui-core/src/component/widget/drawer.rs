@@ -5,6 +5,30 @@
 //! 差异仅在：面板贴边定位（由 locate 按 placement 算好）、无内置确定/取消按钮、
 //! 无标题栏拖动，关闭途径 = ✕ / 点遮罩（可关）/ Esc，统一派发 @close。
 
+/// `emit_horizontal` 的参数包，避免长参数列表。
+/// `emit_vertical` 的参数包，避免长参数列表。
+pub struct EmitVerticalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+    pub chain: &'a mut Vec<String>,
+}
+
+pub struct EmitHorizontalArgs<'a> {
+    pub container: &'a Component,
+    pub kids: &'a [Component],
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub space: f32,
+    pub chain: &'a mut Vec<String>,
+}
+
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr, render_child_in_alpha};
 // 内容子组件条目结构字段无 Dialog 专有语义（widget/id/基准坐标/尺寸/tag/@click handler），直接复用
@@ -455,7 +479,7 @@ impl Drawer {
             self.emit_subtree(&children[0], cx, cy, cw, ch, &mut Vec::new());
         } else {
             // 隐式竖排：space 默认 8，逐个子件按 VLayout 布局，容器级声明取宿主节点
-            self.emit_vertical(host, children, cx, cy, cw, ch, 8.0, &mut Vec::new());
+            self.emit_vertical(EmitVerticalArgs { container: host, kids: children, x: cx, y: cy, w: cw, h: ch, space: 8.0, chain: &mut Vec::new() });
         }
         self.position_children();
     }
@@ -472,11 +496,11 @@ impl Drawer {
             // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
             // `padding-left/top/right/bottom` 在抽屉内容里静默失效）。
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_vertical(EmitVerticalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_horizontal(EmitHorizontalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
         } else if layout_util::is_stack_family(tag) {
             // 同族扩散面：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
             // 只建出容器自身（背景/边框照画）、页子件一个都不建。容器自身必须继续建出来（否则倒退），
@@ -500,7 +524,8 @@ impl Drawer {
     ///
     /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`，
     /// 取值与算式走主引擎同一出口，缺省档（未声明 ⇒ `(0, 0)`、贴左）逐字等于改造前行为。
-    fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    fn emit_vertical(&mut self, args: EmitVerticalArgs<'_>) {
+    let EmitVerticalArgs { container, kids, x, y, w, h, space, chain } = args;
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -522,8 +547,7 @@ impl Drawer {
         let main_slack = if mp_height_present { 0.0 } else { weight_available };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_y = y + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -540,7 +564,6 @@ impl Drawer {
             let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
             self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_y += child_h;
-            placed += 1;
         }
     }
 
@@ -551,7 +574,8 @@ impl Drawer {
     ///
     /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
-    fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    fn emit_horizontal(&mut self, args: EmitHorizontalArgs<'_>) {
+    let EmitHorizontalArgs { container, kids, x, y, w, h, space, chain } = args;
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -572,8 +596,7 @@ impl Drawer {
         let main_slack = if mp_width_present { 0.0 } else { remaining };
         let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
         let mut child_x = x + lead;
-        let mut placed = 0usize;
-        for kid in &visible {
+        for (placed, kid) in visible.iter().enumerate() {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -589,7 +612,6 @@ impl Drawer {
             let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
             self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_x += child_w;
-            placed += 1;
         }
     }
 
@@ -946,7 +968,7 @@ impl Widget for Drawer {
     }
 
     ///  交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
-    /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
+    /// 按内容子件树序、命中 `focus_util::is_focusable_tag` 者入列、子件套容器时下钻（内部件不进主注册表）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
         for dc in &self.content_children {
@@ -966,7 +988,7 @@ impl Widget for Drawer {
         self.content_children.iter().map(|dc| (dc.id, dc.widget.clone())).collect()
     }
 
-    /// 命中口径与 [`Self::hit_content_child`] 逐字一致：子件坐标已是窗口绝对坐标
+    /// 命中口径与 `Self::hit_content_child` 逐字一致：子件坐标已是窗口绝对坐标
     ///（= 面板原点 + `base_x/base_y`，见 [`Self::position_children`]），无需再加宿主偏移。
     fn host_content_hit(&self, x: f32, y: f32) -> bool {
         if !self.is_visible {

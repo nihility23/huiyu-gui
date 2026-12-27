@@ -163,7 +163,7 @@ impl ConditionalBranchDemo {
     #[callback]
     async fn two_denom(&mut self) {
         self.denom = 2;
-        self.status = format!("⑤ denom = 2（除法有效，命中判定回归正常）");
+        self.status = "⑤ denom = 2（除法有效，命中判定回归正常）".to_string();
     }
 }
 

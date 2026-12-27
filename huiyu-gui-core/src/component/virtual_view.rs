@@ -7,9 +7,9 @@
 //! - [`Table`](crate::component::widget::table::Table) 早有裁剪（`table.rs` 的
 //!   `start_row = (scroll_offset_y / row_pitch).floor()` + `visible_rows = ceil(available / pitch) + 1`），
 //!   是当时唯一做了的；
-//! - [`List`] 的 `render` 是 `for i in 0..effective_count` **全量遍历**，行内只靠一句
+//! - `List` 的 `render` 是 `for i in 0..effective_count` **全量遍历**，行内只靠一句
 //!   `if item_y + h < top || item_y > bottom { continue; }` 跳过绘制 ⇒ 一万行仍要跑一万次循环；
-//! - [`Tree`] 递归遍历全部可见节点，视口之上的行虽不绘制，**仍逐个下钻并计数** ⇒ 深滚时代价线性增长。
+//! - `Tree` 递归遍历全部可见节点，视口之上的行虽不绘制，**仍逐个下钻并计数** ⇒ 深滚时代价线性增长。
 //!
 //! ⇒ 三家（外加 D4 的 `GridView`）一律改为**先问本模块要区间，再只遍历区间**，
 //! 禁止再各写一份 `continue` 式裁剪（Roadmap  的硬约束）。
@@ -18,7 +18,7 @@
 //!
 //! 立项原文写的「行委托实例回收（按模板 id 分桶）」参照的是 QML `ListView + Delegate`——那里每个
 //! delegate 是**真实 Item 实例**，虚拟化省的是实例与内存。本仓的 `List` / `Tree` / `Table` 是
-//! **自绘模板**：行内容由 `Component` 模板现场算位、现场画进 [`Render`]，**根本不存在每行一个
+//! **自绘模板**：行内容由 `Component` 模板现场算位、现场画进 `Render`，**根本不存在每行一个
 //! widget 实例**（`List::get_clicked_child` / `Tree::get_clicked_child` 都是即时按模板反算几何，
 //! 不查任何行实例表）。⇒ 「回收」在这里退化为**「行循环的区间裁剪」**，省的是每帧的循环与
 //! 逐行文本测量/几何计算，而不是实例数。
@@ -27,7 +27,7 @@
 //! 「**每帧真正绘制（并逐行算位）的行数 ≤ 可视行数 + 缓冲**」，本模块的 `VisibleRange::len()`
 //! 即该读数的唯一出口，`list.rs` / `tree.rs` / `grid_view.rs` 三处的常驻金标都断言它。
 //! 将来若真引入建行实例（`GridView` 的 delegate 建件化），回收桶挂在本模块的
-//! [`VisibleRange`] 消费侧即可，接口形态不用变。
+//! `VisibleRange` 消费侧即可，接口形态不用变。
 
 use std::cmp::Ordering;
 
@@ -317,7 +317,7 @@ pub fn row_index_at_var(row_tops: &[f32], rel: f32, count: usize) -> Option<usiz
 /// ≠ 源条数）三者同步，迟早与真实绘制分叉，表现为「日志说走了 9 行、屏上是 10 行」这种查不动的错位。
 /// ⇒  的硬约束（全仓只许一处「滚动偏移 → 该渲染哪几行」）在这里的**消费侧**同样生效。
 ///
-/// 本结构因此**不含任何算式**：只由 [`VirtualStats::new`] 在各组件已有的私有出口上组装一次。
+/// 本结构因此**不含任何算式**：只由 `VirtualStats::new` 在各组件已有的私有出口上组装一次。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VirtualStats {
     /// 数据侧总行数：`List` / `Tree` 是**视图行数**（含 `demo-when-empty` 兜底行、过滤后已收窄），
@@ -521,7 +521,7 @@ impl PartialOrd for SortKey {
 /// 按**稳定全序**产出视图 → 源 的排列（排序腿的唯一实现）。
 ///
 /// `key_of(i)` 取第 `i` 条源数据的排序键（已折成 `String`）。数值键按数值比、文本键按文本比，
-/// 混合时数值整体在前（理由见 [`SortKey`]）；升/降只是整体翻转，等键行仍保持原序
+/// 混合时数值整体在前（理由见 `SortKey`）；升/降只是整体翻转，等键行仍保持原序
 /// （`sort_by` 稳定 ⇒ 反复点列头不会让同键行乱跳）。
 pub fn sort_order_by_key(
     count: usize,

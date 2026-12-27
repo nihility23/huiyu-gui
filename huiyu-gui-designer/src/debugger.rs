@@ -287,11 +287,11 @@ pub fn debug_command(program: &str, kind: DebuggerKind, bps: &[Breakpoint], exe:
     match kind {
         DebuggerKind::Lldb => {
             parts.push("--".to_string());
-            parts.push(shell_quote(&exe.to_string_lossy().to_string()));
+            parts.push(shell_quote(exe.to_string_lossy().as_ref()));
         }
         DebuggerKind::Gdb => {
             parts.push("--args".to_string());
-            parts.push(shell_quote(&exe.to_string_lossy().to_string()));
+            parts.push(shell_quote(exe.to_string_lossy().as_ref()));
         }
     }
     parts.join(" ")

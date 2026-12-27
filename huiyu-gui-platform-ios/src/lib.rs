@@ -1,7 +1,7 @@
 //! # HuiYu GUI iOS 平台 backend
 //!
 //! 从 `huiyu-gui-core` 拆出的 **iOS 事件循环接缝**，结构与 android/desktop 成员一致：
-//! - [`run`]：构建 winit `EventLoop`、UI 消息通道与后台任务，阻塞运行 `ApplicationHandler`；
+//! - `run`：构建 winit `EventLoop`、UI 消息通道与后台任务，阻塞运行 `ApplicationHandler`；
 //! - `executor`：原生多线程 tokio Runtime 封装（与桌面/android 成员逐行一致）；
 //! - `handler`：`impl ApplicationHandler<UserEvent>`（本地壳 `IosApp` 转发到 core 单例）；
 //! - `metal_surface`：core [`PresentSurface`](huiyu_gui_core::window::window::PresentSurface)

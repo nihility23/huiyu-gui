@@ -18,15 +18,15 @@
 //! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链，extra 按  分四栏
 //! `cb=/attr=/layout=/sync=`，并带 `replay_calls=/replay_skipped=` 两个下发计数）、
 //! `callback.slow`（慢回调护栏，
-//! `warn` 级、不受本门控，判据见 [`callback_slow`]）、`pump.lag`（UI 泵单轮：本轮处理耗时 + 上一轮
-//! 结束后的空等时长，见 [`pump_round`]）、`pump.stall`（单轮处理耗时超阈，即泵被拖住的那一轮）、
+//! `warn` 级、不受本门控，判据见 `callback_slow`）、`pump.lag`（UI 泵单轮：本轮处理耗时 + 上一轮
+//! 结束后的空等时长，见 `pump_round`）、`pump.stall`（单轮处理耗时超阈，即泵被拖住的那一轮）、
 //! `callback.stall`（某视图的回调任务停在同一个阶段超阈 ⇒ **回调停摆自检**，快照带
-//! `phase=/held=/queued=/rounds=` 四维，见 [`crate::app::callback_pump`]）、
+//! `phase=/held=/queued=/rounds=` 四维，见 `crate::app::callback_pump`）、
 //! `callback.lockwait`（拿 `view_ref` 锁实际等了超阈那么久，事后可见的「在等」读数）、
 //! `callback.reentrant`（回调里 await 了框架自己的服务，已降级为转投消息）、
 //! `task.chunk.slow`（`task::chunked` 的单片太粗，让出间隔已吃掉一帧）、
-//! `callback.blocking`（同一 handler 在违规窗口内**反复**阻塞渲染，分级见 [`callback_slow`]）、
-//! `callback.throttled`（高频慢回调被门禁限流丢弃，判据见 [`check_admission`]）、
+//! `callback.blocking`（同一 handler 在违规窗口内**反复**阻塞渲染，分级见 `callback_slow`）、
+//! `callback.throttled`（高频慢回调被门禁限流丢弃，判据见 `check_admission`）、
 //! `callback.unhandled`（路由命中了 handler 名、视图侧却没有对应分支，门控级）、
 //! `task.inflight`（后台任务已受理并发起，见 [`crate::app::background_task`]）、
 //! `task.result_ready`（从 `start()` 到结果进侧表的墙钟，**含后台工作量**）、
@@ -53,29 +53,29 @@
 //! ## 慢回调从「读数」补成「处置」（-A）
 //!
 //! 只报一次 `callback.slow` 是不够的：它说了「慢」，没说「反复慢」，也没给出出路。故
-//! [`callback_slow`] 在既有判据之上分三档，判据一律沿用**让出次数**而非 `cpu%`——mac 的
+//! `callback_slow` 在既有判据之上分三档，判据一律沿用**让出次数**而非 `cpu%`——mac 的
 //! `scope=proc` 会把并行光栅线程的 CPU 算进分子，占比在该平台不可作主判据（上一节的口径）：
 //!
 //! - **L1** 单次命中：`warn` 一条 `callback.slow`，extra 追加 `advice=`（按高频/低频档给出
 //!   可执行的出路）与 `count=/window=`（该 handler 在本窗口内的累计违规）。
-//! - **L2** 窗口内累计 [`CB_BLOCKING_MIN`] 次：升级一条 `callback.blocking`，把「偶发一次」
+//! - **L2** 窗口内累计 `CB_BLOCKING_MIN` 次：升级一条 `callback.blocking`，把「偶发一次」
 //!   与「反复违规」在日志里分开（两者治法不同：前者多半是某条数据变大了，后者是形态错了）。
-//! - **L3** 窗口内累计 [`CB_THROTTLE_MIN`] 次**且**该事件属高频档：按 [`callback_gate`]
-//!   （`HYGUI_CALLBACK_GATE`）执行处置。丢弃动作落在回调**入口**的 [`check_admission`]——
+//! - **L3** 窗口内累计 `CB_THROTTLE_MIN` 次**且**该事件属高频档：按 `callback_gate`
+//!   （`HYGUI_CALLBACK_GATE`）执行处置。丢弃动作落在回调**入口**的 `check_admission`——
 //!   跑完再判断，成本已经付掉了。
 //!
 //! ## 把 L1 变成 CI 硬门槛
 //!
-//! `HYGUI_CALLBACK_GATE=fail` 是**第一个单次即判死**的档：任意一条 [`callback_slow`]
-//! 命中（含豁免以外的全部路径）即落 `callback.gate.violation` 并以 [`GATE_FAIL_EXIT_CODE`]
+//! `HYGUI_CALLBACK_GATE=fail` 是**第一个单次即判死**的档：任意一条 `callback_slow`
+//! 命中（含豁免以外的全部路径）即落 `callback.gate.violation` 并以 `GATE_FAIL_EXIT_CODE`
 //! 退出进程，使 CI「日志里少看一眼」不再可能漏过。它必须用 `std::process::exit` 而不是
 //! `panic!`：回调体的 panic 会被 `InflightGuard::drop` 兜底回收、task 也只会变成
 //! `JoinError`，泵照常继续跑——panic 在真端**杀不了进程**。
 //!
 //! 三道豁免（都必留痕，禁止静音）：
-//! 1. 启动预热窗 `HYGUI_CB_GATE_WARMUP_MS`（默认 [`GATE_WARMUP_MS`]，`0` = 关闭）；
+//! 1. 启动预热窗 `HYGUI_CB_GATE_WARMUP_MS`（默认 `GATE_WARMUP_MS`，`0` = 关闭）；
 //! 2. 名单 `HYGUI_CB_GATE_EXEMPT="cb_first_frame,view:3"`（大小写不敏感，支持 `view:N`）；
-//! 3. 一次性 [`exempt_once`]（只跳过一次，用于「运行期才知道的那一次」）。
+//! 3. 一次性 `exempt_once`（只跳过一次，用于「运行期才知道的那一次」）。
 //! 命中豁免时落 `perf|callback.slow.exempt`，CI 汇总能数出「豁免了几条、谁」。
 //!
 //! 本档只用于验证设施（与 `cb-hang` feature 同类），**绝不得进发布产物**。
@@ -257,7 +257,7 @@ pub const STALL_CALLBACK_MS: u128 = 3_000;
 /// 回调停摆阈值（ms），可用 `HYGUI_PERF_STALL_CB` 覆盖（默认 [`STALL_CALLBACK_MS`]）。
 ///
 /// 与 [`enabled`] 无关（护栏默认可见，与 [`slow_callback_us`] 同一类）；
-/// 它同时是 [`crate::app::callback_pump`] 的停摆自检判据与等锁耗时告警的门槛，
+/// 它同时是 `crate::app::callback_pump` 的停摆自检判据与等锁耗时告警的门槛，
 /// 两个读数用同一个旋钮才能对得上账（否则「锁等了 2s」与「停摆 3s」会互相矛盾）。
 /// wasm 无 env 能力：恒返回默认值。
 pub fn stall_callback_ms() -> u128 {
@@ -315,7 +315,7 @@ pub fn sync_strict() -> bool {
 /// 为什么与 [`sync_strict`] 分成两个旋钮而不是合并：两者管的段不同（本管 ①②、那管 ③），
 /// 合并后 V1 就无法单独回答「降幅究竟来自标量最小重放还是来自脏集回灌」——而这两笔成本
 /// 的回退代价完全不对称（① 是全表求值 + 下发，③ 是整表 clone + 重建缓存）。
-/// 判据落在 [`WidgetFactory::apply_callback_replay`] 的 `strict` 入参上，环境变量只在此读一次
+/// 判据落在 `WidgetFactory::apply_callback_replay` 的 `strict` 入参上，环境变量只在此读一次
 /// （与 `plan_view_sync` 同范式：判据可喂参数直测，无须进程级 env 竞争）。
 ///
 /// 主要用途是 **V1 的 before/after 对照**：同一个 exe、同一次会话里交叉跑两档，消除「两个
@@ -520,7 +520,7 @@ const CPU_RATIO_MIN_WALL_US: u128 = 1_000;
 ///
 /// 门关时返回**空串**（与调用方已有的门控双保险，绝不产生格式化开销）。取不到 CPU 时
 /// 仍输出 `scope=none` 一段，让「这平台量不了」在读数里显形，而不是静默少一列。
-/// 墙钟不足 [`CPU_RATIO_MIN_WALL_US`] 时占比打 `-`（理由见该常量）。
+/// 墙钟不足 `CPU_RATIO_MIN_WALL_US` 时占比打 `-`（理由见该常量）。
 pub fn cpu_ratio_extra(start_cpu: Option<u128>, wall_us: u128) -> String {
     if !enabled() {
         return String::new();
@@ -622,7 +622,7 @@ impl Drop for PumpRound {
 ///
 /// `cpu_extra` 由调用方用 [`cpu_ratio_extra`] 折好传入（门关时为空串，本函数不重复判断门控）。
 /// `high_freq` 由调用方按事件类型给出（判据与收尾回灌表同源，见
-/// [`crate::app::callback_pump::is_high_frequency`]），它同时决定 [`slow_advice`] 的措辞
+/// `crate::app::callback_pump::is_high_frequency`），它同时决定 `slow_advice` 的措辞
 /// 和「能不能进 L3」。
 pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, cpu_extra: &str, high_freq: bool) {
     if !is_blocking_slow(wall_us, yields) {
@@ -667,7 +667,7 @@ pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, 
     }
 }
 
-/// [`callback_slow`] 的判据部分（纯函数，便于单测：不碰全局、不格式化）。
+/// `callback_slow` 的判据部分（纯函数，便于单测：不碰全局、不格式化）。
 pub fn is_blocking_slow(wall_us: u128, yields: usize) -> bool {
     wall_us >= slow_callback_us() && yields == 0
 }
@@ -859,12 +859,12 @@ fn fail_gate_exit() -> Option<&'static str> {
 /// 回落，不需要额外的清理线程或定时器。
 const CB_WINDOW_US: u128 = 5_000_000;
 
-/// L2 阈值：窗口内累计多少次 → 升级一条 [`callback_blocking`]。
+/// L2 阈值：窗口内累计多少次 → 升级一条 `callback_blocking`。
 pub const CB_BLOCKING_MIN: u32 = 3;
 
 /// L3 阈值：窗口内累计多少次 → 进入 [`callback_gate`] 处置。
 ///
-/// ⚠ 只有**高频档**事件能走到这一档（见 [`should_throttle`]）：用户点一下就该有反馈，
+/// ⚠ 只有**高频档**事件能走到这一档（见 `should_throttle`）：用户点一下就该有反馈，
 /// 丢弃点击是「静默丢交互」，比卡一下更糟。
 pub const CB_THROTTLE_MIN: u32 = 10;
 
@@ -960,7 +960,7 @@ type CbTable = HashMap<CbKey, CbWindow>;
 
 /// 违规计数表：`(handler, view)` → 窗口。
 ///
-/// 只在**已判定为阻塞型慢回调**之后才碰这张表（[`callback_slow`] 首行即短路），故关着的
+/// 只在**已判定为阻塞型慢回调**之后才碰这张表（`callback_slow` 首行即短路），故关着的
 /// 热路径依然是一次阈值比较；进入本表才付一次 Mutex + 一次 handler 名克隆。
 static CB_STATS: OnceLock<std::sync::Mutex<CbTable>> = OnceLock::new();
 
@@ -1118,11 +1118,11 @@ pub enum CallbackAdmission {
 /// 为什么必须落在入口而不是 `callback_slow` 里：限流丢的是「新到达」的事件，
 /// 等回调跑完再判断，那一帧的成本已经付掉了，等于没限流。
 ///
-/// 判据与 L3 完全同源（同一张 [`CB_STATS`] 表 + 同一窗口 + 同一个 [`should_throttle`]），
+/// 判据与 L3 完全同源（同一张 `CB_STATS` 表 + 同一窗口 + 同一个 `should_throttle`），
 /// 因此没有第二份状态需要同步；丢弃期间不再产生新违规，窗口自然过期 → 自动恢复，无需定时器。
 ///
 /// ⚠ `high_freq` 必须由调用方按**本次事件**的类型给出，且判据要用它而不是用窗口里记的档位：
-/// 「低频事件永不丢弃」这条边界若只落在记账侧（[`should_throttle`] 被 `callback_slow` 调用处），
+/// 「低频事件永不丢弃」这条边界若只落在记账侧（`should_throttle` 被 `callback_slow` 调用处），
 /// 执行侧就会漏看档位——一个恰好违规够多的 `Click` handler 会被静默丢掉点击。
 /// （单测 `low_frequency_violation_is_never_dropped` 正是这么被抓出来的。）
 pub fn check_admission(handler: &str, view_id: u64, high_freq: bool) -> CallbackAdmission {
@@ -1254,7 +1254,7 @@ pub fn register_ui_thread() {
 
 /// 当前线程是否 UI 线程（= 跑 UI 消息泵的那条线程）。
 ///
-/// - 尚未登记时返回 `true`（见 [`thread_matches`]：不能让断言误伤泵启动前的直接调用与单测）；
+/// - 尚未登记时返回 `true`（见 `thread_matches`：不能让断言误伤泵启动前的直接调用与单测）；
 /// - **wasm32 恒 `true`**：JS 只有一条线程，无从区分，且不必触碰 std 线程 id 在该 target 的语义。
 pub fn on_ui_thread() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -1357,7 +1357,7 @@ mod tests {
 
     /// 护栏判据自身：同步忙等（一次都没让出）必被点名；让出过的必沉默；快回调不打扰日志。
     ///
-    /// 为什么测的是 [`is_blocking_slow`] 而不是直接调 [`callback_slow`] 再抓 warn：后者只
+    /// 为什么测的是 [`is_blocking_slow`] 而不是直接调 `callback_slow` 再抓 warn：后者只
     /// 差一次 `tracing` 输出，抓日志需要装 subscriber，而**判据**才是这次改造要钉住的东西
     /// （`yields` 由 `app::callback_pump::scoped` 的计数器提供，那条链路另有夹具手测覆盖）。
     #[test]

@@ -740,7 +740,7 @@ fn arc_to_polyline(
 
     // 等角步离散化
     let steps = ((delta_theta.abs() / (std::f32::consts::PI * 2.0)) * 128.0).ceil() as usize;
-    let steps = steps.max(4).min(256);
+    let steps = steps.clamp(4, 256);
     let mut points = Vec::with_capacity(steps);
     for i in 1..=steps {
         let t = i as f32 / steps as f32;

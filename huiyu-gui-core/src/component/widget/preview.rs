@@ -1,20 +1,20 @@
 //! 文档预览组件（Preview）——真实视觉页面渲染（桌面优先）
 //!
 //! 把 pdf / word / excel / markdown 按 `src` 扩展名（或显式 `type`）分派到
-//! [`preview_backend`] 的纯 Rust 后端，渲染成 RGBA 页面位图，经
+//! `preview_backend` 的纯 Rust 后端，渲染成 RGBA 页面位图，经
 //! `render.draw_shape(Shape::Image(..))` 画进软件帧缓冲——与 `Image`/`Video` **完全同源**的
 //! 渲染模型（不走任何平台原生视图）。
 //!
 //! 组件本身**无条件编译**（不因 feature / 平台分叉工厂、布局、热重载链路）：非桌面或未开
-//! `preview` feature 时，[`preview_backend`] 由 `mod.rs` 的 `#[path]` 换成桩（`render_page`
+//! `preview` feature 时，`preview_backend` 由 `mod.rs` 的 `#[path]` 换成桩（`render_page`
 //! 恒 `None`、`PREVIEW_ENABLED=false`），组件据此退化为「占位色块 + 一行提示」——对齐
 //! `Html`/`Video` 既有降级范式，零回归。
 //!
 //! 渲染模型（仿 `image.rs` 的后台解码 + 全局缓存管线）：
 //! - 按物理像素（DPI 折算后的 `dst_w×dst_h`）出图，避免逻辑分辨率位图被上采样发虚；
-//! - 全局页缓存 [`PAGE_CACHE`] 以 `(路径,类型,页,宽,高)` 为键跨整树重建复用，FIFO 预算淘汰；
-//! - 后台线程读字节 → `render_page` → 写缓存 → 投递 `RenderRequest` 唤醒重绘；[`INFLIGHT`]
-//!   去重同键只起一个线程，[`FAILED`] 记录已尝试失败的键避免每帧重排线程；
+//! - 全局页缓存 `PAGE_CACHE` 以 `(路径,类型,页,宽,高)` 为键跨整树重建复用，FIFO 预算淘汰；
+//! - 后台线程读字节 → `render_page` → 写缓存 → 投递 `RenderRequest` 唤醒重绘；`INFLIGHT`
+//!   去重同键只起一个线程，`FAILED` 记录已尝试失败的键避免每帧重排线程；
 //! - 惰性渲染：只栅格化当前可见页，不一次性渲染整本（大文档内存有界）。
 //!
 //! 交互（`is_interactive=true`）：滚轮上/下翻页、`show_toolbar` 时点工具栏 ‹ ›、

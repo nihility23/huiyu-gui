@@ -86,15 +86,15 @@ impl Color {
         let parts: Vec<&str> = stripped.split(',').map(|x| x.trim()).collect();
 
         if parts.len() == 4 {
-            let r = u8::from_str_radix(parts[0],10).unwrap();
-            let g = u8::from_str_radix(parts[1],10).unwrap();
-            let b = u8::from_str_radix(parts[2],10).unwrap();
+            let r = parts[0].parse::<u8>().unwrap();
+            let g = parts[1].parse::<u8>().unwrap();
+            let b = parts[2].parse::<u8>().unwrap();
             let a = 0.5f32;//parts[3].parse::<f32>().unwrap();
             return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
         }else if parts.len() == 3 {
-            let r = u8::from_str_radix(parts[0],10).unwrap();
-            let g = u8::from_str_radix(parts[1],10).unwrap();
-            let b = u8::from_str_radix(parts[2],10).unwrap();
+            let r = parts[0].parse::<u8>().unwrap();
+            let g = parts[1].parse::<u8>().unwrap();
+            let b = parts[2].parse::<u8>().unwrap();
             return Ok(Color::rgb(r,g,b));
         }
         Err(format!("{} is not a valid color", str))
@@ -104,14 +104,14 @@ impl Color {
         let parts: Vec<&str> = stripped.split(',').map(|x| x.trim()).collect();
 
         if parts.len() == 4 {
-            let h = u16::from_str_radix(parts[0],10).unwrap();
+            let h = parts[0].parse::<u16>().unwrap();
             let s = parts[1].parse::<f32>().unwrap();
             let l = parts[2].parse::<f32>().unwrap();
             let a = parts[3].parse::<f32>().unwrap();
             let (r,g,b) = hsl_to_rgb(h,s,l);
             return Ok(Color::rgba(r,g,b, (a * 255.0) as u8));
         }else if parts.len() == 3 {
-            let h = u16::from_str_radix(parts[0],10).unwrap();
+            let h = parts[0].parse::<u16>().unwrap();
             let s = parts[1].parse::<f32>().unwrap();
             let l = parts[2].parse::<f32>().unwrap();
             let (r,g,b) = hsl_to_rgb(h,s,l);

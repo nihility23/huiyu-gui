@@ -6,8 +6,8 @@
 //! 日志与 `%TEMP%` 文件：应用层既不能在判死时弹「操作超时」、上报监控，也没机会在 `abort()` 前
 //! 把现场传出去（`HYGUI_CB_WATCHDOG_ABORT` 只能当「外部守护收尸」用）。本模块补两个出口：
 //!
-//! - [`set_stall_hook`]：判死（以及后续的定点取消、abort）时回调一次，带结构化现场；
-//! - [`set_pre_abort_hook`]：`std::process::abort()` 之前的**最后一次**同步机会，带硬预算。
+//! - `set_stall_hook`：判死（以及后续的定点取消、abort）时回调一次，带结构化现场；
+//! - `set_pre_abort_hook`：`std::process::abort()` 之前的**最后一次**同步机会，带硬预算。
 //!
 //! ## 默认零成本
 //!
@@ -19,7 +19,7 @@
 //! - 停摆钩子跑在**看门狗线程**（`huiyu-cb-watchdog`）上，不是 UI 线程。它可以在回调全部卡死时
 //!   照常执行，但也意味着：**不得取 `STATE`、不得取窗口锁、不得 await**（没有 runtime）。
 //!   `STATE` 被泵持着不放正是常见死法，钩子里再去要它就是把看门狗也挂上去。
-//! - abort 前钩子跑在**临时线程**（`huiyu-pre-abort`）上，预算见 [`PRE_ABORT_BUDGET_MS`]；超时后
+//! - abort 前钩子跑在**临时线程**（`huiyu-pre-abort`）上，预算见 `PRE_ABORT_BUDGET_MS`；超时后
 //!   调用方照样 abort，该线程随进程消失。起不了线程时退化为同步执行（宁可冒风险，不静默跳过）。
 //! - 两个钩子里的 panic 都被 `catch_unwind` 拦下：钩子写坏了，报警与 abort 仍要照常发生
 //!   （判据 ②「钩子内 panic 不影响 abort 与后续报警」）。
@@ -28,7 +28,7 @@
 //!
 //! 判死时看门狗仍先尽力置位各视图的取消令牌（判死取消恒开，原 `HYGUI_CB_CANCEL_ON_STALL`
 //! 环境变量开关已删除），再发本模块的事件；
-//! [`StallEvent::cancelled_views`] 就是那一步的读数。取消本身是协作式的（ `CancelHandle`
+//! `StallEvent::cancelled_views` 就是那一步的读数。取消本身是协作式的（ `CancelHandle`
 //! 已交给业务），本模块只负责把「发生了什么」交给应用层。
 
 use std::sync::{Arc, Mutex, RwLock};
@@ -183,7 +183,7 @@ static PRE_ABORT_BUDGET_MS: Lazy<u64> = Lazy::new(|| {
 /// 注册 abort 前钩子（进程级单槽，后注册者覆盖前者；只执行一次）。
 ///
 /// 在 `std::process::abort()` **之前**同步执行，跑在临时线程上，预算见
-/// [`PRE_ABORT_BUDGET_MS`]。适合「把工件上传/落盘到应用自己的目录」这类最后一搏；
+/// `PRE_ABORT_BUDGET_MS`。适合「把工件上传/落盘到应用自己的目录」这类最后一搏；
 /// 不适合任何可能长时间阻塞的 IO。
 pub fn set_pre_abort_hook<F>(hook: F)
 where

@@ -160,6 +160,7 @@ impl DiffResult {
     }
 
     /// 收集所有变化的组件 ID
+    #[allow(clippy::only_used_in_recursion)] // 公共遍历入口，预留 ID 收集参数
     pub fn collect_changed_ids(&self, ids: &mut Vec<u64>) {
         if self.change != ComponentChange::Unchanged {
             // 需要从外部传入 ID，这里只标记有变化
@@ -338,8 +339,7 @@ fn collect_update_ids(
     rebuild_ids: &mut Vec<u64>,
     preserved_ids: &mut Vec<u64>,
 ) {
-    for i in 0..diff_results.len() {
-        let diff = &diff_results[i];
+    for (i, diff) in diff_results.iter().enumerate() {
         match &diff.change {
             ComponentChange::Unchanged => {
                 // 组件本身未变化，检查子组件

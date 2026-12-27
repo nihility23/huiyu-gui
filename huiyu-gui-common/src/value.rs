@@ -106,11 +106,11 @@ impl Value {
         }
     }
 
-    /// 将值转换为字符串表示
-    ///
-    /// 根据当前值的类型，返回其对应的字符串形式
-    pub fn to_string(&self) -> String {
-        match self {
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
             Value::Bool(v) => v.to_string(),
             Value::I8(v) => v.to_string(),
             Value::I16(v) => v.to_string(),
@@ -129,7 +129,8 @@ impl Value {
             Value::Char(v) => v.to_string(),
             Value::String(v) => v.clone(),
             Value::Array(v) => v.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","),
-        }
+        };
+        f.write_str(&s)
     }
 }
 

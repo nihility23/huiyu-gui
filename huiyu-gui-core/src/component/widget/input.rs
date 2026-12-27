@@ -12,6 +12,8 @@ use huiyu_gui_graphics::rect::Rect;
 use crate::component::widget::widget_trait::{Widget, DndAuto};
 use std::cell::{Cell, RefCell};
 
+/// 步进按钮单个矩形（增大或减小）。
+type StepButtonRect = Option<(f32, f32, f32, f32)>;
 /// 文本输入框结构体
 /// 一个功能完整的文本输入控件，支持文本编辑、光标移动、选择和IME输入
 #[derive(Debug, huiyu_gui_macros::BindableWidget)]
@@ -169,7 +171,7 @@ pub struct Input {
     /// 是否显示步进按钮（对应 DSL controls），默认 true。仅 is_number 时有意义。
     pub controls: bool,
     /// 步进按钮布局（对应 DSL controls-position）：
-    /// 空/"left-right"=两侧 [−][+]；"right"=右侧上下堆叠 [▲/▼]。
+    /// 空/"left-right"=两侧 [−]`+`；"right"=右侧上下堆叠 [▲/▼]。
     pub controls_position: String,
     /// 小数位数（对应 DSL precision）；None 时按 step 的小数位自动推断。
     pub precision: Option<usize>,
@@ -978,7 +980,7 @@ impl Input {
         self.mark_edited();
     }
 
-    /// 步进：在当前值上加/减一个 step，钳制到 [min,max] 后写回。空值视为 0 起算。
+    /// 步进：在当前值上加/减一个 step，钳制到 `min,max` 后写回。空值视为 0 起算。
     pub fn apply_step(&mut self, dir: StepDir) {
         if !self.is_number {
             return;
@@ -1018,7 +1020,7 @@ impl Input {
 
     /// 步进按钮矩形：返回 (增大按钮, 减小按钮) 各自的 (x, y, w, h)；
     /// 非数字模式或未开启 controls 时返回 (None, None)。render 与命中判定共用同一几何。
-    fn step_rects(&self) -> (Option<(f32, f32, f32, f32)>, Option<(f32, f32, f32, f32)>) {
+    fn step_rects(&self) -> (StepButtonRect, StepButtonRect) {
         if !self.is_number || !self.controls {
             return (None, None);
         }
@@ -1992,13 +1994,7 @@ mod tests {
     /// 构造一个可无 render 反算光标的 Input：文本原点屏 x = `x + 7`（padding_left 6 + 边框 1），
     /// 第 j 个插入位屏 x = `x + 7 + j*char_w`。默认 padding_top/bottom 6 → 选区带 y∈[6,26]。（缓存手播，绕过 render 测宽）
     fn line_input(text: &str, x: f32, char_w: f32) -> Input {
-        let mut inp = Input::default();
-        inp.x = x;
-        inp.y = 0.0;
-        inp.width = 200.0;
-        inp.height = 32.0;
-        inp.text = text.to_string();
-        inp.cursor = 0;
+        let mut inp = Input { x, y: 0.0, width: 200.0, height: 32.0, text: text.to_string(), cursor: 0, ..Default::default() };
         let n = text.chars().count();
         let char_x: Vec<f32> = (0..=n).map(|j| j as f32 * char_w).collect();
         inp.dnd_char_x = RefCell::new(char_x);

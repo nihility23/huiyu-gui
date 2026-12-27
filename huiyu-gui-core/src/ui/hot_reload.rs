@@ -104,6 +104,12 @@ impl UiFileWatcher {
     }
 }
 
+impl Default for UiFileWatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(feature = "hot-reload")]
 static UI_FILE_WATCHER: Lazy<Arc<std::sync::Mutex<UiFileWatcher>>> = Lazy::new(|| {
     Arc::new(std::sync::Mutex::new(UiFileWatcher::new()))

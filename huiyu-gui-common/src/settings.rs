@@ -3,18 +3,18 @@
 //! 把「一小撮 key/value 用户偏好」（窗口大小、最近语言、是否首次启动、计数……）收敛到**进程级内存表**，
 //! 并在**桌面**平台原子落盘、重启读回。跨平台口径写死（判据「可用 / 降级 / 不适用」）：
 //!
-//! - **桌面**（Windows / macOS / Linux）：文件后端 —— [`init`] 定路径 + 载入既有文件，[`set`]/[`remove`] 只标脏，
-//!   [`maybe_flush`] 按节流落盘、[`flush`] 强制落盘（判据 2「kill 中途仍可解析」由「先写 `.tmp` 再 `rename` 原子替换」保证）；
+//! - **桌面**（Windows / macOS / Linux）：文件后端 —— `init` 定路径 + 载入既有文件，`set`/`remove` 只标脏，
+//!   `maybe_flush` 按节流落盘、`flush` 强制落盘（判据 2「kill 中途仍可解析」由「先写 `.tmp` 再 `rename` 原子替换」保证）；
 //! - **Web / Android / iOS**：**内存降级** —— 纯进程内、`load`/`flush` 为 no-op，不跨会话持久
 //!   （本轮不加 `StorageOps` 槽，见偏差登记 3；`get`/`set`/`remove` 仍可用作会话内状态）。
 //!
 //! ## 文件格式：极简 typed flat-TOML（无外部依赖）
 //! 一行一条 `"key" = value`；`value` 按形态定型：引号串 ⇒ [`Value::String`]、`true`/`false` ⇒ [`Value::Bool`]、
 //! 整数 ⇒ [`Value::I64`]、小数 ⇒ [`Value::F64`]、裸文本 ⇒ 容错回退 [`Value::String`]（便于手改）。读写共享
-//! [`i18n::scan_quoted`] 的引号扫描原语（偏差登记 2「共用读写器」）。落盘序列化按 key 字典序，保证同状态同字节。
+//! `i18n::scan_quoted` 的引号扫描原语（偏差登记 2「共用读写器」）。落盘序列化按 key 字典序，保证同状态同字节。
 //!
 //! ## 读回的类型归一
-//! 会话内 [`get`] 精确返回 [`set`] 进去的 `Value`（内存保真）；**跨会话读回**归一到 `String`/`I64`/`F64`/`Bool`
+//! 会话内 `get` 精确返回 `set` 进去的 `Value`（内存保真）；**跨会话读回**归一到 `String`/`I64`/`F64`/`Bool`
 //! 四型（其它整型宽度并入 `I64`、非有限浮点/数组并入其字符串表示）——与 Roadmap N2 的 `string/i64/f64/bool` 口径一致。
 
 use std::collections::HashMap;
@@ -192,14 +192,14 @@ pub fn flush() -> bool {
     true
 }
 
-/// 节流落盘：距上次成功落盘 ≥ [`THROTTLE`]（或从未落盘）且当前脏才真正 [`flush`]。高频写场景的推荐入口。
+/// 节流落盘：距上次成功落盘 ≥ `THROTTLE`（或从未落盘）且当前脏才真正 [`flush`]。高频写场景的推荐入口。
 pub fn maybe_flush() -> bool {
     flush_if_needed(THROTTLE)
 }
 
 /// [`maybe_flush`] 的可注入阈值版（`since` 为最小间隔）：脏且「无基准或距基准 ≥ `since`」才落盘。
 ///
-/// 单测以 `since = Duration::ZERO` 确定性验证「够龄即落」，无需 sleep；[`maybe_flush`] 走真实 [`THROTTLE`]。
+/// 单测以 `since = Duration::ZERO` 确定性验证「够龄即落」，无需 sleep；[`maybe_flush`] 走真实 `THROTTLE`。
 pub fn flush_if_needed(since: Duration) -> bool {
     if !FILE_BACKEND || !DIRTY.load(Ordering::SeqCst) {
         return false;
@@ -321,7 +321,7 @@ fn decode_value(rhs: &str) -> Value {
     Value::String(rhs.to_string()) // 手改的裸文本容错为字符串（不阻断整表）
 }
 
-/// 引号包裹并转义（`\\` `\"` `\n` `\t`），与 [`scan_quoted`] 的转义集严格对应 ⇒ round-trip 无损。
+/// 引号包裹并转义（`\\` `\"` `\n` `\t`），与 `scan_quoted` 的转义集严格对应 ⇒ round-trip 无损。
 fn quote(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
@@ -435,7 +435,7 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let path = reset_and_temp();
         // 含引号、反斜杠、换行、制表、`=`、中文的 key 与 value 应无损往返
-        set("a\"b\\c=d".into(), Value::String("行1\n行2\t制表＝等号\"引号\\反斜".into()));
+        set("a\"b\\c=d", Value::String("行1\n行2\t制表＝等号\"引号\\反斜".into()));
         assert!(flush());
         store().write().expect("poisoned").map.clear();
         assert!(load());

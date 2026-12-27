@@ -12,6 +12,8 @@ use huiyu_gui_ui::style::unit::Unit;
 
 use crate::component::widget::Widget;
 
+/// 运行期布局属性快照：`(weight, padding, space)`。
+pub type LayoutOverrides = (Option<f32>, Option<(f32, f32, f32, f32)>, Option<f32>);
 /// 布局类型枚举
 /// 定义容器支持的三种布局模式
 pub enum LayoutType {
@@ -142,7 +144,7 @@ impl Layout {
     }
 
     /// 运行期布局属性当前值快照，供门禁与调试读数。
-    pub fn layout_overrides(&self) -> (Option<f32>, Option<(f32, f32, f32, f32)>, Option<f32>) {
+    pub fn layout_overrides(&self) -> LayoutOverrides {
         (self.weight, self.padding, self.space)
     }
 

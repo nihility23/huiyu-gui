@@ -64,6 +64,12 @@ impl StrokeAttr {
 
 }
 
+impl Default for StrokeAttr {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FillAttr{
     pub fn new() -> FillAttr{
         FillAttr{
@@ -74,6 +80,12 @@ impl FillAttr{
     pub fn color_style(mut self,color_style: ColorStyle) -> Self{
         self.color_style = color_style;
         self
+    }
+}
+
+impl Default for FillAttr {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -125,5 +137,11 @@ impl DrawAttr {
         if let Some(s) = self.stroke_attr.as_mut() {
             s.color_style = s.color_style.mul_alpha(factor);
         }
+    }
+}
+
+impl Default for DrawAttr {
+    fn default() -> Self {
+        Self::new()
     }
 }

@@ -6,15 +6,15 @@
 //! （满足判据 4「二次启动不新窗、argv 转给首实例」）。
 //!
 //! ## 流程
-//! - [`acquire_or_forward`]（桌面入口在 `Application::new()` 前调）：
-//!   - 绑定成功 ⇒ 本进程是**首实例**，返回 `true`（继续启动）；listener 存入进程级守卫、待 proxy 就绪后 [`start_server`] 起 accept 线程；
-//!   - 端口已被占 ⇒ 本进程是**次实例**，[`forward_argv`] 连回首实例把 argv 写过去、返回 `false`（调用方随即 `process::exit(0)`）；
-//! - **首实例侧** accept 线程读到次实例 argv 后：记入进程级观测位 [`last_secondary_args`]，并经 `event_loop_proxy`
-//!   投递 [`UserEvent::SecondaryArgs`] 回主线程（desktop handler 据此尽力显窗）。
+//! - `acquire_or_forward`（桌面入口在 `Application::new()` 前调）：
+//!   - 绑定成功 ⇒ 本进程是**首实例**，返回 `true`（继续启动）；listener 存入进程级守卫、待 proxy 就绪后 `start_server` 起 accept 线程；
+//!   - 端口已被占 ⇒ 本进程是**次实例**，`forward_argv` 连回首实例把 argv 写过去、返回 `false`（调用方随即 `process::exit(0)`）；
+//! - **首实例侧** accept 线程读到次实例 argv 后：记入进程级观测位 `last_secondary_args`，并经 `event_loop_proxy`
+//!   投递 `UserEvent::SecondaryArgs` 回主线程（desktop handler 据此尽力显窗）。
 //!
 //! ## 跨平台口径（写死）
-//! Web/Android/iOS **不适用**：`SUPPORTED=false`，[`acquire_or_forward`] 恒返回 `true`（视作普通单实例继续、
-//! 不阻断启动）、[`start_server`] / [`forward_argv`] 为 no-op。系统级**前台置前**（把已存在窗口抢到最前）
+//! Web/Android/iOS **不适用**：`SUPPORTED=false`，`acquire_or_forward` 恒返回 `true`（视作普通单实例继续、
+//! 不阻断启动）、`start_server` / `forward_argv` 为 no-op。系统级**前台置前**（把已存在窗口抢到最前）
 //! 需平台焦点 API、与「零 C-FFI」铁律冲突 ⇒ 本轮只做 argv 转发 + 首实例侧 `set_minimized(false)`/`set_visible(true)` 的
 //! **尽力显窗**，真正的 OS 前台焦点登记为降级不做（见 app-args / Roadmap 偏差登记 4）。
 
@@ -129,7 +129,7 @@ pub fn acquire_or_forward(app_id: &str) -> bool {
 /// 首实例侧启动 accept 后台线程（由平台层在 `event_loop_proxy` 就绪后调用一次）。
 ///
 /// 从守卫 `try_clone` 出一个 listener 句柄交线程长期 `incoming()`；守卫仍持原句柄，进程退出即释放端口。
-/// 非首实例（守卫空）⇒ no-op。线程内每来一条次实例连接即 [`handle_conn`]：读回 argv、记观测位、投 [`UserEvent::SecondaryArgs`]。
+/// 非首实例（守卫空）⇒ no-op。线程内每来一条次实例连接即 `handle_conn`：读回 argv、记观测位、投 `UserEvent::SecondaryArgs`。
 pub fn start_server() {
     if !SUPPORTED {
         return;

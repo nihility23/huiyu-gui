@@ -12,6 +12,22 @@ pub(crate) fn c3_hover_clip_enabled() -> bool {
     true
 }
 
+/// 拖拽命中条目：`(索引, 文本, 屏幕矩形)`。
+pub type DragItemHit = (usize, String, (f32, f32, f32, f32));
+/// 宿主下钻命中：`(widget id, 指针, 坐标折算偏移)`。
+pub type InnerDragHit = (u64, WidgetPtr, (f32, f32));
+/// 宿主下钻按 id 查找结果：`(子件指针, 坐标折算偏移)`。
+pub type InnerFindHit = (WidgetPtr, (f32, f32));
+/// 对齐辅助线层状态：`(视口, 辅助线列表)`。
+pub type GuideLinesState = ((f32, f32, f32, f32), Vec<(GuideAxis, f32)>);
+/// 属性动画变更条目：`(目标视图, 实体名, 属性, 值, 动画 id, 是否完成, 完成回调)`。
+pub type PropChange = (String, Option<String>, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>);
+/// DnD 拖起条目：`(索引, 文本, 屏幕矩形, 类型擦除载荷)`。
+pub type DndDragItemHit = (usize, String, (f32, f32, f32, f32), Option<Box<dyn std::any::Any + Send + Sync>>);
+/// DnD 落点候选：`(索引, 距离, 屏幕矩形)`。
+pub type DndDropCandidate = (usize, f32, (f32, f32, f32, f32));
+/// Tree 展开/选中态快照：`(组件 id, 展开路径列表, 选中路径)`。
+pub type TreeStateSnapshot = (u64, Vec<Vec<usize>>, Option<Vec<usize>>);
 pub type ClickCallback = Box<dyn FnMut() + Send>;
 
 /// Overlay 层渲染回调类型
@@ -89,7 +105,7 @@ impl DragGhost {
             Some(s) if s.scale > 0.0 && s.width > 0 && s.height > 0 => {
                 (s.width as f32 / s.scale, s.height as f32 / s.scale)
             }
-            _ => (self.w.min(240.0).max(60.0), self.h.max(18.0).min(48.0)),
+            _ => (self.w.clamp(60.0, 240.0), self.h.clamp(18.0, 48.0)),
         }
     }
 
@@ -402,21 +418,10 @@ impl NotificationOverlay {
         }
     }
 
-    /// 渲染通知（样式与 UI 声明的 Notification widget 共用 [`draw_notification_shape`]）
+    /// 渲染通知（样式与 UI 声明的 Notification widget 共用 `draw_notification_shape`）
     pub fn render(&self, render: &mut dyn Render, window_width: f32, window_height: f32) {
         let (x, y) = self.get_display_position(window_width, window_height);
-        crate::component::widget::notification::draw_notification_shape(
-            render,
-            x,
-            y,
-            self.width,
-            self.height,
-            &self.title,
-            &self.message,
-            self.message_type,
-            self.get_opacity(),
-            true,
-        );
+        crate::component::widget::notification::draw_notification_shape(crate::component::widget::notification::DrawNotificationShapeArgs { render, x, y, width: self.width, height: self.height, title: &self.title, message: &self.message, message_type: self.message_type, opacity: self.get_opacity(), show_close_button: true });
     }
 }
 
@@ -439,7 +444,7 @@ pub trait Widget: Send {
     fn sync_template_styles(&mut self, _styled: &Component) {}
     /// **C3 通用钩子**：脏渲染路径渲染本控件前，控件自述「本帧只重画这些行区间」
     /// （**绝对逻辑坐标**矩形列表）。注册表据此把整帧渲染夹进区间并集并登记局部脏区
-    /// （见 [`WidgetRegistry::render_dirty_widget_one`]）；返回 `None` = 整控件重画（默认）。
+    /// （见 `WidgetRegistry::render_dirty_widget_one`）；返回 `None` = 整控件重画（默认）。
     ///
     /// 两条硬约束：
     /// 1. hint 必须与 `render()` 实际消费的剪裁**同源**——Table/Tree 直接返回
@@ -501,7 +506,7 @@ pub trait Widget: Send {
     ///
     /// 这些内部件（对话框/抽屉内的 Input/Button/…）由宿主创建并持有、**不进主注册表**，故 K1 的
     /// [`collect_focus_chain`] 按主表 `is_built` 过滤后收不到它们。宿主据自身内容子件的 tag 是否命中
-    /// [`focus_util::is_focusable_tag`] 交出这些 id（顺序即 Tab 遍历序）。默认空表（非浮层宿主、或浮层无聚焦子件）。
+    /// `focus_util::is_focusable_tag` 交出这些 id（顺序即 Tab 遍历序）。默认空表（非浮层宿主、或浮层无聚焦子件）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         Vec::new()
     }
@@ -537,7 +542,7 @@ pub trait Widget: Send {
     /// 线性查会命中**隐藏页**；只有 [`find_widget_by_id`](crate::component::widget::tab::TabControl::find_widget_by_id)
     /// 才带「当前可见页优先 + 缓存未建先补建」语义（与  的 DSL id 通道同口径）。
     /// 其余容器（ScrollView / Splitter / Dialog / Drawer / FloatLayout）的 `find_widget_by_id`
-    /// 与本默认实现等价，无需覆写；嵌套由 [`WidgetRegistry::locate_inner_widget`] 的全递归兜底。
+    /// 与本默认实现等价，无需覆写；嵌套由 `WidgetRegistry::locate_inner_widget` 的全递归兜底。
     /// 默认：在自述子件里取首个同 id 者（非容器返回 `None`）。
     fn inner_widget_by_numeric_id(&self, widget_id: u64) -> Option<WidgetPtr> {
         self.child_widget_entries()
@@ -659,7 +664,7 @@ pub trait Widget: Send {
     /// 矩形基准是**组件自身坐标系**（与 [`drag_insert_rect`](Widget::drag_insert_rect) 同口径），
     /// 不是窗口绝对坐标——顶层组件偏移为 0 时两者恰好同值，容器内下钻子件则须由注册表
     /// 减去 `(dx, dy)` 折算到窗口坐标（见 `resolve_drag_item`）。
-    fn hit_drag_item(&self, _x: f32, _y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+    fn hit_drag_item(&self, _x: f32, _y: f32) -> Option<DragItemHit> {
         None
     }
 
@@ -685,7 +690,7 @@ pub trait Widget: Send {
 
     /// 作为**放置落点**时第 `index` 插入位对应的**插入指示线矩形**（组件自身坐标系 `(x,y,w,h)`，
     /// 通常为一条薄横带）。默认 `None`（无行级插入线）。List/Tree/Table/Tab 覆写后由注册表
-    /// 换算到屏幕坐标在 Overlay 层绘线。命中 drilled 内部子件时，注册表按 [`drag_inner_hit`] 返回
+    /// 换算到屏幕坐标在 Overlay 层绘线。命中 drilled 内部子件时，注册表按 `drag_inner_hit` 返回
     /// 的偏移把该矩形平移回屏幕坐标。
     fn drag_insert_rect(&self, _index: usize) -> Option<(f32, f32, f32, f32)> {
         None
@@ -702,7 +707,7 @@ pub trait Widget: Send {
     /// 注册表须以 `(x + dx, y + dy)` 喂给该子件的 `hit_drag_item`/`drop_index_at`/`drag_edge_scroll`
     /// 才能正确命中（ScrollView 的 `dx=scroll_offset_x, dy=scroll_offset`，Tab 的 `dx=0, dy=scroll_offset`）。
     /// 默认 `None`（无内部下钻）。ScrollView/TabControl 覆写遍历其缓存子件。
-    fn drag_inner_hit(&self, _x: f32, _y: f32) -> Option<(u64, std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>>, (f32, f32))> {
+    fn drag_inner_hit(&self, _x: f32, _y: f32) -> Option<InnerDragHit> {
         None
     }
 
@@ -714,7 +719,7 @@ pub trait Widget: Send {
     /// 于是 DSL 在内层子件上声明的 `draggable`/`drop-target` 既无法参与坐标命中（顶层 map 里没有它），
     /// 起拖与落点都无从谈起。总线改为「先按 id 顶层取，取不到再向声明了内层缓存的容器逐个问」，
     /// 内层子件即与顶层组件同等可寻址。默认 `None`（非容器）。
-    fn dnd_inner_find(&self, _id: u64) -> Option<(std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>>, (f32, f32))> {
+    fn dnd_inner_find(&self, _id: u64) -> Option<InnerFindHit> {
         None
     }
 
@@ -1142,7 +1147,7 @@ pub struct WidgetRegistry {
     ///  拖拽插入指示线矩形（屏幕坐标 `(x,y,w,h)`）：拖拽悬停行级落点时刷新，Overlay 绘横线。
     drag_insert_rect: Option<(f32, f32, f32, f32)>,
     /// P2-8 辅助线层当前状态 `(viewport, lines)`：与上一次相同则只标脏重绘，避免整层重快照。
-    guide_lines_state: Option<((f32, f32, f32, f32), Vec<(GuideAxis, f32)>)>,
+    guide_lines_state: Option<GuideLinesState>,
     ///  起拖时的源行/项索引（协调器在 release 内即复位载荷，故在此另存一份）。
     drag_source_index: Option<usize>,
     ///  **实际拥有被拖项的组件** `(id, 指针, 坐标折算偏移)`：顶层自身（如 Tab 标签头）或
@@ -1319,7 +1324,7 @@ pub struct ModalFrame {
 
 ///  一次事件派发期间的「浮层宿主内容子件临时主表化」状态（见 [`Widget::host_content_children`]）。
 ///
-/// 只做一件事：把宿主的 `Vec<(id, 子件)>` **换入** [`WidgetRegistry::widgets`]，让覆盖 35+ 组件的
+/// 只做一件事：把宿主的 `Vec<(id, 子件)>` **换入** `WidgetRegistry::widgets`，让覆盖 35+ 组件的
 /// 通用分发链原样服务这些子件，派发结束再把换出前的真实主表放回。子件坐标即窗口绝对坐标，
 /// 故通用链的矩形命中、焦点链、Overlay 注册全部天然成立，无需宿主各写一份白名单分发。
 pub struct HostScopeState {
@@ -1334,7 +1339,7 @@ pub struct HostScopeState {
 /// 一条在途补间（状态过渡与隐式动画共用）。与 `PropertyAnimation` 同一 `EasingCurve`+时间轴口径，
 /// 但轻量为「向宿主某属性写值」——不建可视件。由 `tick_loading_widgets` 每帧按 `now_ms` 推进：
 /// `progress = (now_ms - start_ms) / duration_ms`（钳到 1），经 `easing.apply` 得缓动进度，对 `from`/`to`
-/// 两个 [`TweenValue`] 逐帧插值写回目标件；`progress>=1` 即完成并从 `active_tweens` 移除、终值固化进 `attr_value_memo`。
+/// 两个 `TweenValue` 逐帧插值写回目标件；`progress>=1` 即完成并从 `active_tweens` 移除、终值固化进 `attr_value_memo`。
 pub struct StateTween {
     /// 目标宿主 widget id。
     pub target: u64,
@@ -1563,7 +1568,7 @@ pub fn build_a11y_nodes(components: &[Component]) -> Vec<crate::component::widge
 // ====================  焦点链（registry 级行为）====================
 impl WidgetRegistry {
     /// 写入源树快照：`WidgetFactory` 每次顶层建表后调用，把本视图折叠完毕的 `Vec<Component>` 存入，
-    /// 供 [`current_focus_chain`] 现算焦点链。只作只读快照，不参与渲染/命中，不改 widget 生命周期。
+    /// 供 `current_focus_chain` 现算焦点链。只作只读快照，不参与渲染/命中，不改 widget 生命周期。
     pub fn set_focus_source(&mut self, components: &[Component]) {
         self.focus_source = components.to_vec();
     }
@@ -1741,7 +1746,7 @@ impl WidgetRegistry {
     }
 
     /// 绘制通用焦点环：对 `focused_id` 件矩形画一圈 2px 圆角描边（走主题色 `focus_ring_color`，不硬编码）。
-    /// 仅对「无自带焦点态」的件（[`needs_generic_focus_ring`]）画；文本/下拉类件自绘聚焦边界，跳过避免双框。
+    /// 仅对「无自带焦点态」的件（`needs_generic_focus_ring`）画；文本/下拉类件自绘聚焦边界，跳过避免双框。
     /// 由 `render_overlays` 末尾调用，故在无浮层时压在最上层；**有模态帧在场时只画栈顶聚焦域内的件**
     /// （背景件已被遮罩压暗，再画环就是「遮罩压不暗环」的假象）。
     pub fn render_focus_ring(&self, render: &mut dyn Render) {
@@ -1940,7 +1945,7 @@ impl WidgetRegistry {
         }
     }
 
-    /// 从本视图源树快照 [`Self::focus_source`] 现算无障碍树（前序、纯结构投影）。
+    /// 从本视图源树快照 `Self::focus_source` 现算无障碍树（前序、纯结构投影）。
     /// 由门面 [`crate::common::global_api::query_accessibility_tree`] 消费。只读、不驱动任何平台桥。
     pub fn query_accessibility_tree(&self) -> Vec<crate::component::widget::a11y::A11yNode> {
         build_a11y_nodes(&self.focus_source)
@@ -2814,7 +2819,7 @@ impl WidgetRegistry {
     ///
     /// 供**脏渲染路径**使用（[`Self::render_dirty_widgets`] /
     /// [`Self::render_dirty_widgets_only`]）：那条路径不经过主递归，拿不到「父链已压到什么值」，
-    /// 只能按 [`Self::widget_parents`]（建期登记的父链、与冒泡同源）现算。
+    /// 只能按 `Self::widget_parents`（建期登记的父链、与冒泡同源）现算。
     /// 乘法满足交换律，故自内向外边爬边折即可，无需先收集再反序。
     ///
     /// 为什么全量帧不需要它：主递归本身就是按树压弹的，父链已在渲染栈上，再乘一遍会双暗。
@@ -2893,7 +2898,7 @@ impl WidgetRegistry {
 
     ///  冒泡检测核心：把一次命中产出的事件按父链**自内向外**补齐祖先同型事件，供上层
     /// 派发。规则：
-    /// - 仅对 [`is_bubbling_event`](Self::is_bubbling_event) 族且件确在本表（有父链可走）者补祖先事件；
+    /// - 仅对 `is_bubbling_event`` 族且件确在本表（有父链可走）者补祖先事件；
     /// - 走到某一层，若该层事件带 `stop_propagation`（运行期 `stop_current_propagation` 置位）
     ///   或其源件按 [`is_stop_configured`](Self::is_stop_configured) 配了阻断 ⇒ **到此为止，不再上抛更外层**；
     /// - 合成的祖先事件不带 value ⇒ 未注册该回调的祖先在派发时判 Miss、无副作用，向后兼容；
@@ -4477,7 +4482,7 @@ impl WidgetRegistry {
 
         // 收集 PropertyAnimation 的属性变更（延迟应用，避免借用冲突）
         // (target_ui_name, entity_name, property, value, anim_id, just_finished, on_finished)
-        let mut prop_changes: Vec<(String, Option<String>, crate::component::widget::property_animation::AnimatableProperty, f32, u64, bool, Option<String>)> = Vec::new();
+        let mut prop_changes: Vec<PropChange> = Vec::new();
 
         // BehaviorAnimation 任意数值属性目标（Custom）：(target_ui_name, 属性名, 值)，延迟经 Widget::set_attr 应用
         let mut ba_custom_changes: Vec<(String, String, f32)> = Vec::new();
@@ -7984,7 +7989,7 @@ impl WidgetRegistry {
 
     /// 只读探测：本注册表内是否存在属于 `group` 选组、且 `active_value == key` 的按钮。
     ///
-    /// 供常驻层多例高亮做**成员资格守卫**——[`set_active_by_key`] 会把该 registry 内
+    /// 供常驻层多例高亮做**成员资格守卫**——`set_active_by_key` 会把该 registry 内
     /// 所有同组按钮按「是否等于 key」整体设值，施加到一条不含该 key 的 rail 上会清空其当前高亮。
     /// 故同步前先用本函数判定「这条 rail 是否真的拥有该高亮项」，只对有者施加，使各 rail 高亮互不污染。
     pub fn has_active_key(&self, group: &str, key: &str) -> bool {
@@ -8010,7 +8015,7 @@ impl WidgetRegistry {
     ///
     /// 存在理由：`is_active` 既不在模型侧也不在绑定表里——它是 [`Button`](crate::component::widget::button::Button)
     /// 的 `#[bind(skip)]` 字段（不参与数据绑定），初值只在工厂臂由 DSL 静态 `active: true` 烘出。而点击选组
-    /// 按钮 → 业务回调改模型字段 → 属性绑定同步 → `hidden:` 等变更走 [`build_widgets_for_view_sync`] 整树重建
+    /// 按钮 → 业务回调改模型字段 → 属性绑定同步 → `hidden:` 等变更走 `build_widgets_for_view_sync` 整树重建
     /// ⇒ 新实例又按 DSL 初值把高亮打回第一项（表现为「内容切过去了、高亮没切」）。重建回注清单里的滚动偏移、
     /// Select 选中项都是同一类「只活在 widget 实例里」的运行期态，选组高亮此前被漏掉。
     ///
@@ -8320,7 +8325,7 @@ impl WidgetRegistry {
         self.draggable_ids.insert(id);
     }
 
-    ///  取走并清空本次拖拽排出的「改停靠位/改厚度」请求（与 [`take_dnd_reorder`] 同样需在
+    ///  取走并清空本次拖拽排出的「改停靠位/改厚度」请求（与 `take_dnd_reorder` 同样需在
     /// 抬起收尾后、跳出锁区前由 app 读出，随后走与 resize 同源的整树重排）。
     pub fn take_dnd_layer(&mut self) -> Option<crate::ui::persistent_layer::LayerDragRequest> {
         self.dnd_layer_pending.take()
@@ -8492,7 +8497,7 @@ impl WidgetRegistry {
         top_id: u64,
         x: f32,
         y: f32,
-    ) -> Option<(usize, String, (f32, f32, f32, f32), Option<Box<dyn std::any::Any + Send + Sync>>)> {
+    ) -> Option<DndDragItemHit> {
         // `top_id` 可以是顶层组件，也可以是容器内层子件（后者先按宿主偏移折算）。
         let (w, (ox, oy)) = self.dnd_widget(top_id)?;
         let (sx, sy) = (x + ox, y + oy);
@@ -8973,7 +8978,7 @@ impl WidgetRegistry {
                     .collect::<Vec<_>>()
                     .join("/"),
             );
-            let mut best: Option<(usize, f32, (f32, f32, f32, f32))> = None;
+            let mut best: Option<DndDropCandidate> = None;
             for (i, child) in last.children.iter().enumerate() {
                 let Some(r) = self.dnd_screen_rect(child.id) else {
                     continue;
@@ -11476,7 +11481,7 @@ impl WidgetRegistry {
         // 且为非 ASCII」精确吞掉回声，任一不匹配立即清护栏、按正常打字处理。
         let mut echo_rest: Option<String> = None;
         if let Some(pending) = self.ime_commit_echo_pending.as_ref()
-            && pending.chars().next() == Some(c) && !c.is_ascii() {
+            && pending.starts_with(c) && !c.is_ascii() {
                 echo_rest = Some(pending.chars().skip(1).collect());
             }
         if let Some(rest) = echo_rest {
@@ -12755,14 +12760,14 @@ impl WidgetRegistry {
     /// 把当前聚焦单行 `Input` 的光标矩形按 DPI 换算成物理像素后上报 OS
     /// 输入法候选窗（winit `set_ime_cursor_area`），修「中文组字时候选框不随光标走」。
     ///
-    /// - **去重**：与 [`WidgetRegistry::last_ime_cursor_rect`] 同值则不下发（IME / 点击链每次都上报无意义）；
+    /// - **去重**：与 `WidgetRegistry::last_ime_cursor_rect` 同值则不下发（IME / 点击链每次都上报无意义）；
     /// - 焦点在浮层宿主（Dialog/Drawer/FloatLayout）子件上时，经 `begin_host_scope` 临时主表化后查找；
     /// - **仅单行 `Input`** 有精确光标几何可用，其余件 / 无焦点 ⇒ `focused_input_caret_rect` 返 `None`，
     ///   本函数直接返回、不动候选窗（无回归）。边界如实登记：TextArea/RichEditor 多行光标定位、
     ///   以及 Tab/ScrollView 深层内嵌 Input 暂未覆盖（当时的复现场景是登录页顶层单行 Input）。
     ///
-    /// 线程口径：内部经 [`Window::set_ime_cursor_area_physical`] 调 winit，后者走 `maybe_queue_on_main`
-    /// 非阻塞投递，与 [`Window::set_cursor_shape`] 同安全性，故调用方持窗口锁 + registry 锁时可安全调用。
+    /// 线程口径：内部经 `Window::set_ime_cursor_area_physical` 调 winit，后者走 `maybe_queue_on_main`
+    /// 非阻塞投递，与 `Window::set_cursor_shape` 同安全性，故调用方持窗口锁 + registry 锁时可安全调用。
     pub fn refresh_ime_cursor_area(
         &mut self,
         render: &dyn huiyu_gui_graphics::render::Render,
@@ -12840,7 +12845,7 @@ impl WidgetRegistry {
         self.last_ime_commit = Some(text.to_string());
         // Commit-vs-字符回声登记：仅非 ASCII 提交（合成串的字母键在组字态已被 IME 吃掉，
         // 切英文后接打的 ASCII 首字母永不构成回声，见字段注释）。
-        self.ime_commit_echo_pending = if text.chars().any(|c| !c.is_ascii()) {
+        self.ime_commit_echo_pending = if !text.is_ascii() {
             Some(text.to_string())
         } else {
             None
@@ -13333,7 +13338,7 @@ impl WidgetRegistry {
     /// 的清单——自绘档不需要，白记一次就是一次无谓的整树重建。
     ///
     /// 顶层未命中时下钻容器内层件（`find_nested_widget`）：内层网格同样会被建出来、同样要参与
-    /// 档位判定，只是它注定拿不到注入服务（注入件进不了主表），由 [`GridView`] 自己的
+    /// 档位判定，只是它注定拿不到注入服务（注入件进不了主表），由 `GridView` 自己的
     /// `injected_window.is_some()` 门退回自绘档。这里若只认主表，内层网格就会连档位都读不到。
     pub fn is_widget_delegate_grid(&self, widget_id: u64) -> bool {
         let ptr = self
@@ -13408,7 +13413,7 @@ impl WidgetRegistry {
                 GridSyncAction::Rebake => rebake.push(id),
                 GridSyncAction::Translate(delta) => {
                     // 根件 = 本网格的全部直接子件（每个注入单元一个），再连它们的子树一起挪。
-                    let mut stack: Vec<u64> = kids.get(&id).map(|v| v.clone()).unwrap_or_default();
+                    let mut stack: Vec<u64> = kids.get(&id).cloned().unwrap_or_default();
                     let mut targets: Vec<u64> = Vec::new();
                     while let Some(node) = stack.pop() {
                         targets.push(node);
@@ -13470,14 +13475,9 @@ impl WidgetRegistry {
         // 与 List/Tree/Table 同属 `data:` 族，容器内部（抽屉/对话框/Tab 页）同样可达
         let items: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>> = items.to_vec();
         self.with_inner_widget_mut(widget_id, move |w| {
-            if let Some(repeater) = w
-                .as_any_mut()
+            w.as_any_mut()
                 .downcast_mut::<crate::component::widget::repeater::Repeater>()
-            {
-                Some(repeater.set_items(items))
-            } else {
-                None
-            }
+                .map(|repeater| repeater.set_items(items))
         })
     }
 
@@ -13506,7 +13506,7 @@ impl WidgetRegistry {
         })
     }
 
-    /// 从 Box<dyn TreeItemData> 列表设置 Tree 数据（推荐，能正确递归构建子树）
+    /// 从 Box&lt;dyn TreeItemData&gt; 列表设置 Tree 数据（推荐，能正确递归构建子树）
     pub fn set_tree_data_from_items(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::tree::TreeItemData>>) -> bool {
         tracing::debug!("[TREE_DATA] set_tree_data_from_items called: widget_id={}, items_count={}", widget_id, items.len());
         if let Some(widget_ptr) = self.widgets.get(&widget_id)
@@ -13753,7 +13753,7 @@ impl WidgetRegistry {
                         return true;
                     }
         // 顶层 widgets 找不到：下钻 ScrollView 内部缓存（内部 Select 不注册到顶层）
-        for (_, widget_ptr) in &self.widgets {
+        for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
                 && let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
                     && let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
@@ -13895,7 +13895,7 @@ impl WidgetRegistry {
 
     /// 整树重建后回注运行期态（须在数据重同步与 `{{}}` 绑定重放**之后**调用，否则会被
     /// 后到的绑定盖掉）。按 id 定位：顶层命中即取，未命中沿与抓取时**同一条**递归
-    /// （[`find_widget_deep`](Self::find_widget_deep)）下钻，杜绝「抓得到、放不回去」。
+    /// （`find_widget_deep``）下钻，杜绝「抓得到、放不回去」。
     /// 件在新树里不存在（该处被删 / 换成了别的 tag）则静默丢弃该载荷。
     pub fn apply_runtime_states(&mut self, entries: Vec<(u64, RuntimeState)>) {
         for (widget_id, state) in entries {
@@ -14296,7 +14296,7 @@ impl WidgetRegistry {
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
-        for (_, widget_ptr) in &self.widgets {
+        for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
                 && let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
                     && let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
@@ -14311,7 +14311,7 @@ impl WidgetRegistry {
                     }
         }
         // 再下钻 TabControl 各页缓存组件（同样不在脏区体系内，需整帧重绘）
-        for (_, widget_ptr) in &self.widgets {
+        for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
                 && let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
                     && let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
@@ -14325,7 +14325,7 @@ impl WidgetRegistry {
                     }
         }
         // 最后下钻 Splitter 面板子件（`find_widget_by_id` 已递归，嵌套面板一并覆盖）
-        for (_, widget_ptr) in &self.widgets {
+        for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
                 && let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>()
                     && let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
@@ -14386,7 +14386,7 @@ impl WidgetRegistry {
     /// 收集所有 Tree 的展开节点路径与选中路径（顶层 + ScrollView/TabControl 内部缓存），
     /// 供整树重建后恢复。窗口最大化/还原会 `clear()` 重建，新 Tree 实例默认全部折叠且无选中，
     /// 故必须在重建前抓取展开/选中态。枚举范围与恢复一致，都需下钻容器内部（同 scroll offsets）。
-    pub fn get_all_tree_states(&self) -> Vec<(u64, Vec<Vec<usize>>, Option<Vec<usize>>)> {
+    pub fn get_all_tree_states(&self) -> Vec<TreeStateSnapshot> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
@@ -14397,7 +14397,7 @@ impl WidgetRegistry {
     }
 
     /// 单组件 Tree 状态收集（递归下钻 ScrollView/TabControl/Splitter 内部）
-    fn collect_tree_states(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, Vec<Vec<usize>>, Option<Vec<usize>>)>) {
+    fn collect_tree_states(widget: &dyn Widget, id: u64, out: &mut Vec<TreeStateSnapshot>) {
         if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
             out.push((id, tree.collect_expanded_paths(), tree.get_selected_path().map(|p| p.to_vec())));
             return;
@@ -14430,7 +14430,7 @@ impl WidgetRegistry {
 
     /// 整树重建（且 Tree 数据已回填）后恢复各 Tree 的展开与选中状态。
     /// 必须在 set_tree_data_* 之后调用：数据尚未回填时路径无节点可展开/选中。
-    pub fn restore_tree_states(&mut self, snapshots: &[(u64, Vec<Vec<usize>>, Option<Vec<usize>>)]) {
+    pub fn restore_tree_states(&mut self, snapshots: &[TreeStateSnapshot]) {
         for (widget_id, expanded, selected) in snapshots {
             if expanded.is_empty() && selected.is_none() {
                 continue;
@@ -14830,8 +14830,8 @@ impl WidgetRegistry {
     }
 
     /// 只读遍历所有插槽 ScrollView 内部缓存的 Canvas（命中第一个 id 相同即回调返回），
-    /// 与 [`with_all_inner_canvases_mut`] 的区别：**只读、绝不 mark_dirty**。
-    /// 供 [`crate::ui::widget_factory::WidgetFactory::read_canvas_by_id`] 补扫内层画布——
+    /// 与 `with_all_inner_canvases_mut` 的区别：**只读、绝不 mark_dirty**。
+    /// 供 `crate::ui::widget_factory::WidgetFactory::read_canvas_by_id` 补扫内层画布——
     /// 放进 ScrollView 的 Canvas 不在主注册表顶层，而在其内部缓存里，仅靠 find_all_canvas_ids 会漏读。
     pub fn read_inner_canvas_by_id<R, F>(&self, id: &str, mut f: F) -> Option<R>
     where
@@ -14960,9 +14960,9 @@ impl WidgetRegistry {
         count
     }
 
-    /// [`with_all_inner_surfaces_mut`] 的**谓词增量**变体：逐个回调内部缓存 Surface，仅当回调
+    /// `with_all_inner_surfaces_mut` 的**谓词增量**变体：逐个回调内部缓存 Surface，仅当回调
     /// 返回 `true`（实际绘制）才标脏其宿主 ScrollView。供连续帧源（如 Camera 帧上屏）配合
-    /// [`WidgetFactory::paint_surfaces_matching`] 走增量重绘，避免每帧无差别标脏全部宿主。
+    /// `WidgetFactory::paint_surfaces_matching` 走增量重绘，避免每帧无差别标脏全部宿主。
     /// 返回命中（回调返回 true）的 Surface 数量。
     pub fn paint_all_inner_surfaces_matching<F>(&mut self, mut f: F) -> usize
     where
@@ -14999,7 +14999,7 @@ impl WidgetRegistry {
     }
 
     /// 只读探测：主注册表中是否存在前台缓冲为空（尚未成功提交一帧）的 Surface。
-    /// 与 [`find_all_surface_ids`] 配合宿主判断是否需补绘，无任何标脏/重绘副作用。
+    /// 与 `find_all_surface_ids` 配合宿主判断是否需补绘，无任何标脏/重绘副作用。
     pub fn any_surface_blank(&self) -> bool {
         for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
@@ -15012,7 +15012,7 @@ impl WidgetRegistry {
     }
 
     /// 只读探测：插槽 ScrollView 内部缓存中是否存在前台缓冲为空（未绘制）的 Surface。
-    /// 与 [`with_all_inner_surfaces_mut`] 同构但不可变且不标脏，供宿主判断是否需补绘。
+    /// 与 `with_all_inner_surfaces_mut` 同构但不可变且不标脏，供宿主判断是否需补绘。
     pub fn any_inner_surface_blank(&self) -> bool {
         for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
@@ -15214,10 +15214,10 @@ impl WidgetRegistry {
 
     /// **只读**版按 DSL id 取组件：不标脏、不改状态，回调收到 `&T`。
     ///
-    /// 为何单开一条：[`with_widget_by_id`] 命中后一律 `mark_dirty`（它为「改控件」而设计），
+    /// 为何单开一条：`with_widget_by_id` 命中后一律 `mark_dirty`（它为「改控件」而设计），
     /// 用它做几何/状态查询会凭空逼出一帧重绘，还要求调用方接受 `&mut`。查询必须无副作用。
     ///
-    /// 覆盖档位与 [`with_widget_by_id`] 一致：`dsl_index` 索引 → 主表逐件 → 宿主内部件
+    /// 覆盖档位与 `with_widget_by_id` 一致：`dsl_index` 索引 → 主表逐件 → 宿主内部件
     ///（ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、FloatLayout 内容区）。
     pub fn peek_widget_by_id<T, R, F>(&self, id: &str, f: F) -> Option<R>
     where
@@ -15818,7 +15818,7 @@ impl WidgetRegistry {
     /// 随 `clear()` 销毁而音视频中断、画面黑屏（「放大窗口视频消失」问题根因）。
     ///
     /// Video 常位于 update_region 插槽的 ScrollView 内部缓存（不在顶层 widgets），故与
-    /// [`get_all_select_states`] 同源经 [`inner_widget_entries`] 一并下钻采集。
+    /// `get_all_select_states` 同源经 `inner_widget_entries` 一并下钻采集。
     pub fn get_all_video_states(&self) -> Vec<(u64, crate::component::widget::video::VideoRuntimeState)> {
         let mut out = Vec::new();
         for (id, widget_ptr) in &self.widgets {
@@ -15860,7 +15860,7 @@ impl WidgetRegistry {
                     return true;
                 }
         // 2. 下钻 ScrollView 内部缓存（插槽片段的 Video 在此；内部子件不在脏区体系，需整帧重绘）
-        for (_, widget_ptr) in &self.widgets {
+        for widget_ptr in self.widgets.values() {
             if let Ok(w) = widget_ptr.lock()
                 && let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
                     && let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
@@ -17339,7 +17339,7 @@ mod baked_survivor_update_tests {
     }
 }
 
-/// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
+/// 统一对外入口：调用 `create_widget_inner` 构建控件后，把 DSL `id:` 字符串回填到
 /// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Button/Tree/List/Tab/Table/ScrollView/
 /// MenuBar/Canvas/Code/Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带
 /// `id: String` 字段的组件）。无 `id` 字段的组件默认 no-op，行为不变。
@@ -17415,8 +17415,8 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // type 按钮未显式给 border-radius 时缺省 4px 圆角（对齐 Element 观感）；
             // 未写 type 时保持历史方角（显式 border-radius 依旧优先）。
             // 优先级：显式 border-radius > size 预设（apply_size 已设） > type 兜底。
-            if border_radius.is_some() {
-                button.border_radius = border_radius.unwrap();
+            if let Some(br) = border_radius {
+                button.border_radius = br;
             } else if button.btn_size.is_empty() {
                 button.border_radius = if button.btn_type.is_empty() { 0.0 } else { 4.0 };
             }
@@ -17638,14 +17638,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 form_item.font_size = fs;
             }
             // 校验规则
-            let mut rule = FormRule::default();
-            rule.min = get_attr_float(component, "min").map(|v| v as f64);
-            rule.max = get_attr_float(component, "max").map(|v| v as f64);
-            rule.min_length = get_attr_float(component, "min-length").or_else(|| get_attr_float(component, "minlength")).map(|v| v as usize);
-            rule.max_length = get_attr_float(component, "max-length").or_else(|| get_attr_float(component, "maxlength")).map(|v| v as usize);
-            rule.pattern = get_attr_string(component, "pattern");
-            rule.vtype = get_attr_string(component, "type");
-            rule.message = get_attr_string(component, "message");
+            let rule = FormRule { min: get_attr_float(component, "min").map(|v| v as f64), max: get_attr_float(component, "max").map(|v| v as f64), min_length: get_attr_float(component, "min-length").or_else(|| get_attr_float(component, "minlength")).map(|v| v as usize), max_length: get_attr_float(component, "max-length").or_else(|| get_attr_float(component, "maxlength")).map(|v| v as usize), pattern: get_attr_string(component, "pattern"), vtype: get_attr_string(component, "type"), message: get_attr_string(component, "message") };
             form_item.rules = rule;
             tracing::debug!("Created FormItem: label={}, prop={}, required={}, label_width={}", form_item.label, form_item.prop, form_item.required, form_item.label_width);
             Some(Arc::new(Mutex::new(Box::new(form_item) as Box<dyn Widget>)))
@@ -17867,7 +17860,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 // 归一化初值到 [min,max] 并按精度格式化
                 input.normalize_number();
                 // 计算步进按钮宽度并把其占位预留进内边距（文本/光标/命中判定自动避让）
-                let bw = input.height.min(40.0).max(24.0);
+                let bw = input.height.clamp(24.0, 40.0);
                 input.step_button_width = bw;
                 if input.controls {
                     if input.controls_position == "right" {
@@ -25304,8 +25297,7 @@ mod focus_chain_tests {
         assert_eq!(reg.focused_widget_id(), Some(100));
 
         // Shift+Tab 反向：100 → 环绕到 101
-        let mut shift = crate::event::KeyMods::default();
-        shift.shift = true;
+        let shift = crate::event::KeyMods { shift: true, ..Default::default() };
         reg.handle_key_event("Tab", shift);
         assert_eq!(reg.focused_widget_id(), Some(101), "Shift+Tab 应反向");
     }
@@ -25432,8 +25424,7 @@ mod focus_chain_tests {
         assert_eq!(reg.focused_widget_id(), Some(11), "链尾再 Tab 应环绕链首");
 
         // Shift-Tab 反向：11 → 环绕到 18，再 → 17。
-        let mut shift = crate::event::KeyMods::default();
-        shift.shift = true;
+        let shift = crate::event::KeyMods { shift: true, ..Default::default() };
         reg.handle_key_event("Tab", shift);
         assert_eq!(reg.focused_widget_id(), Some(18), "Shift-Tab 应反向环绕到链尾");
         reg.handle_key_event("Tab", shift);
@@ -25842,6 +25833,7 @@ mod host_scope_content_tests {
 
     /// 手工挂一个 Drawer 内容子件（口径同 `create_and_push`：`base_*` 记相对面板原点的偏移，
     /// 子件自身 x/y 由 `position_children` 还原成窗口绝对坐标——这正是 HostScope 的前提）
+    #[allow(clippy::too_many_arguments)] // 测试夹具：与 create_and_push 同参数口径
     fn push_child(d: &mut Drawer, widget: WidgetPtr, id: u64, tag: &str, x: f32, y: f32, w: f32, h: f32) {
         d.content_children.push(DialogChild {
             widget,
@@ -25857,6 +25849,7 @@ mod host_scope_content_tests {
     }
 
     /// 同 `push_child`，Dialog 侧
+    #[allow(clippy::too_many_arguments)] // 测试夹具：与 Dialog 内容子件构造同参数口径
     fn push_dialog_child(d: &mut Dialog, widget: WidgetPtr, id: u64, tag: &str, x: f32, y: f32, w: f32, h: f32) {
         d.content_children.push(DialogChild {
             widget,

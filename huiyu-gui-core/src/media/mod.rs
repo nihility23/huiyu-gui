@@ -1,9 +1,9 @@
 //! 媒体容器解封装器（纯 Rust，只拆容器不解码）
 //!
 //! 与 `ui` / `event` 平级的独立子系统，收拢视频/音频链路共用的容器解封装代码：
-//! - [`mp4_demux`]：MP4(MPEG-4 Part 12) 抽 H.264(AVC) 视频轨 + AAC 音频轨信息；
-//! - [`mkv_demux`]：Matroska/WebM EBML 抽取器，取单条视频轨（V_VP9 / V_MJPEG）逐帧块；
-//! - [`flv_demux`]：FLV(Flash Video) 抽单条 H.264(AVC) 视频轨 + 一路 AAC 音频轨。
+//! - `mp4_demux`：MP4(MPEG-4 Part 12) 抽 H.264(AVC) 视频轨 + AAC 音频轨信息；
+//! - `mkv_demux`：Matroska/WebM EBML 抽取器，取单条视频轨（V_VP9 / V_MJPEG）逐帧块；
+//! - `flv_demux`：FLV(Flash Video) 抽单条 H.264(AVC) 视频轨 + 一路 AAC 音频轨。
 //!
 //! 三者被视频引擎（`component::widget::video_player`）与 AAC 音频解码
 //! （`component::widget::audio_host`）共用，故 `video` 与 `sys-audio` 任一开启时才编译；

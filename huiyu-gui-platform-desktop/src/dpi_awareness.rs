@@ -47,7 +47,7 @@ pub fn window_dpi_scale(hwnd: isize) -> Option<f32> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
     }
     unsafe {
         let module_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
@@ -55,7 +55,7 @@ pub fn window_dpi_scale(hwnd: isize) -> Option<f32> {
         if user32.is_null() {
             return None;
         }
-        let addr = GetProcAddress(user32, b"GetDpiForWindow\0".as_ptr());
+        let addr = GetProcAddress(user32, c"GetDpiForWindow".as_ptr());
         if addr.is_null() {
             return None;
         }
@@ -96,7 +96,7 @@ pub fn set_process_dpi_aware() {
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn LoadLibraryW(name: *const u16) -> *mut c_void;
-            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
         }
 
         unsafe {
@@ -106,7 +106,7 @@ pub fn set_process_dpi_aware() {
             // NULL）；拿不到则逐级回退到 SetProcessDpiAwareness / SetProcessDPIAware。
             let module_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
             let user32 = LoadLibraryW(module_name.as_ptr());
-            let ctx_name = b"SetProcessDpiAwarenessContext\0".as_ptr();
+            let ctx_name = c"SetProcessDpiAwarenessContext".as_ptr();
             let addr = if user32.is_null() {
                 std::ptr::null_mut()
             } else {

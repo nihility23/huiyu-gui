@@ -296,7 +296,7 @@ fn build_instance(src: &Component, params: &HashMap<String, AttrValue>) -> Compo
 /// 反引号模板（Template）内逐 `{{token}}` 文本替换。**未命中形参的 `{{field}}` 原样保留**，
 /// 交运行期 View 字段绑定兜底（两级查找：形参优先、View 字段兜底）。
 fn substitute_attrs(map: &mut HashMap<String, AttrValue>, params: &HashMap<String, AttrValue>) {
-    for (_k, v) in map.iter_mut() {
+    for v in map.values_mut() {
         if let AttrValue::Interpolation(name) = v
             && let Some(pv) = params.get(name.as_str()) {
                 *v = pv.clone();

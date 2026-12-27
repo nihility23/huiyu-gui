@@ -8,7 +8,7 @@
 //!
 //! 延迟编码不是为了好看，而是增量的前提：vello 的条带恒从场景第 0 行起算、`offset` 又只能
 //! 向右下平移，想跳过脏区上方的行就必须**在编码时**就把整批图元上移。上移量（脏区上沿）
-//! 只有等本批图元都登记完才知道，所以编码必须推迟（详见 [`VelloCpuRender::flush_scene`]）。
+//! 只有等本批图元都登记完才知道，所以编码必须推迟（详见 `VelloCpuRender::flush_scene`）。
 //!
 //! 支撑这个取舍的三条实证结论：
 //! 1. [`RenderContext`] 是 `Send`（内部 dispatcher 要求 `Send`），且 `render_with` 取
@@ -282,6 +282,8 @@ struct PendingScene {
     bottom: i32,
 }
 
+/// 待绘制批：`(图元与屏幕偏移, 顶行, 底行, 页面构成)`。
+type PendingDrawBatch = (Vec<(PendingDraw, (i32, i32))>, i32, i32, PageMix);
 impl PendingScene {
     fn new() -> Self {
         Self {
@@ -306,7 +308,7 @@ impl PendingScene {
     }
 
     /// 取走本批图元、行范围与页面构成，队列恢复空态。
-    fn take(&mut self) -> (Vec<(PendingDraw, (i32, i32))>, i32, i32, PageMix) {
+    fn take(&mut self) -> PendingDrawBatch {
         (
             std::mem::take(&mut self.draws),
             self.top,
@@ -349,6 +351,10 @@ impl BandWorker {
 }
 
 /// 基于 vello_cpu 的 CPU 光栅化渲染器。
+/// 文本宽度缓存键：`(文本, 字号 bits, 加粗, 斜体, 族名)`。
+type TextWidthCacheKey = (String, u32, bool, bool, Option<String>);
+/// 解码图像缓存值：原始字节 + 解码后的像素图。
+type DecodedImage = (Arc<Vec<u8>>, Arc<Pixmap>);
 pub struct VelloCpuRender {
     /// 渲染区宽度（物理像素）
     width: u32,
@@ -385,7 +391,7 @@ pub struct VelloCpuRender {
     /// `fontdb::ID` → vello 的 `FontData`（按需构造并缓存）
     font_data_cache: Mutex<HashMap<fontdb::ID, Option<peniko::FontData>>>,
     /// 文本宽度缓存：`(文本, 字号 bits, 加粗, 斜体, 族名)`
-    text_width_cache: Mutex<HashMap<(String, u32, bool, bool, Option<String>), f32>>,
+    text_width_cache: Mutex<HashMap<TextWidthCacheKey, f32>>,
     /// 已排版文本缓存：`(内容, 字号 bits, 字重, 样式, 族名, max_width)` → 字形分组
     ///
     /// 与 `text_width_cache` 的分工：那个只存一行宽度（供布局测量），这里存**整份字形
@@ -403,7 +409,7 @@ pub struct VelloCpuRender {
     /// `family_for` 先查本表换成真实族名。
     font_aliases: HashMap<String, String>,
     /// 解码图像缓存
-    image_cache: Mutex<HashMap<ImageCacheKey, (Arc<Vec<u8>>, Arc<Pixmap>)>>,
+    image_cache: Mutex<HashMap<ImageCacheKey, DecodedImage>>,
     /// 行带并行的工作单元池（仅整帧重绘的并行帧使用；按需增长，跨帧复用）。
     ///
     /// 池里保留的是 [`BandWorker`] 的 `Resources`——字形图集沉淀在那里，一旦每帧重建，
@@ -1346,7 +1352,7 @@ impl VelloCpuRender {
             // `from_parts` 出的像素已是**预乘**格式 ⇒ 四通道整体乘 k 恰等于「对该图施加
             // 不透明度 k」，与 tiny-skia 用 Pattern opacity 的结果同一数学口径。
             let k = img.alpha as f32 / 255.0;
-            for px in pixmap.data_as_u8_slice_mut().chunks_exact_mut(4) {
+            for px in pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>().0 {
                 for ch in px.iter_mut() {
                     *ch = (*ch as f32 * k + 0.5) as u8;
                 }
@@ -1406,7 +1412,7 @@ fn band_target(pixmap: &mut Pixmap, top: u16, bottom: u16) -> PixmapMut<'_> {
 /// 调写法（`zip` / `enumerate` / 手工展开）实测无差别，真正的加速只能靠并行或跳过整幅。
 fn swizzle_rgba_to_bgrx(src: &[u8], dst: &mut [u32]) {
     debug_assert_eq!(src.len(), dst.len() * 4, "源字节数必须是目标像素数的 4 倍");
-    for (i, px) in src.chunks_exact(4).enumerate() {
+    for (i, px) in src.as_chunks::<4>().0.iter().enumerate() {
         dst[i] = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
     }
 }
@@ -1857,7 +1863,7 @@ impl VelloCpuRender {
     /// 用指定颜色整幅铺满当前 pixmap（颜色按预乘写入）。
     fn fill_pixmap(&self, guard: &mut SceneState, rgba: [u8; 4]) {
         let premul = premultiply(rgba);
-        for px in guard.pixmap.data_as_u8_slice_mut().chunks_exact_mut(4) {
+        for px in guard.pixmap.data_as_u8_slice_mut().as_chunks_mut::<4>().0 {
             px.copy_from_slice(&premul);
         }
         guard.pixmap.set_may_have_transparency(rgba[3] != 255);
@@ -1917,7 +1923,7 @@ impl VelloCpuRender {
         let premul = premultiply(rgba);
         let row_len = (col_end - sx) as usize * 4;
         let mut row = vec![0u8; row_len];
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&premul);
         }
         let stride = pw as usize * 4;
@@ -2036,7 +2042,7 @@ impl Render for VelloCpuRender {
             guard.ctx.reset_and_resize(sw, sh);
             let mut next = Pixmap::new(sw, sh);
             let premul = premultiply(self.clear_rgba);
-            for px in next.data_as_u8_slice_mut().chunks_exact_mut(4) {
+            for px in next.data_as_u8_slice_mut().as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&premul);
             }
             next.set_may_have_transparency(self.clear_rgba[3] != 255);

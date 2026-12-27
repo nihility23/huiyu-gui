@@ -780,9 +780,7 @@ impl MenuBar {
             if item.submenu.as_ref().is_some_and(|s| !s.is_empty()) {
                 let acx = x + menu_width - 16.0;
                 let acy = item_y + item_height / 2.0;
-                crate::common::icon_draw::draw_chevron(
-                    render, acx, acy, 3.5, 4.0, 1.6, pal.shortcut_text, b'r',
-                );
+                crate::common::icon_draw::draw_chevron(crate::common::icon_draw::DrawChevronArgs { render, cx: acx, cy: acy, half_w: 3.5, half_h: 4.0, w: 1.6, color: pal.shortcut_text, dir: b'r' });
             }
         }
     }

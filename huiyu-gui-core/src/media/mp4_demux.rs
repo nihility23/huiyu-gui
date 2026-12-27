@@ -305,10 +305,8 @@ fn try_parse_video_stbl(data: &[u8], stbl: &BoxHdr, mdhd: &Option<BoxHdr>) -> Op
 
     // stss：可选，关键帧(sample id 从 1 开始)；缺省时认为全部为关键帧无法确定，
     // 缺省代表所有 sample 都是同步 sample（无 B 帧的常见场景）。
-    let sync_set: Option<std::collections::HashSet<u32>> = match find_child(data, stbl, "stss") {
-        Some(stss) => Some(parse_stss(data, &stss)),
-        None => None,
-    };
+    let sync_set: Option<std::collections::HashSet<u32>> =
+        find_child(data, stbl, "stss").map(|stss| parse_stss(data, &stss));
 
     let (timescale, duration) = match mdhd {
         Some(m) => parse_mdhd(data, m),
@@ -460,7 +458,7 @@ fn parse_sample_offsets(
     let mut offsets = vec![0u64; total_samples];
     let mut sample_idx = 0usize;
     // 逐 chunk 遍历：chunk 编号从 1 开始
-    for chunk_i in 0..chunk_offsets.len() {
+    for (chunk_i, &chunk_off) in chunk_offsets.iter().enumerate() {
         let chunk_no = chunk_i as u32 + 1;
         // 找到本 chunk 属于哪个 stsc entry：最后一个 first_chunk <= chunk_no
         let mut spc = entries[0].samples_per_chunk;
@@ -471,7 +469,7 @@ fn parse_sample_offsets(
                 break;
             }
         }
-        let mut cur = chunk_offsets[chunk_i];
+        let mut cur = chunk_off;
         for _ in 0..spc {
             if sample_idx >= total_samples {
                 return Some(offsets);

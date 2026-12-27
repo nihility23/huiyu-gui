@@ -4,7 +4,7 @@
 //! 各自为政（且多为「完全不做」）的**省略号截断**与**最大行数**收敛成**唯一一份**实现，
 //! 保证同一 `elide` / `max-lines` 声明在六件里行为一致。
 //!
-//! 换行算法与 [`Label::render_multiline`](crate::component::widget::label::Label::render_multiline)
+//! 换行算法与 `Label::render_multiline``
 //! **同源**：逐字累加宽度、放不下即断行（CJK 逐字天然可断、拉丁单词极少中途断开），宽度经
 //! `Render::get_text_width` 的**真实字体度量**测量——与渲染侧一致，避免与布局侧启发式
 //! （`locate::estimate_text_width`）分叉。

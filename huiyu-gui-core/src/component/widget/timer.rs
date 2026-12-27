@@ -2,7 +2,7 @@
 //!
 //! Timer 不绘制任何像素，只按**固定频率**或 **crontab 表达式**在到点时发一个
 //! `@triggered` 信号，由 View 的回调去做真正的状态更新。它复用框架既有的
-//! `LoadingTick` 帧驱动（约 33ms/次），与 [`frame_animation::FrameAnimation`] 同构：
+//! `LoadingTick` 帧驱动（约 33ms/次），与 `frame_animation::FrameAnimation` 同构：
 //! 不需要平台定时器、不额外起线程/异步任务，因此桌面 / Web(wasm) / Android / iOS
 //! 四端行为完全一致（这也意味着触发精度受帧间隔限制，约 ±1 帧）。
 //!
@@ -115,7 +115,7 @@ impl Timer {
 
     /// 设置 crontab 表达式；非空即切换到 cron 模式（`interval` 不再参与触发）。
     ///
-    /// 表达式经 [`Self::normalize_cron`] 规范化后交给 `cron::Schedule` 解析；解析失败
+    /// 表达式经 `Self::normalize_cron` 规范化后交给 `cron::Schedule` 解析；解析失败
     /// 只记录错误并让定时器**永不触发**（不静默退回 interval 模式，避免"配置写错却按
     /// 另一种频率跑起来"这种更难排查的表现），调用方应检查 [`Timer::cron_error`]。
     pub fn set_cron(&mut self, expr: &str) {
@@ -329,7 +329,7 @@ impl Widget for Timer {
 
     /// 运行期 `{{}}` 绑定回填。
     ///
-    /// 与 [`frame_animation::FrameAnimation`] 同样的缘由：构建期由 `create_widget` 直接读
+    /// 与 `frame_animation::FrameAnimation` 同样的缘由：构建期由 `create_widget` 直接读
     /// 字面量（见 widget_trait 的 `"Timer"` 分支），而 `running: {{flag}}` 这类形态在建树时
     /// 拿不到布尔值，只能靠本路径在绑定回放时置位；未覆写 `set_attr` 前默认的只处理
     /// width/height，会让绑定静默失效（定时器永不启动）。
@@ -556,7 +556,7 @@ mod tests {
         let base: u64 = 1_700_000_000_500; // 距下个整点 > 10ms
         assert!(!t.tick(base));
         let due = t.next_due();
-        assert!(due > base && due % 3_600_000 == 0, "due={due}");
+        assert!(due > base && due.is_multiple_of(3_600_000), "due={due}");
         assert!(!t.tick(due - 1));
         assert!(t.tick(due));
         assert_eq!(t.fire_count(), 1);

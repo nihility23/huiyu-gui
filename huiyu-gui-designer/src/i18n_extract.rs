@@ -5,7 +5,7 @@
 //! `locales/_source.toml`（key = value，右值待替换为译文）。
 //!
 //! ## 口径与边界
-//! - **源串即 key**（与 [`huiyu_gui_common::i18n`] 一致）：抽取的是 DSL 里**已写死的字面量原文**；
+//! - **源串即 key**（与 `huiyu_gui_common::i18n` 一致）：抽取的是 DSL 里**已写死的字面量原文**；
 //! - 只取 `AttrValue::String`（双引号字面量），**跳过** `{{...}}` 插值 / 表达式 / 反引号模板
 //!   （那些已在 `{{tr(...)}}` 或运行期替换的管辖内，非"待补 tr 的裸字面量"）；
 //! - 属性名白名单见 [`TRANSLATABLE_ATTRS`]：按「用户可见文本」语义写死，**不**依赖 catalog 的
@@ -13,7 +13,7 @@
 //!
 //! ## 可无头单测
 //! [`extract_from_files`] 接受 `(路径, 内容)` 对、纯逻辑不碰磁盘（同 `project::IncludeGraph::from_files`
-//! 的注入式口径）；真实磁盘遍历由 [`extract_from_root`] 复用 [`project::collect_ui_files`] 完成。
+//! 的注入式口径）；真实磁盘遍历由 [`extract_from_root`] 复用 `project::collect_ui_files` 完成。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -114,7 +114,7 @@ pub fn render_report(list: &[ExtractedString]) -> String {
 
 /// 渲染 `locales/_source.toml` **恒等草稿**文本（`"源串" = "源串"`，右值待翻译者替换为目标语言）。
 ///
-/// 引号转义与 [`huiyu_gui_common::i18n`] 的 `scan_quoted` 对应（`\\` 与 `\"`）；如此产出的草稿可被
+/// 引号转义与 `huiyu_gui_common::i18n` 的 `scan_quoted` 对应（`\\` 与 `\"`）；如此产出的草稿可被
 /// `load_locale` 原样解析（除右值外的骨架合法）。
 pub fn render_source_draft(list: &[ExtractedString]) -> String {
     let mut s = String::from(

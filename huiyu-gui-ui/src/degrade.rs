@@ -18,7 +18,7 @@
 //! 只把过去的静默变成一条可见、可检索的告警。
 //!
 //! `huiyu-gui-core` 依赖本 crate（`huiyu-gui-ui`），反向无依赖，故 core 侧也能直接调用
-//! [`degrade_warn`]，构建期工具同理——这是把出口放在本 crate 而非 core 的原因。
+//! `degrade_warn`，构建期工具同理——这是把出口放在本 crate 而非 core 的原因。
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, RwLock};

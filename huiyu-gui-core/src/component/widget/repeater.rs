@@ -235,7 +235,7 @@ fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) 
 /// 处理三种承载形态：
 /// - [`AttrValue::Interpolation`]：整值即一个绑定。命中 `index` → 索引；命中项字段 → 字段值，
 ///   转成字面值（**数字型布局属性还原为 `Number` / `Weight` / `MatchParent` / `WrapContent` /
-///   `Values`，其余仍为 `String`**，见 [`coerce_baked_layout_value`]；此后不再是绑定，
+///   `Values`，其余仍为 `String`**，见 `coerce_baked_layout_value`；此后不再是绑定，
 ///   避免被视图级属性绑定二次消费而清空）；
 ///   两者皆未命中则**原样保留** `Interpolation`，交视图字段绑定兜底（与自定义组件一致）。
 /// - [`AttrValue::Template`]：反引号模板，逐 `{{token}}` 文本替换；全部命中后无残留标记则转
@@ -320,11 +320,9 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
                 };
             }
         }
-        AttrValue::String(s) => {
-            if s.contains("{{") {
-                let replaced = bake_text(s, item, index);
-                *v = bake_as_literal(key, replaced);
-            }
+        AttrValue::String(s) if s.contains("{{") => {
+            let replaced = bake_text(s, item, index);
+            *v = bake_as_literal(key, replaced);
         }
         _ => {}
     }
