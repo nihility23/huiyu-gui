@@ -14,6 +14,7 @@ use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::theme::{current_theme_name, get_theme, set_theme_by_name, Color};
 use huiyu_gui::core::component::widget::code::{Code, CodeLang};
+use huiyu_gui::core::component::widget::textarea::TextArea;
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::tab::{SplitZone, TabDynamicPage};
 use huiyu_gui::core::event::Event;
@@ -21,6 +22,7 @@ use huiyu_gui::common::util::file_util;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
+use crate::callbacks::{self, CallbackRow};
 use crate::canvas::DesignCanvas;
 use crate::device::{self, logcat, pipeline, screenshot, DeviceItem};
 use crate::design::{self, DesignPropRow, DesignTreeNode, PaletteItem};
@@ -78,16 +80,7 @@ const OUT_IDLE: &str = "Huiyu Studio 就绪。";
 const OUT_COLOR_ISSUES: &str = "#ff9c9c";
 const OUT_COLOR_BUILD: &str = "#3fb950";
 const OUT_COLOR_APP: &str = "#79c0ff";
-/// 页签选中 / 未选中底色（选中态蓝底，未选中与面板 `#1b1e26` 同色以融为一条）。
-const OUT_BG_ON: &str = "#223a55";
-const OUT_BG_OFF: &str = "#1b1e26";
 
-/// 「问题」页签种子内容（原型 5 条诊断行：2 错误 / 2 警告 / 1 提示，数据模拟）。
-const OUT_ISSUES_SEED: &str = "✗ 错误  ui/DeviceCard.ui   34  'color' 属性未定义，可能缺少 theme 引用\n\
-✗ 错误  src/main.rs         87  无法解析符号 'device_model'（candidate: device_model_）\n\
-⚠ 警告  ui/ChartView.ui     21  未使用属性 'axisVisible'\n\
-⚠ 警告  ui/SettingsPage.ui   9  绑定形成循环依赖：width ↔ implicitWidth\n\
-·  提示  src/main.rs         17  建议为 Switch 添加 accessibleName";
 /// 「应用程序输出」页签种子内容（原型 3 行运行期日志）。
 const OUT_APP_SEED: &str = "[INFO] 设备监控中心 已启动 · 24 台设备在线\n\
 [INFO] .ui 热重载已启用 · 采集周期 5s · 加密通道已开启\n\
@@ -102,13 +95,9 @@ fn tab_label(index: usize, cur: usize, name: &str) -> String {
     }
 }
 
-/// 页签底色：选中蓝底 / 未选中融背。纯函数，可单测。
-fn tab_bg(index: usize, cur: usize) -> &'static str {
-    if index == cur {
-        OUT_BG_ON
-    } else {
-        OUT_BG_OFF
-    }
+/// 页签底色：选中态强调浅底 / 未选中与面板同色融为一条；两色由当前护眼主题派生。
+fn tab_bg<'a>(index: usize, cur: usize, on: &'a str, off: &'a str) -> &'a str {
+    if index == cur { on } else { off }
 }
 
 /// 双击判定窗口（毫秒）：与浏览器/OS 常用双击间隔一致。
@@ -143,6 +132,14 @@ impl CommandItem {
     fn new(id: &str, name: &str) -> CommandItem {
         CommandItem { id: id.to_string(), name: name.to_string() }
     }
+}
+
+/// 组件箱行：`#[key] id` = catalog 组件标签（点行插入依据），`name` = 中文显示名。
+#[derive(Clone, Debug, Default, PartialEq, Eq, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct PaletteRow {
+    #[key]
+    pub id: String,
+    pub name: String,
 }
 
 ///  成员下拉选项（`{{member_options}}` 绑定 Select.options）：`#[derive(SelectOption)]`
@@ -504,6 +501,23 @@ fn clamp_cursor(text: &str, line: usize, col: usize) -> (usize, usize) {
     (l, col.min(lines[l].chars().count()))
 }
 
+/// 计算 1 基行 `line1` 上 `needle` 的 UTF-8 字节选区 `(start, end, 0 基字符列)`。
+/// 用 `split_inclusive('\n')` 累加真实行字节长，兼容 LF 与 CRLF（CRLF 每行 2 字节行尾，
+/// 若按 `l.len()+1` 算会逐行少 1 字节、跳到靠后行时偏移退回前一行）。纯函数，可单测。
+fn reveal_byte_range(text: &str, line1: usize, needle: Option<&str>) -> Option<(usize, usize, usize)> {
+    let line0 = line1.saturating_sub(1);
+    let ln = text.lines().nth(line0)?;
+    let base: usize = text.split_inclusive('\n').take(line0).map(|l| l.len()).sum();
+    let byte = needle.and_then(|n| ln.find(n)).unwrap_or(0);
+    let mut b = base + byte;
+    while b > 0 && !text.is_char_boundary(b) { b -= 1; }
+    let mut e = base + byte + needle.map(|n| n.len()).unwrap_or(0);
+    while e < text.len() && !text.is_char_boundary(e) { e += 1; }
+    let col_in_line = text[..b].rfind('\n').map(|p| b - p - 1).unwrap_or(b);
+    let col0 = text[..col_in_line].chars().count();
+    Some((b, e.min(text.len()), col0))
+}
+
 ///  该文档是否「脏」（有未保存编辑）：槽存在且内存文本与落盘基准不一致。纯函数，可单测。
 fn doc_is_dirty(states: &[DocState], path: &str) -> bool {
     states.iter().find(|s| s.path == path).map(|s| s.text != s.saved_text).unwrap_or(false)
@@ -791,6 +805,8 @@ pub struct WorkbenchView {
     pub log_text: String,
     /// 底部状态条（`{{status_label}}`）
     pub status_label: String,
+    /// 当前构建套件摘要（`{{kit_text}}`，真实探测 rustc/cargo）
+    pub kit_text: String,
 
     // ===== 以下为动作按钮读取的输入暂存（不直接绑定展示） =====
     /// 配对地址 IP:port（无线调试弹窗上的端口，每次打开会变）
@@ -921,6 +937,19 @@ pub struct WorkbenchView {
     pub out_issues: String,
     /// 「应用程序输出」页签正文（运行期日志，数据模拟）。
     pub out_app: String,
+    /// 「调试」页签正文（本机调试器探测 + 断点列表 + 真实调试命令）。
+    pub out_debug: String,
+    /// 输出正文滚动锁定：锁定后冻结当前显示内容，新输出继续累加到 `out_build`，
+    /// 便于在 IDEA 风格控制台里稳定框选复制（点「滚动锁定」恢复自动跟随）。
+    pub console_scroll_lock: bool,
+    /// 锁定时冻结的正文快照（解锁即清空）。
+    pub out_build_locked: String,
+    /// 「滚动锁定」按钮文案与底色（选中态高亮）。
+    pub scroll_lock_text: String,
+    pub scroll_lock_bg: String,
+    /// 第 4 个工具窗页签「调试」的文案与底色。
+    pub out_tab_debug_text: String,
+    pub out_tab_debug_bg: String,
 
     /// 双击判定：上次点击的项目树文件路径（框架 `Tree` 无 doubleclick 事件，应用层合成）。
     pub last_click_path: String,
@@ -935,6 +964,9 @@ pub struct WorkbenchView {
     /// 复位。为 `true` 时该次打开以预览态入条（复用既有预览标签、不堆叠）；其余打开入口
     /// （命令面板 / 面包屑 / 引用跳转 / 关标签切换等）恒 `false` → 永久标签（零回归）。
     pub pending_preview: bool,
+
+    /// 断点同步指纹（当前文件 + 持久化断点列表）；变化时把红点回注到当前页 Code 实例。
+    pub bp_sync_sig: String,
 
     ///  编辑器分屏副栏存档：(模型路径, 当时生效的分屏缘)。`sync_editor_tabs` 每次全量
     /// 重注页后按其重放 `move_tab_to_split`（切标签 / 整树重建不丢分屏形态）；副栏 × 合回
@@ -1001,6 +1033,39 @@ pub struct WorkbenchView {
     pub c_on_accent: String,
     /// 设置对话框当前主题回显（`{{theme_text}}`）
     pub theme_text: String,
+    /// 护眼色板三态状态色（`{{c_success}}` / `{{c_warn}}` / `{{c_error}}`）
+    pub c_success: String,
+    pub c_warn: String,
+    pub c_error: String,
+    /// IDEA 风格按钮层级（由 `theme_colors::current()` 统一派生，5 套护眼主题一致）：
+    /// 次级按钮底 / 次级按钮悬停 / 主按钮悬停 / 危险按钮底 / 危险按钮悬停 / 控制台底色。
+    pub c_btn: String,
+    pub c_btn_hover: String,
+    pub c_accent_hover: String,
+    pub c_danger: String,
+    pub c_danger_hover: String,
+    pub c_console: String,
+    pub c_tab_on: String,
+    pub c_tab_off: String,
+    /// 共享文档权威源历史摘要（`{{doc_history_hint}}`）
+    pub doc_history_hint: String,
+
+    // ===== 布局代码生成 & UI ↔ Rust 回调关联 =====
+    /// 组件箱过滤关键字（Input `@input` 存值，不绑 value 防止回调重放盖输入）
+    pub palette_query: String,
+    /// 组件箱行（`{{design_palette}}` 绑定左侧 List.data）
+    pub design_palette: Vec<PaletteRow>,
+    /// 最近一次点选的组件箱行索引（菜单「插入选中组件」复用）
+    pub selected_palette_index: usize,
+    /// 当前 `.ui` 的事件绑定 ↔ Rust 回调行（`{{callbacks}}` 绑定右侧 Tree.data）
+    pub callbacks: Vec<CallbackRow>,
+    /// 回调关联摘要（`{{callback_hint}}`）
+    pub callback_hint: String,
+    /// 生成布局文件时的默认文件名（`assets/ui/untitled.ui`）
+    pub layout_name_input: String,
+    /// 跨文档跳转后需在帧末（重放/重建落定后）重放几次的定位请求（1 基行号, 高亮串, 剩余次数）。
+    #[state]
+    pub pending_reveal: Option<(usize, Option<String>, u8)>,
 }
 
 impl WorkbenchView {
@@ -1039,6 +1104,7 @@ impl WorkbenchView {
     }
 
     /// 追加到「编译输出」正文并投影到面板（超 200 行从头部裁剪，避免无限增长）。
+    /// 滚动锁定时只更新缓冲、不改写 `output_text`，避免冲掉用户框选。
     fn append_build(&mut self, text: &str) {
         if text.trim().is_empty() {
             return;
@@ -1051,33 +1117,66 @@ impl WorkbenchView {
             let start = lines.len().saturating_sub(200);
             self.out_build = lines[start..].join("\n");
         }
-        self.sync_output();
+        if !self.console_scroll_lock {
+            self.sync_output();
+        }
     }
 
     /// 把当前页签的正文 / 正文色 / 提示投影到 `output_text` 等绑定字段，并刷新页签选中态。
-    /// 页签切换与日志追加共用（普通容器不支持运行期 `visible`，故正文单源换发）。
+    /// 页签切换与日志追加共用；TextArea 只在文本**确实变化**时重排并贴底，从源头消除
+    /// 旧版 ScrollView+Label 每帧整体重测造成的运行界面刷新抖动。
     fn sync_output(&mut self) {
         let (text, color, hint) = match self.out_tab {
-            0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照（模拟 rust-analyzer）· 双击项目树 .ui 行可进设计模式"),
-            1 => (self.out_build.clone(), OUT_COLOR_BUILD, "cargo / 流水线实时日志（真实）"),
-            _ => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
+            0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照 · 双击 .ui 进设计模式"),
+            1 => {
+                let hint = if self.console_scroll_lock {
+                    "滚动锁定 · 可框选复制"
+                } else if runner::has_active_session() || pipeline::is_running() {
+                    "运行中 · 自动跟随"
+                } else {
+                    "cargo / 流水线实时日志"
+                };
+                let body = if self.console_scroll_lock {
+                    self.out_build_locked.clone()
+                } else {
+                    self.out_build.clone()
+                };
+                (body, OUT_COLOR_BUILD, hint)
+            }
+            2 => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
+            _ => (self.out_debug.clone(), OUT_COLOR_BUILD, "调试器探测 · 断点 · 启动"),
         };
-        self.output_text = text;
-        self.output_color = color.to_string();
-        self.out_tab_hint = hint.to_string();
+        if self.output_text != text {
+            self.output_text = text;
+        }
+        if self.output_color != color {
+            self.output_color = color.to_string();
+        }
+        if self.out_tab_hint != hint {
+            self.out_tab_hint = hint.to_string();
+        }
         self.refresh_out_tabs();
+        // 输出文本/页签绑定重放可能重建 Tab 页 Code 实例（调试会话逐帧回投时尤其频繁），
+        // 重建后按持久化断点重灌行号槽红点，避免断点仍生效但红点消失。
+        self.sync_editor_breakpoints();
     }
 
-    /// 刷新三个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
+    /// 刷新四个页签按钮的文案与底色（选中态加 `● ` 前缀 + 强调底；诊断页带条数徽章）。
     fn refresh_out_tabs(&mut self) {
         let cur = self.out_tab;
         let issues = self.out_issues.lines().count();
+        let bps = crate::debugger::list().len();
         self.out_tab_issues_text = tab_label(0, cur, &format!("问题 · {issues}"));
         self.out_tab_build_text = tab_label(1, cur, "编译输出");
-        self.out_tab_app_text = tab_label(2, cur, "应用程序输出");
-        self.out_tab_issues_bg = tab_bg(0, cur).to_string();
-        self.out_tab_build_bg = tab_bg(1, cur).to_string();
-        self.out_tab_app_bg = tab_bg(2, cur).to_string();
+        self.out_tab_app_text = tab_label(2, cur, "应用输出");
+        self.out_tab_debug_text = tab_label(3, cur, &format!("调试 · {bps}"));
+        let (on, off) = (self.c_tab_on.as_str(), self.c_tab_off.as_str());
+        self.out_tab_issues_bg = tab_bg(0, cur, on, off).to_string();
+        self.out_tab_build_bg = tab_bg(1, cur, on, off).to_string();
+        self.out_tab_app_bg = tab_bg(2, cur, on, off).to_string();
+        self.out_tab_debug_bg = tab_bg(3, cur, on, off).to_string();
+        self.scroll_lock_text = if self.console_scroll_lock { "滚动锁定 ●" } else { "滚动锁定" }.to_string();
+        self.scroll_lock_bg = if self.console_scroll_lock { self.c_accent.clone() } else { self.c_btn.clone() };
     }
 
     /// 切换输出面板页签并重投正文。
@@ -1110,30 +1209,52 @@ impl WorkbenchView {
     /// 启动 `on_create` 与主题切换回调共用；切换后需另发一次全量重绘让容器按新色重建。
     fn refresh_theme_colors(&mut self) {
         let t = get_theme();
+        let u = crate::theme_colors::current();
         // 文字层级按主题明暗自适应：深色主题文字要“变暗分级”，浅色主题反之“变亮分级”。
-        let dark = (t.on_surface_color.red as u16 + t.on_surface_color.green as u16 + t.on_surface_color.blue as u16)
-            > (t.background_color.red as u16 + t.background_color.green as u16 + t.background_color.blue as u16);
-        let (c_panel2, c_panel3, c_border2) = if dark {
-            (Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
-             Self::mix(&t.surface_color, &t.on_surface_color, 0.20),
-             Self::mix(&t.border_color, &t.background_color, 0.50))
+        let dark = crate::theme_colors::is_dark_theme(&t);
+        let c_border2 = if dark {
+            Self::mix(&t.border_color, &t.background_color, 0.50)
         } else {
-            (Self::mix(&t.surface_color, &t.background_color, 0.45),
-             Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
-             Self::mix(&t.border_color, &t.background_color, 0.30))
+            Self::mix(&t.border_color, &t.background_color, 0.30)
         };
-        self.c_bg = Self::hex(&t.background_color);
-        self.c_panel = Self::hex(&t.surface_color);
-        self.c_panel2 = Self::hex(&c_panel2);
-        self.c_panel3 = Self::hex(&c_panel3);
-        self.c_border = Self::hex(&t.border_color);
+        self.c_bg = u.bg.clone();
+        self.c_panel = u.panel.clone();
+        self.c_panel2 = u.panel2.clone();
+        self.c_panel3 = u.panel3.clone();
+        self.c_border = u.border.clone();
         self.c_border2 = Self::hex(&c_border2);
-        self.c_text = Self::hex(&t.on_surface_color);
-        self.c_text_muted = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.62));
+        self.c_text = u.text.clone();
+        self.c_text_muted = u.muted.clone();
         self.c_text_dim = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.36));
-        self.c_accent = Self::hex(&t.primary_color);
-        self.c_on_accent = Self::hex(&t.on_primary_color);
-        self.theme_text = current_theme_name();
+        self.c_accent = u.accent.clone();
+        self.c_on_accent = u.on_accent.clone();
+        self.c_btn = u.btn.clone();
+        self.c_btn_hover = u.btn_hover.clone();
+        self.c_accent_hover = u.accent_hover.clone();
+        self.c_danger = u.danger.clone();
+        self.c_danger_hover = u.danger_hover.clone();
+        self.c_console = u.console.clone();
+        self.c_tab_on = u.tab_on.clone();
+        self.c_tab_off = u.tab_off.clone();
+        let active = current_theme_name();
+        let skin = crate::theme_skins::current();
+        self.theme_text = if skin == active {
+            crate::theme_skins::display_name(skin)
+        } else {
+            active
+        };
+        let (ok, warn, err) = crate::theme_skins::status_colors(skin);
+        self.c_success = ok.to_string();
+        self.c_warn = warn.to_string();
+        self.c_error = err.to_string();
+    }
+
+    /// 刷新共享文档权威源的历史提示（打开/编辑/保存/撤销重做后调用）。
+    fn refresh_doc_history_hint(&mut self) {
+        self.doc_history_hint = match crate::docstore::active_path() {
+            Some(p) => crate::docstore::history_summary(&p),
+            None => "共享文档：未打开".to_string(),
+        };
     }
 
     /// 发起一次设备截屏（校验 adb + 在线设备）；成功回投经帧 tick 写 screenshot_path。
@@ -1169,7 +1290,9 @@ impl WorkbenchView {
             self.push_output("流水线未启动：无在线设备");
             return;
         };
-        let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let root = project::get_current_project_root()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
         let (crate_name, app_id, orientation, serial) = (
             self.crate_pkg.trim().to_string(),
             self.pkg.trim().to_string(),
@@ -1309,8 +1432,14 @@ impl WorkbenchView {
         let name = if is_sample { SAMPLE_TAB_TITLE.to_string() } else { project::file_name_of(path) };
         let lang = if is_sample { "rust".to_string() } else { CodeLang::from_path(path).key().to_string() };
         let resume = doc_resume(&mut self.doc_states, path, &lang, || {
-            if is_sample { CODE_SAMPLE_RUST.to_string() } else { file_util::read_text_file(path) }
+            if is_sample { CODE_SAMPLE_RUST.to_string() } else {
+                crate::docstore::read_or_load(path).unwrap_or_else(|_| file_util::read_text_file(path))
+            }
         });
+        if !is_sample {
+            crate::docstore::set_text(path, resume.text.clone());
+        }
+        self.refresh_doc_history_hint();
         self.current_code_text = resume.text;
         self.current_code_lang = resume.lang;
         self.current_file_path = path.to_string();
@@ -1360,6 +1489,7 @@ impl WorkbenchView {
             self.design_tree = Vec::new();
             self.design_props = Vec::new();
             self.prop_desc = "（当前文档非 `.ui`，无大纲 / 属性）".to_string();
+            self.rebuild_callbacks();
         }
         // D2：据 Include 引用图为当前文档刷新「引用关系」行（非 `.ui` 自动清空）。
         self.refresh_include_refs();
@@ -1367,6 +1497,27 @@ impl WorkbenchView {
         self.sync_editor_tabs();
         // 标签集合变更会使页实例重建（`Code` 原生光标/滚动随之消失）→ 据槽回灌一次。
         self.apply_live_doc();
+        // 断点红点按文件持久化：打开/切换文档后同步当前文件断点到行号槽。
+        self.bp_sync_sig.clear();
+        self.sync_editor_breakpoints();
+    }
+
+    /// 把当前文件的持久化断点行同步到编辑器行号槽（1 基 → 0 基）。
+    fn sync_editor_breakpoints(&self) {
+        let file = self.current_file_path.clone();
+        let lines: Vec<usize> = if file.trim().is_empty() {
+            Vec::new()
+        } else {
+            let target = file.replace('\\', "/").to_lowercase();
+            crate::debugger::list()
+                .into_iter()
+                .filter(|bp| bp.file.to_lowercase() == target)
+                .map(|bp| bp.line.saturating_sub(1))
+                .collect()
+        };
+        global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+            code.set_breakpoints(lines.iter().copied());
+        });
     }
 
     /// 把 `open_files` 同步为编辑器容器 Tab（`editor_tabs`）的动态页，并高亮当前文档。
@@ -1592,17 +1743,25 @@ impl WorkbenchView {
     /// 立即返回（不再阻塞事件循环）。真正的树数据由 [`on_frame_tick`] 经
     /// [`project::take_scan_result`] 取回后调 [`apply_scanned_tree`] 回填。
     fn do_open_project(&mut self) {
-        let root = if self.project_root_input.trim().is_empty() {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
-        } else {
-            self.project_root_input.trim().to_string()
-        };
-        // 记录当前工程根：供从 ②设计/③向导 原地导航回本工作台时恢复项目树。
+        let root = self.project_root_input.trim();
+        if root.is_empty() {
+            self.status_label = "尚未选择工程：请点「打开工程」选择真实项目目录".to_string();
+            self.side_hint = "尚未打开工程。\n请通过「文件 › 打开项目」或侧栏「打开工程」选择真实项目文件夹；不会自动打开设计器源码目录。".to_string();
+            return;
+        }
+        if !std::path::Path::new(root).is_dir() {
+            self.status_label = format!("工程目录不存在：{}", root);
+            return;
+        }
+        let root = project::canonical_root_str(root);
+        self.project_root_input = root.clone();
+        // 记录当前工程根与最近工程清单：供返回工作台恢复树、首页「最近项目」回显。
         project::set_current_project_root(&root);
+        project::remember_project_root(&root);
         // 提交后台扫描（零阻塞）；结果按代次回投给帧 tick。
         project::submit_project_scan(&root);
+        // 消费掉输入暂存，避免「打开工程」按钮退化成重复扫描当前路径而非弹目录选择器。
+        self.project_root_input.clear();
         self.status_label = format!("正在扫描工程：{} …", root);
         self.switch_mode(1, "编辑器", "项目");
     }
@@ -1664,6 +1823,88 @@ impl WorkbenchView {
                 build_prop_rows(&tag, |k| canvas.attr_value(&path, k))
             };
         }
+        // `.ui` 文本是单一权威源：每次大纲重建同步刷新事件绑定 ↔ Rust 回调关联。
+        self.rebuild_callbacks();
+    }
+
+    /// 当前工程根：`project_root_input` 暂存优先，否则取全局最近打开的工程根
+    /// （`do_open_project` 消费输入后会清空暂存，不能仅依赖视图字段）。
+    fn project_root(&self) -> std::path::PathBuf {
+        let s = self.project_root_input.trim();
+        if !s.is_empty() {
+            return std::path::PathBuf::from(s);
+        }
+        project::get_current_project_root()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+    }
+
+    /// 刷新左侧组件箱（catalog 权威清单 + 关键字过滤）。
+    fn refresh_palette(&mut self) {
+        self.design_palette = design::palette_filtered(&self.palette_query)
+            .into_iter()
+            .map(|p| PaletteRow { id: p.tag, name: p.value })
+            .collect();
+    }
+
+    /// 从当前 `.ui` 文本解析事件绑定，与工程 Rust 回调实现关联，产出右侧「事件 / 回调」行。
+    /// 非 `.ui` 文档清空；Rust 定义按工程根缓存，逐次编辑 `.ui` 只做文本解析。
+    fn rebuild_callbacks(&mut self) {
+        if !self.is_ui_doc() {
+            self.callbacks = Vec::new();
+            self.callback_hint = "打开 `.ui` 文件后显示其事件绑定与 Rust 回调实现。".to_string();
+            return;
+        }
+        let root = self.project_root();
+        let defs = if root.is_dir() {
+            callbacks::cached_rust_defs(&root, false)
+        } else {
+            Vec::new()
+        };
+        let bindings = callbacks::parse_ui_bindings(&self.current_code_text);
+        let resolved = callbacks::resolve_bindings(&bindings, &defs);
+        let total = resolved.len();
+        let missing = resolved.iter().filter(|r| r.def.is_none()).count();
+        self.callbacks = callbacks::callback_rows(&resolved);
+        self.callback_hint = if total == 0 {
+            "当前 .ui 无 @event 绑定；在属性表单或代码中写 @click: \"on_xxx\" 即可关联回调。".to_string()
+        } else if missing == 0 {
+            format!("事件绑定 {total} 处，全部已关联到 Rust 回调实现（点行直达）")
+        } else {
+            format!("事件绑定 {total} 处，{missing} 处未找到实现（○ 标记，点行定位 .ui 绑定）")
+        };
+    }
+
+    /// 把编辑器光标/选区定位到当前文档 1 基行 `line1`，可选高亮该行中的 `needle`。
+    /// 页内 `Code` 可能尚未渲染（无头测试）→ `with_widget_by_id` 安全空转，视图态仍记录。
+    fn reveal_ui_line(&mut self, line1: usize, needle: Option<&str>) {
+        let line0 = line1.saturating_sub(1);
+        let text = &self.current_code_text;
+        let Some((start, end, col0)) = reveal_byte_range(text, line1, needle) else { return };
+        // 状态栏显示 1 基列（当前行内字符列 + 1）。
+        self.status_cursor = format!("行 {} · 列 {}", line1, col0 + 1);
+        // 同步当前文档槽的光标：Tab 页实例重建时 apply_live_doc 会据槽复位光标，
+        // 不写槽则跳转后一重建就退回 (0,0)，导致紧接着的 F12 读不到当前行。
+        {
+            let (path, lang) = self.active_doc_key();
+            doc_stash(&mut self.doc_states, &path, &lang, text, Some((line0, col0)), None);
+        }
+        global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+            code.reveal_range(start, end);
+        });
+    }
+
+    /// 打开 Rust 实现文件并把光标/选区高亮到 `fn <name>` 的定义处。
+    fn reveal_rust_fn(&mut self, file: &str, line1: usize, name: &str) {
+        if file.is_empty() || !std::path::Path::new(file).is_file() {
+            self.status_label = format!("回调实现文件不存在：{file}");
+            return;
+        }
+        self.pending_preview = false;
+        self.open_file(file);
+        self.reveal_ui_line(line1, Some(name));
+        self.pending_reveal = Some((line1, Some(name.to_string()), 3));
+        self.status_label = format!("已定位回调实现：{} → {} : {line1}", name, project::file_name_of(file));
     }
 
     /// D2：据当前工程根构建 Include 引用图，为当前 `.ui` 文档填充「引用关系」行与摘要文本。
@@ -1730,11 +1971,13 @@ impl WorkbenchView {
 
     /// 应用一份整文档快照：写字段 + 落该档槽 + `.ui` 联动重建大纲 + 回灌 live Code（撤销/重做共用）。
     fn apply_doc_snapshot(&mut self, text: String) {
+        crate::docstore::set_text(&self.current_file_path, text.clone());
         self.sync_active_text(text);
         if self.is_ui_doc() {
             self.refresh_outline();
         }
         self.apply_live_doc();
+        self.refresh_doc_history_hint();
     }
 
     /// 撤销一步（只回退**当前文档**的历史，切走的文档各有其栈）。
@@ -1941,6 +2184,7 @@ impl WorkbenchView {
         self.pkg = DEFAULT_PKG.to_string();
         self.crate_pkg = DEFAULT_CRATE.to_string();
         self.orientation = String::new();
+        self.kit_text = crate::runner::kit_summary();
         // 运行配置镜像进 runner（调试页真实运行按“沿用工作台设置”取值）。
         runner::set_crate_name(&self.crate_pkg);
         runner::set_app_id(&self.pkg);
@@ -1958,14 +2202,19 @@ impl WorkbenchView {
         // IDE 外壳初始态（Phase 1）：默认停在「欢迎」模式。
         self.status_mode = "欢迎".to_string();
         self.side_title = "工程".to_string();
-        self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
+        self.side_hint = "尚未打开工程。\n请通过「文件 › 打开项目」或侧栏「打开工程」选择真实项目目录；不会自动打开设计器源码。".to_string();
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
         // 输出面板三页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
         // 「编译输出」为真实累加区，其余两页为模拟数据；流水线启动时自动切到编译输出。
-        self.out_tab = 0;
+        self.out_tab = 1;
         self.out_build = OUT_IDLE.to_string();
-        self.out_issues = OUT_ISSUES_SEED.to_string();
+        // 0.1.8：问题面板不再用种子模拟数据；打开工程后由「构建 / 运行」触发真实诊断。
+        self.out_issues = "✓ 校验通过：等待打开工程（0 错误 · 0 警告）\n点击「构建 / 运行」执行 .ui 结构、catalog、资源清单与 i18n 校验".to_string();
         self.out_app = OUT_APP_SEED.to_string();
+        self.out_debug = String::new();
+        self.console_scroll_lock = false;
+        self.out_build_locked.clear();
+        self.refresh_debug_view();
         self.last_click_path = String::new();
         self.last_click_ms = 0;
         self.context_tab_index = usize::MAX;
@@ -1997,12 +2246,24 @@ impl WorkbenchView {
         // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
         // 工具箱不再只读内置静态表——并入 catalog 第二来源（应用侧自定义组件）。
         self.palette = design::palette_items();
-        // 欢迎页（Phase 5）：最近项目播种为工作区内真实 crate 目录（相对运行 cwd），点击即扫描打开。
-        self.recent_projects = vec![
-            OpenFileItem::new("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer"),
-            OpenFileItem::new("huiyu-gui-example（组件示例集）", "huiyu-gui-example"),
-            OpenFileItem::new("huiyu-gui-core（GUI 框架核心）", "huiyu-gui-core"),
-        ];
+        // 组件箱与回调关联面板初值（与左侧 List / 右侧 Tree 同源）。
+        self.palette_query = String::new();
+        self.selected_palette_index = 0;
+        self.refresh_palette();
+        self.callbacks = Vec::new();
+        self.callback_hint = "打开 `.ui` 文件后自动列出事件绑定与 Rust 回调实现。".to_string();
+        self.layout_name_input = "untitled.ui".to_string();
+        // 最近项目仅来自用户真实打开/创建过的绝对路径清单，绝不预置设计器源码目录。
+        self.recent_projects = project::load_recent_roots()
+            .into_iter()
+            .map(|root| {
+                let name = std::path::Path::new(&root)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| root.clone());
+                OpenFileItem::new(&name, &root)
+            })
+            .collect();
         // 首页 → 工作台：若经首页「打开/新建/最近项目」原地导航而来，消费待打开工程根，
         // 扫描项目树并切到编辑器模式（左侧即呈现项目树）。无待打开工程时停在默认页。
         if let Some(root) = project::take_pending_project_root() {
@@ -2037,6 +2298,25 @@ impl WorkbenchView {
         // F3 流水线：新日志行追加到「编译输出」面板；运行态跃变或在跑时刷新阶段状态文本。
         if let Some(tail) = pipeline::snapshot_tail() {
             self.append_output_block(&tail);
+        }
+        // 本地运行会话（含控制台 HelloWorld）：逐行回投捕获到的 stdout / stderr。
+        if let Some(tail) = crate::runner::take_output_tail() {
+            self.append_output_block(&tail);
+        }
+        // 断点红点按指纹同步：Tab 页实例在重放/切页后可能重建，帧级兜底保证红点不丢。
+        let bp_sig = format!("{}|{:?}", self.current_file_path, crate::debugger::list());
+        if bp_sig != self.bp_sync_sig {
+            self.bp_sync_sig = bp_sig;
+            self.sync_editor_breakpoints();
+        }
+        // 内嵌调试会话：LLDB/GDB 的真实输出逐行回投到「调试」面板。
+        if let Some(tail) = crate::debugger::take_debug_output() {
+            self.out_debug.push_str(&tail);
+            self.out_debug.push('\n');
+            self.refresh_out_tabs();
+            if self.out_tab == 3 {
+                self.sync_output();
+            }
         }
         let pl_running = pipeline::is_running();
         // 收尾跃变需在节流位被覆写前捕获（下方会把 `pipeline_running` 同步为当前值）。
@@ -2089,6 +2369,17 @@ impl WorkbenchView {
             } else {
                 "未采集".to_string()
             };
+        }
+        // 跨文档跳转定位放在帧末重放：帧内的数据回灌 / Tab 页重建会新建 Code 实例
+        // （旧实例的光标与滚动随之丢失），此时按已落定的真实视口高度重放 reveal_range，
+        // 确保目标行确实滚进可视区且被高亮选中。
+        if let Some((line1, needle, left)) = self.pending_reveal.clone() {
+            if left <= 1 {
+                self.pending_reveal = None;
+            } else if let Some(slot) = self.pending_reveal.as_mut() {
+                slot.2 = left - 1;
+            }
+            self.reveal_ui_line(line1, needle.as_deref());
         }
     }
 
@@ -2381,17 +2672,19 @@ impl WorkbenchView {
     }
     #[callback]
     async fn on_menu_open(&mut self) {
-        // 「打开工程」：弹出原生目录选择器；选中目录作为工程根扫描打开，取消则不动。
-        // （侧栏路径框仍可手动覆写路径后点「打开工程」直接扫描当前/指定目录。）
-        match global_api::pick_folder("选择要打开的工程目录").await {
+        // 「打开项目」：弹原生目录选择器，仅使用用户明确选中的真实路径；取消则不动。
+        match global_api::pick_folder("选择要打开的项目目录").await {
             Some(root) => {
                 self.project_root_input = root;
                 self.do_open_project();
+                if !project::has_project_marker(std::path::Path::new(&self.project_root_input)) {
+                    self.push_output(&format!("提示：{} 下未发现 Cargo.toml 或 .ui 文件", self.project_root_input));
+                }
                 let msg = self.status_label.clone();
                 global_api::notification("工程", &msg, MessageType::Success, 2400);
             }
             None => {
-                self.status_label = "已取消打开工程".to_string();
+                self.status_label = "已取消打开项目（未选择目录）".to_string();
             }
         }
     }
@@ -2403,12 +2696,14 @@ impl WorkbenchView {
         }
         let path = self.current_file_path.clone();
         let text = self.current_code_text.clone();
-        match std::fs::write(&path, text.clone()) {
+        crate::docstore::set_text(&path, text.clone());
+        match crate::docstore::save_path(&path) {
             Ok(_) => {
                 // 落盘基准刷新为该档当前内存文本 → 转非脏 → 标签 `●` 前缀消失。
                 let lang = self.current_code_lang.clone();
                 doc_mark_saved(&mut self.doc_states, &path, &lang, &text);
                 self.sync_editor_tabs();
+                self.refresh_doc_history_hint();
                 self.status_label = format!("已保存 {}", path);
                 self.push_output(&format!("已保存到 {}", path));
                 global_api::notification("保存", &format!("已保存 {}", project::file_name_of(&path)), MessageType::Success, 2000);
@@ -2417,6 +2712,29 @@ impl WorkbenchView {
                 self.status_label = format!("保存失败：{}", e);
                 self.push_output(&format!("保存失败：{}", e));
                 global_api::notification("保存", &format!("保存失败：{}", e), MessageType::Error, 3000);
+            }
+        }
+    }
+    /// 「全部保存」：经共享 DocStore 一次落盘所有脏文档，并同步刷新各标签脏态。
+    #[callback]
+    async fn on_menu_save_all(&mut self) {
+        match crate::docstore::save_all() {
+            Ok(saved) => {
+                for p in &saved {
+                    let key = p.to_string_lossy().to_string();
+                    if let Some(slot) = self.doc_states.iter().find(|s| s.path == key) {
+                        let (lang, text) = (slot.lang.clone(), slot.text.clone());
+                        doc_mark_saved(&mut self.doc_states, &key, &lang, &text);
+                    }
+                }
+                self.sync_editor_tabs();
+                self.refresh_doc_history_hint();
+                self.status_label = format!("已全部保存 {} 个脏文档", saved.len());
+                self.push_output(&self.status_label.clone());
+            }
+            Err(e) => {
+                self.status_label = format!("全部保存失败：{}", e);
+                self.push_output(&self.status_label.clone());
             }
         }
     }
@@ -2448,11 +2766,12 @@ impl WorkbenchView {
         global_api::hide_dialog_by_ui_name("ui/main");
     }
 
-    /// 主题切换共用体：set_theme_by_name → 重算 `{{c_*}}` 语义色 → 全量重绘整屏。
+    /// 主题切换共用体：5 套护眼主题（持久化）或历史三主题 → 重算 `{{c_*}}` 语义色 → 全量重绘。
     /// 主题未注册时只回显不动屏（与 example launcher 的 switch_theme 同链路，多一步绑定字段换发）。
     fn do_set_theme(&mut self, name: &str) {
         debug!("[Workbench] switch theme: {}", name);
-        if set_theme_by_name(name) {
+        let ok = crate::theme_skins::apply(name) || set_theme_by_name(name);
+        if ok {
             self.refresh_theme_colors();
             global_api::get_instance().request_redraw();
             self.status_label = format!("已切换主题：{}", self.theme_text);
@@ -2471,35 +2790,412 @@ impl WorkbenchView {
     async fn theme_gray(&mut self) {
         self.do_set_theme("gray");
     }
-    /// 设置对话框「深灰（Dark Gray）」：切 dark_gray 主题并整屏换发（设计器初始主题）。
+    /// 设置对话框「深灰（Dark Gray）」：切 dark_gray 主题并整屏换发（历史兼容主题）。
     #[callback]
     async fn theme_dark_gray(&mut self) {
         self.do_set_theme("dark_gray");
     }
+    // ===== 0.1.8 · 5 套护眼主题（默认暮蓝灰，切换仅替换语义 token，不重建 CST）=====
+    #[callback]
+    async fn theme_dusk_slate(&mut self) { self.do_set_theme("dusk_slate"); }
+    #[callback]
+    async fn theme_sage_green(&mut self) { self.do_set_theme("sage_green"); }
+    #[callback]
+    async fn theme_warm_cream(&mut self) { self.do_set_theme("warm_cream"); }
+    #[callback]
+    async fn theme_misty_blue(&mut self) { self.do_set_theme("misty_blue"); }
+    #[callback]
+    async fn theme_light_tea(&mut self) { self.do_set_theme("light_tea"); }
     #[callback]
     async fn on_menu_about(&mut self) {
         self.status_label = "Huiyu Studio · 基于 Huiyu GUI 的跨平台界面设计器".to_string();
     }
     #[callback]
     async fn on_build(&mut self) {
-        self.start_pipeline(pipeline::Mode::Full);
+        let Some(root_str) = project::get_current_project_root().filter(|r| !r.trim().is_empty()) else {
+            self.status_label = "尚未打开工程：请先「打开项目」选择真实项目路径".to_string();
+            self.push_output(&self.status_label.clone());
+            global_api::notification("构建", &self.status_label, MessageType::Warning, 2800);
+            return;
+        };
+        let root = std::path::PathBuf::from(root_str);
+        let diags = crate::diagnostics::diagnose_project(&root);
+        self.out_issues = crate::diagnostics::format_issues(&diags);
+        self.sync_output();
+        if !crate::diagnostics::can_run(&diags) {
+            self.status_label = format!("构建前校验门禁：{} 个阻断错误未清零", diags.errors().count());
+            self.set_out_tab(0);
+            return;
+        }
+        if crate::runner::selected_kit() == crate::runner::BuildKit::Android {
+            self.start_pipeline(pipeline::Mode::Full);
+            return;
+        }
+        // 桌面构建套件：真实 cargo build，输出回投「编译输出」面板。
+        match crate::runner::start_build(&root, &diags) {
+            Ok(s) => {
+                self.out_build = String::new();
+                self.status_label = format!("构建中（{}）：{}", crate::runner::selected_kit().label(), s.command);
+                self.push_output(&format!("== 构建 {}（{}）==\n{}",
+                    crate::runner::selected_kit().label(),
+                    root.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    s.command));
+                crate::runner::store_session(s);
+                self.set_out_tab(1);
+            }
+            Err(e) => {
+                self.status_label = e.clone();
+                self.push_output(&e);
+            }
+        }
     }
     #[callback]
     async fn on_run(&mut self) {
-        self.start_pipeline(pipeline::Mode::Deploy);
+        let Some(root_str) = project::get_current_project_root().filter(|r| !r.trim().is_empty()) else {
+            self.status_label = "尚未打开工程：请先「打开项目」选择真实项目路径".to_string();
+            self.push_output(&self.status_label.clone());
+            global_api::notification("运行", &self.status_label, MessageType::Warning, 2800);
+            return;
+        };
+        let root = std::path::PathBuf::from(root_str);
+        let diags = crate::diagnostics::diagnose_project(&root);
+        self.out_issues = crate::diagnostics::format_issues(&diags);
+        self.sync_output();
+        if !crate::diagnostics::can_run(&diags) {
+            self.status_label = format!("运行被校验门禁拦截：{} 个阻断错误", diags.errors().count());
+            self.set_out_tab(0);
+            global_api::notification("校验门禁", &self.status_label, MessageType::Warning, 2800);
+            return;
+        }
+        let tgt = crate::runner::target();
+        if tgt == crate::runner::RunTarget::Android {
+            self.status_label = format!("启动 Android 设备流水线：{}", crate::runner::app_id());
+            self.start_pipeline(pipeline::Mode::Deploy);
+            return;
+        }
+        match crate::runner::start(tgt, &root, &diags) {
+            Ok(s) => {
+                self.status_label = format!("已启动 {}：{}", tgt.label(), s.command);
+                let crate_label = root.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| crate::runner::crate_name());
+                self.push_output(&format!("== 运行 {}（{}）==\n{}", tgt.label(), crate_label, s.command));
+                crate::runner::store_session(s);
+                self.set_out_tab(1);
+            }
+            Err(e) => {
+                self.status_label = e.clone();
+                self.push_output(&e);
+            }
+        }
     }
     #[callback]
     async fn on_stop(&mut self) {
+        let target_label = crate::runner::session_target().map(|t| t.label()).unwrap_or("本地");
+        let stopped_local = crate::runner::stop_session();
         if pipeline::is_running() {
             pipeline::cancel();
             self.status_label = "已请求停止流水线（下个输出/步边界收尾）…".to_string();
             self.push_output("已请求停止流水线");
             global_api::notification("构建", "已请求停止流水线（下个边界收尾）", MessageType::Warning, 2400);
+        } else if stopped_local {
+            self.status_label = format!("已停止 {} 本地运行会话", target_label);
+            let msg = self.status_label.clone();
+            self.push_output(&msg);
         } else {
             self.status_label = "当前无运行中的流水线".to_string();
             global_api::notification("构建", "当前无运行中的流水线", MessageType::Warning, 2000);
         }
     }
+
+    /// 重算「调试」页签正文（真实探测 + 当前工程断点 + 真实调试命令），不造假变量/栈帧。
+    fn refresh_debug_view(&mut self) {
+        self.sync_editor_breakpoints();
+        // 调试会话进行中：保留真实 LLDB/GDB 交互输出，不被断点变更时的探测摘要覆盖。
+        if crate::debugger::is_session_active() {
+            self.refresh_out_tabs();
+            if self.out_tab == 3 {
+                self.sync_output();
+            }
+            return;
+        }
+        let root = project::get_current_project_root()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+        let mut text = String::from("== 本机调试器探测 ==\n");
+        text.push_str(&crate::debugger::probe_text());
+        text.push_str("\n\n== 断点（Ctrl+F9 切换）==\n");
+        let bps = crate::debugger::list_for_project(&root);
+        if bps.is_empty() {
+            text.push_str("（当前工程暂无断点：打开源码后把光标移到目标行，按 Ctrl+F9）");
+        } else {
+            for (i, bp) in bps.iter().enumerate() {
+                text.push_str(&format!("{}. {}\n", i + 1, bp.display()));
+            }
+        }
+        text.push_str("\n== 调试启动命令 ==\n");
+        if let (Some(p), Some(kind)) = (crate::debugger::probe().kind.map(|_| &crate::debugger::probe().program), crate::debugger::probe().kind) {
+            let exe = runner::find_debug_exe(&root)
+                .unwrap_or_else(|| root.join("target").join("debug").join("app"));
+            text.push_str(&crate::debugger::debug_command(p, kind, &bps, &exe));
+        } else {
+            text.push_str("（未检测到本机调试器，按上方提示安装后即可一键启动）");
+        }
+        self.out_debug = text;
+        self.refresh_out_tabs();
+        if self.out_tab == 3 {
+            self.sync_output();
+        }
+    }
+
+    /// 切换输出工具窗到「调试」页签。
+    #[callback]
+    async fn out_tab_debug(&mut self) {
+        self.set_out_tab(3);
+        self.refresh_debug_view();
+    }
+
+    /// IDEA 风格「滚动锁定」：锁定当前正文以便框选 / Ctrl+C 复制，新输出继续缓冲不冲掉选区。
+    #[callback]
+    async fn on_toggle_scroll_lock(&mut self) {
+        self.console_scroll_lock = !self.console_scroll_lock;
+        if self.console_scroll_lock {
+            self.out_build_locked = self.out_build.clone();
+            self.status_label = "滚动锁定：已冻结当前输出，可框选复制（再点恢复自动跟随）".to_string();
+        } else {
+            self.out_build_locked.clear();
+            self.status_label = "滚动锁定已解除：输出自动跟随最新行".to_string();
+        }
+        self.sync_output();
+    }
+
+    /// 清空当前工具窗正文（编译输出/问题/应用输出分别清空，调试页仅清空显示缓存）。
+    #[callback]
+    async fn on_clear_console(&mut self) {
+        match self.out_tab {
+            0 => self.out_issues.clear(),
+            2 => self.out_app.clear(),
+            3 => self.out_debug.clear(),
+            _ => {
+                self.out_build.clear();
+                self.out_build_locked.clear();
+            }
+        }
+        self.sync_output();
+        self.status_label = "已清空当前输出面板".to_string();
+    }
+
+    /// 复制控制台里鼠标框选的文本（走 TextArea 选区 + 系统剪贴板）。
+    #[callback]
+    async fn on_copy_console(&mut self) {
+        let sel = global_api::peek_widget_by_id::<TextArea, Option<String>, _>("run_console", |ta| ta.get_selected_text());
+        match sel.flatten() {
+            Some(text) if !text.is_empty() => {
+                huiyu_gui::core::platform::clipboard_put(&text);
+                self.status_label = format!("已复制选区 {} 字", text.chars().count());
+            }
+            _ => {
+                self.status_label = "控制台无选区：先在输出区按住鼠标框选（或点「滚动锁定」后 Ctrl+A / Ctrl+C）".to_string();
+                global_api::notification("复制", &self.status_label, MessageType::Warning, 2600);
+            }
+        }
+    }
+
+    /// 切换断点公共实现：持久化到 `<exe>/data/breakpoints.txt` 并同步行号槽红点与调试页。
+    fn toggle_breakpoint_at(&mut self, line1: usize) {
+        let file = self.current_file_path.trim();
+        if file.is_empty() {
+            self.status_label = "请先在编辑器打开一个真实文件，再点击行号槽或按 Ctrl+F9 切换断点".to_string();
+            global_api::notification("断点", &self.status_label, MessageType::Warning, 2400);
+            return;
+        }
+        let set = crate::debugger::toggle(file, line1);
+        self.status_label = format!("{} 断点：{} : {}", if set { "已设置" } else { "已移除" }, project::file_name_of(file), line1);
+        self.bp_sync_sig.clear();
+        self.sync_editor_breakpoints();
+        self.refresh_debug_view();
+    }
+
+    /// 读走行号槽最近一次点击的断点行（1 基）。`Option<usize>` 可 Copy，故 peek 读取后再清零。
+    fn take_breakpoint_gutter_line(&self) -> Option<usize> {
+        let line = global_api::peek_widget_by_id::<Code, Option<usize>, _>(
+            "editor_code", |c| c.last_breakpoint_line).flatten();
+        if line.is_some() {
+            global_api::with_widget_by_id::<Code, _>("editor_code", |c| c.last_breakpoint_line = None);
+        }
+        line
+    }
+
+    /// 点击行号槽切换断点（`@breakpoint`，value 为 1 基行号；Code 同时记录 last_breakpoint_line）。
+    #[callback]
+    async fn on_toggle_breakpoint_line(&mut self) {
+        if let Some(line1) = self.take_breakpoint_gutter_line() {
+            self.toggle_breakpoint_at(line1);
+        } else {
+            self.on_toggle_breakpoint().await;
+        }
+    }
+
+    /// 在当前编辑行切换断点（Ctrl+F9）：路径与行号真实持久化到 `<exe>/data/breakpoints.txt`。
+    #[callback]
+    async fn on_toggle_breakpoint(&mut self) {
+        if let Some(line1) = self.take_breakpoint_gutter_line() {
+            self.toggle_breakpoint_at(line1);
+            return;
+        }
+        let file = self.current_file_path.trim();
+        if file.is_empty() {
+            self.status_label = "请先在编辑器打开一个真实文件，再按 Ctrl+F9 切换断点".to_string();
+            global_api::notification("断点", &self.status_label, MessageType::Warning, 2400);
+            return;
+        }
+        let line = global_api::peek_widget_by_id::<Code, usize, _>("editor_code", |c| c.cursor_line)
+            .unwrap_or_else(|| {
+                self.status_cursor
+                    .split('行').nth(1)
+                    .and_then(|s| s.split('·').next())
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(1)
+            });
+        self.toggle_breakpoint_at(line + 1);
+    }
+
+    /// 向运行中的调试会话下发真实调试器命令。
+    fn send_debug_cmd(&mut self, cmd: &str) {
+        match crate::debugger::send_debug_command(cmd) {
+            Ok(()) => {
+                self.status_label = format!("已发送调试命令：{}", cmd);
+                self.set_out_tab(3);
+            }
+            Err(e) => {
+                self.status_label = e;
+                self.set_out_tab(3);
+                global_api::notification("调试", &self.status_label, MessageType::Warning, 2400);
+            }
+        }
+    }
+
+    /// 继续运行（F5 语义，发送到 LLDB/GDB stdin）。
+    #[callback]
+    async fn on_debug_continue(&mut self) { self.send_debug_cmd("continue"); }
+
+    /// 单步越过（LLDB next / GDB next）。
+    #[callback]
+    async fn on_debug_step_over(&mut self) { self.send_debug_cmd("next"); }
+
+    /// 单步进入（LLDB step / GDB step）。
+    #[callback]
+    async fn on_debug_step_into(&mut self) { self.send_debug_cmd("step"); }
+
+    /// 停止调试会话。
+    #[callback]
+    async fn on_debug_stop(&mut self) {
+        crate::debugger::stop_session();
+        self.set_out_tab(3);
+        self.status_label = "调试会话已停止".to_string();
+    }
+
+    /// 清空当前工程全部断点。
+    #[callback]
+    async fn on_clear_breakpoints(&mut self) {
+        let Some(root) = project::get_current_project_root() else {
+            self.status_label = "尚未打开工程".to_string();
+            return;
+        };
+        crate::debugger::clear_project(std::path::Path::new(&root));
+        self.status_label = "已清空当前工程断点".to_string();
+        self.refresh_debug_view();
+    }
+
+    /// 开始调试（Ctrl+F5）：真实 `cargo build` + 按断点预置 LLDB/GDB，
+    /// 在设计器「调试」面板内启动交互调试会话；无本机调试器时给出明确安装指引。
+    #[callback]
+    async fn on_start_debug(&mut self) {
+        let Some(root_str) = project::get_current_project_root().filter(|r| !r.trim().is_empty()) else {
+            self.status_label = "尚未打开工程：请先「打开项目」选择真实项目路径".to_string();
+            self.push_output(&self.status_label.clone());
+            return;
+        };
+        let root = std::path::PathBuf::from(root_str);
+        let diags = crate::diagnostics::diagnose_project(&root);
+        self.out_issues = crate::diagnostics::format_issues(&diags);
+        if !crate::diagnostics::can_run(&diags) {
+            self.status_label = format!("调试被校验门禁拦截：{} 个阻断错误", diags.errors().count());
+            self.set_out_tab(0);
+            return;
+        }
+        if crate::debugger::probe().kind.is_none() {
+            self.push_output("== 开始调试：本机未检测到调试器 ==");
+            self.push_output(&crate::debugger::probe_text());
+            self.set_out_tab(3);
+            self.refresh_debug_view();
+            self.status_label = "未检测到本机 LLDB/GDB：请按「调试」页提示安装".to_string();
+            global_api::notification("调试", &self.status_label, MessageType::Warning, 3200);
+            return;
+        }
+        match runner::start_debug_build(&root, &diags) {
+            Ok((session, exe)) => {
+                self.set_out_tab(1);
+                self.push_output(&format!("== 调试构建（dev profile）==\n{}", session.command));
+                runner::store_session(session);
+                // 构建完成后再拉起调试器（单独线程等待 cargo 子进程退出，不阻塞回调）。
+                std::thread::spawn(move || {
+                    while runner::has_active_session() {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                    match crate::debugger::start_session(&root, &exe) {
+                        Ok(msg) => tracing::info!("[Debugger] {}", msg),
+                        Err(e) => {
+                            crate::debugger::append_debug_output(&format!("[Debugger] {}", e));
+                            tracing::warn!("[Debugger] {}", e);
+                        }
+                    }
+                });
+                self.status_label = "调试构建已启动，完成后将在「调试」面板打开交互会话".to_string();
+                self.set_out_tab(3);
+                self.refresh_debug_view();
+            }
+            Err(e) => {
+                self.status_label = e.clone();
+                self.push_output(&e);
+            }
+        }
+    }
+
+    /// 构建套件选择：真实探测的工具链 + 构建类型，同步运行目标并在状态栏回显。
+    fn do_select_kit(&mut self, kit: crate::runner::BuildKit) {
+        crate::runner::select_kit(kit);
+        self.kit_text = crate::runner::kit_summary();
+        self.status_label = format!("构建套件：{}", self.kit_text);
+        self.push_output(&format!("== 已选构建套件：{} ==", self.kit_text));
+    }
+    #[callback]
+    async fn kit_desktop_dev(&mut self) { self.do_select_kit(crate::runner::BuildKit::DesktopDev); }
+    #[callback]
+    async fn kit_desktop_release(&mut self) { self.do_select_kit(crate::runner::BuildKit::DesktopRelease); }
+    #[callback]
+    async fn kit_android(&mut self) { self.do_select_kit(crate::runner::BuildKit::Android); }
+    #[callback]
+    async fn kit_info(&mut self) {
+        self.kit_text = crate::runner::kit_summary();
+        self.status_label = self.kit_text.clone();
+        self.push_output(&format!("== 本机工具链探测 ==\n{}", crate::runner::kit_list_text()));
+        self.set_out_tab(1);
+    }
+
+    /// 构建菜单「运行目标」四项：切换目标后即时回显，运行/构建按目标分流。
+    fn do_set_run_target(&mut self, target: crate::runner::RunTarget) {
+        crate::runner::set_target(target);
+        self.status_label = format!("运行目标：{}", target.label());
+    }
+    #[callback]
+    async fn run_target_desktop(&mut self) { self.do_set_run_target(crate::runner::RunTarget::Desktop); }
+    #[callback]
+    async fn run_target_android(&mut self) { self.do_set_run_target(crate::runner::RunTarget::Android); }
+    #[callback]
+    async fn run_target_web(&mut self) { self.do_set_run_target(crate::runner::RunTarget::Web); }
+    #[callback]
+    async fn run_target_preview(&mut self) { self.do_set_run_target(crate::runner::RunTarget::Preview); }
 
     /// F3 crate 名 Input `@confirm` 存值（打包目标 crate；镜像给调试页真实运行）。
     #[callback]
@@ -2546,11 +3242,16 @@ impl WorkbenchView {
         self.project_root_input = event.text();
     }
 
-    /// 侧栏「打开工程」按钮：按暂存路径（空=当前目录）扫描目录生成项目树。
+    /// 侧栏「打开工程」按钮：手填了真实目录则扫该目录，否则弹原生目录选择器；
+    /// 不再以当前工作目录（设计器源码）兜底。
     #[callback]
     async fn open_project(&mut self) {
+        let typed = self.project_root_input.trim().to_string();
+        if typed.is_empty() || !std::path::Path::new(&typed).is_dir() {
+            self.on_menu_open().await;
+            return;
+        }
         self.do_open_project();
-        // 仅显式按钮路径弹 toast（`on_create` 回工作台时会重建视图重跑扫描，不应噪声提示）。
         let msg = self.status_label.clone();
         global_api::notification("工程", &msg, MessageType::Success, 2400);
     }
@@ -2586,13 +3287,18 @@ impl WorkbenchView {
         }
     }
 
-    /// 双击 `.ui` 的自然入口：带当前文档进设计模式（先回投一条编译输出 + toast，再原地切视图）。
+    /// 双击 `.ui` 的自然入口：把被双击文件的绝对路径随导航传给设计模式视图，
+    /// 让 `DesignerView::on_create` 据真实 `.ui` CST 重建画布（而非空白画布）。
     fn enter_designer_with(&mut self, path: &str) {
         let name = project::file_name_of(path);
         self.push_output(&format!("双击 .ui → 进入设计模式：{name}"));
         self.status_label = format!("已在设计模式中打开 {name}");
         global_api::notification("设计模式", &format!("已在设计模式中打开 {name}"), MessageType::Success, 2600);
-        global_api::get_instance().navigate_to_view_in_place("ui/designer");
+        global_api::get_instance().navigate_to_view_in_place_with(
+            "ui/designer",
+            crate::view::designer::DESIGN_DOC_KEY,
+            path,
+        );
     }
 
     // ===== 输出面板页签（对齐原型 outTabs 点击切换正文）=====
@@ -2830,9 +3536,11 @@ impl WorkbenchView {
         let unchanged = self.doc_states.iter().find(|s| s.path == path).map(|s| s.text == new_text).unwrap_or(false);
         if !unchanged {
             let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
+            crate::docstore::set_text(&path, synced.clone());
             self.current_code_text = synced;
             // 文本变化后重取成员下拉（面包屑路径分段不受文本影响，无需重算）。
             self.member_options = member_options_of(code_members(&self.current_code_text));
+            self.refresh_doc_history_hint();
         }
         self.stash_live_cursor();
         // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲 / 属性表单。
@@ -2848,6 +3556,8 @@ impl WorkbenchView {
         let payload = event.text();
         if let Some((l, c)) = parse_cursor_payload(&payload) {
             self.status_cursor = format!("行 {} · 列 {}", l + 1, c + 1);
+            let (path, lang) = self.active_doc_key();
+            doc_stash(&mut self.doc_states, &path, &lang, &self.current_code_text, Some((l, c)), None);
         }
     }
 
@@ -3033,6 +3743,309 @@ impl WorkbenchView {
         }
     }
 
+    // ===== 布局代码生成：组件箱插入 / 新建 .ui / 规范化生成并保存 =====
+
+    /// 计算组件插入的父容器 UI 路径与布局标签：
+    /// 优先选中的容器；选中 `Window` 时落进其首个布局子件（没有则补一个 `VLayout`）；
+    /// 未选中时落进根布局子件或包裹层。
+    fn insert_parent_for(&mut self, canvas: &DesignCanvas) -> Option<(String, String)> {
+        let sel = self.selected_path.trim();
+        let wrapper_tag = canvas.tag_at("");
+        if !sel.is_empty() && canvas.node_exists(sel) {
+            let tag = canvas.tag_at(sel);
+            if tag == "Window" {
+                let first = format!("{sel}.0");
+                if canvas.node_exists(&first) && canvas.is_container_at(&first) {
+                    return Some((first.clone(), canvas.tag_at(&first)));
+                }
+                let mut c = DesignCanvas::open(&self.current_code_text);
+                let v = design::template_text_in_layout_placed("VLayout", "", None);
+                if c.insert_child_at(sel, c.child_count_at(sel), &v) {
+                    self.sync_active_text(c.save_text());
+                    return Some((first, "VLayout".to_string()));
+                }
+                return None;
+            }
+            if canvas.is_container_at(sel) {
+                return Some((sel.to_string(), tag));
+            }
+            let parent = DesignCanvas::parent_ui_path(sel);
+            return Some((parent.clone(), canvas.tag_at(&parent)));
+        }
+        if wrapper_tag == "Window" {
+            let first = "0".to_string();
+            if canvas.node_exists(&first) && canvas.is_container_at(&first) {
+                return Some((first.clone(), canvas.tag_at(&first)));
+            }
+            let mut c = DesignCanvas::open(&self.current_code_text);
+            let v = design::template_text_in_layout_placed("VLayout", "", None);
+            if c.insert_child_at("", c.child_count_at(""), &v) {
+                self.sync_active_text(c.save_text());
+                return Some((first, "VLayout".to_string()));
+            }
+            return None;
+        }
+        Some((String::new(), wrapper_tag))
+    }
+
+    /// 把 catalog 组件模板写入当前 `.ui` 的选中容器，实时生成对应布局代码。
+    fn insert_palette_tag(&mut self, tag: &str) {
+        if !self.is_ui_doc() {
+            self.status_label = "请先打开或新建 `.ui` 布局文件，再插入组件".to_string();
+            return;
+        }
+        let canvas = DesignCanvas::open(&self.current_code_text);
+        // 根可能是 `Window`（catalog 不把 Window 计为容器），真正的落点是其布局子件，
+        // 由 `insert_parent_for` 统一裁决；此处只校验文档有可解析包裹层。
+        if canvas.wrapper_tag().is_none() {
+            self.status_label = "插入失败：当前 .ui 无可解析根容器".to_string();
+            return;
+        }
+        let Some((parent_path, parent_tag)) = self.insert_parent_for(&canvas) else {
+            self.status_label = "插入失败：无法定位目标容器".to_string();
+            return;
+        };
+        let node_text = design::template_text_in_layout_placed(tag, &parent_tag, None);
+        let mut canvas = DesignCanvas::open(&self.current_code_text);
+        let at = canvas.child_count_at(&parent_path);
+        if canvas.insert_child_at(&parent_path, at, &node_text) {
+            self.sync_active_text(canvas.save_text());
+            self.selected_path = if parent_path.is_empty() {
+                at.to_string()
+            } else {
+                format!("{parent_path}.{at}")
+            };
+            self.prop_key.clear();
+            self.prop_value.clear();
+            self.refresh_outline();
+            self.push_output(&format!("设计器：插入组件 {tag} → 容器 {parent_tag}[{parent_path}]"));
+            self.status_label = format!("已插入 {tag} 并生成 .ui 布局代码（可点「生成布局代码」校验落盘）");
+        } else {
+            self.status_label = format!("插入失败：容器 {parent_tag} 不接受该组件");
+        }
+    }
+
+    /// 按 `Ctrl+Shift+G` / 「生成布局代码」：经框架 CST 规范化当前 `.ui` 文本、跑结构化诊断，
+    /// 0 阻断错误才写回 DocStore 并落盘（保证产出的布局文件代码可解析、可运行）。
+    fn do_generate_layout_code(&mut self) {
+        if !self.is_ui_doc() {
+            self.status_label = "当前文档不是 .ui；请先新建或打开布局文件".to_string();
+            return;
+        }
+        let path = self.current_file_path.clone();
+        let canonical = huiyu_gui::huiyu_gui_ui::tree::ast::UiDocument::parse(&self.current_code_text).to_styled();
+        let diags = huiyu_gui::core::ui::diagnostics::diagnose_ui(&canonical, &path);
+        let errs = diags.errors().count();
+        let warns = diags.warnings().count();
+        if errs > 0 {
+            let text = crate::diagnostics::format_issues(&diags);
+            self.out_issues = text.clone();
+            self.push_output(&format!("布局代码生成中止：{errs} 个阻断错误\n{text}"));
+            self.status_label = format!("生成布局代码失败：{errs} 个错误，请先看「问题」页签");
+            self.set_out_tab(0);
+            return;
+        }
+        crate::docstore::set_text(&path, canonical.clone());
+        match crate::docstore::save_path(&path) {
+            Ok(_) => {
+                self.sync_active_text(canonical);
+                self.refresh_outline();
+                self.apply_live_doc();
+                self.refresh_doc_history_hint();
+                self.push_output(&format!("已生成并保存布局代码：{}（{warns} 警告）", path));
+                self.status_label = format!("布局代码已生成并保存：{}（0 错误 · {warns} 警告）", project::file_name_of(&path));
+                global_api::notification("布局代码", "已生成并保存 .ui 布局代码", MessageType::Success, 1800);
+            }
+            Err(e) => {
+                self.status_label = format!("布局代码写盘失败：{e}");
+            }
+        }
+    }
+
+    /// 在工程 `<root>/assets/ui/` 下新建标准 `.ui` 布局骨架并立即打开。
+    fn do_new_layout_file(&mut self) {
+        let root = self.project_root();
+        if root.as_os_str().is_empty() || !root.is_dir() {
+            self.status_label = "请先通过「选择项目目录」打开真实工程根".to_string();
+            return;
+        }
+        let mut name = self.layout_name_input.trim().to_string();
+        if name.is_empty() {
+            name = "untitled.ui".to_string();
+        }
+        name = std::path::Path::new(&name)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "untitled.ui".to_string());
+        if !name.to_lowercase().ends_with(".ui") {
+            name.push_str(".ui");
+        }
+        let dir = root.join("assets").join("ui");
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.status_label = format!("无法创建目录：{}", dir.display());
+            return;
+        }
+        let path = dir.join(&name);
+        if path.exists() {
+            self.pending_preview = false;
+            self.open_file(&path.to_string_lossy());
+            self.selected_path = "0".to_string();
+            self.refresh_outline();
+            self.status_label = format!("文件已存在，直接打开：{}", path.display());
+            return;
+        }
+        let skeleton = "Window {\n    title: \"新窗口\"\n    width: 800px\n    height: 600px\n    background-color: #f5f6f8\n\n    VLayout {\n        width: match_parent\n        height: match_parent\n        space: 8px\n        padding: 12px\n    }\n}\n";
+        let canonical = huiyu_gui::huiyu_gui_ui::tree::ast::UiDocument::parse(skeleton).to_styled();
+        let path_s = path.to_string_lossy().to_string();
+        if let Err(e) = std::fs::write(&path, &canonical) {
+            self.status_label = format!("新建 .ui 失败：{e}");
+            return;
+        }
+        crate::docstore::set_text(&path_s, canonical);
+        self.pending_preview = false;
+        self.open_file(&path_s);
+        self.selected_path = "0".to_string();
+        self.refresh_outline();
+        self.push_output(&format!("已新建 .ui 布局文件：{path_s}"));
+        self.status_label = format!("已新建 {}，可从左侧组件箱点选插入组件", name);
+    }
+
+    /// 从编辑器当前光标双向定位：`.ui` 的 `@event: "handler"` → Rust 回调实现；
+    /// Rust `#[callback] fn` → 工程中绑定该回调的 `.ui` 行（F12 / 「设计 › 转到回调」）。
+    fn do_goto_related_symbol(&mut self) {
+        // 与 reveal_ui_line 同一寻址口径（with_widget_by_id），并在 live 光标因页重建
+        // 尚未恢复时回落到当前文档槽，避免 F12 误读成第 1 行。
+        let live = Self::live_code_state().map(|(_, l, c, _)| (l, c));
+        let slot = self.doc_states.iter()
+            .find(|s| s.path == self.current_file_path)
+            .map(|s| (s.cursor_line, s.cursor_col));
+        let (line0, col0) = match live {
+            Some(pos) if pos != (0, 0) => pos,
+            _ => slot.unwrap_or((0, 0)),
+        };
+        let root = self.project_root();
+        if self.is_ui_doc() {
+            let handler = callbacks::quoted_handler_at_line(&self.current_code_text, line0)
+                .or_else(|| callbacks::symbol_at(&self.current_code_text, line0, col0));
+            let Some(handler) = handler.filter(|s| !s.is_empty()) else {
+                self.status_label = format!(
+                    "第 {} 行没有 @event: \"回调名\"，把光标移到事件绑定行或回调名上再按 F12",
+                    line0 + 1
+                );
+                return;
+            };
+            let defs = if root.is_dir() { callbacks::cached_rust_defs(&root, false) } else { Vec::new() };
+            if let Some(def) = callbacks::index_defs(&defs).get(&handler).cloned() {
+                self.reveal_rust_fn(&def.file, def.line, &handler);
+            } else {
+                self.reveal_ui_line(line0 + 1, Some(&handler));
+                self.status_label = format!("未找到回调实现 {handler}；可在 src 中新增 #[callback] async fn {handler}");
+            }
+            return;
+        }
+        if !self.current_file_path.to_lowercase().ends_with(".rs") {
+            self.status_label = "仅支持从 .ui 事件绑定或 Rust 回调定义按 F12 跳转".to_string();
+            return;
+        }
+        let Some((name, def_line)) = callbacks::rust_fn_near_line(&self.current_code_text, line0) else {
+            self.status_label = format!(
+                "第 {} 行附近未找到 Rust 函数定义，把光标移到 fn 定义上再按 F12 反查 UI 绑定",
+                line0 + 1
+            );
+            return;
+        };
+        let mut ui_files = Vec::new();
+        crate::diagnostics::collect_ui_files(&root, &mut ui_files);
+        for ui in ui_files {
+            if let Ok(text) = std::fs::read_to_string(&ui) {
+                if let Some((line1, _)) = callbacks::ui_lines_for_handler(&text, &name).into_iter().next() {
+                    let ui_s = ui.to_string_lossy().to_string();
+                    self.pending_preview = false;
+                    self.open_file(&ui_s);
+                    self.reveal_ui_line(line1, Some(&name));
+                    self.pending_reveal = Some((line1, Some(name.clone()), 3));
+                    self.status_label = format!("{name}（{} : {def_line}）的 UI 绑定 → {} : {line1}",
+                        project::file_name_of(&self.current_file_path), project::file_name_of(&ui_s));
+                    return;
+                }
+            }
+        }
+        self.status_label = format!("未在工程 .ui 中找到 {} 的事件绑定", name);
+    }
+
+    #[callback]
+    async fn cb_palette_filter(&mut self, event: &Event) {
+        self.palette_query = event.text();
+        self.refresh_palette();
+    }
+
+    #[callback]
+    async fn insert_palette_item(&mut self, key: Value, _item_value: value::ItemValue<PaletteRow>) {
+        let Some(tag) = key.as_str().map(|s| s.to_string()) else { return };
+        if let Some(index) = self.design_palette.iter().position(|p| p.id == tag) {
+            self.selected_palette_index = index;
+        }
+        self.insert_palette_tag(&tag);
+    }
+
+    #[callback]
+    async fn insert_selected_palette(&mut self) {
+        if let Some(item) = self.design_palette.get(self.selected_palette_index).cloned() {
+            self.insert_palette_tag(&item.id);
+        }
+    }
+
+    #[callback]
+    async fn new_layout_file(&mut self) {
+        self.do_new_layout_file();
+    }
+
+    #[callback]
+    async fn generate_layout_code(&mut self) {
+        self.do_generate_layout_code();
+    }
+
+    #[callback]
+    async fn on_right_tab_change(&mut self, _index: usize, _title: String) {
+        self.rebuild_callbacks();
+    }
+
+    #[callback]
+    async fn refresh_callbacks(&mut self) {
+        callbacks::clear_def_cache();
+        self.rebuild_callbacks();
+        self.status_label = format!("已重新扫描 Rust 回调；{}", self.callback_hint);
+    }
+
+    /// 「事件 / 回调」树行点击：`key = "{ui_line}|{rust_file}:{rust_line}"`，直达实现或绑定行。
+    #[callback]
+    async fn goto_callback(&mut self, key: Value, _item_value: value::ItemValue<CallbackRow>) {
+        let Some(s) = key.as_str() else {
+            self.status_label = "回调行未返回定位键".to_string();
+            return;
+        };
+        self.status_label = format!("定位回调行：{s}");
+        let (ui_part, rust_part) = s.split_once('|').unwrap_or((s, ""));
+        let ui_line: usize = ui_part.trim().parse().unwrap_or(1);
+        let handler = callbacks::quoted_handler_at_line(&self.current_code_text, ui_line.saturating_sub(1));
+        if let Some((file, line_s)) = rust_part.rsplit_once(':') {
+            if let Ok(line) = line_s.parse::<usize>() {
+                if !file.is_empty() {
+                    self.reveal_rust_fn(file, line, handler.as_deref().unwrap_or(""));
+                    return;
+                }
+            }
+        }
+        self.reveal_ui_line(ui_line, handler.as_deref());
+        self.status_label = format!("回调未实现：已定位到 .ui 第 {ui_line} 行绑定{}",
+            handler.as_ref().map(|h| format!("（{h}）")).unwrap_or_default());
+    }
+
+    #[callback]
+    async fn goto_related_symbol(&mut self) {
+        self.do_goto_related_symbol();
+    }
+
     // =====  查找替换浮条与全局快捷键回调 =====
 
     ///  全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Ctrl+K 开命令面板、
@@ -3067,6 +4080,13 @@ impl WorkbenchView {
             "Ctrl+d" => self.mode_designer().await,
             "Ctrl+b" => self.on_build().await,
             "Ctrl+r" => self.on_run().await,
+            // 功能键走框架 `ShortcutKey::F(n).canonical()`，规范名固定大写 F（见 `event/keyboard.rs`），
+            // 与字母键的小写口径不同，菜单提示 "Ctrl+F5/Ctrl+F9" 与这里必须逐字一致。
+            "Ctrl+F5" => self.on_start_debug().await,
+            "Ctrl+F9" => self.on_toggle_breakpoint().await,
+            // F12：UI 事件 ↔ Rust 回调双向跳转；Ctrl+Shift+G：规范化生成并保存 .ui 布局代码。
+            "F12" => self.goto_related_symbol().await,
+            "Ctrl+Shift+g" => self.generate_layout_code().await,
             _ => {}
         }
     }
@@ -3289,16 +4309,15 @@ mod tests {
     fn out_tab_label_and_bg_track_active_index() {
         assert_eq!(tab_label(1, 1, "编译输出"), "● 编译输出");
         assert_eq!(tab_label(0, 1, "问题 · 5"), "问题 · 5");
-        assert_eq!(tab_bg(2, 2), OUT_BG_ON);
-        assert_eq!(tab_bg(1, 2), OUT_BG_OFF);
+        assert_eq!(tab_bg(2, 2, "#223a55", "#1b1e26"), "#223a55");
+        assert_eq!(tab_bg(1, 2, "#223a55", "#1b1e26"), "#1b1e26");
         // 越界索引（如页签 4）不得让任何页亮成选中态
-        assert_eq!(tab_bg(0, 4), OUT_BG_OFF);
+        assert_eq!(tab_bg(0, 4, "#223a55", "#1b1e26"), "#1b1e26");
     }
 
-    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3）。
+    /// 运行期输出种子内容必须与原型 `#outLog` 映射行数一致（运行 3）。
     #[test]
     fn out_tab_seeds_have_expected_lines() {
-        assert_eq!(OUT_ISSUES_SEED.lines().count(), 5);
         assert_eq!(OUT_APP_SEED.lines().count(), 3);
     }
 
@@ -3737,4 +4756,97 @@ mod tests {
         let perm = vec![mk("a.rs", "/p/a.rs", false, false)];
         assert_eq!(preview_reuse_index(&perm, "/p/d.rs"), None);
     }
+
+    /// 门禁：工具条 / 输出工具窗所有 `{{c_*}}` 语义色绑定都必须在 WorkbenchView 有同名字段，
+    /// 且不得出现遗留的 `disabled: true` 或 `:hover` 与常态同色的假悬停。
+    #[test]
+    fn main_ui_semantic_color_bindings_all_exist_on_view() {
+        let ui = include_str!("../../assets/ui/main.ui");
+        let src = include_str!("workbench.rs");
+        let mut fields = std::collections::HashSet::new();
+        for line in src.lines() {
+            if let Some(rest) = line.trim().strip_prefix("pub ") {
+                if let Some((name, _)) = rest.split_once(':') {
+                    fields.insert(name.trim().to_string());
+                }
+            }
+        }
+        let mut checked = 0;
+        for line in ui.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for chunk in line.split("{{").skip(1) {
+            let Some(end) = chunk.find("}}") else { continue };
+            let field = chunk[..end].trim();
+            if !field.starts_with("c_") {
+                continue;
+            }
+            assert!(fields.contains(field), "main.ui 引用了不存在的视图字段 {{{{{field}}}}}");
+            checked += 1;
+            }
+        }
+        assert!(checked >= 40, "语义色绑定过少，got {checked}");
+    }
+
+    /// 门禁：主工作台 DSL 的组件箱、布局代码生成与回调关联入口都已在源侧接线。
+    #[test]
+    fn main_ui_wires_layout_generation_and_callback_navigation() {
+        let ui = include_str!("../../assets/ui/main.ui");
+        let src = include_str!("workbench.rs");
+        for token in [
+            "id: \"design_palette\"", "data: {{design_palette}}", "@click: \"insert_palette_item\"",
+            "data: {{callbacks}}", "@click: \"goto_callback\"", "@click: \"goto_related_symbol\"",
+            "@click: \"new_layout_file\"", "@click: \"generate_layout_code\"",
+            "@click: \"refresh_callbacks\"", "@change: \"on_right_tab_change\"",
+        ] {
+            assert!(ui.contains(token), "main.ui 缺少入口 {token}");
+        }
+        for cb in [
+            "insert_palette_item", "goto_callback", "goto_related_symbol",
+            "new_layout_file", "generate_layout_code", "refresh_callbacks", "on_right_tab_change",
+        ] {
+            assert!(src.contains(&format!("async fn {cb}(")), "WorkbenchView 缺少回调 {cb}");
+        }
+    }
+
+    /// 门禁：CRLF 源文件的行定位不得因行尾字节长度漂移而落到前一行。
+    #[test]
+    fn reveal_byte_range_handles_crlf_and_lf() {
+        let crlf = "    #[callback]\r\n    async fn on_refresh(&mut self) {\r\n";
+        let (s, e, col) = reveal_byte_range(crlf, 2, Some("on_refresh")).unwrap();
+        assert_eq!(&crlf[s..e], "on_refresh");
+        assert_eq!(col, 13);
+        let lf = crlf.replace("\r\n", "\n");
+        let (s, e, col) = reveal_byte_range(&lf, 2, Some("on_refresh")).unwrap();
+        assert_eq!(&lf[s..e], "on_refresh");
+        assert_eq!(col, 13);
+    }
+
+    /// 门禁：新建 `.ui` 骨架必须可被框架 CST 规范化且 0 诊断，作为布局代码生成的基线。
+    #[test]
+    fn generated_layout_skeleton_is_valid_cst_and_lint_clean() {
+        let skeleton = "Window {\n    title: \"新窗口\"\n    width: 800px\n    height: 600px\n    background-color: #f5f6f8\n\n    VLayout {\n        width: match_parent\n        height: match_parent\n        space: 8px\n        padding: 12px\n    }\n}\n";
+        let canonical = huiyu_gui::huiyu_gui_ui::tree::ast::UiDocument::parse(skeleton).to_styled();
+        let diags = huiyu_gui::core::ui::diagnostics::diagnose_ui(&canonical, "untitled.ui");
+        assert_eq!(diags.errors().count(), 0, "骨架不得有阻断诊断: {diags:?}");
+        let canvas = DesignCanvas::open(&canonical);
+        assert_eq!(canvas.top_count(), 1, "骨架应含一个 VLayout 顶层容器");
+        assert_eq!(canvas.tag_at("0"), "VLayout");
+        assert!(callbacks::parse_ui_bindings(&canonical).is_empty());
+    }
+
+    /// 门禁：Gui 脚手架产出的 `.ui` 事件绑定必须能在同工程 Rust 源码中找到 `#[callback]` 实现。
+    #[test]
+    fn scaffold_gui_project_links_ui_binding_to_rust_callback() {
+        let root = std::env::temp_dir().join("huiyu-scaffold-callback-link");
+        let _ = std::fs::remove_dir_all(&root);
+        crate::scaffold::create_project(&root, "cb_demo", crate::scaffold::ProjectKind::Gui).unwrap();
+        let ui = std::fs::read_to_string(root.join("assets/ui/main.ui")).unwrap();
+        let bindings = callbacks::parse_ui_bindings(&ui);
+        assert!(bindings.iter().any(|b| b.handler == "on_refresh"), "脚手架 .ui 应含 on_refresh 绑定");
+        let defs = callbacks::scan_rust_callbacks(&root);
+        let resolved = callbacks::resolve_bindings(&bindings, &defs);
+        assert!(resolved.iter().all(|r| r.def.is_some()), "全部脚手架绑定都应解析到 #[callback]: {resolved:?}");
+        assert!(std::fs::read_to_string(root.join("assets/ui/main.ui")).unwrap().contains("{{status_text}}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }

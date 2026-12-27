@@ -820,7 +820,11 @@ impl TextArea {
     /// 万一抢在 clamp 之前算一帧，`f32::MAX` 会溢出成 `inf`。同时同步 `auto_scroll_cursor`、取消旧动画，
     /// 避免下一帧聚焦分支把刚落到底的视图又拉回光标处。
     pub fn scroll_to_end(&mut self) {
-        self.scroll_y = 1e7_f32;
+        // 用渲染缓存里的真实上界而非 1e7 哨兵：部分布局路径（如 Splitter 下的只读日志框）
+        // 的 update_scroll_offsets 与绑定重放同帧错序，哨兵来不及被 clamp 就被 render 拿去
+        // 做 text_start_y，整段文字被推到裁剪区外，表现为「控制台空白」。
+        // 有界落底既不空白，也让鼠标点选 / 拖选坐标与 scroll_y 保持一致。
+        self.scroll_y = self.max_scroll_cache.get().max(0.0);
         self.auto_scroll_cursor = self.cursor;
         self.y_anim.get_mut().cancel();
     }
@@ -1723,7 +1727,14 @@ impl Widget for TextArea {
 
         let line_h = self.font_size * self.line_height;
         let text_x = self.x + self.padding_left + actual_border_width;
-        let text_start_y = self.y + self.padding_top + actual_border_width - self.scroll_y;
+        // 渲染侧再钳一次 scroll_y：任何来源（外部 set_attr / 历史哨兵 / 布局未及时 clamp）
+        // 的越界值都不得把文字整体推出裁剪区造成「空白控件」。
+        let content_h_render = self.content_height(render);
+        let visible_h_render = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
+        let max_scroll_render = (content_h_render - visible_h_render).max(0.0);
+        self.max_scroll_cache.set(max_scroll_render);
+        let scroll_y_render = self.scroll_y.clamp(0.0, max_scroll_render);
+        let text_start_y = self.y + self.padding_top + actual_border_width - scroll_y_render;
 
         // 缓存本次渲染的可视行区间，供上下方向键按可视行导航（handle_key 无 render 可用）。
         *self.cached_rows.borrow_mut() = self.compute_row_ranges(render);
@@ -1946,18 +1957,16 @@ impl Widget for TextArea {
 
         // 滚动条（在裁剪区域内绘制，避免超出可视区域）
         // 轨道覆盖整个内框高度（border 到 border），仅滚动范围/滑块比例按文本视口（扣除上下 padding）计算
-        let content_h = self.content_height(render);
-        let visible_h = self.height - self.padding_top - self.padding_bottom - 2.0 * actual_border_width;
-        // 缓存本次渲染的真实最大滚动范围，供缺少 render 上下文的事件路径（滚轮）钳制 scroll_y 上界。
-        self.max_scroll_cache.set((content_h - visible_h).max(0.0));
+        let content_h = content_h_render;
+        let visible_h = visible_h_render;
         if content_h > visible_h {
             let scrollbar_w = 6.0;
             let scrollbar_x = self.x + self.width - scrollbar_w - actual_border_width;
             let track_top = self.y + actual_border_width;
             let track_h = self.height - 2.0 * actual_border_width;
             let thumb_h = (visible_h / content_h * track_h).max(20.0);
-            let max_scroll = content_h - visible_h;
-            let thumb_y = track_top + if max_scroll > 0.0 { self.scroll_y / max_scroll * (track_h - thumb_h) } else { 0.0 };
+            let max_scroll = max_scroll_render;
+            let thumb_y = track_top + if max_scroll > 0.0 { scroll_y_render / max_scroll * (track_h - thumb_h) } else { 0.0 };
 
             // 轨道（极淡底色）
             let track_rect = Rectangle::new(scrollbar_x as i32, track_top as i32, scrollbar_w as i32, track_h as i32);
@@ -2055,10 +2064,30 @@ impl Widget for TextArea {
                     );
                     return;
                 }
-                self.text = if let Some(max) = self.maxlength {
+                let next = if let Some(max) = self.maxlength {
                     raw.chars().take(max).collect::<String>()
                 } else { raw };
+                let changed = next != self.text;
+                self.text = next;
                 self.cursor = self.text.chars().count();
+                // 文本整体换了，旧选区字节下标已失效；清空以免渲染/复制越界。
+                // 日志类只读框靠绑定重放持续追加，清选区等价于「有新输出时放弃框选」，
+                // 配合应用层「滚动锁定」即可在锁定态稳定框选复制。
+                if changed {
+                    self.selection_start = None;
+                    self.selection_end = None;
+                    self.is_dragging = false;
+                }
+                // `scroll-on-set: end|caret` 同样对**绑定重放**生效：运行控制台等持续追加的
+                // 只读框靠它稳定贴底，避免外层 ScrollView 反复重排造成的刷新抖动。
+                // 仅在文本确实变化时滚动，避免每帧无谓标脏。
+                if changed {
+                    match self.scroll_on_set.as_str() {
+                        "end" => self.scroll_to_end(),
+                        "caret" => self.scroll_to_cursor(),
+                        _ => {}
+                    }
+                }
                 // 这次推入**被接受** ⇒ 框内内容与模型重新一致，编辑闩复位。
                 self.editing = false;
                 return;
@@ -2318,6 +2347,7 @@ mod tests {
         assert!(ta.scroll_y >= max, "应越过上界，借下一帧 clamp(0,新max) 落到底");
         assert_eq!(ta.scroll_y.clamp(0.0, max), max, "钳位后即真正底部");
         assert_eq!(ta.auto_scroll_cursor, ta.cursor, "到底同时认领跟随基线，防下一帧拉回");
+        assert_eq!(ta.scroll_y, max, "落底值必须有界，不得留 1e7 哨兵把文字推出裁剪区");
     }
 
     /// `scroll_to_cursor` 无 render：光标在第 6 行（索引 10）时，按缓存可视行 5 跟光标，与 `update_scroll` 同公式。
@@ -2343,6 +2373,20 @@ mod tests {
         tb.scroll_on_set = "caret".to_string();
         tb.set_text("a\nb\nc\nd\ne\nf"); // set_text 把光标置文末 (11)，回退逻辑行(缓存行号越界→回退逻辑行)
         assert!(tb.scroll_y > 0.0, "caret 应跟光标离开顶部");
+    }
+
+    /// 绑定重放（运行控制台的 `value: {{output_text}}`）亦须遵守 `scroll-on-set: end`，
+    /// 且不变文本不重复滚动，避免每帧标脏造成刷新抖动。
+    #[test]
+    fn scroll_on_set_applies_to_attr_replay_only_when_changed() {
+        use crate::component::widget::Widget;
+        let mut ta = multiline_ta(6);
+        ta.scroll_on_set = "end".into();
+        ta.set_attr("value", "a\\nb\\nc\\nd\\ne\\nZ");
+        assert!(ta.scroll_y >= ta.max_scroll_cache.get(), "绑定写入应贴底");
+        ta.scroll_y = 0.0;
+        ta.set_attr("value", "a\\nb\\nc\\nd\\ne\\nZ");
+        assert_eq!(ta.scroll_y, 0.0, "相同文本不应再触发滚动");
     }
 }
 

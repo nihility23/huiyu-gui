@@ -3422,9 +3422,9 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                // TextArea：设置焦点并开始拖拽选区（按下即定位光标，后续拖拽扩展选区）
-                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
-                    && !textarea.is_readonly {
+                // TextArea：设置焦点并开始拖拽选区（readonly 只读框同样可框选/复制，
+                // 与 WidgetRegistry 通用链口径一致；readonly 只拦文本修改）
+                if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                         textarea.set_focused(true);
                         if textarea.resize_grip_hit(mx, adjusted_y) {
                             textarea.begin_resize(mx, adjusted_y);

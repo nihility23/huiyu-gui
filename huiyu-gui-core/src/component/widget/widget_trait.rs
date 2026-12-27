@@ -2526,7 +2526,20 @@ impl WidgetRegistry {
         self.dsl_index.clear();
         self.attr_value_memo.clear();
         self.tickable_ids.clear();
-        self.overlay_entries.clear();
+        // 装饰型 Overlay（零面积 bounds，如设计器选中框/橡皮筋）不依附任何 widget 实例，
+        // render_fn 以窗口坐标自主绘制。整树重建（resize / update_region / 布局绑定重排）常由
+        // 异步消息触发，若在此一并清掉，业务侧在重建前同步注册的装饰层会被随后到来的
+        // `clear()` 静默抹掉 ⇒ 表现为「选中组件看不到框选框」。故重建时保留装饰条目并标
+        // `overlay_changed` 令下一帧重新合成；普通有面积 Overlay 照旧清空（防悬空 source_id）。
+        let decorative: Vec<OverlayEntry> = self
+            .overlay_entries
+            .drain(..)
+            .filter(|e| is_decorative_overlay_bounds(e.bounds))
+            .collect();
+        if !decorative.is_empty() {
+            self.overlay_entries = decorative;
+            self.overlay_changed = true;
+        }
         self.mouse_ids = RefCell::new(None);
         self.mouse_area_hover = None;
         self.base_tooltip_hover = None;
@@ -3794,7 +3807,7 @@ impl WidgetRegistry {
                 return Some(sid);
             }
         }
-                // 常驻容器宿主（TabControl 等主表件，不在 Overlay 层注册）兜底。
+        // 常驻容器宿主（TabControl 等主表件，不在 Overlay 层注册）兜底。
         // 页内子件命中时同样进入宿主作用域，让通用链（弹层臂 / active-group 单选）
         // 服务页内子件。Overlay 宿主与不可见模态宿主跳过，避免双路径与误命中。
         for (hid, wptr) in &self.widgets {
@@ -7018,6 +7031,11 @@ impl WidgetRegistry {
                             code.begin_scrollbar_drag(y);
                             self.dragging_widget_id = Some(*id);
                             self.dirty_widgets.insert(*id);
+                        } else if let Some(line1) = code.toggle_breakpoint_at_cached(x, y) {
+                            // 行号槽点击：切换断点并派发 @breakpoint（不移动光标、不抢占编辑焦点）。
+                            events.push(Event::new(EventType::BreakpointToggle, *id)
+                                .with_value(line1.to_string()));
+                            self.dirty_widgets.insert(*id);
                         } else {
                             let was_focused = code.is_focused;
                             if !code.readonly {
@@ -7079,9 +7097,15 @@ impl WidgetRegistry {
                             let bar_hit = splitter.handle_mouse_click(x, y);
                             if bar_hit {
                                 self.dirty_widgets.insert(*id);
+                                self.dragging_widget_id = Some(*id);
                             } else if splitter.hit_content_child(x, y, render) {
                                 self.dirty_widgets.insert(*id);
                                 self.needs_full_render = true;
+                                // 下钻子件（如只读运行日志 TextArea）起拖后登记本容器为拖拽目标，
+                                // 后续移动才能经快速路径 handle_content_drag 续选。
+                                if splitter.has_active_content_drag() {
+                                    self.dragging_widget_id = Some(*id);
+                                }
                             }
                             // ③：条上折叠按钮的几何变化需即时 `@change`（不拖拽、无抬起定值）；
                             // Splitter 不自持 component.id，故由知道 id 的本注册表以顶层 id 发出
@@ -12538,11 +12562,31 @@ impl WidgetRegistry {
                             .with_value(value));
                     }
                 }
-                // TabControl: 将双击转发到页内 Table
+                // TabControl: 将双击转发到页内 Table / Code
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
                     && tab.handle_content_dbclick(x, y) {
                         self.dirty_widgets.insert(*id);
                         self.needs_full_render = true;
+                        events.extend(tab.take_pending_events());
+                    }
+                // Splitter：将双击转发到面板内嵌的 Tab/Code（设计器编辑区即 Splitter→Tab→Code 两层嵌套）。
+                // 与单击 hit_content_child 同口径，缺此臂时嵌套 Code 双击只会落到单击定位而不选词。
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let inner_events = splitter.handle_content_dbclick(x, y);
+                    if !inner_events.is_empty() {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(inner_events);
+                    }
+                }
+                // Code：双击选词并把光标精确定位到词尾（宿主作用域下页内 Code 同样经通用链命中）。
+                // 同时回报 @cursorchange（状态栏行列）与 @select（选中词），与单击/拖选同一事件口径。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && x >= code.x && x <= code.x + code.width && y >= code.y && y <= code.y + code.height
+                    && let Some(sel) = code.select_word_at_cached(x, y) {
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::CursorChange, *id)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
+                        events.push(Event::new(EventType::Select, *id).with_value(sel));
                     }
                 // ScrollView: 将双击转发到内容插槽内的可编辑 Table
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
@@ -18944,6 +18988,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(b) = get_attr_bool(component, "word-wrap") {
                 code.word_wrap = b;
             }
+            if let Some(b) = get_attr_bool(component, "code-completion") {
+                code.completion_enabled = b;
+            }
+            if let Some(b) = get_attr_bool(component, "breakpoint-gutter") {
+                code.breakpoint_gutter = b;
+            }
             tracing::debug!("Created Code lang={:?} size ({}, {})", code.lang, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>)))
         }
@@ -22946,6 +22996,29 @@ mod decorative_overlay_tests {
         assert_eq!(reg.overlay_count(), 1, "同源重注册应替换旧条目（否则 `ovl=` 会假涨）");
         reg.unregister_overlay(9001);
         assert_eq!(reg.overlay_count(), 0, "注销后计数归零");
+    }
+
+    /// 整树重建不得抹掉不依附 widget 实例的装饰型 Overlay：
+    /// 设计器 `rebuild_design()` 先同步注册选中框、再投递异步 `update_region`，
+    /// 后者的布局绑定重排会触发 `WidgetRegistry::clear()`；若 clear 清掉装饰条目，
+    /// 选中框永远没有上屏机会（0.1.8 实测复现）。
+    #[test]
+    fn clear_keeps_decorative_overlays_and_drops_normal_ones() {
+        let mut reg = WidgetRegistry::new();
+        reg.register_overlay(entry((-1.0, -1.0, 0.0, 0.0)));
+        reg.register_overlay(OverlayEntry {
+            source_id: 9002,
+            render_fn: Box::new(|_| {}),
+            click_fn: Box::new(|_, _| false),
+            bounds: (10.0, 10.0, 120.0, 40.0),
+        });
+        reg.overlay_changed = false;
+        reg.clear();
+        assert_eq!(reg.overlay_count(), 1, "clear 后只保留装饰条目");
+        assert!(reg.has_overlay());
+        assert!(!reg.has_blocking_overlay());
+        assert_eq!(reg.overlay_entries[0].source_id, 9001);
+        assert!(reg.overlay_just_changed(), "保留装饰条目须标变化以触发下一帧合成");
     }
 }
 
@@ -27798,6 +27871,81 @@ mod dropdown_m43_tests {
         assert!(!read::<Dropdown, _>(&inner, |d| d.is_expanded), "hide_on_click 默认档：选完即收起");
         assert!(!has_overlay(&reg, DD_TID), "收起须注销 Overlay");
         assert!(!reg.overlay_inner_sources.contains_key(&DD_TID), "收起须清掉内层源映射");
+    }
+
+    /// 0.1.8 · F3：FloatLayout 内嵌 Dropdown/Select 等自绘 Overlay 子件经宿主作用域走通用链。
+    /// 此前 FloatLayout 未覆写 `host_content_*` 三钩子，子件点击被 downcast 白名单吞掉，
+    /// 弹框内下拉完全无法展开（designer `main.ui` 注释所记限制）。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn inner_dropdown_in_float_layout_expands_and_dispatches_command() {
+        use crate::component::widget::float_layout::FloatLayout;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        const FL_ID: u64 = 88;
+        const DD_TID: u64 = 8801;
+
+        let mut dd = Component::new("Dropdown".to_string());
+        dd.id = DD_TID;
+        dd.attributes.insert("label".to_string(), AttrValue::String("更多".to_string()));
+        dd.attributes.insert("width".to_string(), AttrValue::Number(120.0, Some("px".to_string())));
+        dd.attributes.insert("height".to_string(), AttrValue::Number(32.0, Some("px".to_string())));
+        for (label, cmd) in [("编辑", "edit"), ("复制", "copy")] {
+            let mut item = Component::new("DropdownItem".to_string());
+            item.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            item.attributes.insert("command".to_string(), AttrValue::String(cmd.to_string()));
+            dd.children.push(item);
+        }
+        let mut col = Component::new("VLayout".to_string());
+        col.id = DD_TID + 1;
+        col.children.push(dd);
+        let mut host = Component::new("FloatLayout".to_string());
+        host.children.push(col);
+
+        let mut fl = FloatLayout::new(0.0, 0.0, 300.0, 200.0);
+        fl.show();
+        fl.build_content_children(&host, 0.0, 0.0, 300.0, 200.0);
+        let fl = ptr(fl);
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(FL_ID, fl.clone());
+        let entry = fl
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<FloatLayout>()
+            .expect("顶层应是 FloatLayout")
+            .create_overlay_entry(FL_ID, 800.0, 600.0);
+        reg.register_overlay(entry);
+
+        let inner = fl
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<FloatLayout>()
+            .expect("顶层应是 FloatLayout")
+            .find_widget_by_id(DD_TID)
+            .expect("内容模板里的 Dropdown 应已建件");
+        let (ix, iy) = read::<crate::component::widget::dropdown::Dropdown, _>(&inner, |d| (d.x, d.y));
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(ix + 8.0, iy + 8.0, &mut render);
+        assert!(read::<crate::component::widget::dropdown::Dropdown, _>(&inner, |d| d.is_expanded), "点内嵌触发器应展开");
+        assert!(has_overlay(&reg, DD_TID), "内嵌件展开须以模板 id 注册 Overlay，实得: {:?}", brief(&events));
+
+        let (px, py, _pw, _ph) = read::<crate::component::widget::dropdown::Dropdown, _>(&inner, |d| d.panel_rect());
+        let row_y = py + crate::component::widget::dropdown::Dropdown::PANEL_PAD_Y
+            + crate::component::widget::dropdown::Dropdown::ITEM_H * 1.5;
+        let events = reg.handle_mouse_click(px + 10.0, row_y, &mut render);
+        let command = events
+            .iter()
+            .find(|e| e.event_type == EventType::Command)
+            .unwrap_or_else(|| panic!("浮层内嵌件面板行必须经 Overlay 命中臂派发 @command，实得: {:?}", brief(&events)));
+        assert_eq!(command.widget_id, DD_TID, "@command 须以模板 id 派发");
+        assert_eq!(command.text(), "copy", "携工厂映射后的 command 值");
+        assert_eq!(events.iter().filter(|e| e.event_type == EventType::Command).count(), 1, "不得双发");
+        assert!(!read::<crate::component::widget::dropdown::Dropdown, _>(&inner, |d| d.is_expanded), "选完即收起");
+        assert!(!has_overlay(&reg, DD_TID), "收起须注销 Overlay");
     }
 
     /// **平滑滚动**（渐进/惯性）帧里收起的内部浮层，其 Unregister 必须在 tick 里被消费。

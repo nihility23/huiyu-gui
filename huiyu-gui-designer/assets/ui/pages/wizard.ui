@@ -1,53 +1,33 @@
-# pages/wizard.ui —— 新建项目向导主体（被 ui/wizard.ui Include 展开烤入）。
-# 五步状态机骨架（对齐原型屏③）：左步骤条 + 右内容插槽 + 底部按钮条。
-# 左五步行/底部按钮为静态 DSL，文本/置灰经 {{}} 字段绑定即时刷新（Button 支持 text/disabled 运行期绑定）；
-# 右侧内容由 WizardView 于回调/帧边界经 update_region("wiz_slot", 片段) 整块重建，选中态直接烤进片段文本。
-HLayout {
+# pages/wizard.ui —— 简约新建项目主体（被 ui/wizard.ui Include 展开）。
+# 左无步骤条，右为动态插槽 wiz_slot + 底部「取消 / 创建项目」按钮条。
+VLayout {
     width: match_parent
     height: match_parent
     space: 0
-    background-color: #1e1e1e
+    background-color: {{c_bg}}
 
-    # ---- 左：步骤条（点击行可回退/跳转，n≤4） ----
-    VLayout { width: 220px height: match_parent space: 10px padding: 20px background-color: #252526
-        Label { text: "新建应用项目" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
-        Label { text: "Huiyu 应用" font-size: 18px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
-        Button { text: {{step1_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_1" }
-        Button { text: {{step2_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_2" }
-        Button { text: {{step3_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_3" }
-        Button { text: {{step4_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_4" }
-        Button { text: {{step5_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_5" }
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-        Label { text: "向导提示" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
-        Label { text: "工具链（套件）把编译器、工具链与调试器组合在一起，可稍后在「工具 › 选项」中修改。" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
-        # 创建进度心跳帧：仅第⑤步创建中.running 为 true，回调内早退；驱动逐行日志模拟。
-        FrameAnimation {
-            running: {{wiz_running}}
-            @triggered: "on_wiz_tick"
+    ScrollView {
+        id: "wiz_slot"
+        width: match_parent
+        height: 0
+        weight: 1
+        background-color: {{c_bg}}
+        VLayout { width: match_parent height: wrap_content space: 0 padding: 28px
+            Label { text: "" font-size: 13px color: {{c_text_muted}} width: match_parent height: wrap_content multiline: true }
         }
     }
 
-    # ---- 右：主内容（动态插槽 + 底部按钮条） ----
-    VLayout { width: 0 height: match_parent weight: 1 space: 0
-        ScrollView {
-            id: "wiz_slot"
-            width: match_parent
-            height: 0
-            weight: 1
-            background-color: #1e1e1e
-            VLayout { width: match_parent height: wrap_content space: 0 padding: 28px
-                Label { text: "" font-size: 13px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
-            }
-        }
-
-        # ---- 底部按钮条（静态骨架，文本/置灰走绑定） ----
-        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-        HLayout { width: match_parent height: 56px space: 10px padding-left: 20px padding-right: 20px v-align: center background-color: #252526
-            Button { text: "使用推荐的默认设置" width: wrap_content height: 34px font-size: 12.5px color: #8a9ab8 background-color: #252526 border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_defaults" }
-            Label { text: "" width: 0 height: wrap_content weight: 1 }
-            Button { text: "取消" width: 84px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_cancel" }
-            Button { text: {{prev_text}} disabled: {{prev_disabled}} width: 96px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_prev" }
-            Button { text: {{next_text}} disabled: {{next_disabled}} width: 100px height: 34px font-size: 13px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "wiz_next" }
-        }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: {{c_border}} thickness: 1px }
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 12px
+        padding-left: 160px
+        padding-right: 160px
+        v-align: center
+        background-color: {{c_panel2}}
+        Label { text: "" width: 0 height: wrap_content weight: 1 }
+        Button { text: "取消" width: 90px height: 36px font-size: 13px color: {{c_text}} background-color: {{c_panel}} border: 1px solid {{c_border}} border-radius: 6px :hover { background-color: {{c_bg}} } @click: "wiz_cancel" }
+        Button { text: "创建项目" width: 110px height: 36px font-size: 13px font-weight: bold color: {{c_on_accent}} background-color: {{c_accent}} border-width: 0 border-radius: 6px @click: "wiz_next" }
     }
 }

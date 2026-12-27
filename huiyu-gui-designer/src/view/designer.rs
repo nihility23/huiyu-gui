@@ -5,6 +5,7 @@
 //! 由工作台经 `navigate_to_view_in_place("ui/designer")` 原地进入；「返回工作区 / 首页」再原地切回。
 
 use tracing::debug;
+use huiyu_gui::core::app::nav_context;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::mouse_area::MouseArea;
@@ -17,6 +18,11 @@ use huiyu_gui::huiyu_gui_macros::view;
 use crate::canvas::{align_rects, distribute_rects, insertion_index, marquee_select, norm_rect, unify_size_rects, ui_path_to_node, AlignKind, Axis, drag_rect, DesignCanvas, MarqueeGroup, Snap};
 use crate::design::{self, DesignTreeNode, PaletteItem};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
+
+/// 工作台双击 `.ui` → 设计模式时携带文档绝对路径的导航上下文键。
+/// 工作台经 `navigate_to_view_in_place_with("ui/designer", DESIGN_DOC_KEY, path)` 写入，
+/// 本视图 `on_create` 消费式取出并据此加载画布；缺省回退共享 DocStore 的活动文档。
+pub(crate) const DESIGN_DOC_KEY: &str = "__designer_doc_path";
 
 /// 从 MouseArea `@click`/`@mousemove` 的 `"x,y"` 局部坐标字符串解析出坐标（区域左上角为原点）。
 fn parse_xy(event: &Event) -> Option<(f32, f32)> {
@@ -295,8 +301,13 @@ const HANDLE_DRAW_SIZE: f32 = 7.0;
 const HANDLE_MIN_PX: f32 = 8.0;
 
 /// 装饰层的 Overlay 源 id：设计器视图自身不是框架 widget，取一个不可能与真实 `Component.id`
-/// 相撞的定值（真实 id 由实例计数器递增，运行期不会接近 `u64::MAX`）。
-const DECO_SOURCE_ID: u64 = u64::MAX;
+/// 相撞的定值。
+///
+/// ⚠ 必须避开框架保留的 Overlay id：`DRAG_GHOST_OVERLAY_ID = u64::MAX`、
+/// `DROP_INDICATOR_OVERLAY_ID = u64::MAX - 1`、`GUIDE_LINES_OVERLAY_ID = u64::MAX - 2`。
+/// 早前取 `u64::MAX` 与拖拽幽灵层撞号：拖组件松手时框架 `clear_drag_overlay` 注销
+/// `u64::MAX`，连带把选中框装饰层一起抹掉，表现为「选中组件看不到框选框」。
+const DECO_SOURCE_ID: u64 = u64::MAX - 1024;
 
 /// 选中框与把手芯的强调色（#4a94ff，与品牌标题同色）/ 把手描边深色（贴画布深灰底）。
 const DECO_ACCENT: (u8, u8, u8, u8) = (74, 148, 255, 255);
@@ -450,8 +461,9 @@ fn draw_selection_decoration(render: &mut dyn Render, entries: &[((f32, f32, f32
 /// 免得「一失焦就把 (多选) 写进三个组件的 width」。
 const MULTI_MARK: &str = "(多选)";
 
-/// 橡皮筋 Overlay 的源 id：与 S1 装饰层错开一位（真实组件 id 远小于此，见 [`DECO_SOURCE_ID`] 注）。
-const MARQUEE_SOURCE_ID: u64 = u64::MAX - 1;
+/// 橡皮筋 Overlay 的源 id：与 S1 装饰层同处专用保留区并错开一位（见 [`DECO_SOURCE_ID`] 注，
+/// 同样避开框架 `DROP_INDICATOR_OVERLAY_ID = u64::MAX - 1`）。
+const MARQUEE_SOURCE_ID: u64 = u64::MAX - 1025;
 
 /// 橡皮筋填充色（与选中框同强调色、alpha 38%，边框四线另用不透明色）。
 const MARQUEE_FILL: (u8, u8, u8, u8) = (74, 148, 255, 96);
@@ -558,6 +570,10 @@ pub struct DesignerView {
     pub grid_step: f32,
 
     // ===== 内部状态（不直接绑定展示）=====
+    /// 当前设计画布对应的 `.ui` 绝对路径（空=未关联磁盘文件的临时画布）。
+    /// 由 `DESIGN_DOC_KEY` 或 DocStore 活动文档在 `on_create` 时确定；
+    /// `save_canvas` 与重建后的预览都以此为准，保证所见即所编、所存即原文件。
+    pub doc_path: String,
     /// 画布（以 A1 无损 CST 为单一权威源，叠 B4 undo/redo + B1 命中反查）。
     pub canvas: DesignCanvas,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）。
@@ -691,13 +707,35 @@ pub struct DesignerView {
 }
 
 impl DesignerView {
-    /// 画布 `.ui` 落盘路径：优先 crate 内目录，回退 `target/canvas.ui`。
-    fn canvas_ui_path() -> std::path::PathBuf {
+    /// 画布 `.ui` 落盘路径：双击/关联了真实 `.ui` 时直接回写该文件（与 DocStore 单一权威源一致）；
+    /// 未关联磁盘文件时回退 crate 内目录，再回退 `target/canvas.ui`。
+    fn canvas_ui_path(&self) -> std::path::PathBuf {
+        let doc = self.doc_path.trim();
+        if !doc.is_empty() && doc.to_ascii_lowercase().ends_with(".ui") {
+            return std::path::PathBuf::from(doc);
+        }
         let primary = std::path::Path::new("huiyu-gui-designer/assets/ui/canvas.ui");
         if primary.parent().map(|p| p.exists()).unwrap_or(false) {
             primary.to_path_buf()
         } else {
             std::path::Path::new("target/canvas.ui").to_path_buf()
+        }
+    }
+
+    /// 解析本次进入设计模式要加载的 `.ui` 路径：导航上下文优先，其次共享 DocStore 活动文档。
+    /// 只接受 `.ui` 文件且必须真实存在，避免把 Rust 源码或失效路径灌进画布 CST。
+    fn resolve_doc_path() -> String {
+        let candidate = nav_context::take(DESIGN_DOC_KEY)
+            .or_else(|| crate::docstore::active_path().map(|p| p.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let candidate = candidate.trim().to_string();
+        if !candidate.to_ascii_lowercase().ends_with(".ui") {
+            return String::new();
+        }
+        if std::path::Path::new(&candidate).is_file() {
+            candidate
+        } else {
+            String::new()
         }
     }
 
@@ -1590,15 +1628,30 @@ impl DesignerView {
         self.palette_query = String::new();
         self.palette = palette_matching("");
         self.prop_hint = "直接修改下方属性值，失焦或回车即自动写回（可撤销）。清空不生效（防误删）；尺寸带 px（如 120px），颜色 #rrggbb，文本无需加引号。".to_string();
-        self.designer_hint = "画布预览加载中…".to_string();
-        self.canvas = DesignCanvas::default();
-        self.design_tree = self.canvas.flatten();
+        // 双击项目树 `.ui` → 经 nav_context 携带路径进入；或从工作台「设计」入口进入时
+        // 回退 DocStore 活动文档。据此把真实布局 CST 灌进画布，不再总是空白画布。
+        self.doc_path = Self::resolve_doc_path();
+        if !self.doc_path.is_empty() {
+            let name = crate::project::file_name_of(&self.doc_path);
+            let text = crate::docstore::read_or_load(&self.doc_path)
+                .unwrap_or_else(|_| std::fs::read_to_string(&self.doc_path).unwrap_or_default());
+            // 与工作台代码视图共用同一份文本权威源：画布改动切回编辑器即可见。
+            crate::docstore::set_text(&self.doc_path, text.clone());
+            self.canvas = DesignCanvas::open(&text);
+            self.designer_hint = format!("正在设计 {name}");
+            self.design_tree = self.canvas.flatten();
+            self.status = format!("设计模式：已加载 {}（Ctrl+S 回写该文件）", self.doc_path);
+        } else {
+            self.designer_hint = "空白画布（双击项目树中的 .ui 文件即可载入布局）".to_string();
+            self.canvas = DesignCanvas::default();
+            self.design_tree = self.canvas.flatten();
+            self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
+        }
         // 把手态播种为「无把手」（宏给字段的默认值是 0，那会被读成「拖中第一个把手 Nw」）。
         self.drag_handle = -1;
         // 对齐工具条播种为「置灰」（新画布无选中，凑不够两件）。
         self.align_enabled = false;
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性；空白处拖拽可框选。".to_string();
-        self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
         self.run_mode = false;
         self.run_btn_text = "运行预览".to_string();
         self.run_icon = "assets/image/run.png".to_string();
@@ -1950,12 +2003,13 @@ impl DesignerView {
         self.do_unify(false, true);
     }
 
-    /// 保存画布：序列化片段回写磁盘 canvas.ui。
+    /// 保存画布：序列化片段经共享 DocStore 回写磁盘 canvas.ui（代码视图切回即见同一份内容）。
     #[callback]
     async fn save_canvas(&mut self) {
         let fragment = self.canvas.save_text();
-        let path = Self::canvas_ui_path();
-        match std::fs::write(&path, fragment) {
+        let path = self.canvas_ui_path();
+        crate::docstore::set_text(&path, fragment.clone());
+        match crate::docstore::save_path(&path) {
             Ok(_) => {
                 let s = path.to_string_lossy().to_string();
                 self.status = format!("已保存到 {}", s);
@@ -2926,6 +2980,21 @@ impl DesignerView {
 mod tests {
     use super::*;
     use crate::canvas::snap_to_grid;
+    use huiyu_gui::core::component::widget::widget_trait::{
+        DRAG_GHOST_OVERLAY_ID, DROP_INDICATOR_OVERLAY_ID, GUIDE_LINES_OVERLAY_ID,
+    };
+
+    /// 装饰层 / 橡皮筋 Overlay id 不得与框架保留 id 撞号：
+    /// 早前 `DECO_SOURCE_ID = u64::MAX` 与拖拽幽灵层同号，拖组件松手时框架注销
+    /// `DRAG_GHOST_OVERLAY_ID` 连带抹掉选中框，画布上看不到任何框选装饰。
+    #[test]
+    fn deco_overlay_ids_do_not_collide_with_framework_reserved_ids() {
+        let reserved = [DRAG_GHOST_OVERLAY_ID, DROP_INDICATOR_OVERLAY_ID, GUIDE_LINES_OVERLAY_ID];
+        for id in [DECO_SOURCE_ID, MARQUEE_SOURCE_ID] {
+            assert!(!reserved.contains(&id), "designer overlay id {id} collides with framework reserved id");
+        }
+        assert_ne!(DECO_SOURCE_ID, MARQUEE_SOURCE_ID);
+    }
 
     /// P1-4 门禁：增量 patch 属性清单——自由定位只改 x/y、以按下预览几何为基准叠加缩放增量；
     /// 把手/尺寸只改宽高（自由件把手连带 x/y）；索引路径以外的模式给出空表（回退整篇重建）。
@@ -3300,7 +3369,16 @@ mod tests {
         if mods.contains("alt") {
             out.push_str("Alt+");
         }
-        out.push_str(&base.to_lowercase());
+        // 与框架 `ShortcutKey::canonical()` 对齐：字母键小写、F<n> 功能键固定大写 F。
+        // 若把 "Ctrl+F5" 折成 "Ctrl+f5"，门禁会误判「已绑定」，实机却永远接不到该快捷键。
+        let canonical_base = if base.starts_with('F')
+            && base.len() > 1
+            && base[1..].chars().all(|c| c.is_ascii_digit()) {
+                base.to_string()
+            } else {
+                base.to_lowercase()
+            };
+        out.push_str(&canonical_base);
         out
     }
 
@@ -3319,16 +3397,17 @@ mod tests {
         assert_eq!(combo_from_hint("Shift+Ctrl+S"), "Ctrl+Shift+s", "修饰键按框架口径重排为 Ctrl+Shift+…、不丢弃任何一个");
         assert_eq!(combo_from_hint("Ctrl+Shift+Z"), "Ctrl+Shift+z");
         assert_eq!(combo_from_hint("F5"), "F5", "单段功能键原样返回");
+        assert_eq!(combo_from_hint("Ctrl+F5"), "Ctrl+F5", "组合功能键大小写须与 ShortcutKey::canonical() 一致");
         assert_eq!(combo_from_hint("Ctrl++"), "Ctrl++", "末段为空时基础键取加号");
         assert_eq!(combo_from_hint(""), "");
 
         // (DSL、视图源码、已承诺条数)：条数锁死是为了「新增菜单项忘了接键盘」先在这条上响。
         // designer.ui 那 16 = MenuBar 的 10 项 + 画布右键菜单的 6 项（两者都是行尾提示、都靠本视图接键）。
-        // welcome.ui 那 5 = 禁用占位项后仅存真实项（Ctrl+N/Ctrl+O/Ctrl+Q/3/5），接在 on_welcome_key。
+        // 简约版 welcome.ui 无菜单栏与快捷键提示（0 条），快捷键仍由 on_welcome_key 直接响应。
         let cases: [(&str, &str, usize); 3] = [
             ("designer.ui", include_str!("designer.rs"), 16),
-            ("main.ui", include_str!("workbench.rs"), 11),
-            ("welcome.ui", include_str!("welcome.rs"), 5),
+            ("main.ui", include_str!("workbench.rs"), 13),
+            ("welcome.ui", include_str!("welcome.rs"), 0),
         ];
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
         for (file, source, promised) in cases {
@@ -3360,9 +3439,8 @@ mod tests {
         }
     }
 
-    /// **门禁**（advice §77）：欢迎页所有占位菜单项必须 `enabled: false`，且视图侧不得再对用户
-    /// 摆出「点了却像能用」的占位状态文案。防的是占位项重新变回可点、或「后续接入」这类
-    /// 对用户可见的占位话术回流（这两者是 §77 登记的核心缺口）。
+    /// **门禁**（简约版）：欢迎页已移除全部占位菜单项与禁用项，只保留真实入口；
+    /// 视图侧不得再对用户摆出「点了却像能用」的占位状态文案。
     #[test]
     fn welcome_placeholder_items_are_disabled_and_no_placeholder_wording() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
@@ -3370,15 +3448,9 @@ mod tests {
         let todo_lines: Vec<&str> = ui
             .lines()
             .filter(|line| !line.trim_start().starts_with('#'))
-            .filter(|line| line.contains("@click: \"on_menu_todo\""))
+            .filter(|line| line.contains("@click: \"on_menu_todo\"") || line.contains("enabled: false"))
             .collect();
-        assert!(!todo_lines.is_empty(), "welcome.ui 不应一个占位项都没有（门禁需有钉子可查）");
-        let enabled: Vec<&str> = todo_lines
-            .iter()
-            .copied()
-            .filter(|line| !line.contains("enabled: false"))
-            .collect();
-        assert!(enabled.is_empty(), "占位菜单项未禁用，点击后只会摆样子：{enabled:?}");
+        assert!(todo_lines.is_empty(), "简约欢迎页不应残留占位或禁用菜单项：{todo_lines:?}");
 
         let home = std::fs::read_to_string(dir.to_owned() + "pages/home.ui").expect("读 pages/home.ui");
         assert!(!home.contains("后续接入"), "对用户可见的占位话术不应出现在欢迎页导航");

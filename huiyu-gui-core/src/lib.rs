@@ -26,6 +26,8 @@ extern crate self as huiyu_gui_core;
 
 pub use async_trait;
 pub use ctor;
+// 供 `#[view_impl]` 生成代码使用全限定路径（用户工程无须额外声明 tracing 依赖）。
+pub use tracing;
 pub mod window;
 pub mod common;
 pub mod operation;

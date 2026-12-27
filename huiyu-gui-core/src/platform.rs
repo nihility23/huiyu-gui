@@ -1791,6 +1791,9 @@ mod rfd_backend {
         fn pick_open(&self, title: &str, filters: &[(&str, &[&str])], multiple: bool) -> BoxFuture<Vec<String>> {
             let d = dialog(title, filters);
             Box::pin(async move {
+                // 原生模态对话框的时长完全由用户决定：登记外部等待租约，避免被
+                // callback.stall / callback.deadlock 当成卡死并取消在途回调。
+                let _wait = crate::app::callback_pump::begin_external_wait();
                 if multiple {
                     d.pick_files()
                         .await
@@ -1807,7 +1810,10 @@ mod rfd_backend {
 
         fn pick_directory(&self, title: &str) -> BoxFuture<Option<String>> {
             let d = dialog(title, &[]);
-            Box::pin(async move { d.pick_folder().await.map(|h| h.path().display().to_string()) })
+            Box::pin(async move {
+                let _wait = crate::app::callback_pump::begin_external_wait();
+                d.pick_folder().await.map(|h| h.path().display().to_string())
+            })
         }
 
         fn pick_save(&self, title: &str, default_name: &str, filters: &[(&str, &[&str])]) -> BoxFuture<Option<String>> {
@@ -1817,7 +1823,10 @@ mod rfd_backend {
             }
             // rfd 的 save_file 返回的 FileHandle.path() 即真实路径，后续可直接 fs::write，
             // 无需像 Web 那样把可写句柄另存表里。
-            Box::pin(async move { d.save_file().await.map(|h| h.path().display().to_string()) })
+            Box::pin(async move {
+                let _wait = crate::app::callback_pump::begin_external_wait();
+                d.save_file().await.map(|h| h.path().display().to_string())
+            })
         }
 
         fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {

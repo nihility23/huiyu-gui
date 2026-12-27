@@ -119,6 +119,13 @@ mod imp {
             }
             cooldown_ms = cooldown_ms.saturating_sub(*SAMPLE_MS as u128);
 
+            // 外部模态等待租约（原生文件/目录对话框等）期间，泵心跳静止是预期行为：
+            // 时长由用户决定，不是回调/泵死。暂停静止累计并跳过判死；租约撤销后从 0 重新计时。
+            if callback_pump::has_external_wait() {
+                idle_ms = 0;
+                continue;
+            }
+
             // 主线程此刻在干什么、停了多久。两个原子读，不取任何锁。
             let (main, main_held) = main_phase::main_phase_snapshot();
             let threshold_ms = if main.is_render() { *RENDER_DEADLOCK_MS } else { *DEADLOCK_MS };

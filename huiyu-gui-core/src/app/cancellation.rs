@@ -62,4 +62,7 @@
 //! G5 的现场回传与 `take_cancel_reports` 是**同一条回执队列的两个消费口**：业务若已把线索 drain
 //! 走，`last_cancel()` 就读不到那条现场了（框架不为此另存一份重复数据）。
 
-pub use super::callback_pump::{current_cancel_handle, CancelHandle, CancelReport, CancelScope};
+pub use super::callback_pump::{
+    begin_external_wait, current_cancel_handle, CancelHandle, CancelReport, CancelScope,
+    ExternalWaitGuard,
+};

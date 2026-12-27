@@ -708,6 +708,30 @@ impl Splitter {
         })
     }
 
+    /// 面板子件（含嵌套层）中是否有组件正处于鼠标拖拽态（TextArea 选区/滚条/resize、
+    /// Input 选区、Slider、Tree 滚条、嵌套 Splitter 条等）。
+    /// 顶层 `WidgetRegistry` 在 Splitter 按下下钻后据此登记 `dragging_widget_id`，
+    /// 使后续鼠标移动走快速路径下钻到 `handle_content_drag`（否则只读日志框能按下却拖不出选区）。
+    pub fn has_active_content_drag(&self) -> bool {
+        self.children.iter().any(|c| {
+            c.widget.lock().map(|w| {
+                if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                    ta.is_dragging || ta.is_scrollbar_dragging || ta.is_resizing
+                } else if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                    input.is_dragging
+                } else if let Some(sl) = w.as_any().downcast_ref::<crate::component::widget::slider::Slider>() {
+                    sl.is_dragging
+                } else if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+                    tree.is_scrolling()
+                } else if let Some(s) = w.as_any().downcast_ref::<Splitter>() {
+                    s.is_dragging || s.has_active_content_drag()
+                } else {
+                    false
+                }
+            }).unwrap_or(false)
+        })
+    }
+
     /// 把拖拽移动喂给处于条拖拽态的直接/嵌套子件，返回
     /// `(拖拽中的子件 id, 新比例, 比例是否变化)`；无子件在拖条时返回 None。
     /// 供 ScrollView 等内容宿主转发（其拖拽入口拿不到 `&mut Render`，而条拖拽只改比例，
@@ -1285,6 +1309,47 @@ impl Splitter {
 
     /// 命中并分发子件点击。返回 true 表示命中某子件（无论是否产生交互）。
     /// 调用方应先判定未命中分隔条，再下钻到这里。
+    /// 双击转发到面板内容子件（Tab 页内 Code/Table、顶层 Code、嵌套 Splitter）。
+    /// 与 [`Self::hit_content_child`] 同绝对坐标口径，返回子件冒泡的语义事件，
+    /// 由 `WidgetRegistry` 按视图派发，补齐「Splitter → Tab → Code」嵌套双击链。
+    pub fn handle_content_dbclick(&mut self, mx: f32, my: f32) -> Vec<Event> {
+        let entries: Vec<(u64, WidgetPtr)> = self.children.iter()
+            .map(|c| (c.id, c.widget.clone()))
+            .chain(self.containers.iter().map(|c| (c.id, c.widget.clone())))
+            .collect();
+        for (cid, wp) in entries {
+            let hit = wp.lock().map(|w| {
+                let (wx, wy) = w.get_position();
+                let (ww, wh) = w.get_size();
+                mx >= wx && mx <= wx + ww && my >= wy && my <= wy + wh
+            }).unwrap_or(false);
+            if !hit {
+                continue;
+            }
+            if let Ok(mut w) = wp.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
+                    && tab.handle_content_dbclick(mx, my) {
+                        return tab.take_pending_events();
+                    }
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && let Some(sel) = code.select_word_at_cached(mx, my) {
+                        return vec![
+                            Event::new(EventType::CursorChange, cid)
+                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)),
+                            Event::new(EventType::Select, cid).with_value(sel),
+                        ];
+                    }
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    let evs = inner.handle_content_dbclick(mx, my);
+                    if !evs.is_empty() {
+                        return evs;
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
     pub fn hit_content_child(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> bool {
         // 先按矩形定位命中索引（免锁），再只对命中者加锁分发
         let hit_idx = self.children.iter().position(|c| {
@@ -1341,11 +1406,17 @@ impl Splitter {
                     }
                     return true;
                 }
-            // TextArea：聚焦并开始拖拽选区
-            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
-                && !ta.is_readonly {
+            // TextArea：聚焦并开始拖拽选区（readonly 只读框同样可选中/复制，与
+            // WidgetRegistry 通用链口径一致；readonly 只拦文本修改，不拦框选）。
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     ta.set_focused(true);
-                    ta.start_drag_selection(mx, my, render);
+                    if ta.resize_grip_hit(mx, my) {
+                        ta.begin_resize(mx, my);
+                    } else if ta.scrollbar_thumb_hit(mx, my, render) {
+                        ta.begin_scrollbar_drag(my, render);
+                    } else {
+                        ta.start_drag_selection(mx, my, render);
+                    }
                     self.focused_child = Some(wp.clone());
                     return true;
                 }
@@ -1443,6 +1514,12 @@ impl Splitter {
                             }
                         let bubbled = tab.take_pending_events();
                         self.pending_events.extend(bubbled);
+                        // 页内 Code/Input 已聚焦时把 Tab 登记为 Splitter 聚焦目标，
+                        // 使后续字符/按键/IME 经 Splitter→Tab→Code 链下钻（设计器编辑区即此结构）。
+                        if tab.has_focused_input() {
+                            let _ = self.clear_focus_except(Some(&wp));
+                            self.focused_child = Some(wp.clone());
+                        }
                     }
                     // StripThumb / Scrolled / SplitSelected：仅重绘，无业务语义事件
                     _ => {}
@@ -1776,6 +1853,14 @@ impl Splitter {
                     had_focus |= ta.is_focused;
                     ta.set_focused(false);
                 }
+                // 页内 Code 的焦点归 Tab 持有，Tab 换页/失焦时需沿链清掉
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    had_focus |= code.is_focused;
+                    code.set_focused(false);
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    had_focus |= tab.clear_input_focus();
+                }
                 // S4：嵌套 Splitter 的孙件焦点归内层持有，需沿链一并清除
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     had_focus |= inner.clear_input_focus();
@@ -1801,6 +1886,15 @@ impl Splitter {
             }
             if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                 return ta.is_focused;
+            }
+            // 设计器编辑区为多层 Splitter → Tab → Code：Tab 页内输入聚焦需能被外层
+            // Splitter 识别，否则焦点登记在中间层断掉，后续字符/按键/IME 全链失效。
+            if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                && tab.has_focused_input() {
+                    return true;
+            }
+            if let Some(code) = w.as_any().downcast_ref::<crate::component::widget::code::Code>() {
+                return code.is_focused && !code.readonly;
             }
             if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
                 return inner.has_focused_input();
@@ -1879,6 +1973,23 @@ impl Splitter {
                     }
                     return true;
                 }
+            // Tab → 页内 Code 等聚焦输入件（设计器编辑区：Splitter → Tab → Code）
+            if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
+                && tab.handle_char_input(ch) {
+                    self.pending_events.extend(tab.take_pending_events());
+                    return true;
+                }
+            // 顶层 Code 子件
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                && code.is_focused && !code.readonly {
+                    code.insert_char(ch);
+                    if cid != 0 {
+                        self.pending_events.push(Event::new(EventType::Input, cid).with_value(code.text.clone()));
+                        self.pending_events.push(Event::new(EventType::CursorChange, cid)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
+                    }
+                    return true;
+                }
         }
         false
     }
@@ -1916,6 +2027,22 @@ impl Splitter {
             } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
                 && ta.is_focused {
                     return ta.handle_key(key, mods);
+                }
+            // Tab → 页内 Code 命名按键（含 Ctrl+Space 唤出提示、↑↓/Enter/Tab 选择补全、Esc 收起）
+            if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
+                && tab.handle_key_event(key, mods) {
+                    self.pending_events.extend(tab.take_pending_events());
+                    return true;
+                }
+            // 顶层 Code 子件
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                && code.is_focused && code.handle_key(key) {
+                    if cid != 0 {
+                        self.pending_events.push(Event::new(EventType::Input, cid).with_value(code.text.clone()));
+                        self.pending_events.push(Event::new(EventType::CursorChange, cid)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
+                    }
+                    return true;
                 }
         }
         false
@@ -2272,6 +2399,12 @@ pub struct SplitterRuntimeState {
     pub collapsed: Vec<Option<CollapseSide>>,
     /// 折叠前该条的比例快照（长度同 `collapsed`）
     pub collapse_saved: Vec<Option<f32>>,
+    /// 当前聚焦内容子件的 widget id（0=无）。整树重建（布局绑定重放/resize）会
+    /// 新建 Splitter 实例并把 `focused_child` 置空，而叶子输入件（如 Tab 页内 Code）
+    /// 的 `is_focused` 已由各自运行期态回注恢复；若不保存这条指针链，字符/按键/IME
+    /// 在 `handle_char_input` 第一步就因 `focused_child=None` 断掉（设计器编辑区
+    /// 多层 Splitter → Tab → Code 即此结构）。
+    pub focused_child_id: u64,
 }
 
 impl Widget for Splitter {
@@ -2286,13 +2419,17 @@ impl Widget for Splitter {
         &self,
         _bound_attrs: &[String],
     ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
-        // 未折叠时不交载荷：绝大多数 Splitter 一生都不被折叠，没必要多一次回注与标脏。
-        if self.collapsed.iter().all(|c| c.is_none()) {
+        let focused_child_id = self.focused_child.as_ref()
+            .and_then(|fc| self.children.iter().find(|c| std::sync::Arc::ptr_eq(&c.widget, fc)).map(|c| c.id))
+            .unwrap_or(0);
+        // 未折叠且无聚焦子件时不交载荷：绝大多数 Splitter 无需回注，避免逐帧白标脏。
+        if self.collapsed.iter().all(|c| c.is_none()) && focused_child_id == 0 {
             return None;
         }
         Some(Box::new(SplitterRuntimeState {
             collapsed: self.collapsed.clone(),
             collapse_saved: self.collapse_saved.clone(),
+            focused_child_id,
         }))
     }
 
@@ -2310,6 +2447,14 @@ impl Widget for Splitter {
         for (i, slot) in self.collapse_saved.iter_mut().enumerate() {
             *slot = st.collapse_saved.get(i).copied().flatten();
         }
+        // 按稳定的 widget id 把焦点链重新挂到新树对应子件（例如内层 Splitter / Tab）。
+        self.focused_child = if st.focused_child_id != 0 {
+            self.children.iter()
+                .find(|c| c.id == st.focused_child_id)
+                .map(|c| c.widget.clone())
+        } else {
+            None
+        };
         self.relayout();
     }
     fn render(&self, render: &mut dyn Render) {
@@ -2525,6 +2670,25 @@ mod tests {
         built.build_children(&[comp("Label", 601), comp("List", 602)]);
         let ids: Vec<u64> = built.child_widget_entries().into_iter().map(|(id, _)| id).collect();
         assert!(ids.contains(&601) && ids.contains(&602), "面板子件须交给通用递归，实得 {ids:?}");
+    }
+
+    /// 整树重建会新建 Splitter 实例；焦点链须随运行期态回注，否则 Tab/Code 的
+    /// `is_focused` 虽已恢复，`handle_char_input` 仍因 `focused_child=None` 断链。
+    #[test]
+    fn runtime_state_preserves_focused_child_across_rebuild() {
+        let mut s = new_splitter();
+        s.build_children(&[comp("Input", 701), comp("Tab", 702)]);
+        let target = s.children.iter().find(|c| c.id == 702).unwrap().widget.clone();
+        s.focused_child = Some(target);
+        let st = s.runtime_state_snapshot(&[]).expect("有聚焦子件时必须交出运行期态载荷");
+
+        let mut fresh = new_splitter();
+        fresh.build_children(&[comp("Input", 701), comp("Tab", 702)]);
+        assert!(fresh.focused_child.is_none());
+        fresh.restore_runtime_state(st);
+        let restored = fresh.focused_child.as_ref().expect("回注后须恢复 focused_child");
+        let expected = &fresh.children.iter().find(|c| c.id == 702).unwrap().widget;
+        assert!(std::sync::Arc::ptr_eq(restored, expected), "应挂到新树同 id 子件上");
     }
 
     #[test]
@@ -3666,5 +3830,64 @@ mod tests {
             );
             assert_eq!(t.get_selected_key().as_deref(), Some("A"), "点击应选中父节点 A");
         }
+    }
+
+    /// 只读运行日志框（readonly TextArea）在 SplitterPanel 内必须能鼠标框选并保留选区。
+    /// 回归：此前 `hit_content_child` 的 `&& !ta.is_readonly` 把只读框挡在选区入口之外，
+    /// 导致设计器运行控制台看得见日志却「框选不了、复制不了」（readonly 只应拦编辑，不拦选取）。
+    #[test]
+    fn panel_readonly_textarea_drag_selects_text() {
+        use crate::component::widget::textarea::TextArea;
+
+        let mut s = new_splitter();
+        s.build_children(&[comp("TextArea", 3401), comp("Label", 3402)]);
+        let wp = s.find_widget_by_id(3401).expect("TextArea 应作为面板子件存在");
+        let (text_x, text_y) = {
+            let mut g = wp.lock().unwrap();
+            let ta = g.as_any_mut().downcast_mut::<TextArea>().unwrap();
+            ta.is_readonly = true;
+            ta.set_text("Hello, world!");
+            let bw = ta.border_width.unwrap_or(1.0);
+            (ta.x + ta.padding_left + bw, ta.y + ta.padding_top + bw + ta.font_size * ta.line_height * 0.5)
+        };
+        let mut render = NoopRender;
+        let x0 = text_x + 2.0;
+        let x1 = text_x + 48.0;
+        assert!(s.hit_content_child(x0, text_y, &mut render));
+        assert!(s.has_active_content_drag(), "只读 TextArea 按下后应登记拖拽态");
+        assert!(s.handle_content_drag(x1, text_y, &mut render));
+        s.handle_content_mouse_release(x1, text_y);
+        let sel = wp.lock().unwrap().as_any().downcast_ref::<TextArea>().unwrap().get_selected_text();
+        assert!(sel.as_deref().is_some_and(|t| !t.is_empty()), "拖选后应保留非空选区，实得 {sel:?}");
+        assert_eq!(wp.lock().unwrap().as_any().downcast_ref::<TextArea>().unwrap().text, "Hello, world!", "readonly 不得改动文本");
+    }
+
+    /// 嵌套 Code 双击选词：Splitter 把双击转发到面板内 Code，回报 @cursorchange/@select。
+    /// 回归：设计器编辑区为 Splitter→Tab→Code 两层嵌套，双击链此前缺 Splitter 转发臂。
+    #[test]
+    fn splitter_forwards_dbclick_to_code_word_selection() {
+        use crate::component::widget::code::Code;
+
+        let mut s = new_splitter();
+        s.build_children(&[comp("Code", 3501)]);
+        let wp = s.find_widget_by_id(3501).expect("Code 应作为面板子件存在");
+        let (click_x, click_y) = {
+            let mut g = wp.lock().unwrap();
+            let code = g.as_any_mut().downcast_mut::<Code>().unwrap();
+            code.readonly = false;
+            code.line_height = 21.0;
+            code.set_text("pub fn greet() {}");
+            code.render(&mut NoopRender); // 捕获缓存等宽几何
+            let (cx, cy) = code.get_position();
+            // gutter_w = 1*8 + 14 = 22；内容起点 +4；"greet" 在列 7..12
+            (cx + 22.0 + 4.0 + 9.5 * 8.0, cy + 10.0)
+        };
+        let evs = s.handle_content_dbclick(click_x, click_y);
+        assert!(evs.iter().any(|e| e.event_type == EventType::CursorChange
+            && e.widget_id == 3501 && e.value.as_ref().and_then(|v| v.as_str()) == Some("0:12")),
+            "应回报光标到词尾，实得 {evs:?}");
+        assert!(evs.iter().any(|e| e.event_type == EventType::Select
+            && e.widget_id == 3501 && e.value.as_ref().and_then(|v| v.as_str()) == Some("greet")),
+            "应回报选中词，实得 {evs:?}");
     }
 }

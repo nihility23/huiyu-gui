@@ -84,7 +84,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Cascader", &["placeholder", "value"]),
     pair("Chart", &["background-color", "b1", "b2", "b3", "b4", "bar-colors", "bar-names", "bubble-size", "categories", "categories-y", "colors", "label-width", "line-color", "line-name", "line-values", "matrix", "max-value", "names", "points", "s1", "s2", "s3", "s4", "series-name", "series-name2", "series-name3", "show-value", "title", "type", "value-position", "values", "values2", "values3", "values4"]),
     pair("CheckBox", &["border-color", "border-radius", "border-width", "checked", "color", "disabled", "font-family", "font-size", "font-weight", "size", "text"]),
-    pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
+    pair("Code", &["background-color", "breakpoint-gutter", "code", "code-completion", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
     // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
     // mode/几何/配色由面板消费，title/content/expanded/disabled 由子项消费。
     pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-disabled-color", "header-disabled-text-color", "header-height", "header-hover-color", "header-hover-text-color", "header-text-color", "mode", "text", "text-color", "title"]),

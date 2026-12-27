@@ -763,17 +763,40 @@ fn parse_file_has_on_init(source: &str, target_struct: &str) -> bool {
 fn read_ui_file(ui_file_name: &str) -> Result<(String, String, Vec<std::path::PathBuf>), String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
-    let siblings = Path::new(&manifest_dir)
-        .parent()
-        .map(|p| p.join("assets").join(ui_file_name));
-    let own = Path::new(&manifest_dir).join("assets").join(ui_file_name);
-    let ui_path = [siblings.as_deref(), Some(own.as_path())]
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("Failed to get UI file: {:?} or {:?}", siblings, own))?;
+    // 与 `start_view = "ui/main"` 同口径：`#[view("ui/main")]` 省略扩展名时也自动补 `.ui`，
+    // 避免「文件明明在 assets/ui/main.ui，却报 Failed to get UI file」。
+    let names: Vec<String> = if ui_file_name.ends_with(".ui") {
+        vec![ui_file_name.to_string()]
+    } else {
+        vec![format!("{ui_file_name}.ui"), ui_file_name.to_string()]
+    };
+    let bases: Vec<PathBuf> = [
+        Path::new(&manifest_dir).parent().map(|p| p.join("assets")),
+        Some(Path::new(&manifest_dir).join("assets")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut tried: Vec<String> = Vec::new();
+    let mut ui_path: Option<PathBuf> = None;
+    for base in &bases {
+        for name in &names {
+            let p = base.join(name);
+            tried.push(p.display().to_string());
+            if p.is_file() {
+                ui_path = Some(p);
+                break;
+            }
+        }
+        if ui_path.is_some() {
+            break;
+        }
+    }
+    let ui_path = ui_path.ok_or_else(|| {
+        format!("找不到 UI 文件 '{}'（已按以下顺序查找：{}）", ui_file_name, tried.join(", "))
+    })?;
     let resolved = ui_path.to_string_lossy().into_owned();
-    let content = fs::read_to_string(ui_path)
+    let content = fs::read_to_string(&ui_path)
         .map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))?;
     let base_dir = ui_path.parent().unwrap_or(Path::new("."));
     let mut deps = Vec::new();
@@ -2017,7 +2040,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 // 本期先补 `HYGUI_PERF` 门控计数（不改默认行为）；G8-C 由宏生成 handler 名
                 // 常量把配对提前到编译期后，本节点退化为编译期漏配的兜底哨。
                 ::huiyu_gui::core::common::perf::unhandled_callback(handler_name);
-                tracing::debug!("Unhandled callback: {}", handler_name);
+                ::huiyu_gui::core::tracing::debug!("Unhandled callback: {}", handler_name);
             }
         };
         quote! {

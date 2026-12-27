@@ -218,7 +218,7 @@ pub enum Token {
 // 不匹配注释、也不匹配颜色，logos 报 Err → panic（曾在 GUI 里打死 UI 线程致整窗卡死）。
 // 仍由尾部 `[^\n]*` 把注释严格约束在本行内，不会跨行吞掉后续内容。
 #[logos(skip r"#[^0-9a-fA-F][^\n]*")]
-enum RawToken {
+pub(crate) enum RawToken {
     #[token("{{")]
     InterpolationStart,
     #[token("}}")]

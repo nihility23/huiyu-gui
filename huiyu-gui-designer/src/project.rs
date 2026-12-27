@@ -36,6 +36,125 @@ pub fn get_current_project_root() -> Option<String> {
     nav_context::get(CURRENT_ROOT_KEY)
 }
 
+/// 最近真实打开过的工程根持久化文件（`<exe>/data/recent_projects.txt`），与 `skin.txt` 同目录。
+fn recent_projects_file() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("data")
+        .join("recent_projects.txt")
+}
+
+/// 读回最近工程根（自动剔除已不存在目录并去重，最多 8 条）。
+pub fn load_recent_roots() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(recent_projects_file()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let p = canonical_root_str(line.trim());
+        if p.is_empty() || out.iter().any(|x| x == &p) {
+            continue;
+        }
+        if Path::new(&p).is_dir() {
+            out.push(p);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 规范化工程根为不带 Windows `\\?\` 长路径前缀的绝对路径（避免同一目录被记成两条最近项目）。
+pub fn canonical_root_str(path: &str) -> String {
+    let s = std::path::Path::new(path)
+        .canonicalize()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string());
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+/// 打开/创建工程后记录真实工程根（最近者置顶）。
+pub fn remember_project_root(root: &str) {
+    let p = canonical_root_str(root.trim());
+    if p.is_empty() || !Path::new(&p).is_dir() {
+        return;
+    }
+    let mut roots = vec![p.to_string()];
+    for old in load_recent_roots() {
+        if old != p && roots.len() < 8 {
+            roots.push(old);
+        }
+    }
+    let file = recent_projects_file();
+    if let Some(parent) = file.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!("[Project] 创建最近工程目录失败（{}）：{}", parent.display(), e);
+        return;
+    }
+    if let Err(e) = std::fs::write(&file, roots.join("\n")) {
+        tracing::warn!("[Project] 写入最近工程清单失败（{}）：{}", file.display(), e);
+    }
+}
+
+/// 新建向导上次使用的父目录持久化文件（`<exe>/data/last_wizard_parent.txt`）。
+fn wizard_parent_file() -> PathBuf {
+    recent_projects_file().with_file_name("last_wizard_parent.txt")
+}
+
+/// 读回上次新建项目父目录；首次使用且本机有 E: 盘时默认 `E:/huiyu`，否则 `~/Projects`。
+pub fn load_wizard_parent() -> String {
+    if let Ok(text) = std::fs::read_to_string(wizard_parent_file()) {
+        let p = text.trim();
+        if !p.is_empty() {
+            return p.to_string();
+        }
+    }
+    if Path::new("E:/").is_dir() {
+        return "E:/huiyu".to_string();
+    }
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    format!("{}/Projects", home.replace('\\', "/"))
+}
+
+/// 记住本次新建项目使用的父目录。
+pub fn save_wizard_parent(parent: &str) {
+    let p = parent.trim();
+    if p.is_empty() {
+        return;
+    }
+    let file = wizard_parent_file();
+    if let Some(dir) = file.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        tracing::warn!("[Project] 创建向导偏好目录失败（{}）：{}", dir.display(), e);
+        return;
+    }
+    let _ = std::fs::write(&file, p);
+}
+
+/// 判断目录是否像一个真实 Huiyu/Rust 工程（含 `Cargo.toml` 或 `.ui` 文件）。
+/// 仅作友好提醒，不阻断打开任意目录。
+pub fn has_project_marker(root: &Path) -> bool {
+    if root.join("Cargo.toml").is_file() {
+        return true;
+    }
+    for sub in ["assets/ui", "ui", "res/ui"] {
+        let dir = root.join(sub);
+        if let Ok(entries) = std::fs::read_dir(dir)
+            && entries.flatten().any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("ui"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Tree 组件的行节点数据（`#[derive(FieldAccessor)]` 生成 `FieldGettable`，经 tree.rs 的
 /// blanket `impl<T: FieldGettable> TreeItemData for T` 自动获得树节点能力）。
 /// 约定：`key()` 取名为 `id`（或 `key`）的字段、`display_value()` 取名为 `name` 的字段——

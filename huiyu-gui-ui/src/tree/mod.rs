@@ -12,7 +12,9 @@
 //! - `scaffold`:  ViewModel 骨架生成（从 CST 反推字段/回调）
 //! - `hitmap`:  画布命中反查（几何 + widget id ↔ CST 路径索引）
 //! - `include`: `Include` 标签展开（引用/复用其它 .ui 文件内容）
+//! - `diagnostics`: 结构化多诊断契约（0.1.8 · F1，供编译期门禁 / lint / 设计器共用）
 
+pub mod diagnostics;
 pub mod attr_enum;
 pub mod locate;
 pub mod tokenizer;

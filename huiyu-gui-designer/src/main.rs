@@ -17,16 +17,22 @@ mod design;
 mod canvas;
 mod project;
 mod i18n_extract;
+mod diagnostics;
+mod docstore;
 mod runner;
+mod debugger;
+mod callbacks;
+mod scaffold;
+mod theme_skins;
+mod theme_colors;
 mod view;
 
 use huiyu_gui::core::app::app::Application;
 use huiyu_gui::core::common::global_api;
-use huiyu_gui::core::theme::{set_theme_by_type, ThemeType};
 
-/// 装配：深色主题（IDE 工作台风格）+ 声明框架常驻导航层（左侧 48px Activity Bar）。
+/// 装配：5 套护眼主题（默认暮蓝灰）+ 声明框架常驻导航层（左侧 48px Activity Bar）。
 fn configure(_app: &mut Application) {
-    set_theme_by_type(ThemeType::DarkGray);
+    theme_skins::init();
     // 常驻导航层（Rail）：由框架独占、跨导航不销毁，停靠左侧 48px 条带；
     // 首次有真实窗口尺寸时框架按此规格惰性构建 `ui/rail` 视图并自动让内容内缩。
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));

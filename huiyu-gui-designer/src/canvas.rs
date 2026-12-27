@@ -14,7 +14,7 @@
 //! 本模块为**纯逻辑 + 文本产物**，可完整无头验证；画布渲染的视觉/鼠标命中仍属 designer
 //! 实机走查项（见末尾 `hit_select` 的接线说明）。
 
-use huiyu_gui::huiyu_gui_ui::tree::ast::{UiDocument, UiNode};
+use huiyu_gui::huiyu_gui_ui::tree::ast::{Tok, TokKind, UiDocument, UiNode};
 use huiyu_gui::huiyu_gui_ui::tree::edit::{reparent_coord_for, Editor};
 use huiyu_gui::huiyu_gui_ui::tree::hitmap::{build_hitmap_from_fragment, HitMap};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
@@ -796,8 +796,33 @@ impl DesignCanvas {
     }
 
     /// 预览片段：以 C1 规范化输出整篇文档（全语料不动点已进门禁），注入 `preview_slot` 渲染。
+    ///
+    /// 打开真实 `.ui` 时其根常为 `Window`。`Window` 在框架里不是 widget：在 `update_region`
+    /// 注入插槽后，布局器按**整窗尺寸**、以 `(0,0)` 为原点定位它的子件，内容会跑到设计器
+    /// 窗口左上角被工具栏/控件库盖住（观感即「画布空白」）。这里只在**预览副本**中把根
+    /// `Window` 等价改写为 `VLayout`（保留 width/height/背景色与整棵子树、节点层级与 UI 路径
+    /// 均不变），并剔除窗口专有属性；`editor.doc` 与其 `save_text()` 始终保留原始 `Window`，
+    /// 磁盘文件无损往返。
     pub fn preview_fragment(&self) -> String {
-        self.editor.doc.to_styled()
+        let mut doc = self.editor.doc.clone();
+        for root in &mut doc.roots {
+            if root.tag_name() == "Window" {
+                root.tag = Tok {
+                    kind: TokKind::Word,
+                    trivia: String::new(),
+                    text: "VLayout".to_string(),
+                    start: 0,
+                    end: 0,
+                };
+                for key in [
+                    "title", "name", "modal", "owner", "resizable", "decorations",
+                    "min-width", "min-height", "max-width", "max-height", "icon",
+                ] {
+                    root.remove_attr(key);
+                }
+            }
+        }
+        doc.to_styled()
     }
 
     /// **画布缩放**的预览片段（P1-5）：把缩放因子写到预览根容器的通用 `scale` 属性上
@@ -1261,6 +1286,23 @@ mod tests {
 
     fn rect(id: u64, x: f32, y: f32, w: f32, h: f32, children: Vec<LayoutResult>) -> LayoutResult {
         LayoutResult { id, name: format!("w{id}"), x, y, width: w, height: h, children }
+    }
+
+    #[test]
+    fn preview_unwraps_window_root_without_touching_cst() {
+        let src = "Window {\n    title: \"新窗口\"\n    width: 800px\n    height: 600px\n    background-color: #f5f6f8\n    VLayout {\n        Button { text: \"按钮\" width: 120px height: 36px }\n    }\n}\n";
+        let c = DesignCanvas::open(src);
+        let frag = c.preview_fragment();
+        assert!(frag.starts_with("VLayout {"), "预览根不应是 Window：{frag}");
+        assert!(!frag.contains("title:"), "窗口专有属性应剔除：{frag}");
+        assert!(frag.contains("width: 800px") && frag.contains("background-color: #f5f6f8"));
+        assert!(frag.contains("Button") && frag.contains("text: \"按钮\""), "子节点丢失：{frag}");
+        assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "预览片段非 C1 不动点");
+        // 落盘 CST 仍保留原 Window 根节点与属性，无损往返。
+        let saved = c.save_text();
+        assert!(saved.starts_with("Window {"), "保存文本丢了 Window 根：{saved}");
+        assert!(saved.contains("title: \"新窗口\""));
+        assert_eq!(c.flatten().len(), 1, "节点层级应保持一层的 Window→VLayout 结构");
     }
 
     #[test]

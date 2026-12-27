@@ -530,9 +530,8 @@ impl Dialog {
                     }
                     return true;
                 }
-            // TextArea：聚焦并开始拖拽选区
-            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
-                && !textarea.is_readonly {
+            // TextArea：聚焦并开始拖拽选区（readonly 只读框同样可框选/复制）
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     textarea.set_focused(true);
                     textarea.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());

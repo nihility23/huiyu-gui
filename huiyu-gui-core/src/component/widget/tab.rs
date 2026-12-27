@@ -538,10 +538,10 @@ pub struct TabControl {
     is_strip_dragging: bool,
     /// 滚动条滑块拖拽按下点相对滑块左缘的偏移（px）
     strip_drag_grab_x: f32,
-    /// 内容 widget（ContentInfo::Widgets 路径）构建时 Tab 的 y 坐标。
-    /// 构建时把内容位置烘焙为当时的绝对 content_y；外层 ScrollView 滚动会改变 self.y，
-    /// 渲染时按 (self.y - content_built_y) 平移这些 widget，使内容随外层滚动一起移动。
-    content_built_y: std::cell::Cell<f32>,
+    /// 内容 widget 构建时相对「栏位内容矩形内缩 8px」的 y 偏移（按 content_widgets 索引对齐，两栏各一份）。
+    /// 渲染时直接求 `pane_content_rect().y + 8 + rel_y - pane_scroll` 并**持久化到 widget 几何**，
+    /// 使宿主作用域/命中链/拖选链与画面严格同坐标（不再临时平移后复原造成光标错位）。
+    content_rel_y: RefCell<[Vec<f32>; 2]>,
     /// 内容实际高度（用于判断是否需要滚动条）
     pub content_total_height: f32,
     /// 页面模板子树的「继承底色来源」映射（component.id → BgSource）。
@@ -635,7 +635,7 @@ impl TabControl {
             strip_scroll: 0.0,
             is_strip_dragging: false,
             strip_drag_grab_x: 0.0,
-            content_built_y: std::cell::Cell::new(y),
+            content_rel_y: RefCell::new([Vec::new(), Vec::new()]),
             content_total_height: 0.0,
             inner_bg_map: RefCell::new(HashMap::new()),
             split_pages: RefCell::new(Vec::new()),
@@ -1556,6 +1556,7 @@ impl TabControl {
             TabPane::Split => self.split_scroll = v,
         }
     }
+
     
     /// 光标 (x,y) 属于哪个栏位：分隔条与副栏以外均归主栏（未分屏恒为主栏）。
     pub fn pane_at(&self, x: f32, y: f32) -> TabPane {
@@ -2714,6 +2715,10 @@ impl TabControl {
                     && rich.is_focused {
                         return true;
                     }
+                if let Some(code) = w.as_any().downcast_ref::<crate::component::widget::code::Code>()
+                    && code.is_focused && !code.readonly {
+                        return true;
+                    }
             }
         }
         false
@@ -2905,10 +2910,6 @@ impl TabControl {
             return;
         }
         self.build_page_widgets(pane, index, &template);
-        if !container {
-            // 记录构建时 self.y，供渲染时按外层滚动位移平移内容（见 render 的 ContentInfo::Widgets 分支）。
-            self.content_built_y.set(self.y);
-        }
     }
 
     ///  按某栏位的内容矩形为指定页构建子件：容器模板走 `cached_widgets`（递归采一切叶子），
@@ -2935,12 +2936,21 @@ impl TabControl {
                 ids.push(id);
                 dsl_ids.push(dsl);
             }
-            let mut pages = self.pane_pages(pane).borrow_mut();
-            if let Some(page) = pages.get_mut(page_idx) {
-                page.content_widgets = widgets;
-                page.content_widget_ids = ids;
-                page.content_dsl_ids = dsl_ids;
+            // 记录各子件相对「当前栏位内容矩形内缩 8px 后」的 y 偏移：
+            // 渲染期据此锚定当前 pane_content_rect，无累积、与命中链同坐标。
+            let rel: Vec<f32> = widgets.iter()
+                .map(|w| w.lock().map(|g| g.get_position().1 - (content_y + 8.0)).unwrap_or(0.0))
+                .collect();
+            {
+                let mut pages = self.pane_pages(pane).borrow_mut();
+                if let Some(page) = pages.get_mut(page_idx) {
+                    page.content_widgets = widgets;
+                    page.content_widget_ids = ids;
+                    page.content_dsl_ids = dsl_ids;
+                }
             }
+            let slot = match pane { TabPane::Main => 0, TabPane::Split => 1 };
+            self.content_rel_y.borrow_mut()[slot] = rel;
         }
     }
 
@@ -3659,7 +3669,32 @@ impl TabControl {
                         return Some(String::new());
                     }
                     if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                        tree.handle_mouse_pressed(mx, adjusted_y);
+                        // 与 WidgetRegistry 顶层 Tree 臂 / Splitter::hit_content_child 同口径：
+                        // 按下返回的行 key 必须冒泡为带 item_data 的 Click，否则宿主容器（如
+                        // Splitter → Tab 里的设计器「事件 / 回调」树）只高亮选中行、@click 静默失效。
+                        if let Some(click_info) = tree.handle_mouse_pressed(mx, adjusted_y) {
+                            let data_str = click_info.key.clone();
+                            let cloned_any = tree.get_selected_cloned_any();
+                            let mut event = crate::event::event::Event::new(
+                                crate::event::event::EventType::Click, *cid)
+                                .with_item(click_info.row_index, data_str.clone());
+                            if let Some(any) = cloned_any {
+                                event = event.with_item_any(any);
+                            }
+                            self.pending_events.push(event);
+                            if let Some(ref handler) = click_info.child_handler {
+                                let cloned_any2 = tree.get_selected_cloned_any();
+                                let mut child_event = crate::event::event::Event::new(
+                                    crate::event::event::EventType::Click, *cid)
+                                    .with_item(click_info.row_index, data_str)
+                                    .with_value(handler.clone())
+                                    .with_child_handler(handler.clone());
+                                if let Some(any) = cloned_any2 {
+                                    child_event = child_event.with_item_any(any);
+                                }
+                                self.pending_events.push(child_event);
+                            }
+                        }
                         return Some(String::new());
                     }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -3673,6 +3708,13 @@ impl TabControl {
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                         if code.scrollbar_thumb_hit(mx, adjusted_y) {
                             code.begin_scrollbar_drag(adjusted_y);
+                        } else if let Some(line1) = code.toggle_breakpoint_at_cached(mx, adjusted_y) {
+                            // 行号槽点击：切换断点并冒泡 @breakpoint（不移动光标、不起拖选）。
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::BreakpointToggle, *cid)
+                                    .with_value(line1.to_string()));
+                            }
                         } else {
                             code.start_drag_selection_cached(mx, adjusted_y);
                             // 点击定位后回报光标落点冒泡 @cursorchange（与 registry 顶层 Code 按下臂同语义）。
@@ -3715,14 +3757,29 @@ impl TabControl {
             }
         }
         let adjusted_y = my + self.pane_scroll(pane);
-        let interactive = self.pane_interactive(pane);
-        for widget_ptr in &interactive {
-            if let Ok(mut w) = widget_ptr.lock()
-                && let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
+        let interactive = self.pane_interactive_entries(pane);
+        for (cid, widget_ptr) in &interactive {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>()
                     && mx >= table.x && mx <= table.x + table.width && adjusted_y >= table.y && adjusted_y <= table.y + table.height {
                         table.handle_mouse_dbclick(mx, adjusted_y);
                         return true;
                     }
+                // 页内 Code 双击选词（legacy 命中链；宿主作用域另由通用链处理）。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && mx >= code.x && mx <= code.x + code.width && adjusted_y >= code.y && adjusted_y <= code.y + code.height
+                    && let Some(sel) = code.select_word_at_cached(mx, adjusted_y) {
+                        if *cid != 0 {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::CursorChange, *cid)
+                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Select, *cid)
+                                .with_value(sel));
+                        }
+                        return true;
+                    }
+            }
         }
         false
     }
@@ -4878,14 +4935,14 @@ impl TabControl {
         render.push_clip(px as i32, py as i32, pw as u32, ph as u32);
         match info {
             ContentInfo::Widgets(widgets) => {
-                // 外层 ScrollView 滚动会改变 self.y：widget 位置在构建时烘焙为当时的绝对 content_y，
-                // 这里按 (self.y - content_built_y) 平移，使内容随外层滚动一起移动；再叠加本栏内容滚动。
-                let dy = self.y - self.content_built_y.get();
-                for (cid, widget_ptr) in &widgets {
+                // 外层布局/ScrollView 滚动会改变 self.y：按构建期保存的相对 y 直接求真实几何，
+                // 并**持久化到 widget 位置**（渲染后不再复原）。旧实现先临时平移再复原，
+                // 导致宿主作用域命中链与通用链仍用构建期旧坐标，页内 Code 点击/双击整行错位。
+                let slot = match pane { TabPane::Main => 0, TabPane::Split => 1 };
+                let rel = self.content_rel_y.borrow()[slot].clone();
+                for (idx, (cid, widget_ptr)) in widgets.iter().enumerate() {
                     if let Ok(mut w) = widget_ptr.lock() {
                         // 非容器页模板（如设计器编辑区 Code 单件）内容须随栏位矩形 resize：
-                        // 旧实现只平移、从不 set_size，导致外层 Splitter 拖动改变 Tab 尺寸时
-                        // 编辑区不跟手放大/缩小（页内件在构建期一次性铺满后便被冻结）。
                         // 每帧按当前栏位内容矩形铺满，内缩口径与 build_page_widgets 的 +8/-16 一致。
                         let target_w = (pw - 16.0).max(0.0);
                         let target_h = (ph - 16.0).max(0.0);
@@ -4893,11 +4950,12 @@ impl TabControl {
                         if (bw - target_w).abs() > 0.5 || (bh - target_h).abs() > 0.5 {
                             w.set_size(target_w, target_h);
                         }
-                        // 应用滚动偏移
-                        let (wx, wy) = w.get_position();
-                        w.set_position(wx, wy + dy - scroll);
+                        let (wx, _) = w.get_position();
+                        let target_y = py + 8.0 + rel.get(idx).copied().unwrap_or(0.0) - scroll;
+                        if (wx - (px + 8.0)).abs() > 0.5 || (w.get_position().1 - target_y).abs() > 0.5 {
+                            w.set_position(px + 8.0, target_y);
+                        }
                         render_child_in_alpha(&**w, render, *cid);
-                        w.set_position(wx, wy);
                     }
                 }
             }
@@ -6275,6 +6333,103 @@ mod split_tests {
         cw
     }
 
+    /// 页内内容 widget 几何必须与当前栏位内容矩形同坐标：
+    /// 旧实现渲染期临时平移 `dy - scroll` 后立即复原存储坐标，导致外层布局变动后
+    /// 宿主作用域命中链用旧坐标、画面用新坐标，页内 Code 点击/双击光标整行错位。
+    #[test]
+    fn page_content_widget_geometry_stays_anchored_to_content_rect_after_tab_y_shift() {
+        struct NoopRender;
+        impl huiyu_gui_graphics::render::Render for NoopRender {
+            fn draw_shape(&mut self, _shape: huiyu_gui_graphics::shape::Shape) {}
+            fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+            fn resize(&mut self, _width: u32, _height: u32) {}
+            fn set_scale_factor(&mut self, _scale_factor: f32) {}
+            fn clear(&mut self) {}
+            fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+            fn flush_shapes(&mut self) {}
+            fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+            fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+            fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+            fn pop_clip(&mut self) {}
+            fn as_any(&self) -> &dyn std::any::Any { self }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+            fn save_background(&mut self) {}
+            fn restore_background(&mut self) {}
+            fn has_saved_background(&self) -> bool { false }
+            fn clear_saved_background(&mut self) {}
+            fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+        }
+
+        let mut tab = TabControl::new(0.0, 70.0, 600.0, 400.0);
+        tab.add_page_with_template("A", super::Component::new("Code".to_string()));
+        tab.ensure_pane_widgets(TabPane::Main);
+        let (_, built_cy, _, _) = tab.pane_content_rect(TabPane::Main);
+        assert_eq!(tab.content_rel_y.borrow()[0], vec![0.0]);
+        assert!((tab.pane_page_entries(TabPane::Main)[0].1.lock().unwrap().get_position().1 - (built_cy + 8.0)).abs() < 0.5);
+
+        // 外层布局把 Tab 下移 30px：渲染后 widget 存储位置必须同步到新内容矩形，且不再复原。
+        tab.y += 30.0;
+        let (_, shifted_cy, _, _) = tab.pane_content_rect(TabPane::Main);
+        tab.render_pane_content(&mut NoopRender, TabPane::Main);
+        let stored_y = tab.pane_page_entries(TabPane::Main)[0].1.lock().unwrap().get_position().1;
+        assert!((stored_y - (shifted_cy + 8.0)).abs() < 0.5,
+            "渲染后页内 widget 存储 y 应等于当前内容矩形 y+8，实得 {} vs {}", stored_y, shifted_cy + 8.0);
+        assert!((shifted_cy - built_cy - 30.0).abs() < 0.01);
+    }
+
+    /// 页内 Code 双击选词：以缓存几何反算词边界，落光标到词尾并以子件 id
+    /// 冒泡 @cursorchange 与 @select（状态栏行列与选中词同步）。
+    #[test]
+    fn inner_code_dbclick_selects_word_and_emits_cursor_and_select() {
+        struct NoopRender;
+        impl huiyu_gui_graphics::render::Render for NoopRender {
+            fn draw_shape(&mut self, _shape: huiyu_gui_graphics::shape::Shape) {}
+            fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+            fn resize(&mut self, _width: u32, _height: u32) {}
+            fn set_scale_factor(&mut self, _scale_factor: f32) {}
+            fn clear(&mut self) {}
+            fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+            fn flush_shapes(&mut self) {}
+            fn get_text_width(&self, text: &str, _font_size: f32) -> f32 { text.chars().count() as f32 * 8.0 }
+            fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+            fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+            fn pop_clip(&mut self) {}
+            fn as_any(&self) -> &dyn std::any::Any { self }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+            fn save_background(&mut self) {}
+            fn restore_background(&mut self) {}
+            fn has_saved_background(&self) -> bool { false }
+            fn clear_saved_background(&mut self) {}
+            fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+        }
+
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let cw = inject_page_code(&mut tab, 0, 777, "editor_code");
+        {
+            let mut g = cw.lock().unwrap();
+            let c = g.as_any_mut().downcast_mut::<crate::component::widget::code::Code>().unwrap();
+            c.set_text("pub fn greet() {}");
+        }
+        cw.lock().unwrap().render(&mut NoopRender); // 捕获缓存等宽几何
+        let (cx, cy) = cw.lock().unwrap().get_position();
+        // gutter_w = 1*8 + 14 = 22；内容起点 +4；行高 14*1.5=21；"greet" 在列 7..12
+        let hit_x = cx + 22.0 + 4.0 + 9.5 * 8.0;
+        let hit_y = cy + 10.0;
+        assert!(tab.handle_content_dbclick(hit_x, hit_y), "hit=({},{})", hit_x, hit_y);
+        let evs = tab.take_pending_events();
+        assert!(evs.iter().any(|e| e.event_type == crate::event::event::EventType::CursorChange
+            && e.widget_id == 777 && e.value.as_ref().and_then(|v| v.as_str()) == Some("0:12")),
+            "应回报光标到词尾，实得 {evs:?}");
+        assert!(evs.iter().any(|e| e.event_type == crate::event::event::EventType::Select
+            && e.widget_id == 777 && e.value.as_ref().and_then(|v| v.as_str()) == Some("greet")),
+            "应回报选中词，实得 {evs:?}");
+        let c = cw.lock().unwrap();
+        let code = c.as_any().downcast_ref::<crate::component::widget::code::Code>().unwrap();
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 12));
+        assert_eq!(code.get_selected_text().as_deref(), Some("greet"));
+    }
+
     /// 页内 Code 按下——聚焦并进入原生拖动扩展选区态；Tab 桥无 render，
     /// 几何未捕获时容错为「只聚焦起拖、不落点」（不 panic、不派发按下事件）。
     #[test]
@@ -7147,5 +7302,52 @@ mod tab_option_capability_tests {
         assert_eq!(tab.font_size(), 14.0);
         assert_eq!(tab.item_spacing(), 8.0);
         assert!(tab.tab_active_font_weight);
+    }
+
+    /// 页内 Tree 点击必须以子件 id 冒泡带 `item_data` 的 Click，
+    /// 否则 Splitter → Tab 里的设计器「事件 / 回调」树只高亮不触发 @click。
+    #[test]
+    fn inner_tree_click_bubbles_row_key() {
+        use super::{TabControl, TabPane};
+        use crate::component::widget::tree::Tree;
+        use crate::event::event::EventType;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut tree_comp = Component::new("Tree".to_string());
+        tree_comp.id = 77;
+        tree_comp.attributes.insert("height".to_string(), AttrValue::Number(200.0, Some("px".to_string())));
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 70;
+        v.attributes.insert("width".to_string(), AttrValue::String("match_parent".to_string()));
+        v.attributes.insert("height".to_string(), AttrValue::String("match_parent".to_string()));
+        v.children.push(tree_comp);
+
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page_with_template("回调", v);
+        tab.ensure_pane_widgets(TabPane::Main);
+        {
+            let pages = tab.pane_pages(TabPane::Main).borrow();
+            let tree_ptr = pages[0].cached_widgets.iter()
+                .find(|c| c.template_id == 77)
+                .expect("页内应建出 Tree")
+                .widget.clone();
+            let mut w = tree_ptr.lock().unwrap();
+            let tree = w.as_any_mut().downcast_mut::<Tree>().unwrap();
+            tree.set_data(vec!["12|src/main.rs:9".to_string()]);
+        }
+        let (tx, ty, tw) = {
+            let pages = tab.pane_pages(TabPane::Main).borrow();
+            let ptr = &pages[0].cached_widgets.iter()
+                .find(|c| c.template_id == 77)
+                .unwrap().widget;
+            let w = ptr.lock().unwrap();
+            (w.get_position().0, w.get_position().1, w.get_size().0)
+        };
+        tab.handle_content_click(tx + tw / 2.0, ty + 10.0);
+        let evs = tab.take_pending_events();
+        let click = evs.iter().find(|e| e.event_type == EventType::Click && e.widget_id == 77)
+            .expect("页内 Tree 点击应冒泡 Click");
+        assert_eq!(click.item_data.as_deref(), Some("12|src/main.rs:9"));
+        assert_eq!(click.item_index, Some(0));
     }
 }

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="mist">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Huiyu Studio 设计器重构原型 · 闭环流程与护眼主题</title>
+<style>
+:root {
+  --bg:#E6EDF1; --panel:#E0E8ED; --card:#EDF2F5; --input:#F2F6F8;
+  --border:#BCCAD3; --text:#283941; --muted:#5A6E78; --accent:#4A7C96;
+  --ok:#4B8568; --warn:#9A762A; --err:#B25E52; --purple:#6D6294;
+}
+html[data-theme="sage"] {
+  --bg:#E3ECE2; --panel:#E0EADF; --card:#EAF1E8; --input:#F1F6EF;
+  --border:#A6BCA2; --text:#26372A; --muted:#526856; --accent:#3A7A5B;
+  --ok:#2F7A4E; --warn:#9A711F; --err:#B24B3B; --purple:#6D589B;
+}
+html[data-theme="cream"] {
+  --bg:#EFE8DB; --panel:#E8DFCF; --card:#F5EFE4; --input:#FAF6EE;
+  --border:#B5A488; --text:#3A3228; --muted:#6A5D4B; --accent:#9A6632;
+  --ok:#4E7D4A; --warn:#A8761E; --err:#B2513D; --purple:#7B5E86;
+}
+html[data-theme="tea"] {
+  --bg:#F0E9E3; --panel:#E9DFD6; --card:#F6F0EA; --input:#F9F4EF;
+  --border:#BDA894; --text:#3B2F27; --muted:#6E5C4F; --accent:#8E6445;
+  --ok:#507B52; --warn:#9E7321; --err:#B05544; --purple:#7B5D7A;
+}
+html[data-theme="dusk"] {
+  --bg:#252B30; --panel:#323A41; --card:#2C3339; --input:#20262B;
+  --border:#4A555E; --text:#DFE3E6; --muted:#93A0A8; --accent:#3C7E9E;
+  --ok:#6FA982; --warn:#C8A85E; --err:#C86E5E; --purple:#A38CC4;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.7 "Noto Sans SC","Microsoft YaHei",system-ui,sans-serif; }
+a { color:var(--accent); }
+header { background:var(--panel); border-bottom:1px solid var(--border); padding:20px 32px; position:sticky; top:0; z-index:10; }
+.head-row { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+h1 { margin:0; font-size:20px; letter-spacing:.3px; }
+.sub { color:var(--muted); font-size:12px; margin-top:4px; }
+.spacer { flex:1; }
+.theme-pill { display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:6px 12px; }
+.theme-name { font-size:12px; color:var(--muted); min-width:56px; }
+.dot { width:14px; height:14px; border-radius:50%; border:2px solid var(--border); cursor:pointer; padding:0; }
+.dot.active { border-color:var(--accent); border-width:3px; }
+main { max-width:1480px; margin:0 auto; padding:28px 32px 64px; }
+section { margin-bottom:40px; }
+h2 { font-size:16px; margin:0 0 14px; padding-left:10px; border-left:3px solid var(--accent); }
+h3.group { font-size:13px; margin:18px 0 10px; color:var(--muted); font-weight:600; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:18px; }
+figure { margin:0; background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+figure img { display:block; width:100%; cursor:zoom-in; border-bottom:1px solid var(--border); }
+figcaption { padding:10px 14px; font-size:12px; color:var(--muted); display:flex; justify-content:space-between; gap:10px; }
+figcaption b { color:var(--text); font-weight:600; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:8px; overflow:hidden; font-size:12px; }
+th, td { padding:9px 12px; border-bottom:1px solid var(--border); text-align:left; }
+th { background:var(--panel); color:var(--muted); font-weight:600; }
+tr:last-child td { border-bottom:0; }
+.swatch { display:inline-block; width:12px; height:12px; border-radius:3px; border:1px solid var(--border); vertical-align:-2px; margin-right:6px; }
+code, .mono { font-family:ui-monospace,"JetBrains Mono",Consolas,monospace; font-size:12px; }
+.steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:10px; }
+.step { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px 14px; }
+.step .no { color:var(--accent); font-size:11px; font-weight:700; }
+.step .t { font-weight:600; margin:2px 0 4px; }
+.step .d { color:var(--muted); font-size:12px; }
+.rules { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:14px; }
+.rule { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:14px 16px; }
+.rule h3 { margin:0 0 8px; font-size:13px; }
+.rule ul { margin:0; padding-left:18px; color:var(--muted); font-size:12px; }
+.hub { background:var(--input); border:1px dashed var(--accent); border-radius:8px; padding:12px 16px; margin:14px 0; font-size:12px; }
+.tag { display:inline-block; padding:1px 7px; border-radius:10px; background:var(--panel); border:1px solid var(--border); font-size:11px; color:var(--muted); margin-left:6px; }
+#lightbox { display:none; position:fixed; inset:0; background:rgba(10,14,18,.82); z-index:50; align-items:center; justify-content:center; padding:24px; }
+#lightbox img { max-width:96vw; max-height:94vh; border-radius:8px; box-shadow:0 18px 50px rgba(0,0,0,.45); }
+#lightbox span { position:fixed; top:18px; right:26px; color:#E6E8EC; font-size:26px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <div class="head-row">
+    <div>
+      <h1>Huiyu Studio 设计器重构原型</h1>
+      <div class="sub">16 屏 · 5 套护眼主题 · 设计 / 运行 / 调试全闭环 · 全部下拉与弹框按功能分组展开</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="theme-pill">
+      <span class="theme-name" id="themeName">雾蓝灰</span>
+      <button class="dot" data-t="dusk"  style="background:#3C7E9E" title="暮蓝灰"></button>
+      <button class="dot" data-t="sage"  style="background:#3A7A5B" title="豆沙绿"></button>
+      <button class="dot" data-t="cream" style="background:#9A6632" title="暖米纸"></button>
+      <button class="dot active" data-t="mist" style="background:#5A8FA8" title="雾蓝灰"></button>
+      <button class="dot" data-t="tea"   style="background:#A57855" title="浅茶棕"></button>
+    </div>
+    <a class="mono" href="https://ardot.tencent.com/file/762205445664282" target="_blank">打开 Ardot 可编辑原稿</a>
+  </div>
+</header>
+<main>
+<section>
+  <h2>一、五种护眼配色（低蓝光，避开纯黑纯白与高饱和刺激）</h2>
+  <table>
+    <thead><tr><th>模式</th><th>定位</th><th>底色</th><th>面板</th><th>画布</th><th>正文</th><th>主色</th><th>原型画板</th></tr></thead>
+    <tbody>
+      <tr><td><b>暮蓝灰</b></td><td>暗色护眼</td><td><i class="swatch" style="background:#252B30"></i><code>#252B30</code></td><td><code>#323A41</code></td><td><code>#20262B</code></td><td><code>#DFE3E6</code></td><td><code>#3C7E9E</code></td><td>屏①–⑥、⑪–⑯</td></tr>
+      <tr><td><b>豆沙绿</b></td><td>浅色护眼</td><td><i class="swatch" style="background:#E3ECE2"></i><code>#E3ECE2</code></td><td><code>#E0EADF</code></td><td><code>#F1F6EF</code></td><td><code>#26372A</code></td><td><code>#3A7A5B</code></td><td>屏⑦</td></tr>
+      <tr><td><b>暖米纸</b></td><td>暖浅护眼</td><td><i class="swatch" style="background:#EFE8DB"></i><code>#EFE8DB</code></td><td><code>#E8DFCF</code></td><td><code>#FAF6EE</code></td><td><code>#3A3228</code></td><td><code>#9A6632</code></td><td>屏⑧</td></tr>
+      <tr><td><b>雾蓝灰</b></td><td>冷调浅色护眼</td><td><i class="swatch" style="background:#E6EDF1"></i><code>#E6EDF1</code></td><td><code>#E0E8ED</code></td><td><code>#F2F6F8</code></td><td><code>#283941</code></td><td><code>#4A7C96</code></td><td>屏⑨</td></tr>
+      <tr><td><b>浅茶棕</b></td><td>暖调浅色护眼</td><td><i class="swatch" style="background:#F0E9E3"></i><code>#F0E9E3</code></td><td><code>#E9DFD6</code></td><td><code>#F9F4EF</code></td><td><code>#3B2F27</code></td><td><code>#8E6445</code></td><td>屏⑩</td></tr>
+    </tbody>
+  </table>
+  <p class="sub">状态色同步降饱和：成功 <code>#6FA982</code> / <code>#4B8568</code>，警告 <code>#C8A85E</code> / <code>#9A762A</code>，错误 <code>#C86E5E</code> / <code>#B25E52</code>。工具栏五点色板一键切换并持久化，只替换语义 token、不重建 CST，编辑态与 Undo 栈不受影响。</p>
+</section>
+
+<section>
+  <h2>二、十六屏原型（按功能分组，点击放大）</h2>
+  <h3 class="group">功能全景 · 设计 / 运行 / 调试三线闭环</h3>
+  <div class="grid">
+    <figure><img src="11-function-overview.png" alt="屏⑪ 功能全景"><figcaption><b>屏⑪ 功能全景</b><span>设计 / 运行 / 调试能力矩阵 + 分组索引</span></figcaption></figure>
+  </div>
+  <h3 class="group">分组 1 · 设计 Design（所见即所得编辑）</h3>
+  <div class="grid">
+    <figure><img src="01-design-workspace.png" alt="屏① Design 主工作区"><figcaption><b>屏① Design 主工作区</b><span>单一文档权威源 · 所见即所得</span></figcaption></figure>
+    <figure><img src="02-split-view.png" alt="屏② Split 分屏模式"><figcaption><b>屏② Split 分屏模式</b><span>画布选中 ⇄ DSL 行高亮</span></figcaption></figure>
+    <figure><img src="03-inspector-signals.png" alt="屏③ 属性与信号槽"><figcaption><b>屏③ 属性与信号槽</b><span>catalog 驱动 · 生成 Rust 回调桩</span></figcaption></figure>
+    <figure><img src="12-design-menus.png" alt="屏⑫ 设计组下拉菜单全展开"><figcaption><b>屏⑫ 设计组 · 下拉菜单全展开</b><span>编辑 / 视图 / 预览尺寸 / 缩放对齐 / 护眼主题 / 组件箱</span></figcaption></figure>
+    <figure><img src="13-design-dialogs.png" alt="屏⑬ 设计组弹框与属性下拉全展开"><figcaption><b>屏⑬ 设计组 · 弹框与属性下拉</b><span>信号与槽 4 个下拉 / 属性下拉 / 5 类设计弹框</span></figcaption></figure>
+  </div>
+  <h3 class="group">分组 2 · 运行 Run ／ 分组 3 · 调试 Debug</h3>
+  <div class="grid">
+    <figure><img src="04-run-debug.png" alt="屏④ 运行与设备调试"><figcaption><b>屏④ 运行与设备调试</b><span>校验 → 构建 → 安装 → Logcat/截屏</span></figcaption></figure>
+    <figure><img src="14-run-menus.png" alt="屏⑭ 运行组下拉与弹框全展开"><figcaption><b>屏⑭ 运行组 · 下拉与弹框</b><span>运行菜单 / 运行配置 / 目标设备 / 构建 / 校验门禁</span></figcaption></figure>
+    <figure><img src="15-debug-menus.png" alt="屏⑮ 调试组下拉与弹框全展开"><figcaption><b>屏⑮ 调试组 · 下拉与弹框</b><span>调试菜单 / 断点 / 单步与监视 / Logcat / 设备</span></figcaption></figure>
+  </div>
+  <h3 class="group">分组 4 · 工程与工具 ／ 闭环流程与护眼主题</h3>
+  <div class="grid">
+    <figure><img src="05-new-project-wizard.png" alt="屏⑤ 新建项目向导"><figcaption><b>屏⑤ 新建项目向导</b><span>真实落盘脚手架 · 创建前预检</span></figcaption></figure>
+    <figure><img src="16-tools-menus.png" alt="屏⑯ 工程与工具组下拉与弹框全展开"><figcaption><b>屏⑯ 工程与工具 · 下拉与弹框</b><span>文件 / 工具 / 帮助 / 命令面板 / 向导下拉 / 首选项</span></figcaption></figure>
+    <figure><img src="06-closed-loop-flow.png" alt="屏⑥ 闭环功能流程"><figcaption><b>屏⑥ 闭环功能流程</b><span>7 阶段 + DocStore + 4 条回流</span></figcaption></figure>
+    <figure><img src="07-theme-sage-green.png" alt="屏⑦ 护眼豆沙绿"><figcaption><b>屏⑦ 护眼豆沙绿</b><span>浅色低蓝光</span></figcaption></figure>
+    <figure><img src="08-theme-warm-cream.png" alt="屏⑧ 护眼暖米纸"><figcaption><b>屏⑧ 护眼暖米纸</b><span>暖浅低蓝光</span></figcaption></figure>
+    <figure><img src="09-theme-misty-blue.png" alt="屏⑨ 护眼雾蓝灰"><figcaption><b>屏⑨ 护眼雾蓝灰</b><span>冷调浅色低蓝光</span></figcaption></figure>
+    <figure><img src="10-theme-light-tea.png" alt="屏⑩ 护眼浅茶棕"><figcaption><b>屏⑩ 护眼浅茶棕</b><span>暖调浅色低蓝光</span></figcaption></figure>
+  </div>
+</section>
+
+<section>
+  <h2>三、设计 / 运行 / 调试功能与全下拉弹框索引（按功能分组）</h2>
+  <div class="rules">
+    <div class="rule"><h3 style="color:var(--accent)">分组 1 · 设计 Design（屏⑫ / ⑬）</h3><ul>
+      <li><b>编辑菜单</b>：撤销、重做、剪切、复制、粘贴、复制节点、删除节点、全选、查找节点、按 ID 定位、格式化 DSL、保存当前 .ui</li>
+      <li><b>视图菜单</b>：Design / Split / Code 三模式、组件箱、属性检查器、底部面板、活动栏、网格、辅助线、吸附对齐、缩放、全屏预览</li>
+      <li><b>预览尺寸</b>：桌面 1280×800 / 1920×1080、笔记本 1440×900、平板 1024×768、手机 390×844、自定义</li>
+      <li><b>缩放与对齐</b>：50%–200%、适应画布、重置、六向对齐与双向分布</li>
+      <li><b>护眼主题</b>：暮蓝灰 / 豆沙绿 / 暖米纸 / 雾蓝灰 / 浅茶棕、跟随系统、自定义</li>
+      <li><b>组件箱分类</b>：全部 / 布局容器 / 基础控件 / 输入控件 / 数据展示 / 自定义组件 / 最近使用</li>
+      <li><b>信号与槽弹框</b>：Sender / Signal / Receiver / Slot 四个下拉候选 + 生成 Rust 回调桩</li>
+      <li><b>属性下拉</b>：单位、对齐、字号、字体、圆角、可见性；<b>设计弹框</b>：查找替换、批量属性、资源清单、自定义组件、i18n 词条</li>
+    </ul></div>
+    <div class="rule"><h3 style="color:var(--ok)">分组 2 · 运行 Run（屏⑭）</h3><ul>
+      <li><b>运行菜单</b>：试运行预览、运行、调试、停止、热重载、保留视图状态、运行配置管理、启动参数</li>
+      <li><b>运行配置</b>：Desktop <code>cargo run</code>、Android <code>cargo apk + adb install</code>、Web 本地服务、试运行预览、自定义命令</li>
+      <li><b>目标设备</b>：本地桌面、emulator-5554、USB 真机、Web 浏览器；离线自动回退本地桌面</li>
+      <li><b>构建菜单</b>：DSL 校验、catalog 校验、Cargo Check、构建当前目标、清理缓存、查看产物、导出安装包</li>
+      <li><b>运行前校验门禁</b>：错误阻断并定位首个问题、警告可忽略并继续</li>
+      <li><b>构建输出 / 运行日志</b>：5 步流水线、日志级别、热重载监听、产物路径、设备截屏</li>
+    </ul></div>
+    <div class="rule"><h3 style="color:var(--purple)">分组 3 · 调试 Debug（屏⑮）</h3><ul>
+      <li><b>调试菜单</b>：启动调试 F5、附加到进程、停止、切换断点 F9、管理断点、继续 F8、暂停、单步跳过 F10、单步进入 F11、单步跳出、调试控制台、热重载并继续</li>
+      <li><b>调试配置</b>：Desktop 本地、Android adb、Web 浏览器、附加进程、编辑调试配置；断点同时映射 .ui 节点与 Rust 行</li>
+      <li><b>断点管理弹框</b>：断点列表、启用/禁用、条件表达式、命中次数、添加/删除/清除、定位源码</li>
+      <li><b>执行控制与观测面板</b>：变量监视 Local/State/Props、调用栈、线程、表达式求值、双击栈帧回跳画布</li>
+      <li><b>Logcat 下拉</b>：Verbose/Debug/Info/Warn/Error/Assert、PID/Tag/关键字过滤、仅当前进程、导出</li>
+      <li><b>设备选择器与截屏弹框</b>：设备列表、刷新截屏/旋转、点击坐标映射画布节点、安装卸载、结束进程</li>
+    </ul></div>
+    <div class="rule"><h3 style="color:var(--warn)">分组 4 · 工程与工具（屏⑯）</h3><ul>
+      <li><b>文件菜单</b>：新建项目、打开项目、打开最近项目、新建 .ui、保存、全部保存、另存为、关闭标签、退出</li>
+      <li><b>工具菜单</b>：i18n 检查、资源清单校验、catalog 管理、命令面板、格式化 DSL、导入旧版 .ui、导出设计稿、SDK 检测、首选项</li>
+      <li><b>帮助菜单</b>：快速上手、DSL 语法参考、快捷键一览、catalog 文档、检查更新、关于</li>
+      <li><b>命令面板 Ctrl+K</b>：切换主题、运行、打开信号槽、切换分屏、管理断点、新建项目、校验全部 .ui、打开 Logcat</li>
+      <li><b>向导下拉</b>：应用模板、默认运行目标、项目位置；<b>首选项弹框</b>：外观 / 编辑器 / 运行与调试 / 工具链路径</li>
+    </ul></div>
+  </div>
+</section>
+
+<section>
+  <h2>四、能闭环的功能流程（参考 Qt Creator / Android Studio 所见即所得）</h2>
+  <div class="steps">
+    <div class="step"><div class="no">01</div><div class="t">新建 / 打开工程</div><div class="d">向导真实落盘 Cargo.toml、src、assets/ui、locales，预检通过后打开工作台</div></div>
+    <div class="step"><div class="no">02</div><div class="t">载入 DocStore</div><div class="d">按绝对路径索引 .ui，解析 UiDocument/CST 为权威树</div></div>
+    <div class="step"><div class="no">03</div><div class="t">Design / Split / Code</div><div class="d">拖控件、改属性、编辑 DSL 双向同步；属性由 catalog 元数据驱动</div></div>
+    <div class="step"><div class="no">04</div><div class="t">校验与诊断</div><div class="d">DSL + catalog + 资源 + i18n 聚合到问题面板，点击直达节点/行</div></div>
+    <div class="step"><div class="no">05</div><div class="t">即时预览 / 运行</div><div class="d">试运行不落盘；正式运行按 Desktop / Android / Web 分流</div></div>
+    <div class="step"><div class="no">06</div><div class="t">设备调试</div><div class="d">Logcat、截屏、热重载与问题面板双向定位</div></div>
+    <div class="step"><div class="no">07</div><div class="t">保存与交付</div><div class="d">CST 幂等规范化写回当前 .ui，打包可运行产物</div></div>
+  </div>
+  <div class="hub"><b>DocStore · 单一文档权威源</b><span class="tag">绝对路径寻址</span>：UiDocument/CST 无损往返（to_styled 幂等）；统一脏态与跨 Design/Code 的单一 Undo/Redo 栈；文件监听与保存回写，外部改动自动同步画布与编辑器。</div>
+  <div class="rules">
+    <div class="rule"><h3 style="color:var(--err)">校验失败回流</h3><ul><li>问题面板聚合 DSL / catalog / i18n 诊断</li><li>任意诊断点击直达画布节点或代码行</li><li>错误未清零时运行按钮禁用并给出原因</li></ul></div>
+    <div class="rule"><h3 style="color:var(--ok)">运行目标分流</h3><ul><li>Desktop：cargo run 本地窗口</li><li>Android：打包 → 安装 → 启动 + logcat/截屏</li><li>Web：本地服务预览；三端共用同一 .ui</li><li>设备离线自动回退本地桌面预览</li></ul></div>
+    <div class="rule"><h3 style="color:var(--purple)">保存与交付回流</h3><ul><li>Ctrl+S → CST 规范化写回当前打开的 .ui</li><li>运行中目标热重载，画布与代码同步</li><li>产物路径与运行日志可一键打开</li></ul></div>
+    <div class="rule"><h3 style="color:var(--accent)">护眼换肤回流</h3><ul><li>暮蓝灰 · 豆沙绿 · 暖米纸 · 雾蓝灰 · 浅茶棕</li><li>低蓝光、低对比眩光，避开纯黑与纯白</li><li>五点色板一键切换并持久化，画布同步换肤</li><li>五种模式正文对比度与可读性达标，无脏色残留</li></ul></div>
+  </div>
+</section>
+
+<section>
+  <h2>五、现有 designer 需打通的核心断点</h2>
+  <div class="rule"><ul>
+    <li><b>文档上下文断裂</b>：<code>mode_designer()</code> 不传当前文件路径，<code>save_canvas()</code> 固定写 <code>canvas.ui</code>；<code>ui/main</code> 与 <code>ui/designer</code> 的文档、脏态、Undo 栈完全隔离。</li>
+    <li><b>向导不落盘</b>：<code>wizard.rs</code> 用定时模拟进度，工程根回退到不存在的 <code>~/Projects/&lt;name&gt;</code>。</li>
+    <li><b>校验与运行断点</b>：问题面板为种子模拟诊断；<code>on_build</code>/<code>on_run</code> 强依赖 adb 与在线设备，桌面 <code>cargo run</code> 执行器已移除。</li>
+    <li><b>运行预览名不副实</b>：<code>toggle_run_mode</code> 仅关闭画布取点覆盖层做同进程试穿，未绑定目标业务视图回调。</li>
+    <li><b>属性与导航不一致</b>：右栏 17 个硬编码 Input 非 catalog 驱动；设计器自带重复标题栏与独立最近项目列表。</li>
+  </ul></div>
+  <p class="sub">建议落地顺序：① DocStore + 当前文件路径透传 + 统一 Undo → ② 合并 ui/main 与 ui/designer 为单一主壳三模式 + catalog 驱动属性 → ③ 真实校验器与问题面板 → ④ 向导落盘 + 恢复桌面执行器 → ⑤ 业务回调桩 + 热重载联动 + 主题 token 化。</p>
+</section>
+</main>
+<div id="lightbox" onclick="this.style.display='none'"><span>×</span><img id="lbimg" src="" alt="原型大图"></div>
+<script>
+const names = { dusk:"暮蓝灰", sage:"豆沙绿", cream:"暖米纸", mist:"雾蓝灰", tea:"浅茶棕" };
+document.querySelectorAll('.dot').forEach(b => b.addEventListener('click', () => {
+  document.documentElement.dataset.theme = b.dataset.t;
+  document.getElementById('themeName').textContent = names[b.dataset.t];
+  document.querySelectorAll('.dot').forEach(x => x.classList.toggle('active', x === b));
+  localStorage.setItem('huiyu-proto-theme', b.dataset.t);
+}));
+const saved = localStorage.getItem('huiyu-proto-theme');
+if (saved && names[saved]) document.querySelector('.dot[data-t="' + saved + '"]').click();
+document.querySelectorAll('figure img').forEach(img => img.addEventListener('click', () => {
+  document.getElementById('lbimg').src = img.src;
+  document.getElementById('lightbox').style.display = 'flex';
+}));
+</script>
+</body>
+</html>

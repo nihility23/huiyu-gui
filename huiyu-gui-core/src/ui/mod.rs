@@ -14,6 +14,7 @@ pub mod parse_cache;
 pub mod style_sheet;
 pub mod gradient_util;
 pub mod attr_parse;
+pub mod diagnostics;
 pub mod persistent_layer;
 pub mod component_registry;
 pub mod custom_widget;

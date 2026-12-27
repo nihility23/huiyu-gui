@@ -310,9 +310,8 @@ impl FloatLayout {
                     }
                     return true;
                 }
-            // TextArea：聚焦并开始拖拽选区
-            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
-                && !textarea.is_readonly {
+            // TextArea：聚焦并开始拖拽选区（readonly 只读框同样可框选/复制）
+            if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     textarea.set_focused(true);
                     textarea.start_drag_selection(mx, my, render);
                     self.focused_child = Some(wp.clone());
@@ -1099,6 +1098,34 @@ impl Widget for FloatLayout {
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
     }
+
+    // ===== 0.1.8 · F3：浮层内容子件临时主表化（与 Dialog/Drawer 同口径）=====
+    // 此前 FloatLayout 仅用 `hit_content_child` 的 downcast 白名单转发 7 类子件，
+    // 弹框内的 Select/Dropdown/Tooltip 等自绘 Overlay 子件无法展开与命中。
+    // 交出全部内容子件后，`WidgetRegistry::begin_host_scope` 在事件派发期间把子件
+    // 临时换入主表，通用链（含内嵌 Overlay 冒泡注册/注销）零改动即可服务全部组件。
+
+    fn host_content_children(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
+        self.children.iter().map(|fc| (fc.id, fc.widget.clone())).collect()
+    }
+
+    fn host_content_hit(&self, x: f32, y: f32) -> bool {
+        if !self.is_visible || self.collapsed {
+            return false;
+        }
+        self.children.iter().any(|fc| {
+            let cx = self.x + fc.base_x;
+            let cy = self.y + fc.base_y;
+            x >= cx && x <= cx + fc.w && y >= cy && y <= cy + fc.h
+        })
+    }
+
+    fn host_panel_contains(&self, x: f32, y: f32) -> bool {
+        self.is_visible
+            && x >= self.x && x <= self.x + self.width
+            && y >= self.y && y <= self.y + self.height
+    }
+
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
     fn render(&self, _render: &mut dyn Render) {
@@ -1521,5 +1548,32 @@ mod tests {
         let w = w.lock().unwrap();
         let (sw, sh) = w.get_size();
         assert_eq!((sw, sh), (150.0, 20.0), "内容子件应按 min-width/max-height 夹取，实际 ({sw},{sh})");
+    }
+
+    /// 0.1.8 · F3：FloatLayout 内容子件（以 Select 为例）可经宿主作用域进入主表，
+    /// 从而复用通用分发链与内嵌 Overlay 冒泡注册（弹框内下拉/提示不再失效）。
+    #[test]
+    fn float_layout_exposes_host_hooks_for_nested_overlay_children() {
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        let mut sel = Component::new("Select".to_string());
+        sel.id = 8801;
+        sel.attributes.insert("width".to_string(), px(120.0));
+        sel.attributes.insert("height".to_string(), px(32.0));
+        let mut host = Component::new("FloatLayout".to_string());
+        host.children.push(sel);
+
+        let mut f = FloatLayout::new(20.0, 30.0, 300.0, 200.0);
+        f.show();
+        f.build_content_children(&host, 20.0, 30.0, 300.0, 200.0);
+        assert_eq!(f.host_content_children().len(), 1);
+        assert!(f.host_content_hit(30.0, 40.0), "子件矩形内应命中作用域");
+        assert!(!f.host_content_hit(250.0, 180.0), "面板留白不应进入子件作用域");
+        assert!(f.host_panel_contains(250.0, 180.0), "滚轮/悬停按面板矩形判定");
+        f.hide();
+        assert!(!f.host_content_hit(30.0, 40.0), "隐藏后不应命中子件作用域");
     }
 }

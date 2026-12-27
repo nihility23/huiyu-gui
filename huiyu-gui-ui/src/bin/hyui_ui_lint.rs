@@ -1,10 +1,11 @@
-//! `hyui-ui-lint`（§29 建议 2）：目录级 `.ui` 结构体检工具，供 CI 一行调用。
+//! `hyui-ui-lint`（§29 建议 2，0.1.8 升级为结构化多诊断）：目录级 `.ui` 体检工具，供 CI 一行调用。
 //!
-//! 对给定目录（可多个，缺省为当前目录）递归收集全部 `*.ui` 文件，逐个执行与
-//! `#[view]` / `check_ui!` 完全同口径的校验：`@include` 展开 + 花括号配平 +
-//! `{{…}}` 插值闭合（`validate_layout_structure`，走运行期同一个 logos 词法器）。
+//! 对给定目录（可多个，缺省为当前目录）递归收集全部 `*.ui` 文件，逐个执行
+//! [`huiyu_gui_ui::tree::diagnostics::diagnose_source`]（结构 + CST 层统一诊断），
+//! 一次打印**全部** `行:列 [级别][码] 原因（建议）`，而非首错即返；带 catalog 语义的
+//! 完整诊断由 `huiyu_gui_core::ui::diagnostics::diagnose_ui` 提供，二者共享 [`Diagnostic`] 契约。
 //!
-//! 任何文件校验失败即打印「文件 + 行号 + 成因」并以非 0 退出码结束；全部通过退出 0。
+//! 任何文件存在 Error 即打印并以非 0 退出码结束；全部通过退出 0。
 //!
 //! 用法：
 //! ```text
@@ -14,6 +15,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use huiyu_gui_ui::tree::diagnostics::{Diagnostics, diagnose_source};
 
 fn collect_ui_files(root: &Path, out: &mut Vec<PathBuf>) {
     let entries = match std::fs::read_dir(root) {
@@ -38,15 +41,10 @@ fn collect_ui_files(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn check_one(path: &Path) -> Result<(), String> {
+fn check_one(path: &Path) -> Result<Diagnostics, String> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("读取失败: {}", e))?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut deps = Vec::new();
-    let expanded = huiyu_gui_ui::tree::include::expand_includes_with_deps(&content, base_dir, &mut deps)
-        .map_err(|e| format!("@include 展开失败: {}", e))?;
-    huiyu_gui_ui::tree::tokenizer::validate_layout_structure(&expanded)
-        .map_err(|e| format!("结构校验失败: {}", e))
+    Ok(diagnose_source(&content).with_file(path.to_string_lossy().to_string()))
 }
 
 fn main() -> ExitCode {
@@ -54,9 +52,8 @@ fn main() -> ExitCode {
     let roots: Vec<PathBuf> = if roots.is_empty() {
         vec![PathBuf::from(".")]
     } else {
-        roots.iter().map(PathBuf::from).collect()
+        roots.iter().map(|p| PathBuf::from(p)).collect()
     };
-
     let mut files = Vec::new();
     for root in &roots {
         if root.is_file() {
@@ -73,9 +70,18 @@ fn main() -> ExitCode {
     }
 
     let mut failed = 0usize;
+    let mut total_diags = 0usize;
     for f in &files {
         match check_one(f) {
-            Ok(()) => {}
+            Ok(diags) => {
+                total_diags += diags.len();
+                if diags.has_errors() {
+                    failed += 1;
+                }
+                for d in &diags.items {
+                    println!("[{}] {}", if d.is_error() { "FAIL" } else { "WARN" }, d);
+                }
+            }
             Err(e) => {
                 failed += 1;
                 eprintln!("[FAIL] {}: {}", f.display(), e);
@@ -84,13 +90,8 @@ fn main() -> ExitCode {
     }
 
     eprintln!(
-        "[hyui-ui-lint] 共 {} 个 .ui 文件，{} 个失败",
-        files.len(),
-        failed
+        "[hyui-ui-lint] 共 {} 个 .ui 文件，{} 个失败，{} 条诊断",
+        files.len(), failed, total_diags
     );
-    if failed > 0 {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
+    if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }

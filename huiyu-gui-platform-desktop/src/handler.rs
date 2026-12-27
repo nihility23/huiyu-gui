@@ -1385,9 +1385,18 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 }
                 if pressed {
                     if let Some(sender) = &app.ui_sender {
-                        // 采集修饰键快照，随按键事件下发供快捷键判定
                         let mods = app.current_modifiers;
-                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), event.logical_key, mods)));
+                        // 采集修饰键快照，随按键事件下发供快捷键判定。
+                        // winit 0.30 的 KeyEvent.text 是本次按键的权威可打印文本：在 Unicode
+                        // 注入、部分键盘布局与输入法路径下 logical_key 会是 Unidentified(Windows(..))
+                        // 或 Named(Process)，旧实现只发 logical_key 会把字符彻底丢掉。按下有文本时
+                        // 统一以 Key::Character(text) 下发，保证 to_text/编辑链拿到正确字符；
+                        // 无文本（功能键、导航键、组合键）才回退 logical_key。
+                        let logical_key = event.text.as_ref()
+                            .filter(|t| t.chars().any(|c| !c.is_control()))
+                            .map(|t| Key::Character(t.clone()))
+                            .unwrap_or_else(|| event.logical_key.clone());
+                        let _ = sender.send(UiMessage::InnerEvent(window_id.into(), InnerEvent::KeyPressEvent(window_id.into(), logical_key, mods)));
                     }
                 } else {
                     // 松键：下发 KeyReleaseEvent 供聚焦输入组件派发 @keyup（携带修饰键快照，

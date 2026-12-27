@@ -3534,15 +3534,31 @@ impl Application {
                 let ctrl_cmd: Option<String> = if mods.ctrl && !mods.alt {
                     match &key {
                         Key::Character(s) => {
-                            s.chars().next().map(|c| format!("Ctrl+{}", c.to_ascii_lowercase()))
+                            s.chars().next().map(|c| {
+                                if c == ' ' {
+                                    // 中文输入法常占用 Ctrl+Space，组件层同时接受 Ctrl+J 备用键。
+                                    "Ctrl+Space".to_string()
+                                } else {
+                                    format!("Ctrl+{}", c.to_ascii_lowercase())
+                                }
+                            })
                         }
+                        // 空格在 winit 中是 NamedKey::Space，to_text() 会返回 " "；
+                        // Ctrl+Space 作为「唤出代码提示」命令下发，避免插入空格。
+                        Key::Named(NamedKey::Space) => Some("Ctrl+Space".to_string()),
                         _ => None,
                     }
                 } else {
                     None
                 };
                 // 编辑命令通道仍用规范键名字符串；与组合键枚举共用一份基础键映射。
-                let named = named_shortcut_key(&key).map(|k| k.canonical());
+                // 组件命令（如 Ctrl+Space 唤出提示）优先于通用键名映射：否则 Space 会先被
+                // 编成 "Space" 走 named 分支，Ctrl+Space 的组合语义与字符输入双双丢失。
+                let named = if ctrl_cmd.is_some() {
+                    None
+                } else {
+                    named_shortcut_key(&key).map(|k| k.canonical())
+                };
                 let input_chars: Vec<char> = if named.is_some() || ctrl_cmd.is_some() {
                     Vec::new()
                 } else {
@@ -3708,24 +3724,37 @@ impl Application {
                         win.view_id
                     };
 
-                    let mut widget_events = Vec::new();
-                    if let Some(view_id) = view_id {
-                        // 拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
-                        let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
-                        if blocking_hit.is_none()
-                            && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                                let mut registry = widget_registry.lock().unwrap();
-                                widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
-                            }
+                    // 与 MousePressedEvent 同口径的「主视图 + 收件常驻层」双轨派发：
+                    // 以常驻层挂载的工作台主 UI，其 Tab/Code 双击此前只发主视图而漏接。
+                    // 拦截型覆盖层命中时仍由该层独占（不穿透误命内容）。
+                    let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), view_id, pos.x, pos.y);
+                    let mut dbclick_events: Vec<(u64, Event)> = Vec::new();
+                    let dispatch_to = |target_id: u64, out: &mut Vec<(u64, Event)>| {
+                        if let Some(reg) = WidgetFactory::get_widget_registry_sync(target_id) {
+                            let mut registry = reg.lock().unwrap();
+                            out.extend(registry.handle_mouse_dbclick(pos.x, pos.y)
+                                .into_iter().map(|ev| (target_id, ev)));
+                        }
+                    };
+                    if let Some(overlay_id) = blocking_hit {
+                        dispatch_to(overlay_id, &mut dbclick_events);
+                    } else {
+                        if let Some(vid) = view_id {
+                            dispatch_to(vid, &mut dbclick_events);
+                        }
+                        let rail_recipients = view_id
+                            .map(|v| WidgetFactory::event_recipient_ids_for(Some(window_id), v))
+                            .unwrap_or_else(crate::ui::persistent_layer::event_recipient_ids);
+                        for rail_id in rail_recipients {
+                            dispatch_to(rail_id, &mut dbclick_events);
+                        }
                     }
 
                     Self::render_dirty_window(windows, window_id).await;
 
-                    if !widget_events.is_empty() {
-                        if let Some(view_id) = view_id {
-                            for widget_event in widget_events {
-                                WidgetFactory::dispatch_event(view_id, widget_event).await;
-                            }
+                    if !dbclick_events.is_empty() {
+                        for (target_id, widget_event) in dbclick_events {
+                            WidgetFactory::dispatch_event(target_id, widget_event).await;
                         }
                         Self::render_dirty_window(windows, window_id).await;
                     }

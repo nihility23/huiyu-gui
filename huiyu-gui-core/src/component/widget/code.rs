@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -151,6 +152,34 @@ const C_TYPES: &[&str] = &[
 
 /// JSON 字面量关键字（true/false/null）。JSON 的键由字符串+冒号识别（见 `tokenize` 字符串分支）。
 const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
+
+/// Huiyu .ui DSL 常用属性/事件词（供 UI 语言代码提示）。
+const UI_ATTR_KEYWORDS: &[&str] = &[
+    "id", "width", "height", "min-width", "min-height", "max-width", "max-height",
+    "background-color", "color", "font-size", "font-family", "text", "language",
+    "padding", "space", "margin", "visible", "readonly", "word-wrap",
+    "show-line-numbers", "scroll-on-set", "code-completion", "breakpoint-gutter", "layout", "orientation",
+    "match_parent", "wrap_content", "drop-target", "draggable",
+    "on-click", "on-input", "on-change", "on-cursorchange", "on-breakpoint", "on-select", "on-confirm",
+];
+
+/// Cargo.toml 常用键名（供 TOML 语言代码提示）。
+const TOML_KEYWORDS: &[&str] = &[
+    "name", "version", "edition", "authors", "description", "dependencies",
+    "dev-dependencies", "build-dependencies", "features", "default", "path",
+    "workspace", "members", "resolver", "true", "false",
+];
+
+/// 代码提示浮层状态（纯内存态，不序列化、不入 DSL）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionState {
+    /// 触发补全时正在输入的前缀（用于接受候选时回滚替换）。
+    pub prefix: String,
+    /// 当前候选列表（已按相关性排序）。
+    pub items: Vec<String>,
+    /// 当前高亮候选下标。
+    pub selected: usize,
+}
 
 ///  smart Home：行内首个非空白字符的列（0 基）；整行空白（含纯空行）返回 0。
 /// 纯函数，供 core 单测。
@@ -540,6 +569,8 @@ pub struct Code {
     pub show_line_numbers: bool,
     /// 是否只读（Phase 2 恒为真，仅影响后续编辑能力）。
     pub readonly: bool,
+    /// 是否启用代码提示 / 自动补全（DSL `code-completion: true|false`，默认开）。
+    pub completion_enabled: bool,
     /// 纵向滚动偏移（逻辑像素）。
     pub scroll_y: f32,
     /// 等宽字体族名。
@@ -595,6 +626,12 @@ pub struct Code {
     /// 诊断标记行集（0 基）。gutter 画圆点标记、对应行文字下方画波浪下划线。
     /// 由宿主经 [`Code::set_diagnostics`] 灌入（复用问题面板数据源的错误行）。
     pub diagnostic_lines: std::collections::HashSet<usize>,
+    /// 断点行集合（0 基）。行号槽左缘绘制红色圆点；点击行号槽切换并派发 `@breakpoint`。
+    pub breakpoint_lines: std::collections::HashSet<usize>,
+    /// 是否启用行号槽点击切换断点（DSL `breakpoint-gutter: true|false`）。
+    pub breakpoint_gutter: bool,
+    /// 最近一次行号槽点击切换的断点行（1 基），供宿主回调读取。
+    pub last_breakpoint_line: Option<usize>,
     ///  残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
     /// 等宽字体下仅凭三者即可在交互期无 render 反算「屏幕坐标 ↔ `(行, 列)`」，
     /// 与 [`Code::set_cursor_from_click`] 同一口径；`None` = 尚未渲染、未就绪。
@@ -602,6 +639,8 @@ pub struct Code {
     /// 按行文本缓存的分词着色结果（Phase 6 性能：滚动/重绘时相同行零重分词，仅语言切换整体失效）。
     /// `Box<dyn Widget>` 仅需 `Send`（`String`/`TokenKind` 皆 `Send`），`RefCell` 承载 `&self` 渲染路径的内部可变。
     token_cache: RefCell<HashMap<String, Vec<(String, TokenKind)>>>,
+    /// 代码提示浮层当前状态；`None` = 未显示。
+    completion: Option<CompletionState>,
 }
 
 impl Code {
@@ -618,6 +657,10 @@ impl Code {
             tab_size: 4,
             show_line_numbers: true,
             readonly: true,
+            completion_enabled: true,
+            breakpoint_lines: std::collections::HashSet::new(),
+            breakpoint_gutter: true,
+            last_breakpoint_line: None,
             scroll_y: 0.0,
             font_family: "Consolas".to_string(),
             id: String::new(),
@@ -651,6 +694,7 @@ impl Code {
             diagnostic_lines: std::collections::HashSet::new(),
             dnd_geom: RefCell::new(None),
             token_cache: RefCell::new(HashMap::new()),
+            completion: None,
         }
     }
 
@@ -803,9 +847,12 @@ impl Code {
 
     // ===== Phase 3：编辑能力（光标 / 增删改），仅在 `!readonly` 且聚焦时生效 =====
 
-    /// 设置聚焦态（由点击/失焦路由调用）。
+    /// 设置聚焦态（由点击/失焦路由调用）。失焦即收起代码提示浮层。
     pub fn set_focused(&mut self, focused: bool) {
         self.is_focused = focused;
+        if !focused {
+            self.close_completion();
+        }
     }
 
     /// 文本按 `\n` 拆为可拥有所有权的行向量。
@@ -819,9 +866,222 @@ impl Code {
     }
 
     /// 编辑后同步：高亮当前行 = 光标行，并滚动使光标可见。
+    /// 任何编辑/光标移动都先收起提示浮层；后续仅由字符输入或 `Ctrl+Space` 重新打开。
     fn after_edit(&mut self) {
         self.current_line = self.cursor_line;
         self.ensure_cursor_visible();
+        self.close_completion();
+    }
+
+    // ===== 代码提示 / 自动补全 =====
+
+    /// 收起代码提示浮层。
+    pub fn close_completion(&mut self) {
+        self.completion = None;
+    }
+
+    /// 当前提示浮层是否可见（供测试与宿主查询）。
+    pub fn is_completion_open(&self) -> bool {
+        self.completion.is_some()
+    }
+
+    /// 当前提示候选与高亮下标（只读快照，供测试与宿主查询）。
+    pub fn completion_snapshot(&self) -> Option<(Vec<String>, usize)> {
+        self.completion.as_ref().map(|s| (s.items.clone(), s.selected))
+    }
+
+    /// 当前语言对应的静态候选词表（关键字 / 属性 / 字面量）。
+    fn static_candidates(&self) -> &'static [&'static str] {
+        match self.lang {
+            CodeLang::Rust => RUST_KEYWORDS,
+            CodeLang::Ui => UI_ATTR_KEYWORDS,
+            CodeLang::Toml => TOML_KEYWORDS,
+            CodeLang::Json => JSON_KEYWORDS,
+            CodeLang::CCpp => C_KEYWORDS,
+            CodeLang::Plain => &[],
+        }
+    }
+
+    /// 当前语言对应的类型候选词表。
+    fn type_candidates(&self) -> &'static [&'static str] {
+        match self.lang {
+            CodeLang::Rust => RUST_TYPES,
+            CodeLang::Ui => UI_TYPES,
+            CodeLang::Toml => &[],
+            CodeLang::Json => &[],
+            CodeLang::CCpp => C_TYPES,
+            CodeLang::Plain => &[],
+        }
+    }
+
+    /// 从当前文档中收集标识符（自后向前，最近输入的优先），与静态表一同作为补全源。
+    fn document_identifiers(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for line in self.text.lines().rev() {
+            let mut word = String::new();
+            for c in line.chars().chain(std::iter::once(' ')) {
+                if Self::is_word_char(c) {
+                    word.push(c);
+                } else {
+                    if word.len() >= 2 && !word.chars().all(|x| x.is_ascii_digit()) && seen.insert(word.clone()) {
+                        out.push(std::mem::take(&mut word));
+                    } else {
+                        word.clear();
+                    }
+                }
+            }
+            if out.len() >= 48 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// 生成候选：关键字/属性 → 当前文档标识符 → 类型，按前缀不区分大小写过滤并去重。
+    /// 结果上限 12 条，兼顾浮层展示与上下键遍历。
+    pub fn completion_candidates(&self, prefix: &str) -> Vec<String> {
+        let needle = prefix.to_ascii_lowercase();
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        let mut push = |s: &str| {
+            // 排除正在输入的前缀自身（否则按 Enter 等于没补全）。
+            if !prefix.is_empty() && s.eq_ignore_ascii_case(prefix) {
+                return;
+            }
+            if !needle.is_empty() && !s.to_ascii_lowercase().starts_with(&needle) {
+                return;
+            }
+            if seen.insert(s.to_string()) {
+                items.push(s.to_string());
+            }
+        };
+        for s in self.static_candidates() {
+            push(s);
+        }
+        for s in self.document_identifiers() {
+            push(&s);
+        }
+        for s in self.type_candidates() {
+            push(s);
+        }
+        items.truncate(12);
+        items
+    }
+
+    /// 光标左侧当前正在输入的标识符前缀；光标前不是词字符时返回 `None`。
+    fn current_word_prefix(&self) -> Option<String> {
+        let lines = self.owned_lines();
+        let line = lines.get(self.cursor_line)?;
+        let chars: Vec<char> = line.chars().collect();
+        let col = self.cursor_col.min(chars.len());
+        let mut start = col;
+        while start > 0 && Self::is_word_char(chars[start - 1]) {
+            start -= 1;
+        }
+        if start == col {
+            None
+        } else {
+            Some(chars[start..col].iter().collect())
+        }
+    }
+
+    /// 输入字符后自动刷新提示：仅当光标正处于标识符词尾时生成候选；其余情况保持收起。
+    fn refresh_completion(&mut self) {
+        self.close_completion();
+        if !self.completion_enabled || self.readonly {
+            return;
+        }
+        let Some(prefix) = self.current_word_prefix() else { return };
+        if prefix.chars().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let items = self.completion_candidates(&prefix);
+        if !items.is_empty() {
+            self.completion = Some(CompletionState { prefix, items, selected: 0 });
+        }
+    }
+
+    /// 显式唤出提示（`Ctrl+Space`）：即使前缀为空也展示当前语言的首批候选。
+    pub fn trigger_completion(&mut self) -> bool {
+        if !self.completion_enabled || self.readonly {
+            return false;
+        }
+        let prefix = self.current_word_prefix().unwrap_or_default();
+        let items = self.completion_candidates(&prefix);
+        if items.is_empty() {
+            self.close_completion();
+            return false;
+        }
+        self.completion = Some(CompletionState { prefix, items, selected: 0 });
+        true
+    }
+
+    /// 移动提示浮层高亮项；`delta` 为 ±1，循环取模。
+    pub fn move_completion_selection(&mut self, delta: i32) -> bool {
+        let Some(st) = self.completion.as_mut() else { return false };
+        if st.items.is_empty() {
+            return false;
+        }
+        let len = st.items.len() as i32;
+        st.selected = (st.selected as i32 + delta).rem_euclid(len) as usize;
+        true
+    }
+
+    /// 接受当前高亮候选：回滚并替换正在输入的前缀，随后收起浮层。
+    pub fn accept_completion(&mut self) -> bool {
+        let Some((item, prefix_len)) = self.completion.as_ref()
+            .and_then(|st| st.items.get(st.selected).map(|s| (s.clone(), st.prefix.chars().count())))
+        else { return false };
+        self.close_completion();
+        // insert_str 为「在光标处插入、保留光标后原文」，故先逐字符删掉正在输入的前缀再插入候选。
+        for _ in 0..prefix_len {
+            if !self.backspace() {
+                break;
+            }
+        }
+        self.insert_str(&item);
+        self.close_completion();
+        true
+    }
+
+    /// 在光标处绘制代码提示浮层（内容裁剪之外、最顶层）。空间不足时自动向上翻转。
+    fn render_completion(&self, render: &mut dyn Render, lh: f32, content_x: f32) {
+        let Some(st) = self.completion.as_ref() else { return };
+        if st.items.is_empty() || !self.completion_enabled {
+            return;
+        }
+        let font = Font::new(self.font_family.clone(), self.font_size);
+        let row_h = lh.max(18.0);
+        let max_visible = 8usize;
+        let visible = st.items.len().min(max_visible);
+        let offset = if st.selected >= max_visible { st.selected - max_visible + 1 } else { 0 };
+        let max_text_w = st.items[offset..offset + visible].iter()
+            .map(|s| render.get_text_width_font(s, self.font_size, &self.font_family, false, false))
+            .fold(0.0_f32, f32::max);
+        let popup_w = (max_text_w + 24.0).clamp(140.0, (self.width - 16.0).max(140.0));
+        let popup_h = visible as f32 * row_h + 8.0;
+        let anchor_y = self.y + self.cursor_line as f32 * lh - self.scroll_y;
+        let mut top = anchor_y + lh;
+        if top + popup_h > self.y + self.height {
+            top = (anchor_y - popup_h).max(self.y + 2.0);
+        }
+        let left = (content_x + 4.0)
+            .min(self.x + self.width - popup_w - 2.0)
+            .max(self.x + 2.0);
+        // 1px 边框 + 深色底，避免与护眼主题编辑区融在一起。
+        Self::draw_rect(render, left - 1.0, top - 1.0, popup_w + 2.0, popup_h + 2.0, Color::rgb(96, 120, 152));
+        Self::draw_rect(render, left, top, popup_w, popup_h, Color::rgb(34, 38, 46));
+        for i in 0..visible {
+            let idx = offset + i;
+            let row_top = top + 4.0 + i as f32 * row_h;
+            if idx == st.selected {
+                Self::draw_rect(render, left + 2.0, row_top, popup_w - 4.0, row_h, Color::rgb(52, 92, 142));
+            }
+            let baseline = row_top + (row_h - self.font_size) * 0.5;
+            let color = if idx == st.selected { Color::rgb(255, 255, 255) } else { self.fg };
+            Self::draw_text(render, left + 10.0, baseline, &st.items[idx], &font, color);
+        }
     }
 
     /// 把光标滚动进可视区（纵向）。
@@ -871,6 +1131,10 @@ impl Code {
         self.cursor_col += 1;
         self.set_lines(lines);
         self.after_edit();
+        // 字符输入自动唤出/更新补全；非词字符（空格/标点/换行）保持收起。
+        if Self::is_word_char(c) {
+            self.refresh_completion();
+        }
     }
 
     /// 在光标处插入换行（有非空选区先替换选区）。
@@ -1011,6 +1275,24 @@ impl Code {
         if self.readonly {
             return false;
         }
+        // 提示浮层展开时优先截获选择/确认/取消键，避免误换行或插入缩进。
+        if self.completion.is_some() {
+            match key {
+                "Escape" => {
+                    self.close_completion();
+                    return true;
+                }
+                "ArrowDown" => return self.move_completion_selection(1),
+                "ArrowUp" => return self.move_completion_selection(-1),
+                "Enter" | "Tab" => return self.accept_completion(),
+                _ => {}
+            }
+        }
+        // Ctrl+Space 在中文 Windows 下常被输入法热键吞掉，Ctrl+J 作为无冲突备用手动唤出键；
+        // Ctrl+字母组合在事件层规范为小写（"Ctrl+j"），故此处忽略大小写匹配。
+        if key == "Ctrl+Space" || key.eq_ignore_ascii_case("Ctrl+J") {
+            return self.trigger_completion();
+        }
         match key {
             "Backspace" => self.backspace(),
             "Delete" => self.delete_forward(),
@@ -1078,6 +1360,62 @@ impl Code {
         self.cursor_line = line as usize;
         self.cursor_col = col as usize;
         self.current_line = self.cursor_line;
+    }
+
+    /// 双击选词的字符类：标识符（字母/数字/下划线）整体成词，其余按单字符/标点处理。
+    fn is_word_char(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+
+    /// 双击选词并落光标：光标停到词尾，选区 `[词首, 词尾)`，返回选中文本。
+    /// 双击空白行或行尾时只把光标定位到点击处、清空选区，不误选 neighboring 词。
+    fn select_word_at_pos(&mut self, pos: (usize, usize)) -> Option<String> {
+        let lines = self.owned_lines();
+        let line = lines.get(pos.0)?;
+        let chars: Vec<char> = line.chars().collect();
+        let col = pos.1.min(chars.len());
+        // 点击落在字符右半或行尾时，优先取左侧字符（IDE 语义：落在 "foo|bar" 边界且 col 指向右侧首字符时选右侧词）。
+        let anchor = if col < chars.len() { col } else { col.saturating_sub(1) };
+        let (start, end) = if chars.get(anchor).is_some_and(|c| Self::is_word_char(*c)) {
+            let mut s = anchor;
+            while s > 0 && Self::is_word_char(chars[s - 1]) {
+                s -= 1;
+            }
+            let mut e = anchor + 1;
+            while e < chars.len() && Self::is_word_char(chars[e]) {
+                e += 1;
+            }
+            (s, e)
+        } else if col < chars.len() {
+            (col, col + 1)
+        } else {
+            (col, col)
+        };
+        self.cursor_line = pos.0;
+        self.cursor_col = end;
+        self.current_line = pos.0;
+        self.is_dragging = false;
+        if start == end {
+            self.clear_selection();
+            None
+        } else {
+            self.sel_start = Some((pos.0, start));
+            self.sel_end = Some((pos.0, end));
+            self.get_selected_text().filter(|s| !s.is_empty())
+        }
+    }
+
+    /// 双击选词（带 render 几何，坐标口径与 `set_cursor_from_click` 一致）。
+    pub fn select_word_at(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Option<String> {
+        self.set_cursor_from_click(x, y, render);
+        let pos = (self.cursor_line, self.cursor_col);
+        self.select_word_at_pos(pos)
+    }
+
+    /// 双击选词（无 render 宿主桥，坐标口径与 `caret_at_cached` 一致）。
+    pub fn select_word_at_cached(&mut self, x: f32, y: f32) -> Option<String> {
+        let pos = self.caret_at_cached(x, y)?;
+        self.select_word_at_pos(pos)
     }
 
     // ===== 外部程序化定位（查找跳转等）：按整文档字节偏移落光标并滚动，供 with_widget_by_id 调用 =====
@@ -1160,6 +1498,47 @@ impl Code {
     /// 数据源由宿主提供（复用问题面板 / 构建诊断），组件只按行号呈现。
     pub fn set_diagnostics(&mut self, lines: &[usize]) {
         self.diagnostic_lines = lines.iter().copied().collect();
+    }
+
+    /// 断点回显：灌入断点行号（0 基），行号槽绘制红色圆点。
+    pub fn set_breakpoints(&mut self, lines: impl IntoIterator<Item = usize>) {
+        self.breakpoint_lines = lines.into_iter().collect();
+    }
+
+    /// 切换某行（0 基）断点，返回切后是否处于「已设断点」态。
+    pub fn toggle_breakpoint_line(&mut self, line0: usize) -> bool {
+        if self.breakpoint_lines.remove(&line0) {
+            false
+        } else {
+            self.breakpoint_lines.insert(line0);
+            true
+        }
+    }
+
+    /// 用渲染帧缓存的等宽几何反算点击是否落在行号槽，返回 0 基行号。
+    /// 与 `caret_at_cached` 共用 `dnd_geom`，因此渲染/命中完全同坐标（含滚动偏移）。
+    pub fn breakpoint_line_at_cached(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.breakpoint_gutter || !self.show_line_numbers {
+            return None;
+        }
+        let (_, content_x, lh) = *self.dnd_geom.borrow().as_ref()?;
+        let gutter_w = content_x - self.x;
+        if gutter_w <= 0.0 || lh <= 0.0 {
+            return None;
+        }
+        if x < self.x || x >= content_x || y < self.y || y >= self.y + self.height {
+            return None;
+        }
+        let idx = ((y - self.y + self.scroll_y) / lh).floor() as usize;
+        (idx < self.text.split('\n').count()).then_some(idx)
+    }
+
+    /// 点击行号槽切换断点，命中则返回 1 基行号（未命中行号槽返回 `None`）。
+    pub fn toggle_breakpoint_at_cached(&mut self, x: f32, y: f32) -> Option<usize> {
+        let idx = self.breakpoint_line_at_cached(x, y)?;
+        self.last_breakpoint_line = Some(idx + 1);
+        self.toggle_breakpoint_line(idx);
+        Some(idx + 1)
     }
 
     // ====================  残余：文字选区基座 + 拖拽缓存反算 ====================
@@ -1461,6 +1840,14 @@ impl Code {
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
     }
 
+    fn draw_circle(render: &mut dyn Render, cx: f32, cy: f32, r: f32, color: Color) {
+        if r <= 0.0 {
+            return;
+        }
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Circle(ShapeAttr(Circle::new(cx, cy, r), attr)));
+    }
+
     fn draw_text(render: &mut dyn Render, x: f32, y: f32, s: &str, font: &Font, color: Color) {
         if s.is_empty() {
             return;
@@ -1478,6 +1865,10 @@ struct CodeRuntimeState {
     scroll_y: f32,
     focused: bool,
     collapsed: std::collections::HashSet<usize>,
+    breakpoints: std::collections::HashSet<usize>,
+    /// 已打开的代码提示浮层：回调后整树重建会新建 Code 实例，不回注则
+    /// 手动唤出（Ctrl+Space / Ctrl+j）的候选列表瞬间消失。
+    completion: Option<CompletionState>,
 }
 
 impl Widget for Code {
@@ -1490,6 +1881,8 @@ impl Widget for Code {
             scroll_y: self.scroll_y,
             focused: self.is_focused,
             collapsed: self.collapsed.clone(),
+            breakpoints: self.breakpoint_lines.clone(),
+            completion: self.completion.clone(),
         }))
     }
 
@@ -1506,8 +1899,10 @@ impl Widget for Code {
         self.sel_start = st.selection.0.map(clamp);
         self.sel_end = st.selection.1.map(clamp);
         self.collapsed = st.collapsed.into_iter().filter(|line| *line < lines.len()).collect();
+        self.breakpoint_lines = st.breakpoints.into_iter().filter(|line| *line < lines.len()).collect();
         self.scroll_y = st.scroll_y.clamp(0.0, self.max_scroll());
         self.is_focused = st.focused;
+        self.completion = st.completion;
     }
     // =====  残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
 
@@ -1767,10 +2162,18 @@ impl Widget for Code {
                 let nx = self.x + gutter_w - nw - self.font_size * 0.5;
                 let color = if idx == self.current_line { self.fg } else { self.gutter_fg };
                 Self::draw_text(render, nx, baseline, &num, &font, color);
-                // 错误/警告行在 gutter 左缘画一个红色圆点标记。
+                // 错误/警告行在 gutter 左缘画一个红色方块标记。
                 if self.diagnostic_lines.contains(&idx) {
                     let d = (self.font_size * 0.4).max(4.0);
                     Self::draw_rect(render, self.x + 2.0, top + (lh - d) * 0.5, d, d, Color::rgb(210, 80, 90));
+                }
+                // 断点在行号左侧画醒目的红色实心圆（IDE 口径：点击行号槽可切换）。
+                if self.breakpoint_lines.contains(&idx) {
+                    let r = (self.font_size * 0.32).max(3.5);
+                    let cx = self.x + (gutter_w * 0.30).max(r + 3.0);
+                    let cy = top + lh * 0.5;
+                    Self::draw_circle(render, cx, cy, r, Color::rgb(232, 82, 92));
+                    Self::draw_circle(render, cx, cy, r * 0.36, Color::rgb(255, 232, 232));
                 }
             }
             render.pop_clip();
@@ -1787,6 +2190,9 @@ impl Widget for Code {
             let bar_w = 8.0;
             Self::draw_rect(render, self.x + self.width - bar_w - 1.0, thumb_y, bar_w, thumb_h, self.scrollbar_color);
         }
+
+        // 代码提示浮层：绘制在内容裁剪之外，位于最上层。
+        self.render_completion(render, lh, content_x);
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -1844,6 +2250,16 @@ impl Widget for Code {
             "readonly" | "read-only" => self.readonly = matches!(value.trim(), "true" | "1" | "on"),
             // Word Wrap 开关（`{{}}` 绑定运行期回推亦走此路径）。
             "word-wrap" => self.word_wrap = matches!(value.trim(), "true" | "1" | "on"),
+            // 代码提示开关：关闭时立即收起浮层，避免残留。
+            "code-completion" | "completion" => {
+                self.completion_enabled = matches!(value.trim(), "true" | "1" | "on");
+                if !self.completion_enabled {
+                    self.close_completion();
+                }
+            }
+            "breakpoint-gutter" => {
+                self.breakpoint_gutter = matches!(value.trim(), "true" | "1" | "on");
+            }
             // 配色双路径之运行期路（工厂臂负责静态路）。色串解析失败保持原值。
             "current-line-color" => {
                 if let Ok(c) = Color::parse(value.trim()) {
@@ -2193,6 +2609,29 @@ mod tests {
         code.cursor_line = lines.len() - 1;
         code.cursor_col = lines[code.cursor_line].chars().count();
         code
+    }
+
+    #[test]
+    fn double_click_selects_word_and_places_caret_at_word_end() {
+        let mut code = editable("pub fn greet(name: &str) -> String {\n    let count = 42;\n}");
+        // "greet" 位于第 0 行第 7..12 列；双击中间位置应选中整词且光标落词尾（12）
+        let sel = code.select_word_at_pos((0, 9));
+        assert_eq!(sel.as_deref(), Some("greet"));
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 12));
+        assert_eq!(code.sel_start, Some((0, 7)));
+        assert_eq!(code.sel_end, Some((0, 12)));
+        assert!(!code.is_dragging, "双击应结束拖选态，避免后续鼠标移动改写选区");
+
+        // 带下划线/数字的标识符整体成词
+        let sel = code.select_word_at_pos((1, 9));
+        assert_eq!(sel.as_deref(), Some("count"));
+        assert_eq!((code.cursor_line, code.cursor_col), (1, 13));
+
+        // 点标点只选该字符；点空行/行尾不产生选区
+        let sel = code.select_word_at_pos((0, 6));
+        assert_eq!(sel.as_deref(), Some(" "));
+        let sel = code.select_word_at_pos((0, 0));
+        assert_eq!(sel.as_deref(), Some("pub"));
     }
 
     #[test]
@@ -2577,5 +3016,147 @@ mod tests {
         assert_eq!((code.cursor_line, code.cursor_col), (0, 0));
         code.cursor_to(7);
         assert_eq!((code.cursor_line, code.cursor_col), (1, 0));
+    }
+
+    // ====================  代码提示 / 自动补全 ====================
+
+    #[test]
+    fn completion_auto_triggers_on_word_input_and_accepts_with_enter() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Rust);
+        code.set_text("fn main() {}\n");
+        code.cursor_line = 1;
+        code.cursor_col = 0;
+        for ch in "stru".chars() {
+            code.insert_char(ch);
+        }
+        assert!(code.is_completion_open(), "输入标识符前缀应自动弹候选");
+        let (items, sel) = code.completion_snapshot().unwrap();
+        assert_eq!(sel, 0);
+        assert_eq!(items.first().map(String::as_str), Some("struct"));
+        assert!(code.handle_key("Enter"), "提示展开时 Enter 应接受补全而非换行");
+        assert_eq!(code.text, "fn main() {}\nstruct");
+        assert!(!code.is_completion_open());
+    }
+
+    #[test]
+    fn completion_includes_document_identifiers_and_tab_accepts() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Rust);
+        code.set_text("pub fn helper() {}\nfn ");
+        code.cursor_line = 1;
+        code.cursor_col = 3;
+        for ch in "he".chars() {
+            code.insert_char(ch);
+        }
+        assert_eq!(code.completion_snapshot().unwrap().0, vec!["helper"]);
+        assert!(code.handle_key("Tab"), "提示展开时 Tab 应接受补全而非插缩进");
+        assert_eq!(code.text, "pub fn helper() {}\nfn helper");
+        assert!(!code.is_completion_open());
+    }
+
+    #[test]
+    fn completion_ctrl_space_opens_and_escape_or_blur_closes() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Ui);
+        code.set_text("VLayout {\n    \n}");
+        code.cursor_line = 1;
+        code.cursor_col = 4;
+        assert!(code.handle_key("Ctrl+Space"), "空前缀也应能手动唤出提示");
+        assert!(code.is_completion_open());
+        let (items, sel) = code.completion_snapshot().unwrap();
+        assert_eq!(sel, 0);
+        assert!(items.contains(&"width".to_string()));
+        assert!(code.handle_key("ArrowDown"));
+        assert_eq!(code.completion_snapshot().unwrap().1, 1);
+        assert!(code.handle_key("ArrowUp"));
+        assert_eq!(code.completion_snapshot().unwrap().1, 0);
+        assert!(code.handle_key("Escape"));
+        assert!(!code.is_completion_open());
+
+        assert!(code.handle_key("Ctrl+j"), "Ctrl+J（事件层规范为 Ctrl+j）为 Ctrl+Space 的无冲突备用唤出键");
+        assert!(code.is_completion_open());
+        assert!(code.handle_key("Escape"));
+        assert!(!code.is_completion_open());
+
+        assert!(code.handle_key("Ctrl+Space"));
+        code.set_focused(false);
+        assert!(!code.is_completion_open(), "失焦应收起提示浮层");
+    }
+
+    #[test]
+    fn completion_closes_on_non_word_char_and_cursor_move() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Rust);
+        code.insert_char('s');
+        assert!(code.is_completion_open());
+        code.insert_char(' ');
+        assert!(!code.is_completion_open(), "空格应收起提示");
+        code.insert_char('l');
+        assert!(code.is_completion_open());
+        assert!(code.move_cursor("ArrowLeft"));
+        assert!(!code.is_completion_open(), "光标移动应收起提示");
+    }
+
+    #[test]
+    fn completion_can_be_disabled_via_dsl_attr() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_attr("code-completion", "false");
+        assert!(!code.completion_enabled);
+        for ch in "let".chars() {
+            code.insert_char(ch);
+        }
+        assert!(!code.is_completion_open());
+        assert!(!code.handle_key("Ctrl+Space"));
+    }
+
+    #[test]
+    fn completion_survives_runtime_state_rebuild() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Rust);
+        code.set_text("fn main() {}");
+        code.set_focused(true);
+        assert!(code.trigger_completion());
+        let (items, selected) = code.completion_snapshot().unwrap();
+        let state = code.runtime_state_snapshot(&[]).unwrap();
+
+        let mut fresh = Code::new(0.0, 0.0, 400.0, 200.0);
+        fresh.restore_runtime_state(state);
+        assert_eq!(fresh.completion_snapshot(), Some((items, selected)),
+            "整树重建后已打开的代码提示浮层须保留");
+    }
+
+    #[test]
+    fn breakpoint_gutter_toggles_line_without_moving_cursor() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.set_text("fn main() {\n    println!(\"hi\");\n}\n");
+        code.cursor_line = 1;
+        code.cursor_col = 2;
+        // 模拟渲染帧捕获的等宽几何：内容起点 x=24、行高 20。
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        assert_eq!(code.toggle_breakpoint_at_cached(12.0, 45.0), Some(3));
+        assert!(code.breakpoint_lines.contains(&2));
+        assert_eq!(code.last_breakpoint_line, Some(3));
+        assert_eq!((code.cursor_line, code.cursor_col), (1, 2), "点击行号槽不应移动光标");
+        assert!(!code.toggle_breakpoint_line(2));
+        assert!(!code.breakpoint_lines.contains(&2));
+        assert_eq!(code.breakpoint_line_at_cached(40.0, 45.0), None, "正文区不应触发断点");
+    }
+
+    #[test]
+    fn breakpoints_survive_runtime_state_rebuild() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.set_text("a\nb\nc\n");
+        code.set_breakpoints([0, 2]);
+        let state = code.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = Code::new(0.0, 0.0, 400.0, 200.0);
+        fresh.restore_runtime_state(state);
+        assert!(fresh.breakpoint_lines.contains(&0) && fresh.breakpoint_lines.contains(&2));
     }
 }

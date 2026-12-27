@@ -251,6 +251,88 @@ pub(crate) fn current_callback_view() -> Option<ViewId> {
     CALLBACK_VIEW.try_with(|current| *current).ok()
 }
 
+/// 「当前回调正等待外部模态系统」的租约表：`view（None = 全局） → 活跃租约数`。
+///
+/// 典型场景：原生文件/目录/保存对话框、系统权限弹窗。这类等待的时长由**用户**决定，
+/// 在探针上与「用户代码卡死」长得完全一样（同一 `phase=in-callback`、泵心跳同样可能静止），
+/// 但它既不是缺陷，也不该被 `callback.stall` / `callback.deadlock` 判死并取消。
+///
+/// 租约只由 [`begin_external_wait`] 返回的 guard 维护；所有读取点一律 `try_lock`，
+/// 看门狗线程绝不为此阻塞（与 `STATE` 同一条铁律）。
+#[cfg(not(target_arch = "wasm32"))]
+static EXTERNAL_WAITS: Lazy<Mutex<HashMap<Option<ViewId>, usize>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// 登记一次「外部模态等待」并返回一个随析构自动撤销的租约。
+///
+/// 在回调体内 await 原生对话框前持有它即可：租约存续期间该视图不参与停摆告警、
+/// 不被看门狗定点/全量取消，看门狗的泵心跳静止计时也会暂停（避免把模态等待时长算进判死）。
+/// 嵌套持有同一视图的多个租约按引用计数处理；在回调体外调用时仅登记一条全局租约
+/// （无视图归属，同样能暂停全局误判，但不会给任何视图开豁免）。
+#[must_use = "租约必须在等待期间持有；立即丢弃等于没有登记"]
+pub struct ExternalWaitGuard {
+    #[cfg(not(target_arch = "wasm32"))]
+    view: Option<ViewId>,
+}
+
+impl ExternalWaitGuard {
+    /// 撤销本租约（幂等，`Drop` 自动调用）。
+    pub fn release(mut self) {
+        self.drop_impl();
+    }
+
+    fn drop_impl(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let key = self.view.take();
+        if let Ok(mut waits) = EXTERNAL_WAITS.try_lock()
+            && let Some(count) = waits.get_mut(&key)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                waits.remove(&key);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self;
+        }
+    }
+}
+
+impl Drop for ExternalWaitGuard {
+    fn drop(&mut self) {
+        self.drop_impl();
+    }
+}
+
+/// 登记一次外部模态等待（详见 [`ExternalWaitGuard`]）。
+pub fn begin_external_wait() -> ExternalWaitGuard {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let view = current_callback_view();
+        if let Ok(mut waits) = EXTERNAL_WAITS.try_lock() {
+            *waits.entry(view).or_insert(0) += 1;
+        }
+        ExternalWaitGuard { view }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        ExternalWaitGuard {}
+    }
+}
+
+/// 是否有任一外部模态等待租约生效（看门狗据此暂停泵心跳静止计时）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_external_wait() -> bool {
+    EXTERNAL_WAITS.try_lock().is_ok_and(|w| !w.is_empty())
+}
+
+/// 指定视图是否持有外部模态等待租约（停摆告警 / 定点取消据此豁免）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_external_waiting(view: ViewId) -> bool {
+    EXTERNAL_WAITS.try_lock().is_ok_and(|w| w.contains_key(&Some(view)) || w.contains_key(&None))
+}
+
 /// 框架服务入口的**重入降级**：若调用者正是持有该视图回调锁的任务、或正在该视图的生命周期
 /// 钩子里跑，则拦下本次请求并返回 `true`（调用方须立即 `return`）；否则返回 `false`，
 /// 调用方按原路径同步做完。
@@ -554,7 +636,10 @@ fn stalled_rows_in(st: &mut State, now: crate::common::time_compat::Instant) -> 
     let mut rows = Vec::new();
     for (view_id, probe) in &mut st.probes {
         // 探针只在有在途任务期间存在；再确认一次 `inflight`，避免「刚排空但探针待回收」的窗口误报。
-        if !st.inflight.contains(view_id) {
+        // 持有外部模态等待租约的视图（原生文件选择器等）由用户决定时长，不算停摆。
+        if !st.inflight.contains(view_id)
+            || (cfg!(not(target_arch = "wasm32")) && is_external_waiting(*view_id))
+        {
             continue;
         }
         let held_ms = now.saturating_duration_since(probe.since).as_millis();
@@ -671,7 +756,10 @@ pub(crate) fn stalled_heads() -> Vec<StallRow> {
     let mut rows: Vec<StallRow> = st
         .probes
         .iter()
-        .filter(|(view_id, _)| st.inflight.contains(view_id))
+        .filter(|(view_id, _)| {
+            st.inflight.contains(view_id)
+                && !(cfg!(not(target_arch = "wasm32")) && is_external_waiting(**view_id))
+        })
         .map(|(view_id, probe)| StallRow {
             view_id: *view_id,
             phase: probe.phase.as_str(),
@@ -1696,6 +1784,17 @@ pub(crate) fn cancel_view_callbacks(_view_id: ViewId) -> usize {
 /// 探针被回收，再来找就什么都没了。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn cancel_stalled_best_effort(heads: &[StallRow]) -> usize {
+    // 存在外部模态等待租约时**不得**回退全量取消：那会把正在等用户选目录的回调一并打断
+    // （表现为对话框关闭后界面短暂卡顿、选择结果被丢弃）。此时只定点取消真正无租约的停摆者。
+    #[cfg(not(target_arch = "wasm32"))]
+    if has_external_wait() {
+        return heads
+            .iter()
+            .filter(|r| r.phase == Phase::InCallback.as_str() && !is_external_waiting(r.view_id))
+            .max_by_key(|r| r.held_ms)
+            .map(|row| cancel_view_callbacks(row.view_id))
+            .unwrap_or(0);
+    }
     let target = heads
         .iter()
         .filter(|r| r.phase == Phase::InCallback.as_str())
@@ -2656,6 +2755,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn targeted_cancel_only_hits_the_in_callback_view_and_falls_back_to_all() {
+        let _serial = EXTERNAL_WAIT_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let (a, b, c) = (9_101, 9_102, 9_103);
         let (ta, tb, tc) = {
             let mut st = state();
@@ -3306,5 +3406,73 @@ mod tests {
             .await;
         }));
         assert_eq!(nested_mask, 0, "回调分支已把请求转投泵，钩子侧不得再补做一遍");
+    }
+
+    /// 外部模态等待租约的串行闸：`has_external_wait` 是进程级的，
+    /// 与 `cancel_stalled_best_effort` 的全量回退用例并发会互相干扰。
+    #[cfg(not(target_arch = "wasm32"))]
+    static EXTERNAL_WAIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 外部模态等待租约：登记 / 嵌套引用计数 / 析构清零，且只豁免持有者视图。
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn external_wait_lease_tracks_nested_guards_and_exempts_only_owner() {
+        let _serial = EXTERNAL_WAIT_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let (owner, other) = (9_900_101u64, 9_900_102u64);
+        assert!(!has_external_wait());
+        rt.block_on(CALLBACK_VIEW.scope(owner, async {
+            assert_eq!(current_callback_view(), Some(owner));
+            let first = begin_external_wait();
+            assert!(has_external_wait() && is_external_waiting(owner));
+            assert!(!is_external_waiting(other), "只豁免持有租约的视图");
+            let second = begin_external_wait();
+            assert!(has_external_wait(), "同一视图嵌套租约仍生效");
+            drop(first);
+            assert!(is_external_waiting(owner), "内层租约仍在，不得提前豁免失效");
+            drop(second);
+            assert!(!has_external_wait() && !is_external_waiting(owner), "末层析构即清零");
+        }));
+    }
+
+    /// 看门狗误报的核心回归：原生目录选择器等待用户超过 18s 期间，
+    /// 定点取消不得打断持租约的回调，更不得回退「全量取消」。
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cancel_stalled_best_effort_never_cancels_external_waiter() {
+        let _serial = EXTERNAL_WAIT_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let vid: ViewId = 9_900_201;
+        let token = cancel_token_in(&mut state(), vid);
+        let heads = vec![StallRow {
+            view_id: vid,
+            phase: "in-callback",
+            held_ms: 25_000,
+            handler: "on_menu_open".to_string(),
+            queued: 0,
+            rounds: 2,
+        }];
+        rt.block_on(CALLBACK_VIEW.scope(vid, async {
+            let wait = begin_external_wait();
+            assert_eq!(
+                cancel_stalled_best_effort(&heads),
+                0,
+                "模态等待期间不得定点取消，也不得回退全量取消"
+            );
+            assert!(!token.is_cancelled(), "在途的 pick_folder 回调必须继续活着");
+            drop(wait);
+            assert_eq!(
+                cancel_stalled_best_effort(&heads),
+                1,
+                "租约撤销后若真的卡住，正常取消链须照常生效"
+            );
+            assert!(token.is_cancelled());
+        }));
     }
 }
