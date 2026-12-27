@@ -7571,10 +7571,12 @@ impl WidgetRegistry {
                                 }
                                 // 收集内部 Slider 按下冒泡的 @change 等语义事件
                                 events.extend(scroll.take_pending_events());
-                                // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态 /
-                                // 内部 Splitter（含嵌套层）按下了分隔条：登记本 ScrollView 为拖拽目标，
-                                // 后续移动经快速路径的 handle_content_drag 转发给内部组件
-                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging()
+                                // 本 ScrollView 自身竖/横滑块按下 / 内部 Table 按下了自带滚动条 /
+                                // 内部 Scene3D 进入 orbit 拖拽态 / 内部 Splitter（含嵌套层）按下了分隔条：
+                                // 登记本 ScrollView 为拖拽目标，后续移动经快速路径驱动自身滑块或转发给内部组件。
+                                // 漏登记自身 is_thumb_dragging(_x) 会导致「点击轨道能跳、按住滑块拖不动」。
+                                if scroll.is_thumb_dragging || scroll.is_thumb_dragging_x
+                                    || scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging()
                                     || scroll.is_inner_splitter_dragging() {
                                     self.dragging_widget_id = Some(*id);
                                 }
@@ -7758,12 +7760,23 @@ impl WidgetRegistry {
             }
         }
 
+        // 宿主 ScrollView 自身滚动条带优先于覆盖在内容区上的透明 MouseArea：
+        // 设计器画布用 MouseArea 做取点/框选，与 preview_slot 的滚动条矩形重叠；
+        // 若 MouseArea 先抢占，滚动条点击/拖拽（尤其底部横向滚动条）就会失效。
+        let scrollbar_takes_pointer = self.widgets.iter().any(|(_, widget)| {
+            widget.lock().ok().is_some_and(|w| {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                    .is_some_and(|sv| sv.hit_scrollbar(x, y))
+            })
+        });
+
         // MouseArea（仿 QML MouseArea）通用鼠标交互：**优先于 Canvas** 判定按下。MouseArea 是
         // 专职拦截鼠标的透明交互覆盖层，与底层 Canvas 叠于同一矩形时应由它先捕获（正是 QML 把
         // MouseArea 叠加在内容之上做手势热区的用法）。命中区域矩形即派发 @mousedown（值为区域
         // 局部坐标 "x,y"），并登记为拖拽目标，随后移动经 handle_mouse_drag 转 @mousedrag、抬起经
         // handle_mouse_release 转 @mouseup + @click。区域自身保持近似无状态（仅记录按下态）。
-        if self.dragging_widget_id.is_none() {
+        if self.dragging_widget_id.is_none() && !scrollbar_takes_pointer {
             for (id, widget) in &self.widgets {
                 let hit = if let Ok(mut w) = widget.lock() {
                     w.as_any_mut()
@@ -29792,6 +29805,84 @@ mod mouse_session_rebuild_tests {
         let w = reg.widgets.get(&id).unwrap().lock().unwrap();
         let a = w.as_any().downcast_ref::<MouseArea>().unwrap();
         assert!(!a.is_pressed && !a.is_dragging);
+    }
+
+    /// 回归：ScrollView 自身横/竖滑块按下时，WidgetRegistry 必须把该容器登记为拖拽目标，
+    /// 否则「点击轨道能跳、按住滑块拖不动」（`handle_thumb_drag_x` 永不执行）。
+    #[test]
+    fn scrollview_own_hscrollbar_thumb_drag_registers_drag_target() {
+        use crate::component::widget::scrollview::ScrollView;
+        let mut reg = WidgetRegistry::new();
+        let sv: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+            ScrollView::new(10.0, 10.0, 200.0, 100.0),
+        )));
+        let id = 77;
+        reg.insert(id, sv.clone());
+        // 先建立布局缓存，再声明内容超宽：避免 prepare_layout 把手工 content_total_width 重算为 0。
+        {
+            let mut w = sv.lock().unwrap();
+            let s = w.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            let _ = s.handle_content_click(15.0, 15.0, &Default::default(), &mut NoopRender);
+            s.content_total_width.set(400.0);
+        }
+        let hbar_y = 10.0 + 100.0 - 5.0; // 10px 底部横条中段
+        reg.handle_mouse_click(30.0, hbar_y, &mut NoopRender);
+        assert_eq!(reg.dragging_widget_id, Some(id), "按下横向滑块必须把 ScrollView 登记为拖拽目标");
+        assert!(
+            sv.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().is_thumb_dragging_x,
+            "按下横向滑块应进入拖拽态"
+        );
+        reg.handle_mouse_drag(150.0, hbar_y, &mut NoopRender);
+        let off = sv.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset_x;
+        assert!(off > 0.0, "拖拽横向滑块须跟手改变 scroll_offset_x，实得 {off}");
+        reg.handle_mouse_release(150.0, hbar_y, &mut NoopRender);
+        assert_eq!(reg.dragging_widget_id, None);
+        assert!(!sv.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().is_thumb_dragging_x);
+    }
+
+    /// 回归：设计器画布的透明 MouseArea 覆盖层与宿主 ScrollView 底部滚动条带重叠时，
+    /// 滚动条带必须先拿到按下，否则「点击轨道能跳、按住滑块拖不动」。
+    /// 同时覆盖层在内容区仍应正常取点（不回归）。
+    #[test]
+    fn scrollbar_band_takes_pointer_over_overlay_mouse_area() {
+        use crate::component::widget::scrollview::ScrollView;
+        let mut reg = WidgetRegistry::new();
+        let sv: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+            ScrollView::new(10.0, 10.0, 200.0, 100.0),
+        )));
+        let sv_id = 77;
+        reg.insert(sv_id, sv.clone());
+        {
+            let mut w = sv.lock().unwrap();
+            let s = w.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            let _ = s.handle_content_click(15.0, 15.0, &Default::default(), &mut NoopRender);
+            s.content_total_width.set(400.0);
+        }
+        // 模拟 canvas_pick：与 ScrollView 完全同矩形的透明取点层，登记在其后
+        let mut overlay = MouseArea::new(10.0, 10.0, 200.0, 100.0);
+        overlay.id = "canvas_pick".to_string();
+        let overlay: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(overlay)));
+        let overlay_id = 78;
+        reg.insert(overlay_id, overlay.clone());
+
+        let hbar_y = 10.0 + 100.0 - 5.0;
+        let events = reg.handle_mouse_click(30.0, hbar_y, &mut NoopRender);
+        assert_eq!(reg.dragging_widget_id, Some(sv_id), "底部滚动条必须优先于覆盖层");
+        assert!(
+            events.iter().all(|e| e.widget_id != overlay_id),
+            "按在滚动条带上不得向覆盖层派发 @mousedown"
+        );
+        assert!(!overlay.lock().unwrap().as_any().downcast_ref::<MouseArea>().unwrap().is_pressed);
+        reg.handle_mouse_drag(150.0, hbar_y, &mut NoopRender);
+        let off = sv.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap().scroll_offset_x;
+        assert!(off > 0.0, "覆盖层存在时横向滑块拖拽仍须生效，实得 {off}");
+        reg.handle_mouse_release(150.0, hbar_y, &mut NoopRender);
+
+        // 内容区点击：覆盖层照常收到 @mousedown
+        let events = reg.handle_mouse_click(80.0, 50.0, &mut NoopRender);
+        assert_eq!(reg.dragging_widget_id, Some(overlay_id), "内容区仍应由覆盖层取点");
+        assert!(events.iter().any(|e| e.event_type == EventType::MouseDown && e.widget_id == overlay_id));
+        reg.handle_mouse_release(80.0, 50.0, &mut NoopRender);
     }
 
     #[test]

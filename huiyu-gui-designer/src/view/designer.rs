@@ -653,6 +653,10 @@ pub struct DesignerView {
     /// **C3 实时预览运行模式**：`true`=运行态（取点覆盖层失效，预览控件可真实交互/试悬停点击态）；
     /// `false`=编辑态（覆盖层拦截鼠标，供 B1 取点选中与 B5 拖拽直操）。
     pub run_mode: bool,
+    /// 取点覆盖层 `canvas_pick` 的启用态（`enabled: {{pick_enabled}}`）：编辑态 true、运行态 false。
+    /// 必须走视图绑定而非一次性直接改 widget 字段——切模式写 `{{status}}` 等绑定会触发视图重建，
+    /// 直接改动在新实例上被 DSL 默认值（true）盖回，运行态点击画布仍会选中组件。
+    pub pick_enabled: bool,
     /// 运行预览按钮文案（`{{run_btn_text}}`，随模式切换，作为图标按钮的悬停气泡文本）。
     pub run_btn_text: String,
     /// 运行预览按钮图标路径（`{{run_icon}}`，随模式切 run.png↔stop.png）：图标化后按钮本体无文字，
@@ -1653,6 +1657,7 @@ impl DesignerView {
         self.align_enabled = false;
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性；空白处拖拽可框选。".to_string();
         self.run_mode = false;
+        self.pick_enabled = true;
         self.run_btn_text = "运行预览".to_string();
         self.run_icon = "assets/image/run.png".to_string();
         // 工具条视图态：默认 100% / 网格与辅助线均点亮（同原型 `gridOn=true`，拖动「吸引」默认可用）。
@@ -1810,9 +1815,13 @@ impl DesignerView {
     /// 清空画布。
     #[callback]
     async fn clear_canvas(&mut self) {
-        self.canvas = DesignCanvas::with_seed("");
-        self.selected_path = String::new();
-        self.status = "已清空画布".to_string();
+        if self.canvas.clear_content() {
+            self.selected_path = String::new();
+            self.selected_extra.clear();
+            self.status = "已清空画布（Ctrl+Z 可一步还原）".to_string();
+        } else {
+            self.status = "画布已为空，无需清空".to_string();
+        }
         self.rebuild_design();
     }
 
@@ -2714,6 +2723,7 @@ impl DesignerView {
     async fn toggle_run_mode(&mut self) {
         self.run_mode = !self.run_mode;
         let intercept = !self.run_mode; // 编辑态才让覆盖层拦截鼠标
+        self.pick_enabled = intercept;
         global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| {
             ma.enabled = intercept;
         });

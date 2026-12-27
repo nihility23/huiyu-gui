@@ -620,6 +620,26 @@ impl DesignCanvas {
         self.editor.remove_node(&ui_path_to_node(ui_path))
     }
 
+    /// **清空画布内容**（保留根容器/Window 及其尺寸、背景等属性）：
+    /// 单批内逐个删除根的直接子节点，整批合成一步撤销，Ctrl+Z 可一次还原全部内容。
+    /// 空画布返回 false，不入撤销栈。
+    pub fn clear_content(&mut self) -> bool {
+        let count = self.top_count();
+        if count == 0 {
+            return false;
+        }
+        self.begin_batch();
+        let mut removed = 0usize;
+        for _ in 0..count {
+            if !self.remove_node("0") {
+                break;
+            }
+            removed += 1;
+        }
+        self.end_batch();
+        removed > 0
+    }
+
     /// **B2 拖拽重排**：把画布顶层（包裹层子件）第 `from` 子移到 `to`。走 B4 MoveChild，可撤销。
     /// 返回 false 表示索引越界或包裹层不存在。
     pub fn move_child(&mut self, from: usize, to: usize) -> bool {
@@ -825,24 +845,18 @@ impl DesignCanvas {
         doc.to_styled()
     }
 
-    /// **画布缩放**的预览片段（P1-5）：把缩放因子写到预览根容器的通用 `scale` 属性上
-    /// （`scale: <zoom/100>`），由框架布局按左上角基准等比缩放整棵子树几何；命中索引与绘制
-    /// 共用同一份缩放后布局结果，无需在调用侧再按倍率反算。
+    /// **画布缩放**的预览片段：把预览产物中所有 px 量（含根容器自身的 width/height 与
+    /// `match_parent` 子件赖以计算的 padding/spacing）按 `zoom/100` 等比重算。
     ///
-    /// 该注入**只作用于预览产物**，不回写 CST（`save_text`/`set_attr` 仍按原始文档），
+    /// 之所以不使用框架通用 `scale` 属性：其语义是「容器自身占位盒不变（transform 不回流），
+    /// 只缩放子树」，用于设计器画布时会导致根盒尺寸与背景色（整页白色画板）不随缩小而缩小，
+    /// 且 `match_parent` 子件以未缩放的根盒为基准再被 `scale` 二次缩放。片段级 px 缩放
+    /// 使根盒、背景、间距、字号和子件**整体**同比缩放，命中索引与绘制共用同一份片段。
+    ///
+    /// 该产物**只作用于预览**，不回写 CST（`save_text`/`set_attr` 仍按原始文档），
     /// 故缩放不进 undo 栈、不污染被编辑的 `.ui` 源；产物仍是 C1 规范化不动点。
-    ///
-    /// [`Self::scale_fragment_px`] 保留作兜底（框架不支持 `scale` 属性时以文本级 px 重算缩放）。
     pub fn preview_fragment_at(&self, zoom: usize) -> String {
-        if zoom == 0 || zoom == 100 {
-            return self.preview_fragment();
-        }
-        let factor = zoom as f64 / 100.0;
-        let mut doc = UiDocument::parse(&self.preview_fragment());
-        if let Some(root) = doc.roots.first_mut() {
-            root.set_attr_raw("scale", &format!("{factor}"));
-        }
-        doc.to_styled()
+        scale_fragment_px(&self.preview_fragment(), zoom)
     }
 
     /// 保存文本：同预览片段（统一风格落盘）。往返无损由 CST 门禁保证。
@@ -1133,17 +1147,17 @@ impl DesignCanvas {
     }
 }
 
-/// **片段级等比缩放（兜底）**：把 DSL 片段中所有 px 量按 `zoom/100` 重算并四舍五入取整（至少 1px）。
+/// **片段级整体等比缩放**：把 DSL 预览片段中所有 px 量按 `zoom/100` 重算并四舍五入取整（至少 1px）。
 ///
-/// P1-5 起画布缩放主路径已改为给预览根容器写 `scale`（见 [`DesignCanvas::preview_fragment_at`]），
-/// 本函数保留作兜底（例如需以文本级 px 重算模拟缩放时）。
+/// 设计器画布缩放主路径（见 [`DesignCanvas::preview_fragment_at`]）：与框架通用 `scale`
+/// 不同，此处连根容器自身的 width/height 一起缩放，使整页画板（含背景色）真正随缩小而缩小，
+/// `match_parent` 子件也自动以缩放后的根盒为基准，不会被二次缩放。
 ///
 /// - `zoom` 为 `0`（未设置）或 `100`（原尺寸）时原样返回，不产生任何文本改动；
 /// - 双引号字符串字面量（如 `text: "宽 100px 的按钮"`）整体跳过——串内 px 属用户文本内容；
 /// - 只识别「数字 + px」形态，`match_parent`/`wrap_content`/颜色/百分比等一律原样保留。
 ///
 /// 之所以可以安全地整体缩放：注入预览的片段由 C1 规范化产出，px 只出现在尺寸/间距/字号处。
-#[allow(dead_code)] // P1-5 后主路径改走根容器 scale；保留作兜底与既有无头测试入口
 pub fn scale_fragment_px(fragment: &str, zoom: usize) -> String {
     if zoom == 0 || zoom == 100 {
         return fragment.to_string();
@@ -1340,21 +1354,20 @@ mod tests {
         assert!(scale_fragment_px("Divider { height: 1px }", 50).contains("height: 1px"));
     }
 
-    /// P1-5 门禁：画布缩放走预览根容器 `scale` 属性（不再重写 px），且不改 CST/保存文本。
+    /// 画布缩放必须连根容器自身尺寸与背景一起等比缩放（整体布局缩小），且不改 CST/保存文本。
     #[test]
-    fn p1_5_zoom_uses_root_scale_without_touching_cst() {
-        let c = DesignCanvas::with_seed(DEMO_SEED);
+    fn zoom_scales_whole_preview_root_without_touching_cst() {
+        let src = "Window {\n    title: \"新窗口\"\n    width: 800px\n    height: 600px\n    background-color: #f5f6f8\n    VLayout {\n        width: match_parent\n        height: match_parent\n        padding: 12px\n        Button { text: \"按钮\" width: match_parent height: 40px }\n    }\n}\n";
+        let c = DesignCanvas::open(src);
         let before = c.save_text();
-        let frag = c.preview_fragment_at(150);
-        // 根容器注入 scale: 1.5（非原尺寸）、仍是合法 DSL 不动点
+        let frag = c.preview_fragment_at(50);
         assert!(frag.starts_with("VLayout {"), "{frag}");
-        assert!(frag.contains("scale: 1.5"), "缩放应写到根容器 scale: {frag}");
+        assert!(frag.contains("width: 400px") && frag.contains("height: 300px"), "整体画板根盒应缩小一半: {frag}");
+        assert!(frag.contains("background-color: #f5f6f8"), "根背景应保留: {frag}");
+        assert!(frag.contains("padding: 6px"), "间距应随之缩小: {frag}");
+        assert!(frag.contains("height: 20px"), "子件尺寸应随之缩小: {frag}");
         assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "缩放片段应仍为 C1 不动点");
-        // 原 px 不被文本改写（如需兜底仍可显式调 scale_fragment_px）
-        assert!(!frag.contains("font-size: 33px"), "不应再逐 px 重写: {frag}");
-        // 不变更 CST：保存文本逐字一致
         assert_eq!(c.save_text(), before, "缩放不应污染 CST/落盘文本");
-        // 恒等倍率（100% / 未设置）不注入 scale 属性
         assert_eq!(c.preview_fragment_at(100), c.preview_fragment());
         assert_eq!(c.preview_fragment_at(0), c.preview_fragment());
     }
@@ -1365,6 +1378,7 @@ mod tests {
         let frag = c.preview_fragment_at(150);
         // 缩放产物仍为合法 DSL（可解析且规范化不动）
         assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "缩放片段应仍为 C1 不动点");
+        assert!(frag.contains("font-size: 33px"), "150% 下 22px 字号应放大为 33px: {frag}");
         // 取点几何与注入片段同源：放大后首个顶层节点的渲染尺寸随之变大
         let (l100, _m100) = c.pick_geometry(720, 480);
         let (l150, _m150) = c.pick_geometry_at(720, 480, 150);
@@ -1372,7 +1386,7 @@ mod tests {
         let w150 = l150.first().and_then(|w| w.children.first()).map(|n| n.width).unwrap_or(0.0);
         assert!(w150 > w100, "缩放后取点几何应同步放大（{w100} → {w150}）");
         // 缩放不回写文档：保存文本仍按原始 px
-        assert!(!c.save_text().contains("font-size: 33px"), "缩放不应污染落盘文本");
+        assert!(c.save_text().contains("font-size: 22px"), "缩放不应污染落盘文本");
     }
 
     #[test]
@@ -1408,6 +1422,24 @@ mod tests {
         assert_eq!(c.top_count(), n0 - 1);
         assert!(c.undo());
         assert_eq!(c.preview_fragment(), before, "撤销删除应精确还原");
+    }
+
+    /// 清空画布保留根（含 Window 属性与尺寸），整批一步撤销精确还原全部内容。
+    #[test]
+    fn clear_content_is_one_undo_step_and_keeps_root() {
+        let src = "Window {\n    title: \"新窗口\"\n    width: 800px\n    height: 600px\n    background-color: #f5f6f8\n    VLayout {\n        width: match_parent\n        Button { text: \"A\" }\n        Button { text: \"B\" }\n    }\n}\n";
+        let mut c = DesignCanvas::open(src);
+        let before = c.save_text();
+        assert!(c.clear_content());
+        assert_eq!(c.top_count(), 0);
+        let cleared = c.save_text();
+        assert!(cleared.starts_with("Window {"), "根 Window 应保留: {cleared}");
+        assert!(cleared.contains("width: 800px") && cleared.contains("title: \"新窗口\""));
+        assert!(!cleared.contains("Button"), "内容应清空: {cleared}");
+        assert!(!c.clear_content(), "空画布再次清空应无操作");
+        assert_eq!(c.save_text(), cleared);
+        assert!(c.undo(), "清空应一步可撤销");
+        assert_eq!(c.save_text(), before, "撤销清空应精确还原");
     }
 
     /// ** 门禁**：复制/粘贴/层序/包裹的实际行为与无损性（每一步产物仍须为 C1 不动点）。

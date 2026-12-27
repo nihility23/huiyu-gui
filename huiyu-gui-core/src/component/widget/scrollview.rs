@@ -1955,6 +1955,24 @@ impl ScrollView {
         self.content_total_height.get() > self.height && self.height > 0.0
     }
 
+    /// 命中本容器自身的滚动条带（右侧竖条列 / 底部横条带，且对应滚动条可见）。
+    /// 供 WidgetRegistry 在与内容覆盖层 MouseArea 重叠时让位：滚动条是宿主原生控件，
+    /// 应始终优先于覆盖在内容区上的透明取点层（设计器画布 `canvas_pick` 即此类）。
+    pub fn hit_scrollbar(&self, x: f32, y: f32) -> bool {
+        if self.is_in_scrollbar_zone(x, y) {
+            return true;
+        }
+        if self.is_hscrollbar_visible() {
+            let bar_top = self.y + self.height - SCROLLBAR_H;
+            if y >= bar_top && y <= self.y + self.height
+                && x >= self.x && x <= self.x + self.inner_width()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 计算滚动条几何信息
     /// 返回 (scrollbar_x, thumb_y, thumb_h, track_h)
     /// 内容未溢出时返回 None

@@ -143,6 +143,7 @@ HLayout {
                 id: "canvas_pick"
                 width: match_parent
                 height: match_parent
+                enabled: {{pick_enabled}}
                 hover-enabled: true
                 accepted-buttons: "left"
                 event-throttle: "60"
