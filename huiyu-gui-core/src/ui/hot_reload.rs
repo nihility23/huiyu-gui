@@ -104,6 +104,7 @@ impl UiFileWatcher {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 impl Default for UiFileWatcher {
     fn default() -> Self {
         Self::new()

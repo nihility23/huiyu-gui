@@ -25,8 +25,8 @@
 //! 三端都没有摄像头能力时（未注入后端）[`Camera::open`] 返回 `false` 并记录错误，其余查询/驱动
 //! 方法安全无害。
 
-/// `camera_worker` 的参数包，避免长参数列表。
-/// `spawn_worker` 的参数包，避免长参数列表。
+/// `spawn_worker` 的参数包，避免长参数列表（仅桌面内建 nokhwa 采集线程使用）。
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 struct SpawnWorkerArgs {
     id: String,
     shared: Arc<Mutex<CameraShared>>,
@@ -40,6 +40,7 @@ struct SpawnWorkerArgs {
     stream_layer: Arc<Mutex<Option<Arc<dyn StreamHandle>>>>,
 }
 
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 struct CameraWorkerArgs {
     id: String,
     shared: Arc<Mutex<CameraShared>>,

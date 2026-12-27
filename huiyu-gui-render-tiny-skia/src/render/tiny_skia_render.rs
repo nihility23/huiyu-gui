@@ -18,6 +18,7 @@ struct Sharpen0rgbRegionArgs<'a> {
     k: i32,
 }
 
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
 struct DownscaleRegionParallelArgs<'a> {
     pixmap_data: &'a [u8],
     pw: usize,
