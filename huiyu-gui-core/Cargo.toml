@@ -1,8 +1,6 @@
 [package]
 name = "huiyu-gui-core"
-# 0.1.9 已发布到 crates.io 且无法覆盖：修复关闭 hot-reload feature 时
-# UiFileWatcher::default 的 cfg 遗漏，以 0.1.10 单独发修复版（semver 兼容 ^0.1.9）。
-version = "0.1.10"
+version = {workspace = true}
 edition = {workspace = true}
 authors = {workspace = true}
 build = false
