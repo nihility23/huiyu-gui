@@ -9961,16 +9961,9 @@ impl WidgetFactory {
         if hidden_src == "false" {
             return;
         }
-        match node.attributes.get("hidden") {
-            Some(AttrValue::Bool(true)) => {}
-            Some(AttrValue::Expression(existing)) => {
-                let combined = format!("({existing}) || ({hidden_src})");
-                node.attributes.insert("hidden".to_string(), AttrValue::Expression(combined));
-            }
-            _ => {
-                node.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src.to_string()));
-            }
-        }
+        // 与 `case_when::apply_hidden` 共用唯一合并口径：既有 `Interpolation` / `Template` /
+        // 字面 `hidden` 均不得被锚点条件覆盖。
+        huiyu_gui_ui::tree::case_when::combine_hidden_attr(node, hidden_src);
     }
 
     /// 把某 Repeater 的注入骨架全部节点（含后代）id 登记到 `index_map`：`id → (repeater_id, item_index)`。
@@ -17363,6 +17356,16 @@ mod case_when_integration_tests {
         for (c, l) in comps[0].children.iter().zip(layouts[0].children.iter()) {
             assert_eq!(c.id, l.id, "layout.id == component.id 必须保持");
         }
+    }
+
+    /// `Case` 分支直接内嵌 `Repeater` 时，锚点 `hidden` 叠加到注入顶层节点不得覆盖
+    /// 节点自身已有的 `hidden: {{flag}}`（Interpolation 形态）——与 `case_when::combine_hidden_attr` 同源。
+    #[test]
+    fn combine_hidden_text_preserves_existing_interpolation() {
+        let mut node = Component::new("Label".to_string());
+        node.attributes.insert("hidden".into(), AttrValue::Interpolation("flag".into()));
+        WidgetFactory::combine_hidden_text(&mut node, "!(a)");
+        assert_eq!(hidden_expr(&node).as_deref(), Some("(flag) || (!(a))"));
     }
 
     /// 真机缺陷回归（演示页五分区互斥分支全显的根因）：条件链落在 **ScrollView 内层**时，折叠出的

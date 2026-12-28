@@ -94,19 +94,46 @@ fn report_error(msg: String) {
     assert!(!strict_dsl(), "[HYGUI_STRICT_DSL] {msg}");
 }
 
+/// 给任意组件叠加一条 `hidden` 条件；若组件自身已有 `hidden`，按「原条件 || 新条件」合并，
+/// 不覆盖用户自己的显隐约束。
+///
+/// 既有 `hidden` 的形态须与 `locate::attr_bool` / `layout_bindings` 的求值口径对齐：
+/// - `Bool(true)`、`"true"` / `"1"`、非零数字 ⇒ 已恒隐，无需再叠；
+/// - `Expression(e)` / `Interpolation(f)` ⇒ 合成为 `Expression("(e) || (hidden_src)")`
+///   （纯字段绑定 `hidden: {{flag}}` 解析为 `Interpolation`，旧实现落入 `_` 臂将其静默覆盖）；
+/// - `Template(t)`（反引号混排模板）⇒ 合成为 `Template("(t) || (hidden_src)")`，
+///   保留 `{{}}` 交 `layout_bindings` 的模板求值；
+/// - 其余可见形态（`Bool(false)`、`"false"` / `"0"`、零数字等）⇒ 直接取新条件。
+///
+/// 本函数是「叠加 hidden」的唯一口径，`case_when::apply_hidden` 与 core 侧
+/// `WidgetFactory::combine_hidden_text`（Repeater 锚点显隐继承）共用，避免两处分叉。
+pub fn combine_hidden_attr(child: &mut Component, hidden_src: &str) {
+    let merged = match child.attributes.get("hidden") {
+        None => Some(AttrValue::Expression(hidden_src.to_string())),
+        Some(AttrValue::Bool(true)) => return,
+        Some(AttrValue::Bool(false)) => Some(AttrValue::Expression(hidden_src.to_string())),
+        Some(AttrValue::String(s)) if matches!(s.as_str(), "true" | "1") => return,
+        Some(AttrValue::Number(n, _)) if *n != 0.0 => return,
+        Some(AttrValue::Expression(existing)) => {
+            Some(AttrValue::Expression(format!("({existing}) || ({hidden_src})")))
+        }
+        Some(AttrValue::Interpolation(field)) => {
+            Some(AttrValue::Expression(format!("({field}) || ({hidden_src})")))
+        }
+        Some(AttrValue::Template(t)) if t.contains("{{") => {
+            Some(AttrValue::Template(format!("({t}) || ({hidden_src})")))
+        }
+        Some(_) => Some(AttrValue::Expression(hidden_src.to_string())),
+    };
+    if let Some(value) = merged {
+        child.attributes.insert("hidden".to_string(), value);
+    }
+}
+
 /// 给分支子节点叠加 `hidden` 条件；若子节点自身已有 `hidden`，按「原条件 || 分支条件」合并，
 /// 不覆盖用户自己的显隐约束。
 fn apply_hidden(child: &mut Component, hidden_src: &str) {
-    match child.attributes.get("hidden") {
-        Some(AttrValue::Bool(true)) => {} // 已恒隐，无需再叠
-        Some(AttrValue::Expression(existing)) => {
-            let combined = format!("({existing}) || ({hidden_src})");
-            child.attributes.insert("hidden".to_string(), AttrValue::Expression(combined));
-        }
-        _ => {
-            child.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src.to_string()));
-        }
-    }
+    combine_hidden_attr(child, hidden_src);
 }
 
 /// 强制整支永隐（用于 `Else` 之后的非法分支 / 重复 `Else`）。
@@ -435,5 +462,50 @@ mod tests {
         assert_eq!(comps[0].children.len(), 1);
         assert_eq!(comps[0].children[0].tag, "Label");
         assert!(!comps[0].children[0].attributes.contains_key("hidden"));
+    }
+
+    /// 分支子节点自身的 `hidden: {{flag}}`（纯字段绑定，Interpolation）必须与原条件合并，
+    /// 不能被折叠出的分支条件覆盖——与 `fold_stack_layouts` 的 `condition_text` 口径一致。
+    #[test]
+    fn external_interpolation_hidden_is_combined_not_overwritten() {
+        let comps = parse_layout(
+            r#"Case {
+                When { condition: {{a}} Label { hidden: {{b}} text: "A" } }
+            }"#,
+        );
+        assert_eq!(hidden_expr(&comps[0]).as_deref(), Some("(b) || (!(a))"));
+        for (b, a) in [("true", "true"), ("false", "true"), ("true", "false"), ("false", "false")] {
+            let f = fmap(&[("a", a), ("b", b)]);
+            let expect_hidden = b == "true" || a == "false";
+            assert_eq!(
+                is_hidden(&comps[0], &f), expect_hidden,
+                "a={a} b={b} 应隐藏={expect_hidden}"
+            );
+        }
+    }
+
+    /// `combine_hidden_attr` 对既有 `hidden` 各形态的合并口径须与 `locate::attr_bool` 对齐。
+    #[test]
+    fn combine_hidden_attr_covers_all_existing_forms() {
+        let mut c = parse_layout(r#"Label { hidden: `{{b}}` }"#).remove(0);
+        // 反引号模板
+        combine_hidden_attr(&mut c, "!(a)");
+        assert!(matches!(c.attributes.get("hidden"), Some(AttrValue::Template(t)) if t == "({{b}}) || (!(a))"));
+
+        // 字面 true / "1" 恒隐，不得被覆盖
+        for v in [AttrValue::Bool(true), AttrValue::String("true".into()), AttrValue::String("1".into()), AttrValue::Number(2.0, None)] {
+            let mut c = Component::new("Label".to_string());
+            c.attributes.insert("hidden".into(), v.clone());
+            combine_hidden_attr(&mut c, "!(a)");
+            assert_eq!(c.attributes.get("hidden"), Some(&v), "恒隐形态 {v:?} 应原样保留");
+        }
+
+        // 字面 false / "false" 视为可见，直接取分支条件
+        for v in [AttrValue::Bool(false), AttrValue::String("false".into()), AttrValue::Number(0.0, None)] {
+            let mut c = Component::new("Label".to_string());
+            c.attributes.insert("hidden".into(), v);
+            combine_hidden_attr(&mut c, "!(a)");
+            assert_eq!(hidden_expr(&c).as_deref(), Some("!(a)"));
+        }
     }
 }

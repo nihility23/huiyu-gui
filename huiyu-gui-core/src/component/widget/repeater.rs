@@ -294,6 +294,15 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
         AttrValue::Expression(e) if key == "hidden" => {
             if let Some(s) = bake_hidden_expression(e.as_str(), item, index) {
                 *v = AttrValue::String(s);
+            } else {
+                // 行字段与视图字段混写（如 `Case` 条件 `{{done && show}}` 折叠出的
+                // `(done) || !(done && show)`）：整体求值因视图字段不在行内而失败，
+                // 但仍须把行字段就地烘成字面量，否则视图级布局绑定遇到未知行字段会
+                // 判诊断并冻结该属性，分支永不随视图字段切换。
+                let baked = bake_expression_partial(e, item, index);
+                if baked != *e {
+                    *v = AttrValue::Expression(baked);
+                }
             }
         }
         // 其余属性上的 `{{表达式}}`：默认保持原样交视图级绑定（零回归）；仅当表达式引用了
@@ -902,6 +911,26 @@ mod tests {
         l.attributes.insert("text".into(), AttrValue::Interpolation("n".into()));
         bake_component(&mut l, &item(&[("n", "24")]), 0);
         assert!(matches!(l.attributes.get("text"), Some(AttrValue::String(s)) if s == "24"));
+    }
+
+    /// `Case/When` 折叠出的 `hidden` 同时引用行字段（`done`）与视图字段（`show`）时，
+    /// 行字段必须就地烘成字面量，视图字段原样保留交视图级布局绑定兜底；
+    /// 若把 `done` 原封不动留下，视图级求值必报「未知字段」并冻结该属性。
+    #[test]
+    fn bake_hidden_expression_partially_when_mixing_row_and_view_fields() {
+        let mut l = node("Label");
+        l.attributes.insert(
+            "hidden".into(),
+            AttrValue::Expression("(done) || !(done && show)".into()),
+        );
+        bake_component(&mut l, &item(&[("done", "true")]), 0);
+        match l.attributes.get("hidden") {
+            Some(AttrValue::Expression(e)) => {
+                assert!(!e.contains("done"), "行字段 done 应烘成字面量，实际: {e}");
+                assert!(e.contains("show"), "视图字段 show 应保留交视图绑定，实际: {e}");
+            }
+            other => panic!("混合作用域 hidden 应保留 Expression 形态，实际 {:?}", other),
+        }
     }
 }
 
