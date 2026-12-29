@@ -7123,6 +7123,8 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             // S3：按下仅起始拖拽、不再发 @change（改由拖拽发 @input、抬起发 @change）。
                             // S1：未命中分隔条 → 下钻面板子件分发交互。
+                            splitter.viewport_width = self.window_width;
+                            splitter.viewport_height = self.window_height;
                             let bar_hit = splitter.handle_mouse_click(x, y);
                             if bar_hit {
                                 self.dirty_widgets.insert(*id);
@@ -7143,6 +7145,20 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(frac));
                             }
                             events.extend(splitter.take_pending_events());
+                            // advice #44：回收面板内 Select 冒泡的 Overlay 请求（与 ScrollView/Tab 同款延迟应用），
+                            // 并登记 overlay_inner_sources 以便后续 Overlay 点击/键盘能解析到真实 Select 指针
+                            for req in splitter.take_pending_overlay() {
+                                match req {
+                                    crate::component::widget::scrollview::InnerSelectOverlayReq::Register(entry) => {
+                                        let sid = entry.source_id;
+                                        let inner = splitter.find_widget_by_id(sid);
+                                        scroll_inner_regs.push((sid, inner, entry));
+                                    }
+                                    crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) => {
+                                        scroll_inner_unregs.push(sid);
+                                    }
+                                }
+                            }
                         }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                             if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
@@ -7570,6 +7586,8 @@ impl WidgetRegistry {
                                     // 弹层臂重复注册）。此处直接跳过内容转发，标签条命中不受影响（strip 点击不进入作用域）。
                                     // 点击内容区：先试本 Tab 的分栏路由（主/副栏各自命中与滚动折算），
                                     // 未命中处理器则仍把点击交内容组件自理（与历史行为一致）
+                                    tab.viewport_width = self.window_width;
+                                    tab.viewport_height = self.window_height;
                                     if let Some(handler_name) = tab.handle_content_click(x, y) {
                                         self.dirty_widgets.insert(*id);
                                         if !handler_name.is_empty() {
@@ -7587,6 +7605,19 @@ impl WidgetRegistry {
                                     }
                                     // 回收页内子件按下时冒泡的语义事件（Splitter 条上折叠按钮 @change 等）
                                     events.extend(tab.take_pending_events());
+                                    // advice #44：回收页内 Select 冒泡的 Overlay 请求（与 ScrollView 同款延迟应用）
+                                    for req in tab.take_pending_overlay() {
+                                        match req {
+                                            crate::component::widget::scrollview::InnerSelectOverlayReq::Register(entry) => {
+                                                let sid = entry.source_id;
+                                                let inner = tab.find_widget_by_id(sid);
+                                                scroll_inner_regs.push((sid, inner, entry));
+                                            }
+                                            crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(sid) => {
+                                                scroll_inner_unregs.push(sid);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -20255,6 +20286,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(v) = flag("checkable").or_else(|| flag("show-checkbox")) {
                 tree.checkable = v;
             }
+            // advice #45：DSL `auto-icon: false` 此前建件臂未解析，Tree 仍按数据 `icon`
+            // 字段隐式绘制一份图标，与 TreeItemLayout 模板里自绘的 `Image { src: "{{icon}}" }`
+            // 重叠成双图标。此处补齐建件期解析（与 `Tree::set_attr("auto-icon", ..)` 同口径）。
+            if let Some(v) = flag("auto-icon") {
+                tree.auto_icon = v;
+            }
 
             // 增强：`drop-into: true` 让根层源也可放入节点内部（改父子）；
             // 不写即保持旧的「根层只做同级换序 + 回写绑定模型」手感。
@@ -21323,6 +21360,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(c) = get_attr_string(component, "tab-active-pressed-bg-color") {
                 tab.tab_active_pressed_bg_color = Some(c);
+            }
+            // advice #42 / #43：选中指示线顶缘位置、页签右缘竖分隔线
+            if let Some(p) = get_attr_string(component, "tab-indicator-position") {
+                tab.tab_indicator_top = p.trim() == "top";
+            }
+            if let Some(d) = get_attr_string(component, "tab-item-divider") {
+                tab.tab_item_divider = matches!(d.trim(), "true" | "1" | "yes");
             }
             if let Some(fs) = get_attr_float(component, "tab-font-size")
                 && fs > 0.0 { tab.tab_font_size = fs; }
@@ -30077,5 +30121,22 @@ mod mouse_session_rebuild_tests {
         assert!(menus.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
         let dbl = reg.handle_mouse_dbclick(42.0, 33.0);
         assert!(dbl.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
+    }
+
+    /// advice #45：DSL `auto-icon: false` 须在建件期落到 `Tree.auto_icon`，
+    /// 否则数据与 TreeItemLayout 自绘图标重叠成双图标。
+    #[test]
+    fn tree_auto_icon_false_honored_at_creation() {
+        let mut comp = huiyu_gui_ui::tree::tokenizer::Component::new("Tree".to_string());
+        comp.attributes.insert("auto-icon".into(),
+            huiyu_gui_ui::tree::tokenizer::AttrValue::Bool(false));
+        let lay = huiyu_gui_ui::tree::locate::LayoutResult {
+            id: 1, name: "Tree".into(), x: 0.0, y: 0.0, width: 200.0, height: 300.0,
+            children: Vec::new(),
+        };
+        let ptr = create_widget_inner(&comp, &lay, 1.0).expect("Tree 应建件");
+        let w = ptr.lock().unwrap();
+        let tree = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>().unwrap();
+        assert!(!tree.auto_icon, "auto-icon: false 不得被默认 true 覆盖");
     }
 }

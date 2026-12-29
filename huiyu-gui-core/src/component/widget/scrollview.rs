@@ -3157,6 +3157,9 @@ impl ScrollView {
                     let screen_my = adjusted_y - self.scroll_offset;
                     tab.x = tab_lx - self.scroll_offset_x;
                     tab.y = tab_ly - self.scroll_offset;
+                    // advice #50：同步窗口视口，使页内 Select 下拉按整窗判定上下翻转
+                    tab.viewport_width = self.viewport_width;
+                    tab.viewport_height = self.viewport_height;
                     let action = tab.handle_mouse_pressed(screen_mx, screen_my);
                     let content_handler = match &action {
                         TabStripAction::Ignored => tab.handle_content_click(screen_mx, screen_my),
@@ -3168,6 +3171,9 @@ impl ScrollView {
                     // 折叠 @change 等）注入本容器 pending_events——registry 随后统一 take（顶层 Tab 直连
                     // 路径在 registry 侧有同款 take_pending_events，本嵌套路径此前缺失 → 事件沉底丢失）。
                     self.pending_events.borrow_mut().extend(tab.take_pending_events());
+                    // advice #49：ScrollView 内嵌 Tab 的页内 Select Overlay 请求冒泡至容器，
+                    // 与嵌套 ScrollView / 面板 Select 同口径
+                    self.pending_overlay.borrow_mut().extend(tab.take_pending_overlay());
                     match action {
                         TabStripAction::Selected(_) => {
                             if tab.selected_index != old_index {

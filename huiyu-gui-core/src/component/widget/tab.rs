@@ -54,6 +54,31 @@ use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// 页内 ScrollView 下钻点击所需的空 Render（advice #40）。
+/// `TabControl::handle_content_click` 无 render 上下文，而 `ScrollView::handle_content_click`
+/// 仅在嵌套 Splitter / ScrollView 拖拽臂上用到 render，本空实现满足签名且不绘制任何形状。
+struct TabNoopRender;
+impl Render for TabNoopRender {
+    fn draw_shape(&mut self, _: Shape) {}
+    fn draw_image(&mut self, _: &[u8], _: u32, _: u32, _: f32, _: f32, _: f32, _: f32) {}
+    fn resize(&mut self, _: u32, _: u32) {}
+    fn set_scale_factor(&mut self, _: f32) {}
+    fn clear(&mut self) {}
+    fn clear_rect(&mut self, _: i32, _: i32, _: u32, _: u32) {}
+    fn flush_shapes(&mut self) {}
+    fn get_text_width(&self, text: &str, _: f32) -> f32 { text.chars().count() as f32 * 12.0 }
+    fn render_to_buffer(&mut self, _: &mut [u32]) {}
+    fn push_clip(&mut self, _: i32, _: i32, _: u32, _: u32) {}
+    fn pop_clip(&mut self) {}
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    fn save_background(&mut self) {}
+    fn restore_background(&mut self) {}
+    fn has_saved_background(&self) -> bool { false }
+    fn clear_saved_background(&mut self) {}
+    fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+}
+
 // ========== 标签条（卡片式）几何常量 ==========
 /// 卡片与标签条交叉轴远侧边距（浮动药丸效果；近分界线侧仅让 1px 贴基线）
 const TAB_INSET_Y: f32 = 6.0;
@@ -479,6 +504,10 @@ pub struct TabControl {
     pages: RefCell<Vec<TabPage>>,
     /// 当前选中的标签页索引
     pub selected_index: usize,
+    /// 声明式 `current: {{field}}` 最近一次下发的索引（advice #52）。
+    /// 同一帧内 `pages` 与 `current` 绑定下发顺序不固定；页集合重注会重置 selected_index，
+    /// 故记住绑定目标，在页集合变化后重放，确保 `current` 始终高于 `pages` 的旧选中态。
+    pub bound_current: Option<usize>,
     /// 标签栏高度
     pub tab_height: f32,
     /// 标签条**主轴长度**（横向=Top/Bottom 沿 x 的长、竖向=Left/Right 沿 y 的长）。
@@ -564,6 +593,12 @@ pub struct TabControl {
     pub tab_item_spacing: f32,
     /// 选中页签底色（DSL `tab-active-bg-color`）：可选，用于白底行内标签的选中/按压高亮。
     pub tab_active_bg_color: Option<String>,
+    /// 选中指示线位置（DSL `tab-indicator-position: "top" | "bottom"`）：默认 bottom（存量零回归）。
+    /// `top` 时横向条带把 2px 主色线画在条带顶缘（对齐原型 `.req-tab.active::before`）。
+    pub tab_indicator_top: bool,
+    /// 页签间竖分隔线（DSL `tab-item-divider: true`）：默认 false（存量零回归）；
+    /// Line 风格下在每个页签右缘画 1px `border_color`（对齐原型 `.req-tab` 的 `border-right`）。
+    pub tab_item_divider: bool,
     /// 选中页签按下底色（DSL `tab-active-pressed-bg-color`）：可选，按压时覆盖 `tab-active-bg-color`。
     pub tab_active_pressed_bg_color: Option<String>,
     /// 当前按下的页签索引（供按压底色与 `:active` 语义使用）；未按下为 None。
@@ -625,6 +660,14 @@ pub struct TabControl {
     /// 故由 Tab 造事件并按同款链路上抛（与 ScrollView / Dialog 的 pending_events 一致）。
     pending_events: Vec<crate::event::event::Event>,
 
+    /// advice #44：页内 Select 展开/收起时冒泡的 Overlay 注册/注销请求（同 ScrollView 口径）。
+    /// 页内 Select 不在主注册表，必须借 Tab 把 OverlayEntry 递给 registry，
+    /// 否则下拉面板既画不出也接不到后续选项点击。
+    pending_overlay: Vec<crate::component::widget::scrollview::InnerSelectOverlayReq>,
+    /// Overlay 面板贴底上翻所需的窗口逻辑视口（由 registry 在按下时同步，同 ScrollView）。
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+
     /// 页签标题省略号方向：`start`/`middle`/`end`；空串=不截断（标题按原宽度绘制）。
     /// 与 Label/Button/Table/List 同口径，统一走 `text_overflow::wrap_and_elide`。
     pub elide: String,
@@ -639,6 +682,7 @@ impl TabControl {
             id: String::new(),
             pages: RefCell::new(Vec::new()),
             selected_index: 0,
+            bound_current: None,
             tab_height: 36.0,
             tab_width: None,
             tab_padding: None,
@@ -672,6 +716,8 @@ impl TabControl {
             tab_active_font_weight: false,
             tab_item_spacing: TAB_GAP,
             tab_active_bg_color: None,
+            tab_indicator_top: false,
+            tab_item_divider: false,
             tab_active_pressed_bg_color: None,
             pressed_tab: None,
             active_value: String::new(),
@@ -695,6 +741,9 @@ impl TabControl {
             is_data_driven: false,
             last_data_pages: Vec::new(),
             pending_events: Vec::new(),
+            pending_overlay: Vec::new(),
+            viewport_width: 0.0,
+            viewport_height: 0.0,
             elide: String::new(),
             max_lines: 0,
         }
@@ -879,7 +928,9 @@ impl TabControl {
         self.split_pages.borrow_mut().clear();
         self.split_selected = 0;
         self.split_ratio = 0.5;
-        self.selected_index = 0;
+        // advice #52：页集合重注后重放 `current` 绑定目标（若已下发）
+        let n = self.pages.borrow().len();
+        self.selected_index = self.bound_current.unwrap_or(0).min(n.saturating_sub(1));
         self.strip_scroll = 0.0;
         self.hovered_tab = None;
         self.hovered_close = None;
@@ -921,7 +972,8 @@ impl TabControl {
             self.split_ratio = split.ratio;
         }
         let n = self.pages.borrow().len();
-        self.selected_index = if n == 0 { 0 } else { selected.min(n - 1) };
+        // advice #52：声明式 `current` 优先于页集合快照的旧选中态
+        self.selected_index = self.bound_current.unwrap_or(selected).min(n.saturating_sub(1));
     }
 
     // ========== T1：标签项自定义模板（嵌入 DSL） ==========
@@ -1090,14 +1142,12 @@ impl TabControl {
             }
             Some(AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Template(s)
             | AttrValue::Expression(s)) => s.clone(),
-            _ => String::new(),
+            // 未声明 text 属性时回退页标题（兼容旧模板）；显式 `text: ""` 是装饰性节点
+            // （dirty 圆点/指示线），必须保持空文本，不得回退标题，否则会重绘一份标题压字（advice #39）。
+            None => return title.to_string(),
+            _ => return String::new(),
         };
-        let r = self.resolve_item_vars(&raw, title, vars);
-        if r.is_empty() {
-            title.to_string()
-        } else {
-            r
-        }
+        self.resolve_item_vars(&raw, title, vars)
     }
 
     /// 把 header 模板里的 `{{title}}` / `{{field}}` / `${field}` / `$row.field` 逐项替换为
@@ -1192,9 +1242,14 @@ impl TabControl {
             if name == "title" {
                 Some(title.to_string())
             } else {
-                name.strip_prefix("row.").and_then(|k| vars.get(k))
-                    .or_else(|| vars.get(name))
-                    .cloned()
+                // 逐页 header_vars 是稀疏字典：未声明的计数/布尔变量在条件求值中按 0 处理
+                // （`count == 0` / `dirty == 0` 天然隐藏），避免无变量的页签误报「未知字段」诊断。
+                Some(
+                    name.strip_prefix("row.").and_then(|k| vars.get(k))
+                        .or_else(|| vars.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| "0".to_string()),
+                )
             }
         };
         let eval_cond = |raw: &str, is_expr: bool| -> Option<bool> {
@@ -1354,10 +1409,28 @@ impl TabControl {
             "Label" | "Text" => {
                 let text = self.resolve_item_text_with_vars(comp, title, vars);
                 let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
+                // advice #39：Label 节点自身声明的 height / v-align / border-radius 必须生效，
+                // 否则 dirty 圆点、计数 pill 的背景会被拉成整条页签高度（38px 竖条）并压字。
+                let has_h = comp.attributes.contains_key("height");
+                let node_h = if has_h { self.get_attr_px(comp, "height").unwrap_or(h) } else { h };
+                let v_align = self.item_attr_str(comp, "v-align").unwrap_or_default();
+                let ny = if has_h {
+                    match v_align.as_str() {
+                        "top" => y,
+                        "bottom" => y + h - node_h,
+                        _ => y + (h - node_h) * 0.5,
+                    }
+                } else {
+                    y
+                };
                 // 方法徽标等需要底色与 var(--token) / color-mix：统一走 parse_color（advice §23）。
                 if let Some(bg_raw) = self.item_attr_str(comp, "background-color")
                     && let Some(bg) = crate::component::widget::widget_trait::parse_color(&bg_raw) {
-                        let rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+                        let r = self.get_attr_px(comp, "border-radius").unwrap_or(0.0)
+                            .min(w.min(node_h) * 0.5).max(0.0).floor() as i32;
+                        let radius = Radius::new(Unit::Px(r), Unit::Px(r), Unit::Px(r), Unit::Px(r));
+                        let rect = Rectangle::new_with_radius(
+                            x as i32, ny as i32, w as i32, node_h as i32, radius);
                         render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
                             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
                     }
@@ -1378,19 +1451,27 @@ impl TabControl {
                         }
                     }
                 };
-                let tw = render.get_text_width(&text, fs);
-                let tx = x + (w - tw) * 0.5;
-                let ty = y + (h - fs) * 0.5;
-                let t = Text::new(tx as i32, ty as i32, text).with_font(Font::new(theme.font_family.clone(), fs));
-                // 标签项模板里的 Label 不建 widget（本函数直绘），故按 DSL 声明值就地压栈；
-                // 容器分支自身不落笔、子件由本函数递归各自压栈 ⇒ 不存在双重变暗。
-                // `_ =>` 回退臂不在此压（`render_child_component` 自己按 id 压），否则系数被平方。
-                render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(comp));
-                render.draw_shape(Shape::Text(ShapeAttr(
-                    t,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
-                )));
-                render.pop_alpha();
+                // 显式空文本的装饰性节点（dirty 圆点）不绘制任何文字。
+                if !text.is_empty() {
+                    let tw = render.get_text_width(&text, fs);
+                    let h_align = self.item_attr_str(comp, "h-align").unwrap_or_default();
+                    let tx = match h_align.as_str() {
+                        "left" | "start" => x,
+                        "right" | "end" => x + w - tw,
+                        _ => x + (w - tw) * 0.5,
+                    };
+                    let ty = ny + (node_h - fs) * 0.5;
+                    let t = Text::new(tx as i32, ty as i32, text).with_font(Font::new(theme.font_family.clone(), fs));
+                    // 标签项模板里的 Label 不建 widget（本函数直绘），故按 DSL 声明值就地压栈；
+                    // 容器分支自身不落笔、子件由本函数递归各自压栈 ⇒ 不存在双重变暗。
+                    // `_ =>` 回退臂不在此压（`render_child_component` 自己按 id 压），否则系数被平方。
+                    render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(comp));
+                    render.draw_shape(Shape::Text(ShapeAttr(
+                        t,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
+                    )));
+                    render.pop_alpha();
+                }
             }
             // 标签项模板仅用于主标签条头部，缓存归属主栏
             _ => self.render_child_component(RenderChildComponentArgs { render, pane: TabPane::Main, component: comp, x, y, width: w, height: h }),
@@ -2990,12 +3071,28 @@ impl TabControl {
 
     /// 转发字符输入到内容组件（Input/TextArea 等）
     pub fn handle_char_input(&mut self, c: char) -> bool {
+        // advice #40：页内 ScrollView 自持的子件（Repeater 展开的 KV 输入框）优先走它的焦点链。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(mut sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    && scroll.handle_char_input(c) {
+                        self.pending_events.extend(scroll.take_pending_events());
+                        return true;
+                    }
+        }
         let interactive = self.find_interactive_entries();
         for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
                     && input.is_focused && !input.is_readonly {
                         input.insert_char(c);
+                        // advice #40：页内 Input 逐字输入须以子件 id 冒泡 @input，
+                        // 否则 View 模型收不到编辑值、下一次同步会把已键入内容刷回旧值。
+                        if *cid != 0 {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Input, *cid)
+                                .with_value(input.text.clone()));
+                        }
                         return true;
                     }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
@@ -3004,6 +3101,11 @@ impl TabControl {
                             textarea.insert_newline();
                         } else {
                             textarea.insert_char(c);
+                        }
+                        if *cid != 0 {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Input, *cid)
+                                .with_value(textarea.text.clone()));
                         }
                         return true;
                     }
@@ -3041,17 +3143,46 @@ impl TabControl {
 
     /// 转发按键事件到内容组件
     pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
+        // advice #40：页内 ScrollView 自持输入件的退格/删除/回车/方向键同样经它下钻。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(mut sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    && scroll.handle_key_event(key, mods) {
+                        self.pending_events.extend(scroll.take_pending_events());
+                        return true;
+                    }
+        }
         let interactive = self.find_interactive_entries();
         for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
                     && input.is_focused && !input.is_readonly {
                         // 含 Ctrl+A/C/X/V 全选/复制/剪切/粘贴，统一交由组件处理。
-                        if input.handle_key(key) { return true; }
+                        if input.handle_key(key) {
+                            if *cid != 0 {
+                                if key == "Enter" {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Confirm, *cid)
+                                        .with_value(input.text.clone()));
+                                } else if matches!(key, "Backspace" | "Delete" | "Ctrl+x" | "Ctrl+v") {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Input, *cid)
+                                        .with_value(input.text.clone()));
+                                }
+                            }
+                            return true;
+                        }
                     }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
                     && textarea.is_focused
-                        && textarea.handle_key(key, mods) { return true; }
+                        && textarea.handle_key(key, mods) {
+                            if *cid != 0 && matches!(key, "Backspace" | "Delete" | "Ctrl+x" | "Ctrl+v") {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Input, *cid)
+                                    .with_value(textarea.text.clone()));
+                            }
+                            return true;
+                        }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>()
                     && rich.is_focused
                         && rich.handle_key(key, mods) { return true; }
@@ -3188,8 +3319,39 @@ impl TabControl {
         Vec::new()
     }
 
+    /// 同一 Tab 页内只允许一个输入件持有焦点（advice #40）。
+    /// 与 `ScrollView::clear_other_input_focus` / `Splitter::clear_focus_except` 同语义。
+    fn clear_focused_editors_except(&self, except: &WidgetPtr) {
+        use crate::component::widget::{code::Code, input::Input, rich_text::RichEditor, textarea::TextArea};
+        for (_, wp) in self.find_interactive_entries() {
+            if std::sync::Arc::ptr_eq(&wp, except) {
+                continue;
+            }
+            if let Ok(mut w) = wp.lock() {
+                let any = w.as_any_mut();
+                if let Some(input) = any.downcast_mut::<Input>() {
+                    input.set_focused(false);
+                } else if let Some(ta) = any.downcast_mut::<TextArea>() {
+                    ta.set_focused(false);
+                } else if let Some(rich) = any.downcast_mut::<RichEditor>() {
+                    rich.set_focused(false);
+                } else if let Some(code) = any.downcast_mut::<Code>() {
+                    code.set_focused(false);
+                }
+            }
+        }
+    }
+
     /// 检查内容组件中是否有聚焦的输入控件
     pub fn has_focused_input(&self) -> bool {
+        // advice #40：页内 ScrollView 持有 Repeater 展开的输入件，焦点在其内部时本 Tab 亦为聚焦宿主。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                    && scroll.has_focused_input() {
+                        return true;
+                    }
+        }
         let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(w) = widget_ptr.lock() {
@@ -3984,10 +4146,31 @@ impl TabControl {
         result
     }
 
+    /// 页内自持子件的 ScrollView 指针（advice #40）。
+    /// `ScrollView` 不在 `is_interactive_tag` 白名单（避免其大盒先于兄弟按钮抢命中），
+    /// 但其内部经 Repeater 展开的 Input/CheckBox/Button 由 ScrollView 自持并自绘，
+    /// 必须经本入口把按下/字符/按键/焦点下钻到它。
+    fn page_scrollviews(&self) -> Vec<WidgetPtr> {
+        let mut out = Vec::new();
+        for pane in [TabPane::Main, TabPane::Split] {
+            for (_, wp) in self.pane_page_entries(pane) {
+                if wp.lock().map(|w| w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>().is_some()).unwrap_or(false) {
+                    out.push(wp);
+                }
+            }
+        }
+        out
+    }
+
     ///  取出并清空页内子件冒泡的语义事件（供 registry 在 Tab 的按下/抬起/移动/拖拽
     /// 各派发点 `events.extend(tab.take_pending_events())` 回收，与 ScrollView 同款）。
     pub fn take_pending_events(&mut self) -> Vec<crate::event::event::Event> {
         std::mem::take(&mut self.pending_events)
+    }
+
+    /// 取出并清空页内 Select 冒泡的 Overlay 注册/注销请求（advice #44）。
+    pub fn take_pending_overlay(&mut self) -> Vec<crate::component::widget::scrollview::InnerSelectOverlayReq> {
+        std::mem::take(&mut self.pending_overlay)
     }
 
     ///  某栏位当前选中页的**全部**叶子子件 `(template_id, 指针)`（交互+非交互），
@@ -4065,6 +4248,22 @@ impl TabControl {
         }
 
         let adjusted_y = my + self.pane_scroll(pane);
+
+        // advice #40：页内 ScrollView 自持 Repeater 展开的输入行（KV 参数/请求头/环境变量），
+        // ScrollView 刻意不在交互白名单（避免其大盒抢兄弟按钮命中），故在常规循环前独立下钻
+        // 其完整按下/聚焦/滚动条链路；缺了本段时表格内输入框既不聚焦也收不到字符。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(mut sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    let mut noop = TabNoopRender;
+                    let handler = scroll.handle_content_click(
+                        mx, adjusted_y, &std::collections::HashSet::new(), &mut noop);
+                    self.pending_events.extend(scroll.take_pending_events());
+                    if handler.is_some() {
+                        return handler;
+                    }
+                }
+        }
 
         // 统一使用该栏选中页的可交互 widget `(事件源 id, 指针)`（含 content_widgets 和 cached_widgets）
         let interactive = self.pane_interactive_entries(pane);
@@ -4185,10 +4384,96 @@ impl TabControl {
                         }
                         return Some(String::new());
                     }
+                    // 页内 Select 按下（advice #44）：此前本臂缺失，Tab 页内下拉（如请求方法选择）
+                    // 落到通用 on_mouse_press 兜底返回 false，既不展开也不注册 Overlay。
+                    // 与 widget_trait.rs 顶层 Select 臂同口径：展开/收起冒泡 Overlay 请求，
+                    // 选中项变化按子件 id 冒泡 @change。
+                    if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                        use crate::operation::clickable::Clickable;
+                        let was_expanded = select.is_expanded;
+                        let old_index = select.selected_index;
+                        select.handle_mouse_click(mx, adjusted_y);
+                        if *cid != 0 {
+                            let vp_w = if self.viewport_width > 0.0 { self.viewport_width } else { self.x + self.width };
+                            let vp_h = if self.viewport_height > 0.0 { self.viewport_height } else { self.y + self.height };
+                            if was_expanded && !select.is_expanded {
+                                self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(*cid));
+                                if select.selected_index != old_index {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Change, *cid)
+                                        .with_value(select.get_selected_value().unwrap_or("")));
+                                }
+                            } else if !was_expanded && select.is_expanded {
+                                self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Register(
+                                    select.create_overlay_entry(*cid, vp_w, vp_h)));
+                            }
+                            if let Some(cv) = select.take_pending_change() {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Change, *cid).with_value(cv));
+                                if select.is_expanded {
+                                    self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Register(
+                                        select.create_overlay_entry(*cid, vp_w, vp_h)));
+                                }
+                            }
+                        }
+                        return Some(String::new());
+                    }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         btn.is_pressed = true;
                         let handler = self.find_click_handler_for_button(btn);
                         return Some(handler.unwrap_or_default());
+                    }
+                    // 页内 Input 按下——与顶层/ScrollView 同语义：聚焦、定位光标并起选区拖动。
+                    // advice #40：此前本臂缺失，Splitter→Tab→ScrollView 里的参数/表头输入框
+                    // 既抓不到焦点也收不到字符，表现为「参数不能编辑」。
+                    if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                        && !input.is_disabled {
+                            if let Some(dir) = input.step_button_dir(mx, adjusted_y) {
+                                let before = input.text.clone();
+                                input.apply_step(dir);
+                                if input.text != before {
+                                    let v = input.text.clone();
+                                    if *cid != 0 {
+                                        self.pending_events.push(crate::event::event::Event::new(
+                                            crate::event::event::EventType::Input, *cid)
+                                            .with_value(v.clone()));
+                                        self.pending_events.push(crate::event::event::Event::new(
+                                            crate::event::event::EventType::Change, *cid)
+                                            .with_value(v));
+                                    }
+                                }
+                                return Some(String::new());
+                            } else if input.is_clear_button_clicked(mx, adjusted_y) {
+                                input.clear_text();
+                                if *cid != 0 {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Clear, *cid));
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Input, *cid)
+                                        .with_value(input.text.clone()));
+                                }
+                                return Some(String::new());
+                            } else if input.is_password_toggle_clicked(mx, adjusted_y) {
+                                input.toggle_password_visible();
+                                return Some(String::new());
+                            } else {
+                                input.set_focused(true);
+                                input.set_cursor_from_click_cached(mx);
+                                input.start_drag_selection_cached();
+                                input.clear_selection();
+                                let ptr = widget_ptr.clone();
+                                drop(w);
+                                self.clear_focused_editors_except(&ptr);
+                                return Some(String::new());
+                            }
+                        }
+                    // 页内 TextArea 按下：聚焦并起拖选（同顶层/ScrollView 臂）
+                    if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                        textarea.set_focused(true);
+                        let ptr = widget_ptr.clone();
+                        drop(w);
+                        self.clear_focused_editors_except(&ptr);
+                        return Some(String::new());
                     }
                     // 页内 Code 按下——聚焦 + 缓存几何落光标并起原生拖动扩展选区
                     //（与 registry 顶层 Code 臂同语义；Tab 桥无 render 上下文，走无 render 缓存版）。
@@ -5118,6 +5403,18 @@ impl TabControl {
                     })
             };
 
+            // advice #43：页签右缘 1px 竖分隔线（先于指示线绘制，使强调条压过交叉点）
+            if self.tab_item_divider {
+                let dx = main_pos + slot_len - 0.5;
+                let drect = if vertical {
+                    Rectangle::new(sx as i32, dx as i32, sw as i32, 1)
+                } else {
+                    Rectangle::new(dx as i32, sy as i32, 1, sh as i32)
+                };
+                render.draw_shape(Shape::Rectangle(ShapeAttr(drect,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.border_color))))));
+            }
+
             if vertical {
                 // 交叉轴=条带厚 sw（水平居中），主轴=main_extent（垂直堆叠）
                 if let Some(it) = &self.item_template {
@@ -5139,9 +5436,16 @@ impl TabControl {
                 }
                 // 选中项主色竖条（贴分界线靠条带一侧：Left 在分界线左 2px；Right 在其右 2px）
                 if is_selected {
-                    let bar_x = match self.tab_position {
-                        TabPosition::Left => divider - 2.0,
-                        _ => divider,
+                    let bar_x = if self.tab_indicator_top {
+                        match self.tab_position {
+                            TabPosition::Left => sx,
+                            _ => sx + sw - 2.0,
+                        }
+                    } else {
+                        match self.tab_position {
+                            TabPosition::Left => divider - 2.0,
+                            _ => divider,
+                        }
                     };
                     let bar = Rectangle::new(bar_x as i32, main_pos as i32, 2, main_extent as i32);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(bar,
@@ -5184,7 +5488,13 @@ impl TabControl {
                 // （Top 画在分界线上 2px；Bottom 上下镜像，画在分界线（=sy）下 2px）
                 if is_selected {
                     let bar_x = main_pos;
-                    let bar_y = if self.tab_position == TabPosition::Bottom { divider } else { divider - 2.0 };
+                    let bar_y = if self.tab_indicator_top {
+                        sy
+                    } else if self.tab_position == TabPosition::Bottom {
+                        divider
+                    } else {
+                        divider - 2.0
+                    };
                     let bar = Rectangle::new(bar_x as i32, bar_y as i32, main_extent as i32, 2);
                     render.draw_shape(Shape::Rectangle(ShapeAttr(bar,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
@@ -6222,6 +6532,14 @@ impl Widget for TabControl {
             "tab-style" => {
                 self.tab_style = if value == "line" || value == "underline" { TabStyle::Line } else { TabStyle::Card };
             }
+            // advice #42：选中指示线支持贴在条带顶缘（对齐原型 .req-tab.active::before）
+            "tab-indicator-position" => {
+                self.tab_indicator_top = value.trim() == "top";
+            }
+            // advice #43：Line 风格页签右缘竖分隔线（对齐原型 .req-tab border-right）
+            "tab-item-divider" => {
+                self.tab_item_divider = matches!(value.trim(), "true" | "1" | "yes");
+            }
             "tab-position" => {
                 self.tab_position = match value {
                     "bottom" => TabPosition::Bottom,
@@ -6237,10 +6555,12 @@ impl Widget for TabControl {
                 self.scroll_arrow_next = value.to_string();
             }
             "current" | "current-index" | "currentIndex" | "index" => {
-                if let Ok(idx) = value.trim().parse::<usize>()
-                    && idx < self.get_page_count() {
+                if let Ok(idx) = value.trim().parse::<usize>() {
+                    self.bound_current = Some(idx);
+                    if idx < self.get_page_count() {
                         self.select_page(idx);
                     }
+                }
             }
             "width" => {
                 if let Ok(w) = value.parse::<f32>() {
@@ -7923,6 +8243,84 @@ mod item_header_template_tests {
             "两子件全隐藏时模板不应占宽");
         assert!(tab.estimate_node_width_with_vars(&root, "T", &dirty) >= 18.0,
             "两子件均显示时应占 6 + 6(space) + pill 宽");
+        let empty: HashMap<String, String> = HashMap::new();
+        assert!(tab.item_node_hidden(&dot, "T", &empty), "缺省 dirty 视为 0，圆点隐藏");
+        assert!(tab.item_node_hidden(&pill, "T", &empty), "缺省 count 视为 0，pill 隐藏");
+    }
+
+    /// advice #39：模板 Label 的显式 `text: ""` 不得回退页标题；节点自身 height / border-radius
+    /// 必须作用于背景盒，否则 dirty 圆点与计数 pill 会被拉成整条页签高的竖条并压字。
+    #[test]
+    fn item_template_decorative_label_keeps_own_box_and_empty_text() {
+        struct Probe {
+            rects: Vec<(i32, i32, i32, i32, i32)>,
+            texts: Vec<String>,
+        }
+        impl Render for Probe {
+            fn draw_shape(&mut self, shape: Shape) {
+                match shape {
+                    Shape::Rectangle(ShapeAttr(rect, _)) => {
+                        let r = rect.radius.map(|rad| match rad.top_left {
+                            Unit::Px(v) => v,
+                            _ => -1,
+                        }).unwrap_or(0);
+                        self.rects.push((rect.x, rect.y, rect.width, rect.height, r));
+                    }
+                    Shape::Text(ShapeAttr(t, _)) => self.texts.push(t.content),
+                    _ => {}
+                }
+            }
+            fn draw_image(&mut self, _: &[u8], _: u32, _: u32, _: f32, _: f32, _: f32, _: f32) {}
+            fn resize(&mut self, _: u32, _: u32) {}
+            fn set_scale_factor(&mut self, _: f32) {}
+            fn clear(&mut self) {}
+            fn clear_rect(&mut self, _: i32, _: i32, _: u32, _: u32) {}
+            fn flush_shapes(&mut self) {}
+            fn get_text_width(&self, text: &str, _: f32) -> f32 {
+                text.chars().count() as f32 * 12.0
+            }
+            fn render_to_buffer(&mut self, _: &mut [u32]) {}
+            fn push_clip(&mut self, _: i32, _: i32, _: u32, _: u32) {}
+            fn pop_clip(&mut self) {}
+            fn as_any(&self) -> &dyn std::any::Any { self }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+            fn save_background(&mut self) {}
+            fn restore_background(&mut self) {}
+            fn has_saved_background(&self) -> bool { false }
+            fn clear_saved_background(&mut self) {}
+            fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+        }
+
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        let vars: HashMap<String, String> = HashMap::new();
+        let mut root = Component::new("HLayout".into());
+        root.attributes.insert("space".into(), AttrValue::Number(6.0, Some("px".into())));
+        let mut title = Component::new("Label".into());
+        title.attributes.insert("text".into(), AttrValue::Interpolation("title".into()));
+        let mut dot = Component::new("Label".into());
+        dot.attributes.insert("text".into(), AttrValue::String(String::new()));
+        dot.attributes.insert("width".into(), AttrValue::Number(5.0, Some("px".into())));
+        dot.attributes.insert("height".into(), AttrValue::Number(5.0, Some("px".into())));
+        dot.attributes.insert("border-radius".into(), AttrValue::Number(3.0, Some("px".into())));
+        dot.attributes.insert("background-color".into(), AttrValue::Color("#ff9800".into()));
+        root.children.push(title.clone());
+        root.children.push(dot.clone());
+
+        assert_eq!(tab.resolve_item_text_with_vars(&dot, "获取用户列表", &vars), "");
+        assert_eq!(tab.resolve_item_text_with_vars(&title, "获取用户列表", &vars), "获取用户列表");
+        let no_text = Component::new("Label".into());
+        assert_eq!(tab.resolve_item_text_with_vars(&no_text, "获取用户列表", &vars), "获取用户列表");
+
+        let inst = tab.instantiate_item_template(&root, "获取用户列表", &vars);
+        let mut probe = Probe { rects: vec![], texts: vec![] };
+        tab.render_tab_item(RenderTabItemArgs {
+            render: &mut probe, comp: &inst, x: 0.0, y: 0.0, w: 200.0, h: 38.0,
+            title: "获取用户列表", vars: &vars, selected: true,
+        });
+        assert_eq!(probe.texts, vec!["获取用户列表".to_string()], "装饰圆点不应重绘页标题");
+        let dot_rect = probe.rects.iter().find(|r| r.2 == 5 && r.3 == 5)
+            .expect("圆点应按节点 height 画 5x5 背景，而非 38px 竖条");
+        assert_eq!(dot_rect.4, 2, "border-radius 按短边一半钳制为 2px");
     }
 }
 
@@ -7976,5 +8374,171 @@ mod slot_tests {
         assert_eq!(tab.strip_rect(), (40.0, 0.0, 360.0, tab.tab_height));
         assert_eq!(tab.slot_rect(false), Some((0.0, 0.0, 40.0, tab.tab_height)));
         assert_eq!(tab.slot_click_handler_at(20.0, 10.0).as_deref(), Some("on_lead"));
+    }
+}
+
+/// **advice #40：Tab 页内 Input/TextArea 缺失按下聚焦与 @input 冒泡**。
+/// `Splitter → Tab → ScrollView → Repeater → Input` 的参数/请求头输入框此前既不聚焦也不回写模型：
+/// 按下链路 `TabControl::handle_content_click` 无 Input 臂，字符链路 `handle_char_input` 吞掉文本不冒泡事件。
+/// 钉住：点击页内 Input 聚焦、逐字输入以子件 id 冒泡 Input 事件、点击另一个 Input 互斥失焦。
+#[cfg(test)]
+mod tab_content_input_tests {
+    use super::*;
+    use crate::component::widget::input::Input;
+    use crate::event::event::EventType;
+
+    fn input_component(id: u64) -> Component {
+        let mut c = Component::new("Input".to_string());
+        c.id = id;
+        c.attributes.insert("width".into(), AttrValue::Number(140.0, Some("px".into())));
+        c.attributes.insert("height".into(), AttrValue::Number(30.0, Some("px".into())));
+        c
+    }
+
+    #[test]
+    fn page_input_click_focuses_bubbles_input_and_excludes_sibling() {
+        let mut tpl = Component::new("VLayout".to_string());
+        tpl.id = 8200;
+        tpl.children = vec![input_component(8201), input_component(8202)];
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page_with_template("Params", tpl);
+
+        let (cx, cy, _, _) = tab.content_rect();
+        let ptr1 = tab.find_widget_by_id(8201).expect("页内 Input 应可达");
+        let ptr2 = tab.find_widget_by_id(8202).expect("页内 Input 应可达");
+        ptr1.lock().unwrap().set_position(cx + 10.0, cy + 10.0);
+        ptr1.lock().unwrap().set_size(140.0, 30.0);
+        ptr2.lock().unwrap().set_position(cx + 10.0, cy + 50.0);
+        ptr2.lock().unwrap().set_size(140.0, 30.0);
+
+        assert_eq!(tab.handle_content_click(cx + 30.0, cy + 25.0), Some(String::new()));
+        assert!(
+            ptr1.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_focused,
+            "点击页内 Input 必须聚焦，否则收不到字符"
+        );
+        assert!(tab.handle_char_input('A'));
+        assert_eq!(ptr1.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "A");
+        let evs = tab.take_pending_events();
+        assert!(
+            evs.iter().any(|e| e.event_type == EventType::Input && e.widget_id == 8201),
+            "@input 须以页内子件 id 冒泡，否则 View 模型收不到编辑值"
+        );
+
+        assert_eq!(tab.handle_content_click(cx + 30.0, cy + 65.0), Some(String::new()));
+        assert!(!ptr1.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_focused);
+        assert!(ptr2.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_focused);
+    }
+
+    /// 真实嵌套形态：`Tab → ScrollView → VLayout → Input`（Repeater 展开的 KV 行）。
+    /// ScrollView 不在交互白名单，必须由 `handle_content_click` / `handle_char_input` /
+    /// `handle_key_event` / `has_focused_input` 四处显式下钻，否则点得到却打不进字。
+    #[test]
+    fn page_scrollview_input_downlink_supports_click_char_and_key() {
+        use crate::component::widget::scrollview::ScrollView;
+
+        let mut inner = Component::new("VLayout".to_string());
+        inner.id = 8301;
+        inner.attributes.insert("padding".into(), AttrValue::Number(8.0, Some("px".into())));
+        let mut inp = input_component(8302);
+        inp.attributes.insert("@input".into(), AttrValue::String("on_kv_key".into()));
+        inner.children.push(inp);
+
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 8300;
+        sv.children = vec![inner.clone()];
+
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page_with_template("Params", sv);
+        let (cx, cy, _, _) = tab.content_rect();
+        let sv_ptr = tab.find_widget_by_id(8300).expect("页内 ScrollView 应可达");
+        {
+            let mut guard = sv_ptr.lock().unwrap();
+            let scroll = guard.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            scroll.set_position(cx + 10.0, cy + 10.0);
+            scroll.set_size(240.0, 140.0);
+            scroll.set_content_template(Some(inner));
+            let _ = scroll.inner_widget_entries();
+        }
+        let input_ptr = sv_ptr.lock().unwrap().as_any().downcast_ref::<ScrollView>().unwrap()
+            .find_widget_by_id(8302).expect("ScrollView 内层 Input 应可达");
+
+        assert_eq!(tab.handle_content_click(cx + 60.0, cy + 40.0), Some(String::new()));
+        assert!(tab.has_focused_input(), "页内 SV 的子件聚焦时 Tab 亦应报告有聚焦输入");
+        assert!(input_ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_focused);
+
+        assert!(tab.handle_char_input('K'));
+        assert_eq!(input_ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "K");
+        assert!(tab.take_pending_events().iter().any(|e| e.event_type == EventType::Input && e.widget_id == 8302));
+
+        assert!(tab.handle_key_event("Backspace", crate::event::KeyMods::default()));
+        assert_eq!(input_ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "");
+    }
+
+    /// advice #44：Tab 页内 Select 点击应展开并冒泡 Overlay 注册/注销，且内层指针可解析。
+    #[test]
+    fn page_select_expands_bubbles_overlay_and_change() {
+        use crate::component::widget::scrollview::InnerSelectOverlayReq;
+        use crate::component::widget::select::Select;
+
+        let mut sel = Component::new("Select".to_string());
+        sel.id = 8401;
+        sel.attributes.insert("width".into(), AttrValue::Number(120.0, Some("px".into())));
+        sel.attributes.insert("height".into(), AttrValue::Number(36.0, Some("px".into())));
+        for (label, value) in [("GET", "GET"), ("POST", "POST")] {
+            let mut opt = Component::new("Option".to_string());
+            opt.attributes.insert("label".into(), AttrValue::String(label.into()));
+            opt.attributes.insert("value".into(), AttrValue::String(value.into()));
+            sel.children.push(opt);
+        }
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.viewport_width = 400.0;
+        tab.viewport_height = 300.0;
+        tab.add_page_with_template("Request", sel);
+        let (cx, cy, _, _) = tab.content_rect();
+        let ptr = tab.find_widget_by_id(8401).expect("页内 Select 应可达");
+        {
+            let mut g = ptr.lock().unwrap();
+            let s = g.as_any_mut().downcast_mut::<Select>().unwrap();
+            s.set_position(cx + 10.0, cy + 10.0);
+            s.set_size(120.0, 36.0);
+        }
+
+        assert_eq!(tab.handle_content_click(cx + 60.0, cy + 28.0), Some(String::new()));
+        {
+            let g = ptr.lock().unwrap();
+            let s = g.as_any().downcast_ref::<Select>().unwrap();
+            assert!(s.is_expanded);
+            // advice #50：视口足够高时下拉须向下展开，不得误用 Tab 自身高度上翻
+            assert!(s.dropdown_panel_rect().1 >= s.y + s.body_height() - 0.5);
+        }
+        assert!(matches!(tab.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]));
+
+        // Overlay 命中需能反查到页内 Select 指针（registry 的 overlay_inner_sources 入口）
+        assert!(tab.find_widget_by_id(8401).is_some());
+
+        {
+            let mut g = ptr.lock().unwrap();
+            let s = g.as_any_mut().downcast_mut::<Select>().unwrap();
+            assert!(s.select_by_value("POST"));
+            s.is_expanded = false;
+        }
+        assert_eq!(tab.handle_content_click(cx + 60.0, cy + 28.0), Some(String::new()));
+        assert!(matches!(tab.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]));
+    }
+
+    /// advice #52：声明式 `current: {{idx}}` 先于 `pages: {{list}}` 下发时，
+    /// 页集合重注不得把选中页压回旧索引（顶部请求标签新增并切换页签场景）。
+    #[test]
+    fn bound_current_survives_pages_reinjection() {
+        use crate::component::widget::tab::TabDynamicPage;
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 36.0);
+        let page = |title: &str| TabDynamicPage {
+            title: title.into(), type_key: String::new(), vars: Default::default(),
+        };
+        tab.set_pages_from_data(vec![page("A")]);
+        tab.set_attr("current", "1");
+        let (_, selected, split) = tab.data_pages_snapshot().unwrap();
+        tab.restore_data_pages(vec![page("A"), page("B")], selected, split);
+        assert_eq!(tab.selected_index, 1, "current 绑定须高于页集合快照的旧选中态");
     }
 }

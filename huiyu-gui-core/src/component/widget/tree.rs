@@ -134,7 +134,7 @@ use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::font::{Font, FontWeight};
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
@@ -2293,6 +2293,36 @@ impl Tree {
         layout_util::size_or(component, key, fallback)
     }
 
+    /// Tree 自绘 HLayout 行模板的可见子件过滤（advice #46）。
+    /// 主布局 `locate` 的 `hidden` 判定在绑定回灌后进行；Tree 行模板则按 `RowDataCtx`
+    /// 现场插值，`AttrValue::Interpolation("field")` 直接喂 `is_hidden_component` 恒判可见。
+    /// 此处先解析 `hidden: "{{field}}"` 行字段，再回落静态 `hidden` 判定；绘制与命中共用
+    /// `calc_hlayout_child_positions`，故一处修复即同时校准热区。
+    fn visible_hlayout_children<'a>(
+        &self,
+        layout: &'a Component,
+        row: Option<&RowDataCtx<'_>>,
+    ) -> Vec<&'a Component> {
+        layout.children.iter().filter(|ch| {
+            if let (Some(r), Some(attr)) = (row, ch.attributes.get("hidden")) {
+                let raw = match attr {
+                    AttrValue::Interpolation(s) | AttrValue::Expression(s) => format!("{{{{{s}}}}}"),
+                    AttrValue::String(s) | AttrValue::Template(s) if s.contains("{{") || s.contains('$') => s.clone(),
+                    _ => return !layout_util::is_hidden(ch),
+                };
+                let resolved = self.resolve_template_with_data(&raw, r.index, &r.key, &r.display_value, r.data);
+                if resolved != raw {
+                    let hidden = !matches!(
+                        resolved.trim().to_ascii_lowercase().as_str(),
+                        "" | "0" | "false" | "no" | "off" | "none"
+                    );
+                    return !hidden;
+                }
+            }
+            !layout_util::is_hidden(ch)
+        }).collect()
+    }
+
     /// 计算 HLayout 中每个子组件的水平位置和宽度
     fn calc_hlayout_child_positions<'a>(
         &self,
@@ -2318,8 +2348,9 @@ impl Tree {
             })
             .unwrap_or_else(|| layout_util::attr_px(layout, "space").unwrap_or(0.0));
         let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
-        // hidden 子件不参与水平流（不占位、不占 gap）。
-        let children = layout_util::visible_children(layout);
+        // hidden 子件不参与水平流（不占位、不占 gap）；行模板 `hidden: "{{field}}"`
+        // 需按本行数据现场解析（advice #46）。
+        let children = self.visible_hlayout_children(layout, row);
         // 与 List 同口径：间距按可见子件 n-1 个 gap 一次预留，弹性子件只吃「扣完间距与
         // 内边距」的剩余宽度。
         let gap_total = layout_util::gap_total(space, children.len());
@@ -2674,8 +2705,30 @@ impl Tree {
 
         let text_y = y + (height - font_size) / 2.0;
 
-        let text_obj = Text::new(text_x as i32, text_y as i32, text)
-            .with_font(Font::new(theme.font_family.clone(), font_size));
+        // advice #47：行模板 Label 支持 `font-weight`（含 `{{field}}` 行插值），
+        // 激活树节点可按行加粗（原型 `.tree-node.selected { font-weight: 550 }`）。
+        let mut font = Font::new(theme.font_family.clone(), font_size);
+        if let Some(attr) = component.attributes.get("font-weight") {
+            let raw = match attr {
+                AttrValue::Interpolation(s) | AttrValue::Expression(s) => format!("{{{{{s}}}}}"),
+                AttrValue::String(s) | AttrValue::Template(s) => s.clone(),
+                AttrValue::Number(n, _) => n.to_string(),
+                _ => String::new(),
+            };
+            let resolved = self.resolve_template_with_data(&raw, index, key, display_value, node_data);
+            let w = resolved.trim().to_ascii_lowercase();
+            font.weight = match w.as_str() {
+                "bolder" | "bold" | "semibold" | "extrabold" | "black" => FontWeight::Bold,
+                "medium" => FontWeight::Medium,
+                _ => match w.parse::<u32>() {
+                    Ok(n) if n >= 700 => FontWeight::Bold,
+                    Ok(n) if n >= 550 => FontWeight::SemiBold,
+                    Ok(n) if n >= 450 => FontWeight::Medium,
+                    _ => FontWeight::Normal,
+                },
+            };
+        }
+        let text_obj = Text::new(text_x as i32, text_y as i32, text).with_font(font);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
@@ -5191,5 +5244,40 @@ mod tests {
         assert!(tree.collect_expanded_paths().contains(&vec![0usize, 0]), "按 key 展开应命中目标节点");
         tree.set_attr("expanded-keys", "child");
         assert!(tree.collect_expanded_paths().contains(&vec![0usize]), "同值重放不得冲掉当前展开态");
+    }
+
+    /// advice #46：Tree 自绘 HLayout 行模板需逐行解析 `hidden: "{{field}}"`，
+    /// 隐藏子件既不占位也不参与命中（⋯ 操作按钮只显示在激活行）。
+    #[test]
+    fn row_template_hlayout_hidden_interpolates_per_row() {
+        #[derive(Clone)]
+        struct HiddenNode { label: String, more_hidden: String }
+        impl TreeItemData for HiddenNode {
+            fn key(&self) -> String { self.label.clone() }
+            fn get_value(&self, field_name: &str) -> Option<String> {
+                match field_name {
+                    "name" => Some(self.label.clone()),
+                    "more_hidden" => Some(self.more_hidden.clone()),
+                    _ => None,
+                }
+            }
+            fn display_value(&self) -> String { self.label.clone() }
+            fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+            fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.clone()) }
+            fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+        }
+        let tree = Tree::new(0.0, 0.0, 260.0, 120.0);
+        let row = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r#"HLayout { space: "4" Label { width: "120" } Button { text: "⋯" width: "20" hidden: "{{more_hidden}}" @click: "on_more" } }"#,
+        ).remove(0);
+        fn ctx<'a>(d: &'a dyn TreeItemData) -> RowDataCtx<'a> {
+            RowDataCtx { data: d, index: 0, key: "k".into(), display_value: d.display_value() }
+        }
+        let shown = HiddenNode { label: "active".into(), more_hidden: "false".into() };
+        let hidden = HiddenNode { label: "idle".into(), more_hidden: "true".into() };
+        let p1 = tree.calc_hlayout_child_positions(&row, 0.0, 0.0, 260.0, 30.0, Some(&ctx(&shown)));
+        let p2 = tree.calc_hlayout_child_positions(&row, 0.0, 0.0, 260.0, 30.0, Some(&ctx(&hidden)));
+        assert_eq!(p1.len(), 2, "激活行应显示 ⋯ 按钮");
+        assert_eq!(p2.len(), 1, "非激活行应隐藏 ⋯ 按钮且不占位");
     }
 }

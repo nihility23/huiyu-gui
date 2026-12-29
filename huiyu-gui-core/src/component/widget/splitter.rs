@@ -146,6 +146,14 @@ pub struct Splitter {
     /// 子件冒泡的语义事件（@click/@change/@input，供 registry 取出后派发）
     #[bind(skip)]
     pending_events: Vec<Event>,
+    /// advice #44：面板内 Select 展开/收起冒泡的 Overlay 注册/注销请求（同 ScrollView/Tab 口径）。
+    #[bind(skip)]
+    pending_overlay: Vec<crate::component::widget::scrollview::InnerSelectOverlayReq>,
+    /// Overlay 贴底上翻所需的窗口逻辑视口（由 registry 在按下时同步）。
+    #[bind(skip)]
+    pub viewport_width: f32,
+    #[bind(skip)]
+    pub viewport_height: f32,
     /// S2 多面板：面板总数（>=2 才有分隔条），= 分隔条数 + 1。
     #[bind(skip)]
     pub panel_count: usize,
@@ -209,6 +217,9 @@ impl Splitter {
             containers: Vec::new(),
             focused_child: None,
             pending_events: Vec::new(),
+            pending_overlay: Vec::new(),
+            viewport_width: 0.0,
+            viewport_height: 0.0,
             panel_count: 2,
             boundaries: vec![0.5],
             default_boundaries: vec![0.5],
@@ -958,6 +969,11 @@ impl Splitter {
         std::mem::take(&mut self.pending_events)
     }
 
+    /// 取出并清空面板内 Select 冒泡的 Overlay 请求（advice #44）。
+    pub fn take_pending_overlay(&mut self) -> Vec<crate::component::widget::scrollview::InnerSelectOverlayReq> {
+        std::mem::take(&mut self.pending_overlay)
+    }
+
     /// 按 component id 在子件树中查找 widget（供数据绑定/属性下钻/重建回注）。
     /// S4：面板内可再嵌 Splitter，孙件归**最内层宿主**所有，故逐层下钻而非只看直接子件——
     /// 否则嵌套 Splitter 内部的 ScrollView/List/Tree 在绑定推送与状态回注时一律寻址不到。
@@ -969,12 +985,31 @@ impl Splitter {
         if let Some(ct) = self.containers.iter().find(|ct| ct.id == widget_id) {
             return Some(ct.widget.clone());
         }
+        // advice #51：同样下钻 TabControl / ScrollView，使面板内 Tab 页 Select 等
+        // 自持子件能被 Overlay 命中链从 `overlay_inner_sources` 反查到真实指针。
+        let drill = |cw: &dyn crate::component::widget::widget_trait::Widget| -> Option<WidgetPtr> {
+            if let Some(inner) = cw.as_any().downcast_ref::<Splitter>() {
+                return inner.find_widget_by_id(widget_id);
+            }
+            if let Some(inner) = cw.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                return inner.find_widget_by_id(widget_id);
+            }
+            if let Some(inner) = cw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                return inner.find_widget_by_id(widget_id);
+            }
+            None
+        };
         for c in &self.children {
             if let Ok(cw) = c.widget.lock()
-                && let Some(inner) = cw.as_any().downcast_ref::<Splitter>()
-                    && let Some(found) = inner.find_widget_by_id(widget_id) {
-                        return Some(found);
-                    }
+                && let Some(found) = drill(cw.as_ref()) {
+                    return Some(found);
+                }
+        }
+        for ct in &self.containers {
+            if let Ok(cw) = ct.widget.lock()
+                && let Some(found) = drill(cw.as_ref()) {
+                    return Some(found);
+                }
         }
         None
     }
@@ -1529,12 +1564,18 @@ impl Splitter {
                     }
                     TabStripAction::Ignored => {
                         // 内容区：交页内子件自理（Code 聚焦/拖选等），回收其冒泡事件
+                        // advice #50：同步窗口视口，使页内 Select 下拉按整窗判定上下翻转
+                        tab.viewport_width = self.viewport_width;
+                        tab.viewport_height = self.viewport_height;
                         if let Some(handler_name) = tab.handle_content_click(mx, my)
                             && !handler_name.is_empty() {
                                 self.pending_events.push(Event::new(EventType::Click, cid).with_value(handler_name));
                             }
                         let bubbled = tab.take_pending_events();
                         self.pending_events.extend(bubbled);
+                        // advice #49：页内 Select 的 Overlay 请求冒泡至面板宿主，
+                        // 否则 Tab 页内 Body/Auth 类型下拉虽展开，浮层却不注册、不可见。
+                        self.pending_overlay.extend(tab.take_pending_overlay());
                         // 页内 Code/Input 已聚焦时把 Tab 登记为 Splitter 聚焦目标，
                         // 使后续字符/按键/IME 经 Splitter→Tab→Code 链下钻（设计器编辑区即此结构）。
                         if tab.has_focused_input() {
@@ -1567,6 +1608,37 @@ impl Splitter {
                 }
                 let bubbled = inner.take_pending_events();
                 self.pending_events.extend(bubbled);
+                // advice #49：嵌套 Splitter 内层 Tab/Select 的 Overlay 请求继续冒泡
+                self.pending_overlay.extend(inner.take_pending_overlay());
+                return true;
+            }
+            // advice #44：面板内 Select 按下——此前本函数无 Select 臂，落到末尾吞掉点击，
+            // 导致请求方法/请求体类型/认证类型等下拉恒不展开。与顶层 Select 臂同口径：
+            // 展开/收起冒泡 Overlay 请求，选中项变化按子件 id 冒泡 @change。
+            if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                use crate::operation::clickable::Clickable;
+                let was_expanded = select.is_expanded;
+                let old_index = select.selected_index;
+                select.handle_mouse_click(mx, my);
+                let vp_w = if self.viewport_width > 0.0 { self.viewport_width } else { self.x + self.width };
+                let vp_h = if self.viewport_height > 0.0 { self.viewport_height } else { self.y + self.height };
+                if was_expanded && !select.is_expanded {
+                    self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(cid));
+                    if select.selected_index != old_index {
+                        self.pending_events.push(Event::new(EventType::Change, cid)
+                            .with_value(select.get_selected_value().unwrap_or("")));
+                    }
+                } else if !was_expanded && select.is_expanded {
+                    self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Register(
+                        select.create_overlay_entry(cid, vp_w, vp_h)));
+                }
+                if let Some(cv) = select.take_pending_change() {
+                    self.pending_events.push(Event::new(EventType::Change, cid).with_value(cv));
+                    if select.is_expanded {
+                        self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Register(
+                            select.create_overlay_entry(cid, vp_w, vp_h)));
+                    }
+                }
                 return true;
             }
             // Label / Image 等：命中但不产生交互（吞掉点击）
@@ -3910,5 +3982,90 @@ mod tests {
         assert!(evs.iter().any(|e| e.event_type == EventType::Select
             && e.widget_id == 3501 && e.value.as_ref().and_then(|v| v.as_str()) == Some("greet")),
             "应回报选中词，实得 {evs:?}");
+    }
+
+    /// advice #44：面板内 Select 点击应展开并冒泡 Overlay 注册/注销与 @change，
+    /// 且 `find_widget_by_id` 能反查内层指针供 `overlay_inner_sources` 登记（请求方法/类型下拉）。
+    #[test]
+    fn splitter_panel_select_expands_and_bubbles_overlay() {
+        use crate::component::widget::scrollview::InnerSelectOverlayReq;
+        use crate::component::widget::select::Select;
+
+        let mut sel = comp("Select", 4401);
+        sel.attributes.insert("width".into(), AttrValue::Number(116.0, Some("px".into())));
+        sel.attributes.insert("height".into(), AttrValue::Number(36.0, Some("px".into())));
+        for (label, value) in [("GET", "GET"), ("POST", "POST")] {
+            let mut opt = comp("Option", 0);
+            opt.attributes.insert("label".into(), AttrValue::String(label.into()));
+            opt.attributes.insert("value".into(), AttrValue::String(value.into()));
+            sel.children.push(opt);
+        }
+        let mut s = new_splitter();
+        s.build_children(&[sel]);
+        s.viewport_width = 600.0;
+        s.viewport_height = 400.0;
+        let ptr = s.find_widget_by_id(4401).expect("面板内 Select 应可达");
+        {
+            let mut g = ptr.lock().unwrap();
+            let select = g.as_any_mut().downcast_mut::<Select>().unwrap();
+            select.set_position(100.0, 100.0);
+            select.set_size(116.0, 36.0);
+        }
+        let (x, y) = (158.0, 118.0);
+        assert!(s.hit_content_child(x, y, &mut NoopRender));
+        assert!(ptr.lock().unwrap().as_any().downcast_ref::<Select>().unwrap().is_expanded);
+        assert!(matches!(s.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]));
+        assert!(s.find_widget_by_id(4401).is_some());
+
+        // 再次点击主体收起 → 注销 Overlay
+        assert!(s.hit_content_child(x, y, &mut NoopRender));
+        assert!(!ptr.lock().unwrap().as_any().downcast_ref::<Select>().unwrap().is_expanded);
+        assert!(matches!(s.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Unregister(4401)]));
+    }
+
+    /// advice #49：Splitter→Tab 嵌套链路须把页内 Select 的 Overlay 请求冒泡到面板宿主，
+    /// 否则 Body/Auth 类型下拉虽展开箭头，浮层却不注册、不可见。
+    #[test]
+    fn splitter_bubbles_tab_page_select_overlay() {
+        use crate::component::widget::scrollview::InnerSelectOverlayReq;
+        use crate::component::widget::select::Select;
+        use crate::component::widget::tab::TabControl;
+
+        let mut sel = comp("Select", 4901);
+        sel.attributes.insert("width".into(), AttrValue::Number(160.0, Some("px".into())));
+        sel.attributes.insert("height".into(), AttrValue::Number(32.0, Some("px".into())));
+        for (label, value) in [("none", "none"), ("JSON", "json")] {
+            let mut opt = comp("Option", 0);
+            opt.attributes.insert("label".into(), AttrValue::String(label.into()));
+            opt.attributes.insert("value".into(), AttrValue::String(value.into()));
+            sel.children.push(opt);
+        }
+        let mut tab_comp = comp("Tab", 4900);
+        tab_comp.attributes.insert("tab-height".into(), AttrValue::Number(36.0, Some("px".into())));
+        let mut s = new_splitter();
+        s.viewport_width = 600.0;
+        s.viewport_height = 400.0;
+        s.build_children(&[tab_comp]);
+        let tab_ptr = s.find_widget_by_id(4900).expect("Tab 应可达");
+        let (x, y) = {
+            let mut g = tab_ptr.lock().unwrap();
+            let tab = g.as_any_mut().downcast_mut::<TabControl>().unwrap();
+            tab.viewport_width = 600.0;
+            tab.viewport_height = 400.0;
+            tab.add_page_with_template("Body", sel);
+            let (cx, cy, _, _) = tab.content_rect();
+            let sel_ptr = tab.find_widget_by_id(4901).expect("页内 Select 应可达");
+            {
+                let mut sg = sel_ptr.lock().unwrap();
+                let select = sg.as_any_mut().downcast_mut::<Select>().unwrap();
+                select.set_position(cx + 10.0, cy + 10.0);
+                select.set_size(160.0, 32.0);
+            }
+            (cx + 90.0, cy + 26.0)
+        };
+        assert!(s.hit_content_child(x, y, &mut NoopRender));
+        assert!(matches!(s.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]));
+        // advice #51：Overlay 命中链须能从 Splitter 反查到 Tab 页内 Select 指针
+        assert!(s.find_widget_by_id(4901).is_some(), "Splitter 应下钻 Tab 页内 Select");
     }
 }

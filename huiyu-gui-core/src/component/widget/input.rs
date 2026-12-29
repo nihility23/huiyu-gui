@@ -771,13 +771,51 @@ impl Input {
         self.cursor = best_pos;
         tracing::debug!("set_cursor_from_click: cursor set to {} (char position)", best_pos);
     }
-    
+
+    /// 无 `Render` 上下文的点击定位光标（advice #40）。
+    /// `TabControl::handle_content_click` 下钻页内 Input 时拿不到 render，以字宽估算
+    /// 取最近的字符插入位；满足「点进去即可继续编辑」的语义，精确定位留给 render 版。
+    pub fn set_cursor_from_click_cached(&mut self, click_x: f32) {
+        let text_start_x = self.x + self.padding_left + 1.0;
+        let relative_x = click_x - text_start_x + self.scroll_offset;
+        if relative_x <= 0.0 {
+            self.cursor = 0;
+            return;
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut best_pos = 0;
+        let mut best_diff = relative_x;
+        let mut acc = 0.0f32;
+        for i in 0..=chars.len() {
+            let diff = (relative_x - acc).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                best_pos = i;
+            }
+            if i < chars.len() {
+                let ch = chars[i];
+                let w = if ch.is_ascii() {
+                    self.font_size * 0.55
+                } else {
+                    self.font_size
+                };
+                acc += w;
+            }
+        }
+        self.cursor = best_pos;
+    }
+
     pub fn start_drag_selection(&mut self, _render: &dyn huiyu_gui_graphics::render::Render) {
+        self.start_drag_selection_cached();
+        tracing::debug!("start_drag_selection: start_cursor={}", self.cursor);
+    }
+
+    /// 无 `Render` 上下文的起拖选（与 [`Self::start_drag_selection`] 同语义，供 Tab 页内下钻）。
+    pub fn start_drag_selection_cached(&mut self) {
         self.is_dragging = true;
         self.drag_start_cursor = self.cursor;
         self.selection_start = Some(self.cursor);
         self.selection_end = Some(self.cursor);
-        tracing::debug!("start_drag_selection: start_cursor={}", self.cursor);
     }
     
     pub fn update_drag_selection(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) -> bool {

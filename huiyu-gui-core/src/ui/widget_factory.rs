@@ -2927,7 +2927,9 @@ impl WidgetFactory {
             if changes.is_empty() {
                 continue;
             }
-            view.components = styled;
+            // advice #53：`view.components` 必须保留原始 `var(--token)` 引用作为样式重放源；
+            // 若将其覆盖为 token 展开后的 `styled`，下一次换肤便再也辨不出哪些属性随 token 变化
+            //（表现为默认值→护眼绿正常，护眼绿→默认蓝侧栏等 Splitter 面板底色残留旧皮肤）。
             for (id, key, val) in changes {
                 let widget_key = huiyu_gui_ui::tree::style::widget_attr_for_style_prop(&key);
                 reg.set_widget_attr(id, widget_key, &val);
@@ -9949,8 +9951,14 @@ impl WidgetFactory {
                     let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(expected_slots);
                     if new_count == 0 {
                         if !empty_templates.is_empty() {
+                            // advice #41：`Empty { ... }` 是空列表占位模板的语义包裹，不是内置组件。
+                            // 注入骨架时归一化为透明 VLayout，让布局/绑定/建件走同一条标准路径；
+                            // 否则主递归会对 `Empty` 调 create_widget 报「未知组件标签」，其空态文案也不显示。
                             new_slots.push(empty_templates.iter().map(|t| {
                                 let mut c = t.clone();
+                                if c.tag == "Empty" {
+                                    c.tag = "VLayout".to_string();
+                                }
                                 c.assign_new_ids();
                                 c
                             }).collect());
@@ -22000,5 +22008,84 @@ mod advice33_tab_declarative_pages_tests {
             assert_eq!(tab.page_header_vars(2).unwrap().get("method").map(String::as_str), Some("DELETE"));
         }
         VIEW_REGISTRY.write().unwrap().unregister(vid);
+    }
+}
+
+// ==================== advice #53：连续换肤重放须保留原始 var(--token) 引用 ====================
+
+#[cfg(test)]
+mod advice53_skin_replay_tests {
+    use super::*;
+    use crate::component::widget::layout::Layout;
+    use huiyu_gui_ui::style::color_style::ColorStyle;
+    use huiyu_gui_ui::tree::style::StyleTokens;
+
+    fn bg_of(reg: &WidgetRegistry, id: u64) -> (u8, u8, u8) {
+        let w = reg.widgets.get(&id).unwrap().lock().unwrap();
+        let layout = w.as_any().downcast_ref::<Layout>().unwrap();
+        match layout.background.as_ref().unwrap() {
+            ColorStyle::Color(c) => (c.red, c.green, c.blue),
+            other => panic!("expected solid color, got {other:?}"),
+        }
+    }
+
+    /// 默认蓝 → 护眼绿 → 默认蓝：第二次重放仍必须从原始 `var(--panel-bg)` 展开，
+    /// 否则 `view.components` 被首次展开值覆盖后，第二次 diff 恒空、活件残留旧皮肤色。
+    #[test]
+    fn consecutive_skin_changes_replay_from_original_token_refs() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ui::style_sheet::clear_all();
+        let prev_tokens = crate::ui::style_sheet::style_tokens();
+
+        let mut comp = Component::new("VLayout".into());
+        comp.attributes.insert("background-color".into(), AttrValue::String("var(--panel-bg)".into()));
+        let cid = comp.id;
+        let vid = 95301u64;
+
+        let mut styled = vec![comp.clone()];
+        let mut blue = StyleTokens::new();
+        blue.insert("panel-bg".into(), "#EAF3FF".into());
+        crate::ui::style_sheet::set_style_tokens(blue.clone());
+        crate::ui::style_sheet::apply_to_tree(&mut styled);
+        let mut layout = Layout::new(
+            crate::component::widget::layout::LayoutType::VLayout, 0.0, 0.0, 100.0, 100.0,
+        );
+        let expanded = huiyu_gui_ui::tree::style::attr_value_repr(
+            styled[0].attributes.get("background-color").unwrap(),
+        );
+        layout.set_background_style(expanded.parse().unwrap());
+        let mut reg = WidgetRegistry::new();
+        reg.widgets.insert(cid, Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)));
+        VIEW_REGISTRY.write().unwrap().register(ViewInfo::new(
+            vid, "advice53".into(), "ui/__advice53".into(), vec![comp], vec![],
+            Arc::new(Mutex::new(reg)),
+        ));
+        assert_eq!(bg_of(&VIEW_REGISTRY.read().unwrap().get(vid).unwrap().widget_registry.lock().unwrap(), cid), (234, 243, 255));
+
+        let mut green = StyleTokens::new();
+        green.insert("panel-bg".into(), "#E8F5E9".into());
+        assert!(crate::ui::style_sheet::set_style_tokens(green));
+        {
+            let views = VIEW_REGISTRY.read().unwrap();
+            let vi = views.get(vid).unwrap();
+            assert_eq!(
+                vi.components[0].attributes.get("background-color").map(huiyu_gui_ui::tree::style::attr_value_repr).as_deref(),
+                Some("var(--panel-bg)"),
+                "样式重放源必须保留原始 token 引用"
+            );
+            assert_eq!(bg_of(&vi.widget_registry.lock().unwrap(), cid), (232, 245, 233));
+        }
+
+        assert!(crate::ui::style_sheet::set_style_tokens(blue));
+        {
+            let views = VIEW_REGISTRY.read().unwrap();
+            let vi = views.get(vid).unwrap();
+            assert_eq!(bg_of(&vi.widget_registry.lock().unwrap(), cid), (234, 243, 255),
+                "换回默认蓝后活件底色必须同步回退，不得残留护眼绿");
+        }
+
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(prev_tokens);
+        crate::ui::style_sheet::clear_all();
     }
 }
