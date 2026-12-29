@@ -53,7 +53,14 @@
 > 降级实现上提 core `platform.rs`；真 OS 托盘 / Toast 在「不引 FFI、纯 Rust」已拍板约束下明确不做，
 > M36 整章结清归档至 [完成归档](RoadmapFinished.md#m36)，本条从在册去除。
 
-**在册**：无未完成项（全部已交付或明确不做，见 [完成归档](RoadmapFinished.md)）。
+## 0.1.13 待续（自 0.1.12 顺延）
+
+- **advice #39：Tab header 装饰性 Label 的尺寸与空文本语义**（来源：`huiyu-api-tool` 真机联调反馈；优先级：高）
+  - 缺口：`TabItemLayout` 中显式 `text: ""` 的装饰节点（dirty 圆点 / 计数 pill）被回退成页标题，且节点自身的 `height` / `border-radius` / `h-align` / `v-align` 未作用于背景盒，导致拉成整条页签高的竖条并压字。
+  - 现状：修复补丁已封存于 `.workbuddy/pending/0.1.13-advice39-tab-header.patch`（并 `git stash` 为 `advice #39 Tab header 装饰标签修复（顺延 0.1.13）`），**未纳入 0.1.12**，以保证 14 个 crate 同步发布同一源码基线。
+  - 判据：恢复补丁后 `cargo check --workspace --all-targets` 0 warning / 0 error；`item_template_decorative_label_keeps_own_box_and_empty_text` 与全量 core 单测通过；`huiyu-api-tool` 真机首屏页签无标题重绘、无高竖条压字。
+
+**在册**：仅上述 0.1.13 待续项 1 条（其余全部已交付或明确不做，见 [完成归档](RoadmapFinished.md)）。
 
 ---
 
