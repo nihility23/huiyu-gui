@@ -22,7 +22,9 @@ HLayout {
 `is_hidden_component` 级联截断）。因此 **locate / build / render / 事件 / 交互零改动**，
 也**不新写第二个求值器**——复用 [表达式绑定 bindingExpression](binding_expression.md) 的单一求值出口。
 
-- 脱糖实现：`huiyu-gui-ui/src/tree/case_when.rs`（`fold_case_when` / `expand_case` / 诊断出口）。
+- 脱糖实现：`huiyu-gui-ui/src/tree/case_when.rs`（`fold_case_when` / `expand_case` / `combine_hidden_attr` / 诊断出口）。
+  `combine_hidden_attr` 是「叠加 `hidden`」的唯一口径，core 侧 `WidgetFactory::combine_hidden_text`
+  （Repeater 锚点显隐继承）同用它，兼容既有 `Interpolation` / `Template` / 字面 `hidden`。
 - 行作用域烘值：`huiyu-gui-core/src/component/widget/repeater.rs`（`bake_hidden_expression`）。
 - 求值出口：`huiyu-gui-ui/src/tree/interp.rs`（`eval` / `ast_of` / `fields_of` / `field_names`）。
 - 可运行演示：示例应用 `ac/conditional_branch`（五个分区，源码见
@@ -94,8 +96,10 @@ Else（无自身条件）：     hidden = (C0) || (C1) || … || (C_{n-1})
 - 用 `interp::ast_of` + `fields_of` 取表达式引用字段；
 - **全部字段**都能被当前行 `item.get_value` 或 `index` 解出 ⇒ 用 `interp::eval` 按行求值 ⇒ 烘成
   `AttrValue::String("true"/"false")`，此后不再是绑定，交 `is_hidden_component` 直接消费；
-- 有任一字段解不出（如条件引用视图字段）⇒ 原样保留 `Expression`，交视图级布局绑定兜底
-  （与 `Interpolation` 未命中同口径）。
+- 有任一字段解不出（如条件同时引用行字段与视图字段）⇒ **不做整条求值**，但先用
+  `bake_expression_partial` 把能在本行解出的字段（及 `index`）就地烘成字面量，视图字段原样
+  保留为 `Expression`，交视图级布局绑定兜底（与 `Interpolation` 未命中同口径）。若不烘行字段，
+  视图级求值会因「未知字段」报错并冻结该 `hidden` 属性，分支永不随视图字段切换。
 
 `gather_fields_node` 对 `key == "hidden"` 的 `Expression` 用 `interp::field_names` 把行字段计入**变更签名**，
 否则该行字段翻转时 `already_built` 快路径会跳过重烘、把显隐停在旧值。求值口径与视图级完全同源

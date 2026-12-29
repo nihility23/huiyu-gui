@@ -161,7 +161,7 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
         &node.pressed_attributes,
         &node.active_attributes,
     ] {
-        for (k, v) in map {
+        for (_k, v) in map {
             match v {
                 AttrValue::Interpolation(name) => {
                     let n = name.trim();
@@ -172,10 +172,10 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
                 AttrValue::Template(t) | AttrValue::String(t) => {
                     gather_fields_text(t, out);
                 }
-                // 条件分支折叠出的 `hidden: {{表达式}}`：其引用的行字段（如 `done`）必须计入变更签名——
-                // 否则该行字段翻转时 `already_built` 快路径会跳过重烘、把显隐停在旧值。与 `bake_attr_value`
-                // 的烘值口径严格一致：仅认 `hidden` 键上的表达式（其余键的表达式既不烘、也就不必watch）。
-                AttrValue::Expression(e) if k == "hidden" => {
+                // `{{表达式}}`（含条件分支折叠出的 `hidden`）：其引用的行字段（如 `done`）必须计入变更签名——
+                // 否则该行字段翻转时 `already_built` 快路径会跳过重烘、把显隐/颜色停在旧值。与 `bake_attr_value`
+                // 的烘值口径严格一致：所有键上的表达式都会对「本行可解出的字段」做局部烘值，故都要 watch。
+                AttrValue::Expression(e) => {
                     if let Some(names) = huiyu_gui_ui::tree::interp::field_names(e) {
                         for n in names {
                             if n != "index" {
@@ -294,16 +294,25 @@ fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index:
         AttrValue::Expression(e) if key == "hidden" => {
             if let Some(s) = bake_hidden_expression(e.as_str(), item, index) {
                 *v = AttrValue::String(s);
+            } else {
+                // 行字段与视图字段混写（如 `Case` 条件 `{{done && show}}` 折叠出的
+                // `(done) || !(done && show)`）：整体求值因视图字段不在行内而失败，
+                // 但仍须把行字段就地烘成字面量，否则视图级布局绑定遇到未知行字段会
+                // 判诊断并冻结该属性，分支永不随视图字段切换。
+                let baked = bake_expression_partial(e, item, index);
+                if baked != *e {
+                    *v = AttrValue::Expression(baked);
+                }
             }
         }
-        // 其余属性上的 `{{表达式}}`：默认保持原样交视图级绑定（零回归）；仅当表达式引用了
-        // Repeater 行内变量 `index`（语义上必属行作用域、不可能来自视图模型）时做局部烘值——
-        // 把 `index` 与能在本行解出的字段烘成字面量，未命中的视图字段原样保留。
-        // 于是单份委托模板可写 `{{hovered_index == index ? -2 : 0}}`，同时读行下标与视图状态，
-        // 无需为每行手写模板或引入第二套求值器。
+        // 其余属性上的 `{{表达式}}`：默认保持原样交视图级绑定（零回归）；当表达式引用了
+        // 本行可解出的字段（`index` 或行数据字段）时做局部烘值——把命中字段烘成字面量，
+        // 未命中的视图字段原样保留。于是单份委托模板可写：
+        // `{{hovered_index == index ? -2 : 0}}`、`{{checked ? "#409EFF" : "transparent"}}`、
+        // `{{done && show_all ? 1 : 0}}`，无需 ViewModel 派生大量纯 UI 字段（advice §18）。
         AttrValue::Expression(e)
             if huiyu_gui_ui::tree::interp::field_names(e)
-                .is_some_and(|names| names.iter().any(|n| n == "index")) =>
+                .is_some_and(|names| names.iter().any(|n| resolve_token(n, item, index).is_some())) =>
         {
             let baked = bake_expression_partial(e, item, index);
             if baked != *e {
@@ -752,7 +761,8 @@ mod tests {
 
     #[test]
     fn bake_only_touches_hidden_key_expression() {
-        // 非 `hidden` 键上的表达式保持既有行为（不烘、留给视图绑定），确保最小侵入零回归。
+        // advice §18：非 `hidden` 键上的表达式也会对本行可解出的字段做局部烘值，
+        // 但视图字段（本行解不出）必须原样保留交视图级绑定兜底。
         let mut label = node("Label");
         label
             .attributes
@@ -761,7 +771,17 @@ mod tests {
         bake_component(&mut label, &it, 0);
         assert!(matches!(
             label.attributes.get("text"),
-            Some(AttrValue::Expression(e)) if e == "name + 1"
+            Some(AttrValue::Expression(e)) if e == "5 + 1"
+        ));
+
+        let mut label2 = node("Label");
+        label2
+            .attributes
+            .insert("text".into(), AttrValue::Expression("name + view_count".into()));
+        bake_component(&mut label2, &it, 0);
+        assert!(matches!(
+            label2.attributes.get("text"),
+            Some(AttrValue::Expression(e)) if e == "5 + view_count"
         ));
     }
 
@@ -791,14 +811,15 @@ mod tests {
         label
             .attributes
             .insert("hidden".into(), AttrValue::Expression("!(done) || (count > 0)".into()));
-        // 非 hidden 键上的表达式不计入（与烘值口径一致）。
+        // advice §18：所有键上的表达式都对行字段做局部烘值，故其行字段同样计入签名，
+        // 否则该字段翻转时 `already_built` 快路径会跳过重烘、把颜色/条件停在旧值。
         label
             .attributes
-            .insert("text".into(), AttrValue::Expression("notwatched + 1".into()));
+            .insert("text".into(), AttrValue::Expression("watched + 1".into()));
         let fields = collect_template_fields(&[label]);
         assert!(fields.contains(&"done".to_string()), "hidden 表达式行字段应计入签名");
         assert!(fields.contains(&"count".to_string()), "hidden 表达式行字段应计入签名");
-        assert!(!fields.contains(&"notwatched".to_string()), "非 hidden 表达式不应计入");
+        assert!(fields.contains(&"watched".to_string()), "非 hidden 表达式行字段也应计入签名");
     }
 
     // ========== §20：行内数字型布局绑定烘成类型化值，不能被 String 静默吞掉 ==========
@@ -902,6 +923,46 @@ mod tests {
         l.attributes.insert("text".into(), AttrValue::Interpolation("n".into()));
         bake_component(&mut l, &item(&[("n", "24")]), 0);
         assert!(matches!(l.attributes.get("text"), Some(AttrValue::String(s)) if s == "24"));
+    }
+
+    /// `Case/When` 折叠出的 `hidden` 同时引用行字段（`done`）与视图字段（`show`）时，
+    /// 行字段必须就地烘成字面量，视图字段原样保留交视图级布局绑定兜底；
+    /// 若把 `done` 原封不动留下，视图级求值必报「未知字段」并冻结该属性。
+    /// advice §18：Repeater 模板支持条件/三元表达式（行字段就地烘值），
+    /// 业务层无需为每行派生 `checked` / `border_width` 等纯 UI 字段。
+    #[test]
+    fn bake_ternary_expression_with_row_field_partially() {
+        let mut l = node("Label");
+        l.attributes.insert(
+            "background-color".into(),
+            AttrValue::Expression("checked ? \"#409EFF\" : \"transparent\"".into()),
+        );
+        bake_component(&mut l, &item(&[("checked", "true")]), 0);
+        match l.attributes.get("background-color") {
+            Some(AttrValue::Expression(e)) => {
+                assert!(!e.contains("checked"), "行字段应烘成字面量，实际: {e}");
+                assert!(e.contains("#409EFF"), "应保留三元真分支，实际: {e}");
+            }
+            Some(AttrValue::String(s)) => assert!(s.contains("#409EFF")),
+            other => panic!("三元表达式应被局部烘值，实际 {:?}", other),
+        }
+    }
+
+    #[test]
+    fn bake_hidden_expression_partially_when_mixing_row_and_view_fields() {
+        let mut l = node("Label");
+        l.attributes.insert(
+            "hidden".into(),
+            AttrValue::Expression("(done) || !(done && show)".into()),
+        );
+        bake_component(&mut l, &item(&[("done", "true")]), 0);
+        match l.attributes.get("hidden") {
+            Some(AttrValue::Expression(e)) => {
+                assert!(!e.contains("done"), "行字段 done 应烘成字面量，实际: {e}");
+                assert!(e.contains("show"), "视图字段 show 应保留交视图绑定，实际: {e}");
+            }
+            other => panic!("混合作用域 hidden 应保留 Expression 形态，实际 {:?}", other),
+        }
     }
 }
 

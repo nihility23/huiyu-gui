@@ -1476,6 +1476,34 @@ impl WidgetFactory {
     /// 存在的意义见 [`DispatchOutcome`]。判定来源是 `callback_pump::CallbackScheduler::submit` 的
     /// 返回值：`Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless），调度器不接管，本方法
     /// 就地串行执行完毕，语义与改造前逐字一致。
+    /// 事件上下文补全（advice §15 / §20）：Repeater 行 key/index/data 与鼠标落点所属 Tree 节点。
+    /// 全部走 `try_lock`，拿不到锁即让路，绝不把回调派发阻塞在渲染热路径的锁上。
+    fn enrich_event_context(view_id: ViewId, event: &mut Event) {
+        if event.repeater_item_index.is_none()
+            && let Some((key, index, data)) = Self::repeater_item_snapshot(view_id, event.widget_id)
+        {
+            event.repeater_item_key = key;
+            event.repeater_item_index = Some(index);
+            event.repeater_item_data = Some(data);
+        }
+        if event.target_node_key.is_none()
+            && let Some((x, y)) = event.pointer_pos
+        {
+            let reg = VIEW_REGISTRY
+                .read()
+                .unwrap()
+                .get(view_id)
+                .map(|vi| vi.widget_registry.clone());
+            if let Some(reg) = reg
+                && let Ok(reg) = reg.try_lock()
+                && let Some((key, data)) = reg.tree_node_at_point(x, y)
+            {
+                event.target_node_key = Some(key);
+                event.target_node_data = Some(data);
+            }
+        }
+    }
+
     pub(crate) async fn dispatch_event_status(view_id: ViewId, mut event: Event) -> DispatchOutcome {
         // 派发入口统一回填「宿主视图 id」，回调因此能拿到精确寻址坐标
         // （`with_*_by_id_in_view`）。此处是**唯一**回填点：上方十几个调用点、
@@ -1484,6 +1512,7 @@ impl WidgetFactory {
         if event.view_id.is_none() {
             event.view_id = Some(view_id);
         }
+        Self::enrich_event_context(view_id, &mut event);
         let Some((handler_name, view_ref)) = Self::callback_route(view_id, &event) else {
             return DispatchOutcome::Miss;
         };
@@ -1525,6 +1554,7 @@ impl WidgetFactory {
         if event.view_id.is_none() {
             event.view_id = Some(view_id);
         }
+        Self::enrich_event_context(view_id, &mut event);
         let Some(view_ref) = Self::get_view_ref(view_id) else {
             return false;
         };
@@ -4158,6 +4188,20 @@ impl WidgetFactory {
                         table_content_fit.push((*widget_id, table_rows));
                     }
                 } else if let Some(single_item) = v.get_field_any(field_name) {
+                    // advice §17：标量字段误绑给 `options:` 时给一次定向诊断。
+                    // 必须放在所有数据分支之后（不得短路拦截）：单根 Tree 的 `data: {{tree_data}}`
+                    // 同样是标量字段，已由上方 `get_field_as_tree_items` 正确接住并递归注入子树。
+                    if v.get_field(field_name).is_some() {
+                        huiyu_gui_ui::tree::interp::warn_diag_once(
+                            field_name,
+                            &huiyu_gui_ui::tree::interp::Diag {
+                                message: format!(
+                                    "Select.options 绑定字段 `{field_name}` 是标量，`options:` 需要 Vec<String> 或 Vec<T: SelectOption>"
+                                ),
+                                offset: 0,
+                            },
+                        );
+                    }
                     // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
                     tracing::debug!("SYNC: field='{}' got single item via get_field_any for widget={}", field_name, widget_id);
 
@@ -9760,8 +9804,17 @@ impl WidgetFactory {
                 if let Some(items) = Self::resolve_items(&children[idx], source) {
                     // 本轮已解析出数据项：无论顶层/内层、重建或快路径，均记录数据快照供就近反查。
                     items_log.insert(rid, items.clone());
-                    let templates: Vec<Component> = children[idx].children.clone();
+                    // `Empty { ... }` 子标签是空列表占位模板（advice §18）：
+                    // 数据为空时注入一次，非空时不参与行模板展开。
+                    let (templates, empty_templates): (Vec<Component>, Vec<Component>) =
+                        children[idx].children.iter().cloned()
+                            .partition(|c| c.tag != "Empty");
                     let new_count = items.len();
+                    let expected_slots = if new_count == 0 && !empty_templates.is_empty() {
+                        1
+                    } else {
+                        new_count
+                    };
 
                     // 模板静态分析（引用字段表 / 是否含内层 Repeater）在视图生命周期内不变：
                     // 顶层首次展开时算一次后记进 state，后续每轮直接复用，不再逐轮重走模板。
@@ -9779,7 +9832,7 @@ impl WidgetFactory {
                         && !nested
                         && repeater_state
                             .get(&rid)
-                            .is_some_and(|st| st.signature == sig && st.slots.len() == new_count);
+                            .is_some_and(|st| st.signature == sig && st.slots.len() == expected_slots);
 
                     if already_built {
                         // 注入兄弟已在树里（上次构建后随 components 持久化），无需重建，仅需登记反查索引。
@@ -9818,7 +9871,17 @@ impl WidgetFactory {
                         .collect();
 
                     // 2. 构造新骨架：顶层按 index **移动**复用旧骨架（保号），尾部换发新 id；内层全部换发新 id。
-                    let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(new_count);
+                    //    空数据且有 `Empty` 占位模板时，构造一份占位骨架（不烘行数据）。
+                    let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(expected_slots);
+                    if new_count == 0 {
+                        if !empty_templates.is_empty() {
+                            new_slots.push(empty_templates.iter().map(|t| {
+                                let mut c = t.clone();
+                                c.assign_new_ids();
+                                c
+                            }).collect());
+                        }
+                    }
                     for i in 0..new_count {
                         if is_top && i < old_slots.len() {
                             new_slots.push(std::mem::take(&mut old_slots[i]));
@@ -9857,13 +9920,15 @@ impl WidgetFactory {
                     };
                     let mut injected: Vec<Component> = Vec::new();
                     for (i, slot) in new_slots.iter().enumerate() {
-                        let item = &items[i];
+                        let item = items.get(i);
                         for node in slot {
                             let mut baked = node.clone();
                             if let Some(h) = &anchor_hidden {
                                 Self::combine_hidden_text(&mut baked, h);
                             }
-                            repeater_mod::bake_component(&mut baked, item.as_ref(), i);
+                            if let Some(item) = item {
+                                repeater_mod::bake_component(&mut baked, item.as_ref(), i);
+                            }
                             injected.push(baked);
                         }
                     }
@@ -9961,16 +10026,9 @@ impl WidgetFactory {
         if hidden_src == "false" {
             return;
         }
-        match node.attributes.get("hidden") {
-            Some(AttrValue::Bool(true)) => {}
-            Some(AttrValue::Expression(existing)) => {
-                let combined = format!("({existing}) || ({hidden_src})");
-                node.attributes.insert("hidden".to_string(), AttrValue::Expression(combined));
-            }
-            _ => {
-                node.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src.to_string()));
-            }
-        }
+        // 与 `case_when::apply_hidden` 共用唯一合并口径：既有 `Interpolation` / `Template` /
+        // 字面 `hidden` 均不得被锚点条件覆盖。
+        huiyu_gui_ui::tree::case_when::combine_hidden_attr(node, hidden_src);
     }
 
     /// 把某 Repeater 的注入骨架全部节点（含后代）id 登记到 `index_map`：`id → (repeater_id, item_index)`。
@@ -10255,6 +10313,27 @@ impl WidgetFactory {
             .or_else(|| vi.list_data_cache.get(&repeater_id).and_then(|its| its.get(index)))?
             .clone();
         item.get_value(field)
+    }
+
+    /// 反查注入子件所属 Repeater 当前行的完整快照 `(key, index, data)`（advice §20）。
+    /// 事件派发入口据此直接给 `Event` 补 `repeater_item_*` 字段，业务回调无需再按
+    /// `event.widget_id` 调 `global_api::repeater_item_field` 反查。
+    pub fn repeater_item_snapshot(
+        view_id: ViewId,
+        widget_id: u64,
+    ) -> Option<(Option<String>, usize, Box<dyn std::any::Any + Send + Sync>)> {
+        let (repeater_id, index) = Self::repeater_context(view_id, widget_id)?;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let vi = registry.get(view_id)?;
+        let item = vi
+            .repeater_items
+            .get(&repeater_id)
+            .and_then(|its| its.get(index))
+            .or_else(|| vi.repeater_state.get(&repeater_id).and_then(|st| st.items.get(index)))
+            .or_else(|| vi.list_data_cache.get(&repeater_id).and_then(|its| its.get(index)))?
+            .clone();
+        let key = item.get_value("key").or_else(|| item.get_value("id"));
+        Some((key, index, item.clone_any()))
     }
 
     /// 反查注入子件所属 Repeater 的**完整嵌套链**（outer → inner）：
@@ -10864,7 +10943,7 @@ impl WidgetFactory {
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "TabItemLayout" || component.tag == "TabLabelTemplate" || component.tag == "TabLeading" || component.tag == "TabTrailing" || component.tag == "DropdownItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
                 // 改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
                 // {{}} 属性绑定（attr_bindings）也须登记，否则绑定重放推不进页内 Code、
@@ -11434,7 +11513,8 @@ impl WidgetFactory {
                 "Option" | "Radio" | "GridItemLayout" | "ListItemLayout" | "TreeItemLayout"
                 | "TableRowLayout" | "TableColumnLayout" | "Column" | "DropdownItem" => (false, false),
                 // Tab 页容器：自身不建件，但页内子件经 register_dialog_inner_bindings 同口径登记。
-                "TabPage" | "TabItem" | "TabTemplate" | "PageTemplate" | "TabContentTemplate" => (false, true),
+                "TabPage" | "TabItem" | "TabTemplate" | "PageTemplate" | "TabContentTemplate"
+                | "TabItemLayout" | "TabLabelTemplate" | "TabLeading" | "TabTrailing" => (false, true),
                 // 自渲染结构容器：子件由宿主 create_widget 就地消费，不进布局通道（主递归同款）。
                 "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => (true, false),
                 // Badge 内层只进 attr_bindings（register_badge_inner_bindings 无 layout 参数）。
@@ -11677,7 +11757,7 @@ impl WidgetFactory {
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "TabItemLayout" || component.tag == "TabLabelTemplate" || component.tag == "TabLeading" || component.tag == "TabTrailing" {
                 // TabPage/TabItem 由宿主 Tab 自渲染，不进主渲染递归。
                 // （真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate 同列——
                 // 它们无主注册表 widget（内容经 register_template 收进 Tab 模板池），若漏入本跳过列表，
@@ -17365,6 +17445,16 @@ mod case_when_integration_tests {
         }
     }
 
+    /// `Case` 分支直接内嵌 `Repeater` 时，锚点 `hidden` 叠加到注入顶层节点不得覆盖
+    /// 节点自身已有的 `hidden: {{flag}}`（Interpolation 形态）——与 `case_when::combine_hidden_attr` 同源。
+    #[test]
+    fn combine_hidden_text_preserves_existing_interpolation() {
+        let mut node = Component::new("Label".to_string());
+        node.attributes.insert("hidden".into(), AttrValue::Interpolation("flag".into()));
+        WidgetFactory::combine_hidden_text(&mut node, "!(a)");
+        assert_eq!(hidden_expr(&node).as_deref(), Some("(flag) || (!(a))"));
+    }
+
     /// 真机缺陷回归（演示页五分区互斥分支全显的根因）：条件链落在 **ScrollView 内层**时，折叠出的
     /// `hidden: {{表达式}}` 必须按 `is_layout_attr` 分流进 `layout_bindings`，而非 `attr_bindings`。
     /// 否则 `apply_layout_bindings` 永不解析回填、组件树里 `hidden` 恒为未解析 `Expression`，
@@ -19867,6 +19957,26 @@ mod select_keep_selection_repro_tests {
         w.as_any_mut().downcast_mut::<Select>().expect("应为 Select").select_by_index(index);
     }
 
+    /// advice §17：`options: {{methods}}` 在视图数据回灌时自动从 `View::get_select_options`
+    /// 同步到 Select，业务层无需手工 `set_select_options`、更无需把动态数组改成内联静态 Option。
+    #[tokio::test]
+    async fn select_options_binding_syncs_from_view_data() {
+        let (view_id, sel_id, _btn_id, _calls) = setup().await;
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        let opt_len = |reg: &std::sync::Mutex<WidgetRegistry>, id: u64| {
+            let reg = reg.lock().unwrap();
+            let ptr = reg.get_any(id).map(|(p, _)| p).expect("widget 应在");
+            let w = ptr.lock().unwrap();
+            w.as_any().downcast_ref::<Select>().expect("应为 Select").options.len()
+        };
+        assert_eq!(opt_len(&reg, sel_id), 0, "初始未灌数据");
+        drop(reg);
+        WidgetFactory::sync_view_data(view_id).await;
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        assert_eq!(opt_len(&reg, sel_id), 3, "回灌后应自动具备 ViewModel 提供的 3 个动态选项");
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
     /// ① 选中「呼吸科」→ @change 派发收尾后选中态应保持；
     /// ② 点「查询」→ on_query 派发收尾后选中态**仍应**保持（报障：此处回显跳回首项）。
     #[tokio::test]
@@ -21401,5 +21511,158 @@ mod nesting_compatibility_tests {
         );
         assert!(callback_handlers.values().any(|h| h == "on_a"));
         assert!(options_bindings.iter().any(|(f, _)| f == "opts"));
+    }
+}
+
+/// advice §15 / §20：派发入口自动补全 Repeater 行上下文与 Tree 落点节点 key。
+#[cfg(test)]
+mod advice_event_context_tests {
+    use super::*;
+    use crate::component::widget::Widget;
+    use crate::component::widget::list::ListItemData;
+    use crate::component::widget::tree::TreeItemData;
+
+    #[derive(Clone)]
+    struct Row(String);
+    impl ListItemData for Row {
+        fn display_value(&self) -> String { self.0.clone() }
+        fn get_value(&self, f: &str) -> Option<String> { (f == "key" || f == "id").then(|| self.0.clone()) }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+        fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
+    }
+    impl TreeItemData for Row {
+        fn key(&self) -> String { self.0.clone() }
+        fn display_value(&self) -> String { self.0.clone() }
+        fn get_value(&self, f: &str) -> Option<String> { (f == "key" || f == "id").then(|| self.0.clone()) }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+        fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.clone()) }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+    }
+
+    fn next_vid() -> ViewId {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xAD01CE);
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn repeater_event_carries_row_key_index_and_data() {
+        let vid = next_vid();
+        let mut vi = ViewInfo::new(
+            vid, "AdviceEventView".into(), "ui/__advice_event".into(),
+            Vec::new(), Vec::new(), Arc::new(std::sync::Mutex::new(WidgetRegistry::new())),
+        );
+        vi.repeater_item_index.insert(42, (100, 1));
+        vi.repeater_items.insert(100, vec![Arc::new(Row("k0".into())), Arc::new(Row("k1".into()))]);
+        VIEW_REGISTRY.write().unwrap().register(vi);
+
+        let mut ev = Event::new(EventType::Click, 42);
+        WidgetFactory::enrich_event_context(vid, &mut ev);
+        assert_eq!(ev.repeater_item_key.as_deref(), Some("k1"));
+        assert_eq!(ev.repeater_item_index, Some(1));
+        assert_eq!(ev.repeater_item_data.as_ref().and_then(|d| d.downcast_ref::<Row>()).map(|r| r.0.as_str()), Some("k1"));
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+    }
+
+    #[test]
+    fn pointer_event_carries_tree_node_key_and_data() {
+        let vid = next_vid();
+        let mut reg = WidgetRegistry::new();
+        let mut tree = crate::component::widget::tree::Tree::new(10.0, 20.0, 200.0, 90.0);
+        tree.set_data(vec![Row("node-a".into()), Row("node-b".into())]);
+        reg.insert(7, Arc::new(std::sync::Mutex::new(Box::new(tree) as Box<dyn Widget>)));
+        let vi = ViewInfo::new(
+            vid, "AdviceTreeView".into(), "ui/__advice_tree".into(),
+            Vec::new(), Vec::new(), Arc::new(std::sync::Mutex::new(reg)),
+        );
+        VIEW_REGISTRY.write().unwrap().register(vi);
+
+        let mut ev = Event::new(EventType::ContextMenu, 7).with_pointer_pos(30.0, 55.0);
+        WidgetFactory::enrich_event_context(vid, &mut ev);
+        assert_eq!(ev.target_node_key.as_deref(), Some("node-b"), "row_height=30，y=55 落在第 1 行（node-b）");
+        assert_eq!(ev.target_node_data.as_ref().and_then(|d| d.downcast_ref::<Row>()).map(|r| r.0.as_str()), Some("node-b"));
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+    }
+}
+
+// ==================== 0.1.12 真机回归：标量诊断不得拦截单根 Tree 首次同步 ====================
+
+#[cfg(test)]
+mod scalar_tree_root_sync_tests {
+    use super::*;
+    use crate::component::widget::tree::{AnyTreeItemData, Tree, TreeItemData};
+
+    struct ScalarTreeView;
+
+    impl View for ScalarTreeView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__scalar_tree_root" }
+        fn get_field(&self, name: &str) -> Option<String> {
+            (name == "tree_data").then(|| "root".to_string())
+        }
+        fn get_field_as_tree_items(&self, name: &str) -> Option<Vec<Box<dyn TreeItemData>>> {
+            if name != "tree_data" { return None; }
+            let any: Box<dyn std::any::Any + Send + Sync> = Box::new("root".to_string());
+            Some(vec![Box::new(AnyTreeItemData::new(any))])
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CallbackHandler for ScalarTreeView {
+        async fn handle_callback(&mut self, _handler_name: &str, _event: &Event) {}
+    }
+
+    /// 真机回归（example `ac/list_tree`）：`data: {{tree_data}}` 绑定单根 `AcTreeData`，
+    /// 它同时是标量字段（`get_field` 为 Some）与 Tree 根数据（`get_field_as_tree_items` 为 Some）。
+    /// 首次 `sync_view_data` 的 Select.options 标量诊断分支不得短路拦截，否则三棵 Tree 首次进页恒空，
+    /// 只有后续 RE-SYNC 才补回数据。
+    #[tokio::test]
+    async fn scalar_tree_root_syncs_on_first_sync_view_data() {
+        let mut tree_comp = Component::new("Tree".to_string());
+        tree_comp.id = 301;
+        tree_comp.attributes.insert("data".into(), AttrValue::Interpolation("tree_data".into()));
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 300;
+        root.children.push(tree_comp);
+
+        let layouts = vec![LayoutResult {
+            id: 300, name: "VLayout".into(), x: 0.0, y: 0.0, width: 400.0, height: 200.0,
+            children: vec![LayoutResult {
+                id: 301, name: "Tree".into(), x: 0.0, y: 0.0, width: 400.0, height: 200.0,
+                children: Vec::new(),
+            }],
+        }];
+        let mut registry = WidgetRegistry::new();
+        let mut handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut fields: HashMap<String, u64> = HashMap::new();
+        let mut reverse: HashMap<u64, String> = HashMap::new();
+        let mut options: Vec<(String, u64)> = Vec::new();
+        let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(BuildWidgetsRecursiveArgs {
+            components: &[root.clone()], layout_results: &layouts, registry: &mut registry,
+            callback_handlers: &mut handlers, bindings: &mut fields, reverse_bindings: &mut reverse,
+            options_bindings: &mut options, attr_bindings: &mut attr, layout_bindings: &mut layout,
+            dpi: 1.0, bg_map: &HashMap::new(), parent_id: None,
+        });
+        assert!(options.iter().any(|(f, id)| f == "tree_data" && *id == 301), "Tree.data 应登记进 options_bindings");
+
+        let vid = next_test_view_id();
+        let view_ref: ViewRef = std::sync::Arc::new(tokio::sync::Mutex::new(
+            Box::new(ScalarTreeView) as Box<dyn View>
+        ));
+        let info = ViewInfo::new(vid, "ScalarTreeView".into(), "ui/__scalar_tree_root".into(),
+            vec![root], layouts, std::sync::Arc::new(std::sync::Mutex::new(registry)))
+            .with_view_data(Some(view_ref), handlers, fields, options, attr);
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        WidgetFactory::sync_view_data(vid).await;
+        let reg = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        let ptr = reg.lock().unwrap().get_any(301).map(|(p, _)| p).expect("Tree widget 应在");
+        let w = ptr.lock().unwrap();
+        assert_eq!(w.as_any().downcast_ref::<Tree>().expect("应为 Tree").root_count(), 1,
+            "首次 sync_view_data 即应注入单根 Tree 数据，不得被标量诊断短路");
+        drop(w);
+        drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
     }
 }

@@ -919,6 +919,16 @@ pub fn render_template(src: &str, field: &dyn Fn(&str) -> Option<String>) -> (St
     let mut i = 0usize;
     let mut diag: Option<Diag> = None;
     while i < b.len() {
+        // 字面量转义（advice §22）：`\{{` 输出字面 `{{`，不进绑定求值；
+        // 反引号模板里可直接写 `` `请填写 \{{变量名}}` `` 展示占位符示例。
+        if b[i] == b'\\'
+            && i + 1 < b.len()
+            && matches!(b[i + 1], b'{' | b'}' | b'\\')
+        {
+            out.push(b[i + 1] as char);
+            i += 2;
+            continue;
+        }
         if i + 1 < b.len() && b[i] == b'{' && b[i + 1] == b'{' {
             match src[i + 2..].find("}}") {
                 Some(rel) => {
@@ -1017,6 +1027,13 @@ pub fn fields_of_binding(src: &str, out: &mut Vec<String>) {
     let b = src.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
+        if b[i] == b'\\'
+            && i + 1 < b.len()
+            && matches!(b[i + 1], b'{' | b'}' | b'\\')
+        {
+            i += 2;
+            continue;
+        }
         if i + 1 < b.len() && b[i] == b'{' && b[i + 1] == b'{' {
             match src[i + 2..].find("}}") {
                 Some(rel) => {
@@ -1294,6 +1311,19 @@ mod tests {
         let f = std_fields();
         assert_eq!(ev("name", &f).unwrap(), "abc");
         assert_eq!(ev("no_such_field", &f).unwrap(), "");
+    }
+
+    /// advice §22：`\{{` 转义出字面 `{{变量}}`，允许 UI 展示模板占位符示例而不被当绑定。
+    #[test]
+    fn escaped_double_braces_render_literally_and_register_no_fields() {
+        let f = std_fields();
+        let get = |name: &str| f.get(name).cloned();
+        let (s, d) = render_template(r"请填写 \{{变量名}} 或 \{{name}}", &get);
+        assert_eq!(s, "请填写 {{变量名}} 或 {{name}}");
+        assert!(d.is_none());
+        let mut out = Vec::new();
+        fields_of_binding(r"请填写 \{{变量名}} 与 {{name}}", &mut out);
+        assert_eq!(out, vec!["name".to_string()], "转义标记不得登记字段");
     }
 
     #[test]

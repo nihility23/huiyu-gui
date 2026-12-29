@@ -1,5 +1,6 @@
 set CARGO_HTTP_TIMEOUT=600
 set CARGO_NET_RETRY=5
+cargo publish -p huiyu-gui-build --registry crates-io
 cargo publish -p huiyu-gui-common --registry crates-io
 cargo publish -p huiyu-gui-ui --registry crates-io
 cargo publish -p huiyu-gui-macros --registry crates-io

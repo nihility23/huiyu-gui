@@ -5824,13 +5824,18 @@ impl WidgetRegistry {
     ///  右键派发门面：命中浮层内容子件时改为在其作用域内跑通用链（单趟互斥）。
     /// 抽屉里写 `@contextmenu` 的 Table/Tree/Label 由此获得与基础层完全同款的命中派发。
     pub fn handle_context_menu(&mut self, x: f32, y: f32) -> Vec<Event> {
-        if let Some(h) = self.scope_host_at(x, y, true)
+        let mut events = if let Some(h) = self.scope_host_at(x, y, true)
             && self.begin_host_scope(h) {
-                let events = self.handle_context_menu_inner(x, y);
+                let inner = self.handle_context_menu_inner(x, y);
                 self.end_host_scope();
-                return events;
-            }
-        self.handle_context_menu_inner(x, y)
+                inner
+            } else {
+                self.handle_context_menu_inner(x, y)
+            };
+        for ev in &mut events {
+            ev.pointer_pos = Some((x, y));
+        }
+        events
     }
 
     fn handle_context_menu_inner(&mut self, x: f32, y: f32) -> Vec<Event> {
@@ -5916,6 +5921,10 @@ impl WidgetRegistry {
         events.extend(self.handle_mouse_click_inner(x, y, render));
         if scoped {
             self.end_host_scope();
+        }
+        // 统一为本次鼠标派生的事件补上指针坐标，回调内可直接锚定弹出菜单（advice §14）。
+        for ev in &mut events {
+            ev.pointer_pos = Some((x, y));
         }
         events
     }
@@ -7534,10 +7543,16 @@ impl WidgetRegistry {
                                     }
                                 }
                                 TabStripAction::Ignored => {
+                                    // advice §24：leading / trailing 插槽内的 @click 子件先于内容区命中，
+                                    // 与页签按钮同处标签条、不占内容区坐标系。
+                                    if let Some(handler) = tab.slot_click_handler_at(x, y) {
+                                        self.dirty_widgets.insert(*id);
+                                        events.push(Event::new(EventType::Click, *id)
+                                            .with_value(handler));
+                                    } else if !self.is_scope_host(*id) {
                                     // 本 Tab 已进入宿主作用域时，页内子件已由通用链（含 Select/DatePicker 臂与
                                     // active-group 单选）处理完毕；再走 handle_content_click 会把同一次点击双发（@click 两次、
                                     // 弹层臂重复注册）。此处直接跳过内容转发，标签条命中不受影响（strip 点击不进入作用域）。
-                                    if !self.is_scope_host(*id) {
                                     // 点击内容区：先试本 Tab 的分栏路由（主/副栏各自命中与滚动折算），
                                     // 未命中处理器则仍把点击交内容组件自理（与历史行为一致）
                                     if let Some(handler_name) = tab.handle_content_click(x, y) {
@@ -9336,6 +9351,20 @@ impl WidgetRegistry {
     /// 最后一次已知的指针位置（窗口坐标）；从未收到鼠标事件时为 `None`。
     pub fn last_pointer_position(&self) -> Option<(f32, f32)> {
         self.last_pointer_pos
+    }
+
+    /// 按指针坐标反查命中的 Tree 节点 key 与行数据快照（advice §15）。
+    /// 用 `try_lock` 避免与渲染热路径抢 widget 锁；未命中或正忙时返回 `None`。
+    pub fn tree_node_at_point(&self, x: f32, y: f32) -> Option<(String, Box<dyn std::any::Any + Send + Sync>)> {
+        for ptr in self.widgets.values() {
+            if let Ok(w) = ptr.try_lock()
+                && let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
+                && let Some(hit) = tree.node_data_at_point(x, y)
+            {
+                return Some(hit);
+            }
+        }
+        None
     }
 
     /// 整树重建前抓取当前鼠标会话（`clear()` 会清掉拖拽目标与悬停区域）。
@@ -12548,13 +12577,18 @@ impl WidgetRegistry {
     /// 处理鼠标双击事件（主要用于 Table 双击编辑），返回需派发的 @change 事件
     ///  双击派发门面：命中浮层内容子件时在其作用域内跑（抽屉里的 Table 双击编辑由此打通）。
     pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) -> Vec<Event> {
-        if let Some(host) = self.scope_host_at(x, y, true)
+        let mut events = if let Some(host) = self.scope_host_at(x, y, true)
             && self.begin_host_scope(host) {
-                let events = self.handle_mouse_dbclick_inner(x, y);
+                let inner = self.handle_mouse_dbclick_inner(x, y);
                 self.end_host_scope();
-                return events;
-            }
-        self.handle_mouse_dbclick_inner(x, y)
+                inner
+            } else {
+                self.handle_mouse_dbclick_inner(x, y)
+            };
+        for ev in &mut events {
+            ev.pointer_pos = Some((x, y));
+        }
+        events
     }
 
     fn handle_mouse_dbclick_inner(&mut self, x: f32, y: f32) -> Vec<Event> {
@@ -19355,7 +19389,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.x, layout.y, layout.width, layout.height, collapse.items.len(), collapse.mode);
             Some(Arc::new(Mutex::new(Box::new(collapse) as Box<dyn Widget>)))
         }
-        "VLayout" => {
+        // `Rectangle` 是纯填充图形原语（advice §19）：复用 VLayout 的 fill / border /
+        // radius / box-shadow 管线，因此 `background-color: {{field}}` 与 inline
+        // `var(--token)` 与 Label 完全同口径，业务层无需用无文本 Label 冒充指示线。
+        "Rectangle" | "VLayout" => {
             let mut layout = crate::component::widget::layout::Layout::new(
                 crate::component::widget::layout::LayoutType::VLayout,
                 layout.x, layout.y, layout.width, layout.height
@@ -21266,6 +21303,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     "TabItemLayout" | "TabLabelTemplate" => {
                         item_tpl = Some(child.clone());
                     }
+                    // advice §24：标签条左/上、右/下附加操作插槽（各取最后一个声明）。
+                    "TabLeading" => tab.set_leading_slot(child.clone()),
+                    "TabTrailing" => tab.set_trailing_slot(child.clone()),
                     // T4：命名内容模板入池（键=name/type/key），供 TabPage 以 type 引用、或 data 动态页实例化
                     "TabTemplate" | "PageTemplate" | "TabContentTemplate" => {
                         let name = get_attr_string(child, "name")
@@ -21322,6 +21362,24 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                         // 逐枚页签宽（`TabPage { width: 96 }`）
                         if let Some(w) = get_attr_float(child, "width") {
                             tab.set_page_width(page_idx, w);
+                        }
+                        // 逐页 header 模板变量（`TabPage { data-method: "GET" }` ⇒ `{{method}}`），
+                        // 供 `TabItemLayout` 渲染方法徽标等复合页签内容（advice §23）。
+                        let mut header_vars = std::collections::HashMap::new();
+                        for (k, v) in &child.attributes {
+                            if let Some(key) = k.strip_prefix("data-") {
+                                let val = match v {
+                                    AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Interpolation(s)
+                                    | AttrValue::Template(s) => s.clone(),
+                                    AttrValue::Bool(b) => b.to_string(),
+                                    AttrValue::Number(n, _) => format!("{}", n),
+                                    _ => continue,
+                                };
+                                header_vars.insert(key.to_string(), val);
+                            }
+                        }
+                        if !header_vars.is_empty() {
+                            tab.set_tab_item_vars(page_idx, header_vars);
                         }
                     }
                     _ => {}
@@ -29889,5 +29947,49 @@ mod mouse_session_rebuild_tests {
         assert_eq!(reg.dragging_widget_id, None);
         assert_eq!(reg.mouse_area_hover, None);
         assert_eq!(reg.last_pointer_pos, Some((1.0, 2.0)));
+    }
+
+    /// advice §19：`Rectangle` 是真正的图形原语，走与 VLayout 同一条 fill/token 管线，
+    /// 因此 `background-color: {{field}}` / `var(--token)` 与 Label 同口径，无需 Label 冒充。
+    #[test]
+    fn rectangle_widget_supports_background_color_binding() {
+        let mut comp = huiyu_gui_ui::tree::tokenizer::Component::new("Rectangle".to_string());
+        comp.attributes.insert("background-color".into(),
+            huiyu_gui_ui::tree::tokenizer::AttrValue::Interpolation("tab_indicator".into()));
+        let lay = huiyu_gui_ui::tree::locate::LayoutResult {
+            id: 1, name: "Rectangle".into(), x: 0.0, y: 0.0, width: 100.0, height: 2.0, children: Vec::new(),
+        };
+        let ptr = create_widget(&comp, &lay, 1.0).expect("Rectangle 应建件");
+        {
+            let w = ptr.lock().unwrap();
+            let l = w.as_any().downcast_ref::<crate::component::widget::layout::Layout>()
+                .expect("Rectangle 应复用 Layout 填充管线");
+            assert!(l.background.is_none(), "未回灌绑定前不猜色");
+        }
+        drop(ptr);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, crate::component::widget::widget_trait::create_widget(&comp, &lay, 1.0).unwrap());
+        reg.set_widget_attr(1, "background-color", "#409EFF");
+        let ptr = reg.get_any(1).map(|(p, _)| p).unwrap();
+        let w = ptr.lock().unwrap();
+        let l = w.as_any().downcast_ref::<crate::component::widget::layout::Layout>().unwrap();
+        assert!(l.background.is_some(), "绑定回灌后背景色应生效");
+    }
+
+    /// advice §14：鼠标派生事件统一携带窗口逻辑坐标，业务层不再硬编码布局常量反推菜单位置。
+    #[test]
+    fn mouse_events_carry_pointer_pos() {
+        let mut reg = WidgetRegistry::new();
+        let mut btn = crate::component::widget::button::Button::new(10.0, 20.0, 80.0, 30.0, "OK");
+        use crate::component::widget::widget_trait::Clickable;
+        btn.set_click_callback(Box::new(|| {}));
+        reg.insert(77, Arc::new(Mutex::new(Box::new(btn) as Box<dyn Widget>)));
+        let clicks = reg.handle_mouse_click(42.0, 33.0, &mut NoopRender);
+        assert!(clicks.iter().any(|e| e.event_type == crate::event::event::EventType::Click
+            && e.pointer_pos == Some((42.0, 33.0))));
+        let menus = reg.handle_context_menu(42.0, 33.0);
+        assert!(menus.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
+        let dbl = reg.handle_mouse_dbclick(42.0, 33.0);
+        assert!(dbl.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
     }
 }

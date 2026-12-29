@@ -754,6 +754,14 @@ pub struct TreeClickInfo {
 type TreeIconCacheEntry = (Arc<Vec<u8>>, u32, u32);
 /// 行代理缓存：`(代理, 展开路径列表)`。
 type RowProxyCache = (crate::component::virtual_view::RowProxy, Vec<Vec<usize>>);
+/// 行模板尺寸插值所需的当前行上下文（渲染与命中共用同一份，保证画在哪就点在哪）。
+#[derive(Clone)]
+struct RowDataCtx<'a> {
+    data: &'a dyn TreeItemData,
+    index: usize,
+    key: String,
+    display_value: String,
+}
 pub struct Tree {
     /// DSL 中的字符串标识（`id: xxx`），供 WidgetFactory::with_tree_by_id 命令式定位实例
     /// （与 Canvas/Surface 的 id 字段同构）
@@ -785,6 +793,15 @@ pub struct Tree {
 
     /// 是否显示复选框（DSL `checkable`，别名 `show-checkbox`）
     pub checkable: bool,
+
+    /// 是否按数据字段 `icon` 自动绘制节点图标（DSL `auto-icon`）。
+    /// 默认 `true` 保持历史语义；设为 `false` 后业务可自由使用 `icon` 字段名承载徽标文本等数据，
+    /// 不再被框架隐式拦截并挤占行模板（advice §13）。
+    pub auto_icon: bool,
+    /// 最近一次绑定重放的 `expand-level`（同值短路，避免反复冲掉用户手点展开）。
+    last_expand_level: Option<usize>,
+    /// 最近一次绑定重放的 `expanded-keys` spec（同值短路）。
+    last_expanded_keys: Option<String>,
 
     ///  后续增强：DSL `drop-into` —— 是否允许把**根层**节点也拖入另一节点内部成为其子。
     /// 默认 false：根层源沿用「按行插入根重排」，与平铺绑定列表（`Vec<T>` 根层一一映射）的
@@ -896,6 +913,9 @@ impl Tree {
             selected_path: None,
             selection_mode: SelectionMode::Single,
             checkable: false,
+            auto_icon: true,
+            last_expand_level: None,
+            last_expanded_keys: None,
             drop_into: false,
             default_expand_all: false,
             default_expand_level: 0,
@@ -1792,6 +1812,34 @@ impl Tree {
         }
     }
 
+    /// 按节点 key 展开其所有祖先与目标节点本身（`expanded-keys` 语义：展开该 key 以露出其子级）。
+    pub fn expand_by_key(&mut self, key: &str) -> bool {
+        fn rec(nodes: &mut [InternalTreeNode], path: &mut Vec<usize>, target: &str) -> Option<Vec<usize>> {
+            for (i, node) in nodes.iter_mut().enumerate() {
+                path.push(i);
+                if node.data.key() == target {
+                    let found = path.clone();
+                    path.pop();
+                    return Some(found);
+                }
+                if let Some(found) = rec(&mut node.children, path, target) {
+                    return Some(found);
+                }
+                path.pop();
+            }
+            None
+        }
+        let mut path = Vec::new();
+        let Some(found) = rec(&mut self.roots, &mut path, key) else {
+            return false;
+        };
+        self.row_proxy_cache.replace(None);
+        for depth in 0..found.len() {
+            self.expand_node(&found[..=depth]);
+        }
+        true
+    }
+
     /// 默认展开：`default-expand-all` 优先，否则叠加 `default-expanded` 路径与 `default-expand-level`。
     fn apply_default_expansion(&mut self) {
         if self.default_expand_all {
@@ -2126,6 +2174,32 @@ impl Tree {
         // 未命中字段时保留原文）。
         result = super::list::resolve_row_prefixed_fields(&result, |name| node_data.get_value(name));
 
+        // 裸 `$field` 行字段插值（advice §12）：`$index`/`$key`/`$name` 已在上方按内置语义处理，
+        // 其余 `$field` 仅当本行数据确有该字段时替换，未命中原样保留（零回归）。
+        // 于是 Tree 行模板与 List/Repeater 常见 `$field` 写法同口径，同时兼容既有 `{{field}}`。
+        if result.contains('$') {
+            let mut out = String::with_capacity(result.len());
+            let mut rest = result.as_str();
+            while let Some(pos) = rest.find('$') {
+                out.push_str(&rest[..pos]);
+                let after = &rest[pos + 1..];
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                let name = &after[..end];
+                if !name.is_empty()
+                    && let Some(val) = node_data.get_value(name)
+                {
+                    out.push_str(&val);
+                } else {
+                    out.push('$');
+                    out.push_str(name);
+                }
+                rest = &after[end..];
+            }
+            result = out;
+        }
+
         // 处理 {{field_name}} 形式的字段插值
         while let Some(start) = result.find("{{") {
             if let Some(end) = result[start + 2..].find("}}") {
@@ -2145,6 +2219,80 @@ impl Tree {
         result
     }
 
+    /// 解析行模板颜色属性：兼容静态 `AttrValue::Color` / 带引号颜色串，以及
+    /// `{{field}}` / `$field` / `$row.field` / `var(--token)` 行数据插值（advice §7、§11）。
+    /// 按 `keys` 顺序取第一个能解析成颜色的属性，全部失败返回 `None` 交调用方用主题兜底。
+    fn resolve_template_color(
+        &self,
+        component: &Component,
+        keys: &[&str],
+        index: usize,
+        key: &str,
+        display_value: &str,
+        node_data: &dyn TreeItemData,
+    ) -> Option<huiyu_gui_ui::style::color::Color> {
+        for attr in keys {
+            let Some(v) = component.attributes.get(*attr) else { continue };
+            let raw = match v {
+                AttrValue::Color(c) | AttrValue::String(c) | AttrValue::Interpolation(c)
+                | AttrValue::Template(c) | AttrValue::Expression(c) => c.clone(),
+                _ => continue,
+            };
+            let resolved = if raw.contains("{{") || raw.contains('$') || raw.contains("var(--") {
+                self.resolve_template_with_data(&raw, index, key, display_value, node_data)
+            } else {
+                raw
+            };
+            if let Some(c) = crate::component::widget::widget_trait::parse_color(&resolved) {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    /// 行模板尺寸属性解析：`width` / `height` / `space` 除静态 `Number` 外，还支持
+    /// `{{field}}` / `$field` 数值插值（advice §30）。未命中或不可解析时回退 `layout_util::size_or`。
+    fn size_or_row(
+        &self,
+        component: &Component,
+        key: &str,
+        fallback: f32,
+        row: Option<&RowDataCtx<'_>>,
+    ) -> f32 {
+        if let Some(row) = row
+            && let Some(v) = component.attributes.get(key) {
+                let raw = match v {
+                    AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Interpolation(s)
+                    | AttrValue::Template(s) | AttrValue::Expression(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                if let Some(raw) = raw
+                    && (raw.contains("{{") || raw.contains('$') || raw.contains("var(--")) {
+                    let resolved = self.resolve_template_with_data(
+                        raw, row.index, &row.key, &row.display_value, row.data,
+                    );
+                    let num = resolved.trim()
+                        .trim_end_matches("px")
+                        .trim_end_matches("dp")
+                        .trim_end_matches("pt")
+                        .trim_end_matches("hx")
+                        .trim()
+                        .parse::<f32>();
+                    if let Ok(n) = num {
+                        let (w, h) = huiyu_gui_ui::tree::locate::clamp_to_size_constraints(
+                            component,
+                            if key == "width" { n } else { 0.0 },
+                            if key == "height" { n } else { 0.0 },
+                            0.0,
+                            0.0,
+                        );
+                        return if key == "width" { w } else { h };
+                    }
+                }
+            }
+        layout_util::size_or(component, key, fallback)
+    }
+
     /// 计算 HLayout 中每个子组件的水平位置和宽度
     fn calc_hlayout_child_positions<'a>(
         &self,
@@ -2153,10 +2301,22 @@ impl Tree {
         item_y: f32,
         item_w: f32,
         _item_h: f32,
+        row: Option<&RowDataCtx<'_>>,
     ) -> Vec<(f32, f32, f32, &'a Component)> {
         // (x, y, width, component)
         let mut positions = Vec::new();
-        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let space = row
+            .and_then(|r| {
+                layout.attributes.get("space").and_then(|v| match v {
+                    AttrValue::String(s) | AttrValue::Interpolation(s) | AttrValue::Template(s)
+                    | AttrValue::Expression(s) => {
+                        let raw = self.resolve_template_with_data(s, r.index, &r.key, &r.display_value, r.data);
+                        raw.trim().trim_end_matches("px").trim().parse::<f32>().ok()
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| layout_util::attr_px(layout, "space").unwrap_or(0.0));
         let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
         // hidden 子件不参与水平流（不占位、不占 gap）。
         let children = layout_util::visible_children(layout);
@@ -2173,7 +2333,7 @@ impl Tree {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                fixed_total += layout_util::size_or(child, "width", 80.0);
+                fixed_total += self.size_or_row(child, "width", 80.0, row);
             }
         }
 
@@ -2198,7 +2358,7 @@ impl Tree {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                layout_util::size_or(child, "width", 80.0)
+                self.size_or_row(child, "width", 80.0, row)
             };
 
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
@@ -2265,6 +2425,9 @@ impl Tree {
     /// `@click` 热区会比画面左移一整个图标位。位图经 `icon_cache` 取（含失败负缓存），
     /// 故这里多问一次不会重复解码、也不会多读一次磁盘。
     fn node_icon_room(&self, path: &[usize]) -> f32 {
+        if !self.auto_icon {
+            return 0.0;
+        }
         // 16.0 = 渲染侧传给 draw_node_icon 的 box_size，6.0 = 其返回的右间距（两者改动需同步）。
         const ICON_ROOM: f32 = 16.0_f32 + 6.0_f32;
         self.find_node_by_path(path)
@@ -2347,9 +2510,9 @@ impl Tree {
 
         // 内容区起始位置 = 缩进 + 箭头 + 复选框
         let content_start_x = indent_x + arrow_offset + checkbox_offset;
-        // 节点图标（若数据含 icon 字段）：绘制于内容起始处，模板内容整体右移
+        // 节点图标（若数据含 icon 字段且未关闭 auto-icon）：绘制于内容起始处，模板内容整体右移
         let mut icon_offset = 0.0_f32;
-        if let Some(p) = Tree::node_icon_path(node_data) {
+        if self.auto_icon && let Some(p) = Tree::node_icon_path(node_data) {
             icon_offset = self.draw_node_icon(render, &p, content_start_x, icon_cy, 16.0);
         }
         let content_start_x = content_start_x + icon_offset;
@@ -2390,14 +2553,10 @@ impl Tree {
 
     fn render_hlayout_item(&self, args: RenderHlayoutItemArgs<'_>) {
     let RenderHlayoutItemArgs { render, layout, item_x, item_y, item_w, item_h, index, key, display_value, is_hovered, node_data } = args;
-        // HLayout 背景
-        let bg_color = layout.attributes.get("background-color")
-            .or(layout.attributes.get("background"))
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
+        // HLayout 背景（支持行数据颜色插值 / var(--token)）
+        let bg_color = self.resolve_template_color(
+            layout, &["background-color", "background"], index, key, display_value, node_data,
+        );
 
         if let Some(color) = bg_color {
             let rect = Rectangle::new(item_x as i32, item_y as i32, item_w as i32, item_h as i32);
@@ -2405,12 +2564,13 @@ impl Tree {
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
 
-        let child_positions = self.calc_hlayout_child_positions(layout, item_x, item_y, item_w, item_h);
+        let row = Some(RowDataCtx { data: node_data, index, key: key.to_string(), display_value: display_value.to_string() });
+        let child_positions = self.calc_hlayout_child_positions(layout, item_x, item_y, item_w, item_h, row.as_ref());
         for (child_x, _child_y, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {
                 item_h
             } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
+                self.size_or_row(child, "height", item_h, row.as_ref())
             };
 
             // 行内交叉轴对齐：子件 v-align 优先、行模板 v-align 兜底，未声明时仍贴顶。
@@ -2480,17 +2640,11 @@ impl Tree {
     let RenderLabelAtArgs { render, component, x, y, width, height, index, key, display_value, node_data } = args;
         let theme = crate::theme::get_theme();
 
-        // 标签背景（自定义样式：Label 的 background-color/background 绘制整格底色）
-        if let Some(color) = component
-            .attributes
-            .get("background-color")
-            .or(component.attributes.get("background"))
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-        {
+        // 标签背景（自定义样式：Label 的 background-color/background 绘制整格底色，
+        // 支持 `{{field}}` / `$field` / `var(--token)` 插值）
+        if let Some(color) = self.resolve_template_color(
+            component, &["background-color", "background"], index, key, display_value, node_data,
+        ) {
             let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
             let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, bg_attr)));
@@ -2507,13 +2661,9 @@ impl Tree {
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
-        let color = component.attributes.get("color")
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-            .unwrap_or(theme.list_item_text_color);
+        let color = self.resolve_template_color(
+            component, &["color"], index, key, display_value, node_data,
+        ).unwrap_or(theme.list_item_text_color);
 
         // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]）：缺省 `"left"`
         // 与 `row_label_text_x` 未声明档等值 ⇒ 既有页面零变化。
@@ -2546,43 +2696,25 @@ impl Tree {
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
         let bg_color = if is_hovered {
-            component.attributes.get("hover-background-color")
-                .or(component.attributes.get("background-color"))
-                .or(component.attributes.get("background"))
-                .and_then(|v| match v {
-                    AttrValue::Color(c) => Some(c.clone()),
-                    _ => None,
-                })
-                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(theme.list_button_bg_hover)
+            self.resolve_template_color(
+                component,
+                &["hover-background-color", "background-color", "background"],
+                index, key, display_value, node_data,
+            ).unwrap_or(theme.list_button_bg_hover)
         } else {
-            component.attributes.get("background-color")
-                .or(component.attributes.get("background"))
-                .and_then(|v| match v {
-                    AttrValue::Color(c) => Some(c.clone()),
-                    _ => None,
-                })
-                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(theme.list_button_bg_normal)
+            self.resolve_template_color(
+                component, &["background-color", "background"], index, key, display_value, node_data,
+            ).unwrap_or(theme.list_button_bg_normal)
         };
 
         let text_color = if is_hovered {
-            component.attributes.get("hover-color")
-                .or(component.attributes.get("color"))
-                .and_then(|v| match v {
-                    AttrValue::Color(c) => Some(c.clone()),
-                    _ => None,
-                })
-                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(theme.list_button_text_hover)
+            self.resolve_template_color(
+                component, &["hover-color", "color"], index, key, display_value, node_data,
+            ).unwrap_or(theme.list_button_text_hover)
         } else {
-            component.attributes.get("color")
-                .and_then(|v| match v {
-                    AttrValue::Color(c) => Some(c.clone()),
-                    _ => None,
-                })
-                .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-                .unwrap_or(theme.list_button_text_normal)
+            self.resolve_template_color(
+                component, &["color"], index, key, display_value, node_data,
+            ).unwrap_or(theme.list_button_text_normal)
         };
 
         // 按钮背景
@@ -2752,6 +2884,15 @@ impl Tree {
         clicked
     }
 
+    /// 按窗口逻辑坐标反查鼠标落点所属节点的 key 与行数据快照（advice §15）。
+    /// 复用 `get_clicked_node_info` 的同一命中判据，保证 `@contextmenu` / `@click`
+    /// 回调拿到的节点与用户右键/点击的那一行逐字一致，无需业务层再按选中态兜底。
+    pub fn node_data_at_point(&self, mx: f32, my: f32) -> Option<(String, Box<dyn std::any::Any + Send + Sync>)> {
+        let info = self.get_clicked_node_info(mx, my)?;
+        let node = self.find_node_by_path(&info.path)?;
+        Some((info.key, node.data.clone_any()))
+    }
+
     /// 根据鼠标坐标获取被点击的节点信息
     pub fn get_clicked_node_info(&self, mx: f32, my: f32) -> Option<TreeClickInfo> {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
@@ -2821,12 +2962,17 @@ impl Tree {
             let display = node.data.display_value();
             return super::row_template::hit(template, (content_start_x, item_y, content_w, item_height), &|raw| self.resolve_template_with_data(raw, row_index, &key, &display, &*node.data), mx, my).map(|h| h.0);
         }
-        let child_positions = self.calc_hlayout_child_positions(template, content_start_x, item_y, content_w, item_height);
+        let row = self.find_node_by_path(&path).map(|node| {
+            let key = node.data.key();
+            let display = node.data.display_value();
+            RowDataCtx { data: &*node.data, index: row_index, key, display_value: display }
+        });
+        let child_positions = self.calc_hlayout_child_positions(template, content_start_x, item_y, content_w, item_height, row.as_ref());
         for (child_x, _child_y, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {
                 item_height
             } else {
-                self.get_attr_px(child, "height").unwrap_or(item_height)
+                self.size_or_row(child, "height", item_height, row.as_ref())
             };
 
             // 命中区与绘制同口径：同样按 v-align 求子件的行内 y。
@@ -3383,6 +3529,34 @@ impl Widget for Tree {
         match attr_name {
             // 复选框：`show-checkbox` 为 Element Plus 口径别名，与 `checkable` 等价
             "checkable" | "show-checkbox" => self.set_checkable(parse_flag(value)),
+            // 关闭按业务字段名 `icon` 隐式自动绘图（advice §13）
+            "auto-icon" => self.auto_icon = parse_flag(value),
+            // 运行期可绑定的展开状态（advice §16）：无需业务层按 widget id 反查实例手调
+            // `expand_all()` / `collapse_all()`。同值短路避免绑定重放冲掉用户手点。
+            "expand-level" => {
+                let level = value.trim().parse::<usize>().unwrap_or(0);
+                if self.last_expand_level != Some(level) {
+                    self.last_expand_level = Some(level);
+                    if level == 0 {
+                        self.collapse_all();
+                    } else {
+                        self.expand_to_level(level);
+                    }
+                }
+            }
+            "expanded-keys" => {
+                let spec = value.trim().to_string();
+                if self.last_expanded_keys.as_deref() != Some(spec.as_str()) {
+                    self.last_expanded_keys = Some(spec.clone());
+                    self.collapse_all();
+                    for raw in spec.split(',') {
+                        let target = raw.trim();
+                        if !target.is_empty() {
+                            self.expand_by_key(target);
+                        }
+                    }
+                }
+            }
             "drop-into" => self.drop_into = parse_flag(value),
             "default-expand-all" => self.set_default_expand_all(parse_flag(value)),
             "default-expand-level" => {
@@ -4035,7 +4209,7 @@ mod tests {
 
         let row = tree.item_layout_template.as_ref().expect("行模板应已装入");
         // 行内容区 = x(0) + 箭头列(20)，宽 400-20=380
-        let pos = tree.calc_hlayout_child_positions(row, 20.0, 0.0, 380.0, 36.0);
+        let pos = tree.calc_hlayout_child_positions(row, 20.0, 0.0, 380.0, 36.0, None);
         assert_eq!(pos.len(), 4);
         assert_eq!((pos[0].0, pos[0].2), (26.0, 42.0), "首个子件从 padding-left 起（20+6）");
         assert_eq!((pos[1].0, pos[1].2), (76.0, 168.0), "weight 子件宽 = 380-6-182(固定)-24(三个 gap)");
@@ -4925,5 +5099,97 @@ mod tests {
             assert_eq!(bad.get_max_scroll_offset(), 0.0, "pitch={pitch} 竟可滚动");
             assert!(bad.scrollbar_rect().is_none(), "pitch={pitch} 竟画出滑块");
         }
+    }
+
+    /// advice §7 / §11 / §12：行模板颜色属性支持 `{{field}}` / `$field` / `var(--token)` 插值，
+    /// 业务层无需为每行方法徽标预渲染 PNG 色板。
+    #[derive(Clone)]
+    struct ColorNode {
+        label: &'static str,
+        fg: &'static str,
+        bg: &'static str,
+        badge_width: &'static str,
+    }
+
+    impl TreeItemData for ColorNode {
+        fn key(&self) -> String { self.label.to_string() }
+        fn get_value(&self, field: &str) -> Option<String> {
+            match field {
+                "method_color" => Some(self.fg.to_string()),
+                "method_bg" => Some(self.bg.to_string()),
+                "badge_width" => Some(self.badge_width.to_string()),
+                _ => None,
+            }
+        }
+        fn display_value(&self) -> String { self.label.to_string() }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+        fn clone_box(&self) -> Box<dyn TreeItemData> { Box::new(self.clone()) }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> { Vec::new() }
+    }
+
+    #[test]
+    fn row_template_color_interpolates_fields_and_bare_dollar_fields() {
+        let tree = Tree::new(0.0, 0.0, 260.0, 120.0);
+        let data = ColorNode { label: "GET /users", fg: "#409EFF", bg: "#ecf5ff", badge_width: "40" };
+        let comp = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r#"Label { color: "{{method_color}}" background-color: "$method_bg" text: "{{name}} $method_color" }"#,
+        ).remove(0);
+        let fg = tree.resolve_template_color(&comp, &["color"], 0, "k", "GET /users", &data);
+        assert_eq!(fg.map(|c| (c.red, c.green, c.blue)), Some((0x40, 0x9E, 0xFF)));
+        let bg = tree.resolve_template_color(&comp, &["background-color"], 0, "k", "GET /users", &data);
+        assert_eq!(bg.map(|c| (c.red, c.green, c.blue)), Some((0xEC, 0xF5, 0xFF)));
+        let text = tree.resolve_template_with_data("{{name}} $method_color $row.method_bg $unknown", 0, "k", "GET /users", &data);
+        assert_eq!(text, "GET /users #409EFF #ecf5ff $unknown");
+    }
+
+    /// advice §30：行模板子件 `width` / `height` / `space` 支持按行插值，
+    /// 文件夹行与请求行可共用一份 `TreeItemLayout` 而不再预留固定徽标槽宽。
+    #[test]
+    fn row_template_size_interpolates_per_row_fields() {
+        let tree = Tree::new(0.0, 0.0, 260.0, 120.0);
+        let folder = ColorNode { label: "Folder", fg: "#000000", bg: "#ffffff", badge_width: "16" };
+        let request = ColorNode { label: "GET /users", fg: "#409EFF", bg: "#ecf5ff", badge_width: "40" };
+        let row = huiyu_gui_ui::tree::tokenizer::parse_layout(
+            r#"HLayout { space: "4" Image { width: "{{badge_width}}" height: "18" } Label { width: "120" } }"#,
+        ).remove(0);
+        fn ctx<'a>(d: &'a dyn TreeItemData) -> RowDataCtx<'a> {
+            RowDataCtx { data: d, index: 0, key: "k".into(), display_value: "x".into() }
+        }
+        let p1 = tree.calc_hlayout_child_positions(&row, 0.0, 0.0, 260.0, 30.0, Some(&ctx(&folder)));
+        let p2 = tree.calc_hlayout_child_positions(&row, 0.0, 0.0, 260.0, 30.0, Some(&ctx(&request)));
+        assert_eq!(p1[0].2, 16.0, "文件夹行徽标槽应随行收窄");
+        assert_eq!(p2[0].2, 40.0, "请求行徽标槽保持 40px");
+        assert_eq!(p1[1].0 - (p1[0].0 + p1[0].2), 4.0);
+        assert_eq!(p2[1].0 - (p2[0].0 + p2[0].2), 4.0);
+        assert_eq!(p2[1].0 - p1[1].0, 24.0, "按行尺寸变化须同步推动后续兄弟与命中链");
+    }
+
+    #[test]
+    fn auto_icon_false_disables_implicit_icon_field_hijack() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 120.0);
+        tree.auto_icon = false;
+        tree.set_data(vec!["GET /users".to_string()]);
+        assert_eq!(tree.node_icon_room(&[0]), 0.0, "关闭 auto-icon 后 icon 字段不得挤占模板");
+        tree.auto_icon = true;
+        assert_eq!(tree.node_icon_room(&[0]), 0.0, "无可用图标路径时仍为 0");
+    }
+
+    #[test]
+    fn bindable_expand_level_and_expanded_keys() {
+        use crate::component::widget::widget_trait::Widget;
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 120.0);
+        tree.set_data(vec![
+            TNode::with("root", vec![TNode::with("child", vec![TNode::leaf("grand")])]),
+        ]);
+        tree.set_attr("expand-level", "3");
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize]), "expand-level 3 应展开根");
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize, 0]), "expand-level 3 应展开 child");
+        tree.set_attr("expand-level", "0");
+        assert!(!tree.collect_expanded_paths().contains(&vec![0usize]), "expand-level 0 应收起全部");
+        tree.set_attr("expanded-keys", "child");
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize]), "按 key 展开应展开祖先");
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize, 0]), "按 key 展开应命中目标节点");
+        tree.set_attr("expanded-keys", "child");
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize]), "同值重放不得冲掉当前展开态");
     }
 }

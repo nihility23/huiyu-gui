@@ -120,3 +120,47 @@ mod theme_switch_tests {
         assert_eq!(skin_store::current(), Skin::Blue);
     }
 }
+
+// ==================== advice §29：类型安全浮层句柄与编译期名称校验 ====================
+#[cfg(test)]
+mod named_overlay_tests {
+    use huiyu_gui::huiyu_gui_macros::overlay_names;
+
+    // ui 路径相对本文件（src/lib.rs），故为 ../assets/ui/...；
+    // 编译期即断言 `ctx_menu` / `second_rail_modal` 在对应 .ui 中确已声明。
+    #[overlay_names(ui = "../assets/ui/ac/all_components.ui")]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    enum MenuOverlays {
+        #[menu("ctx_menu")]
+        CtxMenu,
+    }
+
+    #[overlay_names(ui = "../assets/ui/ac/rail_overlay_window.ui")]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    enum DialogOverlays {
+        #[dialog("second_rail_modal")]
+        SecondRailModal,
+    }
+
+    #[test]
+    fn overlay_names_generate_typed_handles_and_compile_time_check() {
+        assert_eq!(MenuOverlays::CtxMenu.as_str(), "ctx_menu");
+        assert_eq!(MenuOverlays::CtxMenu.menu_name().unwrap().as_str(), "ctx_menu");
+        assert!(MenuOverlays::CtxMenu.dialog_name().is_none());
+        assert_eq!(MenuOverlays::ALL.len(), 1);
+
+        assert_eq!(DialogOverlays::SecondRailModal.as_str(), "second_rail_modal");
+        assert_eq!(
+            DialogOverlays::SecondRailModal.dialog_name().unwrap().as_str(),
+            "second_rail_modal"
+        );
+        assert!(DialogOverlays::SecondRailModal.menu_name().is_none());
+        assert_eq!(DialogOverlays::ALL.len(), 1);
+
+        // 未注册视图时 show/hide/toggle/popup 全为安全 no-op（不 panic、不误弹）。
+        DialogOverlays::SecondRailModal.show();
+        DialogOverlays::SecondRailModal.hide();
+        DialogOverlays::SecondRailModal.toggle();
+        assert!(!MenuOverlays::CtxMenu.popup(10.0, 10.0));
+    }
+}

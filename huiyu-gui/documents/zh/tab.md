@@ -457,3 +457,15 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
 - [Container 容器](container.md)
 - [ScrollView 滚动容器](scrollview.md)
 - [Input 输入框](input.md)
+
+## 复合页签 header 与标签条插槽（0.1.12）
+
+- **逐页复合 header（`TabItemLayout` / `TabLabelTemplate`）**：在 `Tab` 下写 `TabItemLayout { HLayout { Label { text: "{{method}}" background-color: "var(--primary)" } Label { text: "{{title}}" } } }`，
+  每页可在 `TabPage` 上以 `data-method: "GET"` 声明逐页变量（动态页 `TabDynamicPage.vars` 同口径），
+  或命令式 `tab.set_tab_item_vars(index, vars)`；模板支持 `{{title}}` / `{{field}}` / `$field` / `$row.field` / `${field}`
+  与整值插值，颜色/底色走统一 `parse_color`（含 `var(--token)` / `color-mix`）。配合 `closable: true` 与
+  `tab-style: "line"`（选中项 2px 主色指示线），即可在单个页签内组合「方法徽标 + 标题 + 关闭 × + 指示线」。
+- **标签条左右插槽（`TabLeading` / `TabTrailing`）**：`Tab { TabTrailing { Button { @click: "on_copy" ... } } }`
+  把附加操作挂在标签条右/下侧（或 `TabLeading` 挂在左/上侧）；插槽占用条带主轴固定长度（取插槽自身 `width` /
+  `height`，否则按首子件尺寸 + 8px 折算，兜底 32px），页签滚动与溢出箭头自动避让，插槽内 `@click` 正常派发。
+  命令式等价入口为 `set_leading_slot(comp)` / `set_trailing_slot(comp)`。

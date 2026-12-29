@@ -393,6 +393,25 @@ pub struct Event {
     pub drop_child_index: Option<usize>,
     /// P1-6 `@drop` 语义：最近插入候选矩形（窗口逻辑像素 `(x, y, w, h)`）。
     pub drop_candidate_rect: Option<(f32, f32, f32, f32)>,
+    /// 触发本次鼠标事件的窗口逻辑坐标 `(x, y)`（advice §14）。
+    ///
+    /// `@click` / `@contextmenu` / `@doubleclick` 回调可直接读取它定位弹出菜单或锚点，
+    /// 无需在业务层根据布局常量反推屏幕坐标。非鼠标事件恒为 `None`。
+    pub pointer_pos: Option<(f32, f32)>,
+    /// 鼠标落点所属 Tree 节点的 key（advice §15）：`@contextmenu` / `@click` 回调无需再
+    /// `peek_widget_by_id::<Tree>(..).get_selected_key()` 兜底。非 Tree 命中恒为 `None`。
+    pub target_node_key: Option<String>,
+    /// 鼠标落点所属 Tree 节点的行数据快照（advice §15，回调内可 `downcast_ref` 取具体行类型）。
+    /// 与 `item_data_any` 同不参与 `Clone`。
+    pub target_node_data: Option<Box<dyn std::any::Any + Send + Sync>>,
+    /// Repeater 注入子件所属当前行的 key（优先 `key`、回落 `id` 字段，advice §20）。
+    /// 回调无需再 `global_api::repeater_item_field(event.widget_id, "key")` 反查。
+    pub repeater_item_key: Option<String>,
+    /// Repeater 注入子件所属当前行的下标（advice §20）。
+    pub repeater_item_index: Option<usize>,
+    /// Repeater 注入子件所属当前行的数据快照（advice §20，回调内可 `downcast_ref`）。
+    /// 与 `item_data_any` 同不参与 `Clone`。
+    pub repeater_item_data: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -415,6 +434,12 @@ impl Clone for Event {
             drop_layout: self.drop_layout.clone(),
             drop_child_index: self.drop_child_index,
             drop_candidate_rect: self.drop_candidate_rect,
+            pointer_pos: self.pointer_pos,
+            target_node_key: self.target_node_key.clone(),
+            target_node_data: None,
+            repeater_item_key: self.repeater_item_key.clone(),
+            repeater_item_index: self.repeater_item_index,
+            repeater_item_data: None,
         }
     }
 }
@@ -443,7 +468,39 @@ impl Event {
             drop_layout: None,
             drop_child_index: None,
             drop_candidate_rect: None,
+            pointer_pos: None,
+            target_node_key: None,
+            target_node_data: None,
+            repeater_item_key: None,
+            repeater_item_index: None,
+            repeater_item_data: None,
         }
+    }
+
+    /// 写入触发事件的鼠标窗口坐标（链式调用；非鼠标事件不调用）。
+    pub fn with_pointer_pos(mut self, x: f32, y: f32) -> Self {
+        self.pointer_pos = Some((x, y));
+        self
+    }
+
+    /// 写入鼠标落点所属 Tree 节点 key 与行数据（advice §15）。
+    pub fn with_target_node(mut self, key: String, data: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        self.target_node_key = Some(key);
+        self.target_node_data = Some(data);
+        self
+    }
+
+    /// 写入 Repeater 行上下文（advice §20）。
+    pub fn with_repeater_item(
+        mut self,
+        key: Option<String>,
+        index: usize,
+        data: Box<dyn std::any::Any + Send + Sync>,
+    ) -> Self {
+        self.repeater_item_key = key;
+        self.repeater_item_index = Some(index);
+        self.repeater_item_data = Some(data);
+        self
     }
 
     /// 设置事件的新值（链式调用）
@@ -565,6 +622,12 @@ impl Event {
             drop_layout: self.drop_layout.clone(),
             drop_child_index: self.drop_child_index,
             drop_candidate_rect: self.drop_candidate_rect,
+            pointer_pos: self.pointer_pos,
+            target_node_key: self.target_node_key.clone(),
+            target_node_data: None,
+            repeater_item_key: self.repeater_item_key.clone(),
+            repeater_item_index: self.repeater_item_index,
+            repeater_item_data: None,
         }
     }
 

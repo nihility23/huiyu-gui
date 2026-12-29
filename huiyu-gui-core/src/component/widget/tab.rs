@@ -382,6 +382,10 @@ pub struct TabPage {
     /// 页的业务键值（DSL `value` / `active-value`），供 `Tab` 的 `active-value` 与
     /// `select_page_by_value` 定位，避免依赖易变的页序下标。
     pub value: String,
+    /// 逐页 header 模板变量（DSL `TabPage { data-method: "GET" }` 或 `TabDynamicPage.vars`）。
+    /// 在 `TabItemLayout` 实例化时替换 `{{field}}` / `$field`（如方法徽标、状态色），
+    /// 使同一份标签头模板可渲染每页不同的复合内容（advice §23）。
+    pub header_vars: HashMap<String, String>,
     /// 已创建的内容 widget 列表（用于交互，非容器模板的直接子组件）
     pub content_widgets: Vec<WidgetPtr>,
     /// content_widgets 中每个 widget 对应的 template_id（component.id）
@@ -422,6 +426,7 @@ impl TabPage {
             disabled: false,
             hidden: false,
             value: String::new(),
+            header_vars: HashMap::new(),
             content_widgets: Vec::new(),
             content_widget_ids: Vec::new(),
             content_dsl_ids: Vec::new(),
@@ -523,6 +528,11 @@ pub struct TabControl {
     /// 为 Some 时每个标签的**外观**由该模板子树即时渲染（可组合图标/文字/角标），
     /// 标签宽度按模板声明尺寸折算；为 None 时维持"仅标题文字"的现状。
     pub item_template: Option<Component>,
+    /// 标签条左/上侧附加操作插槽（`Tab { TabLeading {…} }`，advice §24）。
+    /// 占用条带主轴固定长度，不参与标签滚动/裁剪；可含 Button / Label / Image 等。
+    pub leading_slot: Option<Component>,
+    /// 标签条右/下侧附加操作插槽（`Tab { TabTrailing {…} }`，advice §24）。
+    pub trailing_slot: Option<Component>,
     /// T4：命名内容模板池（`Tab { TabTemplate { name/type: "k" } {…} }` 采集而来）。
     /// 页以 `type` 键引用池内模板作为内容；`set_pages_from_data` 据数据项实例化占位后批量建页。
     /// 池与页解耦，采集顺序无关（引用在内容构建/渲染时惰性解析）。
@@ -647,6 +657,8 @@ impl TabControl {
             tab_style: TabStyle::Card,
             tab_position: TabPosition::Top,
             item_template: None,
+            leading_slot: None,
+            trailing_slot: None,
             templates: RefCell::new(HashMap::new()),
             is_pressed: false,
             background_color: None,
@@ -840,6 +852,8 @@ impl TabControl {
                 .iter()
                 .map(|it| {
                     let mut page = TabPage::new(&it.title);
+                    // 动态页 vars 同时驱动内容模板与逐页 header 模板（advice §23）。
+                    page.header_vars = it.vars.clone();
                     match templates.get(&it.type_key) {
                         Some(tpl) => page.content_template = Some(instantiate_template(tpl, &it.vars)),
                         None => page.template_key = Some(it.type_key.clone()),
@@ -902,13 +916,36 @@ impl TabControl {
 
     // ========== T1：标签项自定义模板（嵌入 DSL） ==========
 
-    /// 采集标签项自定义模板并重算各页宽度（模板文字含 `{{title}}` 时按各页标题折算）。
+    /// 采集标签项自定义模板并重算各页宽度（模板文字含 `{{title}}` / `{{field}}` 时按各页标题与逐页变量折算）。
     /// 由 `create_widget` 的 Tab 分支在收集到 `TabItemLayout` 子节点后调用。
     pub fn set_item_template(&mut self, template: Component) {
+        self.apply_item_template(template);
+    }
+
+    /// 设置逐页 header 模板变量并重算该页宽度（advice §23）。
+    /// 业务可写 `tab.set_tab_item_vars(i, [("method".into(), "GET".into())].into())`
+    /// 让方法徽标等复合 header 随页数据切换；静态 DSL 页可用 `TabPage { data-method: "GET" }`。
+    pub fn set_tab_item_vars(&mut self, index: usize, vars: HashMap<String, String>) {
+        let width = {
+            let mut pages = self.pages.borrow_mut();
+            let Some(page) = pages.get_mut(index) else { return; };
+            page.header_vars = vars;
+            self.item_template.as_ref()
+                .map(|t| self.estimate_item_width_with_vars(t, &page.title, &page.header_vars))
+        };
+        if let Some(w) = width {
+            if let Some(page) = self.pages.borrow_mut().get_mut(index) {
+                page.width = w;
+            }
+        }
+    }
+
+    /// 应用标签项模板并按逐页 header 变量重算全部页宽。
+    fn apply_item_template(&mut self, template: Component) {
         // 先只读收集各页宽度，避免边借边改
         let widths: Vec<f32> = {
             let pages = self.pages.borrow();
-            pages.iter().map(|p| self.estimate_item_width(&template, &p.title)).collect()
+            pages.iter().map(|p| self.estimate_item_width_with_vars(&template, &p.title, &p.header_vars)).collect()
         };
         {
             let mut pages = self.pages.borrow_mut();
@@ -922,8 +959,10 @@ impl TabControl {
     }
 
     /// 模板整体宽度估算：内容节点宽度 + 左右内边距（16px），下限 40px。
-    fn estimate_item_width(&self, comp: &Component, title: &str) -> f32 {
-        (self.estimate_node_width(comp, title) + 16.0).max(40.0)
+    fn estimate_item_width_with_vars(
+        &self, comp: &Component, title: &str, vars: &HashMap<String, String>,
+    ) -> f32 {
+        (self.estimate_node_width_with_vars(comp, title, vars) + 16.0).max(40.0)
     }
 
     /// T3：竖向标签项主轴（垂直）固有高度：内容节点高度 + 上下内边距（12px），下限 32px。
@@ -954,22 +993,29 @@ impl TabControl {
     /// 读 width，模板里写死宽度的页签被 0.62 系数算窄 ⇒ 4 字以上中文标题必字压字）；
     /// 文字估算系数按脚本分开（全角 1.0em / 半角 0.55em，改造前的 0.62 是按拉丁文标定的）。
     fn estimate_node_width(&self, comp: &Component, title: &str) -> f32 {
+        self.estimate_node_width_with_vars(comp, title, &HashMap::new())
+    }
+
+    fn estimate_node_width_with_vars(
+        &self, comp: &Component, title: &str, vars: &HashMap<String, String>,
+    ) -> f32 {
         match comp.tag.as_str() {
             "HLayout" | "BoxLayout" => {
                 let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
-                let sum: f32 = comp.children.iter().map(|c| self.estimate_node_width(c, title)).sum();
+                let sum: f32 = comp.children.iter()
+                    .map(|c| self.estimate_node_width_with_vars(c, title, vars)).sum();
                 sum + space * comp.children.len().saturating_sub(1) as f32
             }
             "VLayout" => comp
                 .children
                 .iter()
-                .map(|c| self.estimate_node_width(c, title))
+                .map(|c| self.estimate_node_width_with_vars(c, title, vars))
                 .fold(0.0f32, f32::max),
             "Label" | "Text" => {
                 if let Some(w) = self.get_attr_px(comp, "width") {
                     return w;
                 }
-                let text = self.resolve_item_text(comp, title);
+                let text = self.resolve_item_text_with_vars(comp, title, vars);
                 let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
                 estimate_text_width(&text, fs)
             }
@@ -985,20 +1031,177 @@ impl TabControl {
 
     /// 解析模板 Label 文本：`{{title}}`/`${title}`/`{title}` 替换为该页标题；空文本回退标题。
     fn resolve_item_text(&self, comp: &Component, title: &str) -> String {
-        let raw = comp
-            .attributes
-            .get("text")
-            .and_then(|v| match v {
-                AttrValue::String(s) | AttrValue::Interpolation(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let r = raw.replace("{{title}}", title).replace("${title}", title).replace("{title}", title);
+        self.resolve_item_text_with_vars(comp, title, &HashMap::new())
+    }
+
+    fn resolve_item_text_with_vars(
+        &self, comp: &Component, title: &str, vars: &HashMap<String, String>,
+    ) -> String {
+        let raw = match comp.attributes.get("text") {
+            // 整值插值 `text: {{title}}` / `text: {{method}}` 的词法形态是 Interpolation(字段名)，
+            // 直接查页标题与该页 header_vars（估算宽度与实例化渲染必须同口径）。
+            Some(AttrValue::Interpolation(name)) => {
+                let key = name.trim();
+                return if key == "title" {
+                    title.to_string()
+                } else {
+                    key.strip_prefix("row.").and_then(|k| vars.get(k))
+                        .or_else(|| vars.get(key))
+                        .cloned()
+                        .unwrap_or_else(|| title.to_string())
+                };
+            }
+            Some(AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Template(s)
+            | AttrValue::Expression(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let r = self.resolve_item_vars(&raw, title, vars);
         if r.is_empty() {
             title.to_string()
         } else {
             r
         }
+    }
+
+    /// 把 header 模板里的 `{{title}}` / `{{field}}` / `${field}` / `$row.field` 逐项替换为
+    /// 当前页标题与该页 `header_vars`；未命中的占位原样保留（避免误清空）。
+    fn resolve_item_vars(&self, raw: &str, title: &str, vars: &HashMap<String, String>) -> String {
+        let bytes = raw.as_bytes();
+        let mut out = String::with_capacity(raw.len());
+        let mut i = 0usize;
+        while i < bytes.len() {
+            // {{...}} 双花括号形态
+            if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
+                if let Some(rel) = raw[i + 2..].find("}}") {
+                    let key = raw[i + 2..i + 2 + rel].trim();
+                    let val = if key == "title" {
+                        Some(title)
+                    } else {
+                        key.strip_prefix("row.").and_then(|k| vars.get(k))
+                            .or_else(|| vars.get(key))
+                            .map(String::as_str)
+                    };
+                    match val {
+                        Some(v) => out.push_str(v),
+                        None => out.push_str(&raw[i..i + 2 + rel + 2]),
+                    }
+                    i += 2 + rel + 2;
+                    continue;
+                }
+            }
+            // ${...} 形态
+            if i + 1 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'{' {
+                if let Some(rel) = raw[i + 2..].find('}') {
+                    let key = raw[i + 2..i + 2 + rel].trim();
+                    let val = if key == "title" { Some(title) } else { vars.get(key).map(String::as_str) };
+                    match val {
+                        Some(v) => out.push_str(v),
+                        None => out.push_str(&raw[i..i + 2 + rel + 1]),
+                    }
+                    i += 2 + rel + 1;
+                    continue;
+                }
+            }
+            // $field / $row.field 形态（标识符紧接 $）
+            if bytes[i] == b'$' && i + 1 < bytes.len()
+                && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            {
+                let start = i + 1;
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'.')
+                {
+                    end += 1;
+                }
+                let key = &raw[start..end];
+                let val = if key == "title" {
+                    Some(title)
+                } else {
+                    key.strip_prefix("row.").and_then(|k| vars.get(k))
+                        .or_else(|| vars.get(key))
+                        .map(String::as_str)
+                };
+                match val {
+                    Some(v) => out.push_str(v),
+                    None => out.push_str(&raw[i..end]),
+                }
+                i = end;
+                continue;
+            }
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    /// 读取 header 模板节点上的字符串型属性（支持 String / Color / Interpolation / Template / Number）。
+    fn item_attr_str(&self, comp: &Component, key: &str) -> Option<String> {
+        match comp.attributes.get(key)? {
+            AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Interpolation(s)
+            | AttrValue::Template(s) | AttrValue::Expression(s) => Some(s.clone()),
+            AttrValue::Number(n, _) => Some(format!("{}", n)),
+            _ => None,
+        }
+    }
+
+    /// 按当前页变量实例化整棵 header 模板子树（含子件文本、颜色、尺寸与标识属性），
+    /// 使 `TabItemLayout` 可组合「方法徽标 + 标题 + 关闭 × + 指示线」等逐页复合内容。
+    fn instantiate_item_template(
+        &self, template: &Component, title: &str, vars: &HashMap<String, String>,
+    ) -> Component {
+        let mut out = template.clone();
+        for map in [
+            &mut out.attributes,
+            &mut out.hover_attributes,
+            &mut out.clicked_attributes,
+            &mut out.pressed_attributes,
+            &mut out.active_attributes,
+        ] {
+            for v in map.values_mut() {
+                match v {
+                    // 整值插值 `{{method}}` 的词法形态是 Interpolation("method")，
+                    // 直接按页变量查表并落成字面值（不查则保留交视图绑定兜底）。
+                    AttrValue::Interpolation(name) => {
+                        let key = name.trim();
+                        let val = if key == "title" {
+                            Some(title)
+                        } else {
+                            key.strip_prefix("row.").and_then(|k| vars.get(k))
+                                .or_else(|| vars.get(key))
+                                .map(String::as_str)
+                        };
+                        if let Some(val) = val {
+                            *v = AttrValue::String(val.to_string());
+                        }
+                    }
+                    AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Template(s)
+                    | AttrValue::Expression(s) => {
+                        let r = self.resolve_item_vars(s, title, vars);
+                        if r != *s { *s = r; }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.children = out.children.iter()
+            .map(|c| self.instantiate_item_template(c, title, vars))
+            .collect();
+        out
+    }
+
+    /// 按某页变量实例化 header 模板并即时渲染（advice §23 唯一渲染入口）。
+    fn render_tab_item_for_page(
+        &self,
+        render: &mut dyn Render,
+        template: &Component,
+        x: f32, y: f32, w: f32, h: f32,
+        title: &str,
+        vars: &HashMap<String, String>,
+        selected: bool,
+    ) {
+        let inst = self.instantiate_item_template(template, title, vars);
+        self.render_tab_item(RenderTabItemArgs { render, comp: &inst, x, y, w, h, title, selected });
     }
 
     /// 即时渲染标签项模板子树于给定矩形区。`selected` 驱动未显式配色文字的主色/常规色切换，
@@ -1033,13 +1236,14 @@ impl TabControl {
             "Label" | "Text" => {
                 let text = self.resolve_item_text(comp, title);
                 let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
-                let explicit = comp
-                    .attributes
-                    .get("color")
-                    .and_then(|v| match v {
-                        AttrValue::Color(c) => Some(c.clone()),
-                        _ => None,
-                    })
+                // 方法徽标等需要底色与 var(--token) / color-mix：统一走 parse_color（advice §23）。
+                if let Some(bg_raw) = self.item_attr_str(comp, "background-color")
+                    && let Some(bg) = crate::component::widget::widget_trait::parse_color(&bg_raw) {
+                        let rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(rect,
+                            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+                    }
+                let explicit = self.item_attr_str(comp, "color")
                     .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
                 let color = match explicit {
                     Some(col) => col,
@@ -1770,18 +1974,157 @@ impl TabControl {
     
 
     /// T2/T3：标签条矩形 (x, y, w, h)。交叉轴厚度取 `tab_height`，主轴长度取
-    /// `strip_main_extent``（即 `tab_width` 生效处）——声明 `tab-width` 后
-    /// 条带沿主轴收窄/缩短，起点恒贴组件起始缘（Top/Left 贴左上、Bottom/Right 贴对侧），
-    /// 内容区矩形不受影响。未声明时 `strip_main_extent` 回退组件主轴尺寸，与历史逐字等价（零回归）。
+    /// `strip_main_extent`（即 `tab_width` 生效处，并已扣除 `leading`/`trailing` 插槽长度）——
+    /// 声明 `tab-width` 后条带沿主轴收窄/缩短，起点恒贴组件起始缘（Top/Left 贴左上、Bottom/Right 贴对侧），
+    /// 内容区矩形不受影响。未声明插槽时与历史逐字等价（零回归）。
     pub fn strip_rect(&self) -> (f32, f32, f32, f32) {
         let t = self.tab_height;
         let m = self.strip_main_extent();
+        let lead = self.leading_extent();
         match self.tab_position {
-            TabPosition::Top => (self.x, self.y, m, t),
-            TabPosition::Bottom => (self.x, self.y + self.height - t, m, t),
-            TabPosition::Left => (self.x, self.y, t, m),
-            TabPosition::Right => (self.x + self.width - t, self.y, t, m),
+            TabPosition::Top => (self.x + lead, self.y, m, t),
+            TabPosition::Bottom => (self.x + lead, self.y + self.height - t, m, t),
+            TabPosition::Left => (self.x, self.y + lead, t, m),
+            TabPosition::Right => (self.x + self.width - t, self.y + lead, t, m),
         }
+    }
+
+    /// 标签条完整矩形（含 `leading` / `trailing` 插槽），供条带底色、分界线与插槽绘制使用。
+    pub fn strip_full_rect(&self) -> (f32, f32, f32, f32) {
+        let t = self.tab_height;
+        let full = self.strip_full_main_extent();
+        match self.tab_position {
+            TabPosition::Top => (self.x, self.y, full, t),
+            TabPosition::Bottom => (self.x, self.y + self.height - t, full, t),
+            TabPosition::Left => (self.x, self.y, t, full),
+            TabPosition::Right => (self.x + self.width - t, self.y, t, full),
+        }
+    }
+
+    /// 设置左/上侧附加操作插槽（advice §24）。
+    pub fn set_leading_slot(&mut self, slot: Component) {
+        self.leading_slot = Some(slot);
+    }
+
+    /// 设置右/下侧附加操作插槽（advice §24）。
+    pub fn set_trailing_slot(&mut self, slot: Component) {
+        self.trailing_slot = Some(slot);
+    }
+
+    /// 插槽沿标签条主轴占用的长度：优先取插槽根节点显式 `width`/`height`，
+    /// 否则按首个子件显式尺寸 + 8px 内缩折算，兜底 32px。
+    fn slot_main_extent(&self, slot: &Option<Component>) -> f32 {
+        let Some(comp) = slot else { return 0.0; };
+        if huiyu_gui_ui::tree::locate::is_hidden_component(comp) {
+            return 0.0;
+        }
+        let attr = if self.is_vertical() { "height" } else { "width" };
+        if let Some(v) = self.get_attr_px(comp, attr) {
+            return v.max(0.0);
+        }
+        if let Some(child) = comp.children.first()
+            && let Some(v) = self.get_attr_px(child, attr) {
+                return (v + 8.0).max(0.0);
+            }
+        32.0
+    }
+
+    #[inline]
+    fn leading_extent(&self) -> f32 {
+        self.slot_main_extent(&self.leading_slot)
+    }
+
+    #[inline]
+    fn trailing_extent(&self) -> f32 {
+        self.slot_main_extent(&self.trailing_slot)
+    }
+
+    /// leading / trailing 插槽的屏幕矩形（与绘制/命中严格同源）。
+    pub fn slot_rect(&self, trailing: bool) -> Option<(f32, f32, f32, f32)> {
+        let ext = if trailing { self.trailing_extent() } else { self.leading_extent() };
+        if ext <= 0.0 {
+            return None;
+        }
+        let (fx, fy, fw, fh) = self.strip_full_rect();
+        Some(if self.is_vertical() {
+            let y = if trailing { fy + fh - ext } else { fy };
+            (fx, y, fw, ext)
+        } else {
+            let x = if trailing { fx + fw - ext } else { fx };
+            (x, fy, ext, fh)
+        })
+    }
+
+    /// 绘制左右附加插槽（与主标签条同帧绘制，位于滚动裁剪区之外）。
+    fn render_slots(&self, render: &mut dyn Render) {
+        for (slot, trailing) in [(&self.leading_slot, false), (&self.trailing_slot, true)] {
+            let Some(comp) = slot else { continue; };
+            let Some((rx, ry, rw, rh)) = self.slot_rect(trailing) else { continue; };
+            // 插槽容器本身是逻辑包裹（如 TabTrailing），只绘制其子节点；
+            // 若根节点本身是可绘控件（Button/Label/Image），则直接绘制根节点。
+            if matches!(comp.tag.as_str(), "TabLeading" | "TabTrailing") {
+                let children = &comp.children;
+                let vertical = self.is_vertical();
+                let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
+                let attr = if vertical { "height" } else { "width" };
+                let mut pos = if vertical { ry } else { rx };
+                for (i, child) in children.iter().enumerate() {
+                    let main = self.get_attr_px(child, attr).unwrap_or(if vertical { rh } else { rw });
+                    let (cx, cy, cw, ch) = if vertical {
+                        (rx, pos, rw, main)
+                    } else {
+                        (pos, ry, main, rh)
+                    };
+                    self.render_child_component(RenderChildComponentArgs {
+                        render, pane: TabPane::Main, component: child, x: cx, y: cy, width: cw, height: ch,
+                    });
+                    if i + 1 < children.len() {
+                        pos += main + space;
+                    }
+                }
+            } else {
+                self.render_child_component(RenderChildComponentArgs {
+                    render, pane: TabPane::Main, component: comp, x: rx, y: ry, width: rw, height: rh,
+                });
+            }
+        }
+    }
+
+    /// 命中插槽内的 `@click` 子件并返回其 handler 名（供 WidgetRegistry 派发 Click 事件）。
+    pub fn slot_click_handler_at(&self, x: f32, y: f32) -> Option<String> {
+        for (slot, trailing) in [(&self.leading_slot, false), (&self.trailing_slot, true)] {
+            let Some(comp) = slot else { continue; };
+            let Some((rx, ry, rw, rh)) = self.slot_rect(trailing) else { continue; };
+            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                continue;
+            }
+            if matches!(comp.tag.as_str(), "TabLeading" | "TabTrailing") {
+                let vertical = self.is_vertical();
+                let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
+                let attr = if vertical { "height" } else { "width" };
+                let mut pos = if vertical { ry } else { rx };
+                for (i, child) in comp.children.iter().enumerate() {
+                    let main = self.get_attr_px(child, attr).unwrap_or(if vertical { rh } else { rw });
+                    let (cx, cy, cw, ch) = if vertical { (rx, pos, rw, main) } else { (pos, ry, main, rh) };
+                    if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                        return self.slot_node_click_handler(child);
+                    }
+                    if i + 1 < comp.children.len() {
+                        pos += main + space;
+                    }
+                }
+            } else {
+                return self.slot_node_click_handler(comp);
+            }
+        }
+        None
+    }
+
+    fn slot_node_click_handler(&self, comp: &Component) -> Option<String> {
+        if let Some(h) = comp.attributes.get("@click").and_then(|v| v.keyword()) {
+            return Some(h);
+        }
+        comp.children.iter().find_map(|c| self.slot_node_click_handler(c))
     }
 
     /// 计算第 i 个标签卡片在主轴上的起止界（与渲染几何一致）。返回 (start, end)。
@@ -1838,10 +2181,10 @@ impl TabControl {
         (self.strip_viewport_main_raw() - self.strip_arrows_reserved_main()).max(0.0)
     }
 
-    /// 标签条主轴总 extent：`tab_width` 声明时取其值（已按 Tab 自身主轴尺寸折算为 px），
-    /// 否则按方位回退 Tab 的宽（横向）/高（竖向）——即改造前行为，全量存量 UI 零回归。
+    /// 标签条完整主轴 extent（含 `leading` / `trailing` 插槽）：`tab_width` 声明时取其值，
+    /// 否则按方位回退 Tab 的宽（横向）/高（竖向）——未声明插槽时与改造前逐字等价。
     #[inline]
-    fn strip_main_extent(&self) -> f32 {
+    fn strip_full_main_extent(&self) -> f32 {
         if let Some(w) = self.tab_width {
             return w;
         }
@@ -1850,6 +2193,12 @@ impl TabControl {
         } else {
             self.width
         }
+    }
+
+    /// 标签页可用主轴 extent：完整 extent 扣除左右插槽，页签滚动/裁剪/命中全以此为基准。
+    #[inline]
+    fn strip_main_extent(&self) -> f32 {
+        (self.strip_full_main_extent() - self.leading_extent() - self.trailing_extent()).max(0.0)
     }
 
     /// 标签条主轴是否为水平方向（Top/Bottom）：滚动、溢出滚动条、命中折算均按此轴向。
@@ -4565,7 +4914,8 @@ impl TabControl {
     /// 布局几何与卡片风格完全一致（slot_bounds/page_main_extent），故命中测试无需区分风格。
     fn render_line_strip(&self, render: &mut dyn Render, pages: &[TabPage]) {
         let theme = crate::theme::get_theme();
-        let (sx, sy, sw, sh) = self.strip_rect();
+        // 底色与分界线覆盖含插槽的完整条带；页签绘制/裁剪仍走 strip_rect() 的页区。
+        let (sx, sy, sw, sh) = self.strip_full_rect();
         let vertical = self.is_vertical();
         // 内容/标签条分界线：横向=y（Top 条带下缘 / Bottom 条带上缘），竖向=x（Left 右缘 / Right 左缘）。
         let divider = self.strip_divider_coord();
@@ -4654,7 +5004,7 @@ impl TabControl {
                 // 交叉轴=条带厚 sw（水平居中），主轴=main_extent（垂直堆叠）
                 if let Some(it) = &self.item_template {
                     let pad = 6.0;
-                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: sx + pad, y: main_pos, w: (sw - pad * 2.0).max(0.0), h: main_extent, title: &page.title, selected: is_selected });
+                    self.render_tab_item_for_page(render, it, sx + pad, main_pos, (sw - pad * 2.0).max(0.0), main_extent, &page.title, &page.header_vars, is_selected);
                 } else {
                     // 竖向：× 占交叉轴(x)末侧，标题在剩余宽度 [sx, 关闭区左缘] 内水平居中
                     let title_right = self.vertical_close_x().map(|(a, _)| a).unwrap_or(sx + sw);
@@ -4699,7 +5049,7 @@ impl TabControl {
                 // 纯文字标题（无卡片底 / 无边框）：实测字宽水平居中，垂直以标签条高度居中
                 // T1：若声明了标签项模板，则改由模板子树渲染该标签外观（含选中态配色）。
                 if let Some(it) = &self.item_template {
-                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: main_pos, y: sy, w: main_extent, h: sh, title: &page.title, selected: is_selected });
+                    self.render_tab_item_for_page(render, it, main_pos, sy, main_extent, sh, &page.title, &page.header_vars, is_selected);
                 } else {
                     let shown = self.display_title(&*render, &page.title, main_extent);
                     let tw = render.get_text_width(&shown, self.font_size());
@@ -5426,8 +5776,9 @@ impl Widget for TabControl {
         self.ensure_content_widgets();
 
         // 内容区/标签条矩形（按 tab_position 上下/左右划分；未分屏时主栏矩形与 content_rect 逐字一致）
+        // 头部底色、分界线与插槽覆盖完整条带；页签卡片与滚动裁剪走 strip_rect() 的页区。
         let (cx, cy, cw, ch) = self.pane_content_rect(TabPane::Main);
-        let (sx, sy, sw, sh) = self.strip_rect();
+        let (sx, sy, sw, sh) = self.strip_full_rect();
 
         // 内容区域背景
         let content_style = if let Some(ref bg) = self.background_color {
@@ -5602,7 +5953,7 @@ impl Widget for TabControl {
                     (main_pos, cross_lo_sel, main_extent, uh)
                 };
                 if let Some(it) = &self.item_template {
-                    self.render_tab_item(RenderTabItemArgs { render, comp: it, x: ta_x, y: ta_y, w: ta_w, h: ta_h, title: &page.title, selected: is_selected });
+                    self.render_tab_item_for_page(render, it, ta_x, ta_y, ta_w, ta_h, &page.title, &page.header_vars, is_selected);
                 } else {
                 let shown = self.display_title(&*render, &page.title, ta_w);
                 let text_y = ta_y + (ta_h - self.font_size()) / 2.0;
@@ -5678,6 +6029,8 @@ impl Widget for TabControl {
             // 溢出滚动两端箭头（叠加条带首/末缘，无溢出不绘制）
             self.render_strip_scroll_arrows(render);
         }
+        // leading / trailing 附加插槽（advice §24）：位于滚动裁剪区之外，随条带同帧绘制。
+        self.render_slots(render);
 
         // 外边框：Card 与 Line 风格均不绘制整体外框，使标签条更简洁（仅保留头部基线分隔线 + 卡片描边）。
 
@@ -7359,5 +7712,122 @@ mod tab_option_capability_tests {
             .expect("页内 Tree 点击应冒泡 Click");
         assert_eq!(click.item_data.as_deref(), Some("12|src/main.rs:9"));
         assert_eq!(click.item_index, Some(0));
+    }
+}
+
+// ==================== advice §23：TabItemLayout 逐页复合 header 模板 ====================
+
+#[cfg(test)]
+mod item_header_template_tests {
+    use super::*;
+
+    fn badge_template() -> Component {
+        let mut root = Component::new("HLayout".to_string());
+        root.attributes.insert("space".into(), AttrValue::Number(6.0, Some("px".into())));
+        let mut badge = Component::new("Label".to_string());
+        badge.attributes.insert("text".into(), AttrValue::Interpolation("method".into()));
+        badge.attributes.insert("width".into(), AttrValue::Number(40.0, Some("px".into())));
+        badge.attributes.insert("background-color".into(), AttrValue::Color("var(--primary)".into()));
+        let mut title = Component::new("Label".to_string());
+        title.attributes.insert("text".into(), AttrValue::Interpolation("title".into()));
+        root.children.push(badge);
+        root.children.push(title);
+        root
+    }
+
+    #[test]
+    fn item_template_instantiates_per_page_vars_and_title() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page("用户列表");
+        tab.add_page("订单列表");
+        tab.set_tab_item_vars(0, [("method".to_string(), "GET".to_string())].into());
+        tab.set_tab_item_vars(1, [("method".to_string(), "POST".to_string())].into());
+        let tpl = badge_template();
+        tab.set_item_template(tpl.clone());
+
+        let pages = tab.pages.borrow();
+        let inst0 = tab.instantiate_item_template(&tpl, &pages[0].title, &pages[0].header_vars);
+        let inst1 = tab.instantiate_item_template(&tpl, &pages[1].title, &pages[1].header_vars);
+        assert_eq!(inst0.children[0].attributes.get("text").and_then(|v| v.keyword()).as_deref(), Some("GET"));
+        assert_eq!(inst1.children[0].attributes.get("text").and_then(|v| v.keyword()).as_deref(), Some("POST"));
+        assert_eq!(inst0.children[0].attributes.get("background-color").and_then(|v| v.keyword()).as_deref(),
+            Some("var(--primary)"));
+        assert_eq!(inst0.children[1].attributes.get("text").and_then(|v| v.keyword()).as_deref(), Some("用户列表"));
+        assert_eq!(inst1.children[1].attributes.get("text").and_then(|v| v.keyword()).as_deref(), Some("订单列表"));
+        // 逐页 vars 参与页宽估算（请求徽标 40+6+标题宽，两页标题同长则等宽，远大于无模板默认宽）
+        assert!(pages[0].width >= 40.0 + 6.0 + estimate_text_width("用户列表", tab.font_size()));
+    }
+
+    #[test]
+    fn header_vars_support_dollar_and_row_dot_forms() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        let vars: HashMap<String, String> = [("method".into(), "DELETE".into())].into();
+        assert_eq!(tab.resolve_item_vars("{{method}} {{title}}", "T", &vars), "DELETE T");
+        assert_eq!(tab.resolve_item_vars("$row.method / ${method}", "T", &vars), "DELETE / DELETE");
+        assert_eq!(tab.resolve_item_vars("{{unknown}}", "T", &vars), "{{unknown}}");
+    }
+
+    #[test]
+    fn data_dynamic_pages_carry_vars_to_header() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.set_pages_from_data(vec![TabDynamicPage {
+            title: "GET /users".into(),
+            type_key: "req".into(),
+            vars: [("method".into(), "GET".into())].into(),
+        }]);
+        assert_eq!(tab.pages.borrow()[0].header_vars.get("method").map(String::as_str), Some("GET"));
+    }
+}
+
+// ==================== advice §24：Tab leading / trailing 插槽 ====================
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    fn trailing_slot() -> Component {
+        let mut slot = Component::new("TabTrailing".to_string());
+        slot.attributes.insert("width".into(), AttrValue::Number(120.0, Some("px".into())));
+        let mut raw = Component::new("Button".to_string());
+        raw.attributes.insert("width".into(), AttrValue::Number(50.0, Some("px".into())));
+        raw.attributes.insert("text".into(), AttrValue::String("原始".into()));
+        raw.attributes.insert("@click".into(), AttrValue::String("on_raw".into()));
+        let mut pretty = Component::new("Button".to_string());
+        pretty.attributes.insert("width".into(), AttrValue::Number(50.0, Some("px".into())));
+        pretty.attributes.insert("text".into(), AttrValue::String("美化".into()));
+        pretty.attributes.insert("@click".into(), AttrValue::String("on_pretty".into()));
+        slot.children.push(raw);
+        slot.children.push(pretty);
+        slot
+    }
+
+    #[test]
+    fn trailing_slot_reserves_strip_space_and_hits_child_handlers() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page("响应头");
+        assert_eq!(tab.strip_rect(), (0.0, 0.0, 400.0, tab.tab_height));
+        tab.set_trailing_slot(trailing_slot());
+        // 右缘让出 120px 给插槽，页签可用区 280px；完整条带仍覆盖 400px。
+        assert_eq!(tab.strip_rect(), (0.0, 0.0, 280.0, tab.tab_height));
+        assert_eq!(tab.strip_full_rect(), (0.0, 0.0, 400.0, tab.tab_height));
+        assert_eq!(tab.slot_rect(true), Some((280.0, 0.0, 120.0, tab.tab_height)));
+        assert_eq!(tab.slot_click_handler_at(300.0, 10.0).as_deref(), Some("on_raw"));
+        assert_eq!(tab.slot_click_handler_at(360.0, 10.0).as_deref(), Some("on_pretty"));
+        assert_eq!(tab.slot_click_handler_at(100.0, 10.0), None, "页签区不得命中插槽");
+    }
+
+    #[test]
+    fn leading_slot_offsets_page_strip_and_hits_handler() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page("A");
+        let mut lead = Component::new("TabLeading".to_string());
+        lead.attributes.insert("width".into(), AttrValue::Number(40.0, Some("px".into())));
+        let mut btn = Component::new("Button".to_string());
+        btn.attributes.insert("@click".into(), AttrValue::String("on_lead".into()));
+        lead.children.push(btn);
+        tab.set_leading_slot(lead);
+        assert_eq!(tab.strip_rect(), (40.0, 0.0, 360.0, tab.tab_height));
+        assert_eq!(tab.slot_rect(false), Some((0.0, 0.0, 40.0, tab.tab_height)));
+        assert_eq!(tab.slot_click_handler_at(20.0, 10.0).as_deref(), Some("on_lead"));
     }
 }

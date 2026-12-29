@@ -8,6 +8,7 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -30,7 +31,8 @@ pub struct ContextMenuItem {
     pub label: String,
     pub separator: bool,
     pub children: Vec<ContextMenuItem>,
-    /// 左侧图标字形（文本/符号/emoji）；`None` 不占图标列。
+    /// 左侧图标：文本/符号/emoji，或以 `.svg` / `.png` / `.jpg` / `.webp` 结尾的资源路径
+    /// （走 `asset_image::load_rgba` 光栅化，advice §26）；`None` 不占图标列。
     pub icon: Option<String>,
     /// 右侧快捷键提示文本（右对齐、次要色）；`None` 不显示。
     pub shortcut: Option<String>,
@@ -493,13 +495,30 @@ impl ContextMenu {
                         render.draw_shape(Shape::Rectangle(ShapeAttr(hr,
                             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover))))));
                     }
-                    // 图标（本面板存在图标列时对齐绘制）
+                    // 图标（本面板存在图标列时对齐绘制）：资源路径走 SVG/位图管线，其余按字形绘制。
                     if has_icon
                         && let Some(ic) = &item.icon {
-                            let it = Text::new((pl.x + 12.0) as i32, ty as i32, ic.clone())
-                                .with_font(item_font.clone());
-                            render.draw_shape(Shape::Text(ShapeAttr(it,
-                                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+                            let path = ic.trim();
+                            let lower = path.to_ascii_lowercase();
+                            let is_image_icon = [".svg", ".png", ".jpg", ".jpeg", ".webp"]
+                                .iter().any(|ext| lower.ends_with(ext));
+                            if is_image_icon
+                                && let Some(img) = crate::common::asset_image::load_rgba(path)
+                                && img.width > 0 && img.height > 0 {
+                                    let box_size = 16.0_f32;
+                                    let scale = (box_size / img.width as f32).min(box_size / img.height as f32);
+                                    let (dw, dh) = (img.width as f32 * scale, img.height as f32 * scale);
+                                    let data = ImageData::new(
+                                        img.data, img.width, img.height,
+                                        pl.x + 8.0, iy + (MENU_ITEM_H - dh) / 2.0, dw, dh,
+                                    );
+                                    render.draw_shape(Shape::Image(data));
+                                } else if !is_image_icon {
+                                    let it = Text::new((pl.x + 12.0) as i32, ty as i32, ic.clone())
+                                        .with_font(item_font.clone());
+                                    render.draw_shape(Shape::Text(ShapeAttr(it,
+                                        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+                                }
                         }
                     // 标签
                     let t = Text::new(label_x as i32, ty as i32, item.label.clone())

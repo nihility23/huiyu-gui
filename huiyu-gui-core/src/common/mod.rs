@@ -29,3 +29,5 @@ pub mod win_client;
 pub mod frame_export;
 /// 框架自绘图标（✓/✕/▸/▾/⌄）的几何绘制收口：不依赖字体，消除 web 缺字方框。
 pub mod icon_draw;
+/// 类型安全的弹窗 / 菜单句柄与编译期名称校验（advice §29）。
+pub mod named_overlay;
