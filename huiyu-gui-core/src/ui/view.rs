@@ -142,6 +142,40 @@ pub trait View: Send + CallbackHandler {
     /// 获取字段值作为 Vec<Box&lt;dyn TableItemData&gt;>（用于 Table 数据绑定）
     fn get_field_as_table_items(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::table::TableItemData>>> { None }
 
+    /// advice #33：`Tab { pages: {{field}} }` 声明式页集合的统一取值口。
+    ///
+    /// 默认实现复用 `get_field_as_any_vec` / `get_field_any`：
+    /// - `Vec<TabDynamicPage>` 直接使用；
+    /// - `Vec<T: FieldGettable>` 逐项派生：`title` 取 `title`/`name`/`display_value`，
+    ///   `type_key` 取 `type`/`template`，其余标量字段全进 `vars`（同时驱动逐页
+    ///   `TabItemLayout` header 与 `TabTemplate` 内容）。
+    /// 业务手写 View 可覆写本方法提供自定义转换。
+    fn get_tab_pages(&self, name: &str) -> Option<Vec<crate::component::widget::tab::TabDynamicPage>> {
+        use crate::component::widget::list::ListItemData;
+        use crate::component::widget::tab::TabDynamicPage;
+        if let Some(any) = self.get_field_any(name)
+            && let Some(pages) = any.downcast_ref::<Vec<TabDynamicPage>>() {
+                return Some(pages.clone());
+            }
+        let items = self.get_field_as_any_vec(name)?;
+        Some(items.iter().map(|item| {
+            let title = item.get_value("title")
+                .or_else(|| item.get_value("name"))
+                .unwrap_or_else(|| item.display_value());
+            let type_key = item.get_value("type")
+                .or_else(|| item.get_value("template"))
+                .unwrap_or_default();
+            let mut vars: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+            for key in ListItemData::get_field_names(item.as_ref()) {
+                if let Some(val) = item.get_value(&key) {
+                    vars.insert(key, val);
+                }
+            }
+            vars.insert("title".to_string(), title.clone());
+            TabDynamicPage { title, type_key, vars }
+        }).collect())
+    }
+
     ///  按字段名重排 `Vec<T>` 绑定模型的行：把 `from` 处元素取出插到 `to` 处（`to` 为**移除后**的目标索引）。
     ///
     /// 框架在同源拖拽重排（List/Table/Tree）完成组件内重排后调用，使模型与视图保持同一顺序——

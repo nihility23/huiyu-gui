@@ -88,6 +88,10 @@ pub trait ListItemData: Send + Sync + 'static {
     fn get_field_items(&self, _name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
         None
     }
+    /// 字段名列表（advice #33）：供 `Tab { pages: {{field}} }` 枚举逐页 header_vars。默认空。
+    fn get_field_names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 // 基础类型的 ListItemData 实现：字段名为空或 "value" 时返回自身字符串值
@@ -154,6 +158,13 @@ pub trait FieldGettable {
     fn get_field_items(&self, _name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
         None
     }
+
+    /// 本数据项的全部字段名（advice #33）：供 `Tab { pages: {{field}} }` 等声明式
+    /// 数据通道逐项枚举 `get_value` 生成逐页 `header_vars`。由 `#[derive(FieldAccessor)]`
+    /// 生成；默认空。
+    fn get_field_names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl<T> ListItemData for T
@@ -174,6 +185,10 @@ where
     // 转发到 `FieldGettable::get_field_items`（完全限定以避开与 `ListItemData` 同名方法的歧义）。
     fn get_field_items(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
         FieldGettable::get_field_items(self, name)
+    }
+    // advice #33：转发字段名集，供 Tab 声明式页集合枚举逐页 header_vars。
+    fn get_field_names(&self) -> Vec<String> {
+        <T as FieldGettable>::get_field_names(self)
     }
 }
 

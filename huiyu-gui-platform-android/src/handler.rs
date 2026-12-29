@@ -95,7 +95,7 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
             }
             
             debug!("Registering view from box...");
-            let view_id = executor.block_on(WidgetFactory::register_view_from_box(view));
+            let view_id = executor.block_on(WidgetFactory::register_startup_orphan_view(view));
             app.main_view_id = Some(view_id);
             debug!("Loading UI from View '{}' with {} windows, view_id: {}", ui_name, multi_result.windows.len(), view_id);
             app.window_definitions = multi_result.windows;

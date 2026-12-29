@@ -84,6 +84,20 @@ use tokio::sync::MutexGuard as AsyncMutexGuard;
 /// 视图 ID 计数器（全局原子计数器）
 static VIEW_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// 启动期「孤儿视图」的 `on_create()` 延后投递表（advice #31）。
+///
+/// 四端 `load_ui` 先经 `create_view` 建出共享模型、再经 `register_startup_orphan_view`
+/// 注册一棵**仅供取 `ViewRef` 的孤儿组件树**；随后 `resumed` 会 `remove_orphan_view`
+/// 扔掉孤儿树，并用同一个 `ViewRef` 为真正渲染的窗口另建 `ViewInfo`。
+/// 若 `on_create()` 在孤儿树上执行，其中所有 `global_api::with_*_by_id` 命令式调用
+/// 都只落到即将被销毁的孤儿注册表（Tab 动态页等无声明式通道的控件态永久丢失）。
+/// 因此启动孤儿入口**不调用 `on_create`**，只把 `(孤儿 view_id, ViewRef 指针, ViewRef)`
+/// 暂存于此；当 `register_view_with_components_and_view_ref` 收到同一个 `ViewRef` 时，
+/// 在真正窗口视图注册完毕后从此表取走并只调用一次 `on_create()`。
+/// 这样 `on_create()` 恰好执行一次，且命中最终窗口的组件树，也避免孤儿/窗口双次执行副作用。
+static PENDING_STARTUP_ON_CREATE: std::sync::Mutex<Vec<(ViewId, usize, ViewRef)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// 视图 ID 类型别名
 pub type ViewId = u64;
 
@@ -3730,7 +3744,27 @@ impl WidgetFactory {
         Self::collect_state_declarations(components, layout_results)
     }
 
-    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>) -> ViewId {
+    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+        Self::register_view_with_box_inner(view_name, ui_name, view, components, layout_results, false).await
+    }
+
+    /// 四端 `load_ui` 的启动孤儿注册入口：建完整组件树与共享 `ViewRef`，但**不在此调用
+    /// `on_create()`**，将钩子延后到同一 `ViewRef` 绑定最终窗口视图时执行（advice #31）。
+    pub async fn register_startup_orphan_view(view: Box<dyn View>) -> ViewId {
+        let ui_content = view.get_ui_content();
+        let ui_name = view.get_ui_name().to_string();
+        let (mut components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        if was_cached {
+            tracing::debug!("register_startup_orphan_view: cache hit for '{}'", ui_name);
+        }
+        huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
+        // 同 `register_view_from_box`：首轮 locate 挪到 passes 之后由 `register_view_with_box_inner` 补算。
+        let layout_results: Vec<LayoutResult> = Vec::new();
+
+        Self::register_view_with_box_inner("dynamic_view".to_string(), ui_name, view, components, layout_results, true).await
+    }
+
+    async fn register_view_with_box_inner(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>, defer_on_create: bool) -> ViewId {
         // 构建期结构性 pass 的唯一序列（条件分支 / 叠放 / Action / 状态机），见
         // [`Self::run_build_time_passes`]。必须在 `build_widgets_recursive` 与 `ViewInfo::new` 之前。
         let collected_states = Self::run_build_time_passes(&ui_name, &mut components, &mut layout_results);
@@ -3773,6 +3807,16 @@ impl WidgetFactory {
             registry.register(view_info);
         }
         
+        if defer_on_create {
+            // 启动孤儿视图：只登记待投递的共享模型，等最终窗口视图注册后再调用一次 `on_create`。
+            // 不在此处 `sync_view_data` / `apply_attr_bindings`：孤儿树即将被销毁，后续窗口
+            // 注册路径会完整做一遍，避免重复计算与重复副作用。
+            if let Ok(mut pending) = PENDING_STARTUP_ON_CREATE.lock() {
+                pending.push((view_id, Arc::as_ptr(&view_ref) as usize, view_ref.clone()));
+            }
+            return view_id;
+        }
+
         tracing::debug!("Calling on_create for view '{}' (id={})", view_name, view_id);
         {
             // 归类：生命周期路径（D3 反面）→ 继续 `lock().await`。`on_create` 是一次性初始化投递，
@@ -4012,6 +4056,17 @@ impl WidgetFactory {
                 // 脏集过滤：只处理名单内的字段，其余整条跳过（连取值都不做）。
                 if only.is_some_and(|o| !o.iter().any(|f| f == field_name)) {
                     continue;
+                }
+                // advice #33：`Tab { pages: {{field}} }` 声明式页集合（含逐页 header_vars）
+                // 与 Select/List/Tree/Table 共用 options_bindings 登记，但必须在此优先分流。
+                {
+                    let mut reg = widget_registry.lock().unwrap();
+                    if reg.is_widget_tab(*widget_id) {
+                        if let Some(pages) = v.get_tab_pages(field_name) {
+                            reg.set_tab_pages_data(*widget_id, pages);
+                        }
+                        continue;
+                    }
                 }
                 let lazy = {
                     let mut registry = widget_registry.lock().unwrap();
@@ -4422,6 +4477,7 @@ impl WidgetFactory {
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let log_view_name = view_name.clone();
         let view_info = ViewInfo::new(view_id, view_name, ui_name, components, layout_results, widget_registry)
             .with_view_data(view_ref.clone(), callback_handlers, bindings, options_bindings, attr_bindings)
             .with_layout_bindings(layout_bindings);
@@ -4430,7 +4486,25 @@ impl WidgetFactory {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.register(view_info);
         }
-        
+
+        // advice #31：若本窗口视图复用了启动孤儿的共享 `ViewRef`，则在此（最终窗口的
+        // 组件注册表已就位后）投递唯一一次 `on_create()`。这样 `on_create` 内的
+        // `with_*_by_id` 命令式调用命中真正存活的控件树，且孤儿/窗口不会各执行一次。
+        if let Some(ref vr) = view_ref {
+            let ptr = Arc::as_ptr(vr) as usize;
+            let pending = PENDING_STARTUP_ON_CREATE.lock().ok()
+                .and_then(|mut list| list.iter().position(|(_, p, _)| *p == ptr)
+                    .map(|idx| list.remove(idx)));
+            if let Some((orphan_id, _, _)) = pending {
+                tracing::debug!(
+                    "Deferred startup on_create for window view '{}' (id={}, orphan_id={})",
+                    log_view_name, view_id, orphan_id
+                );
+                let mut v = vr.lock().await;
+                v.on_create().await;
+            }
+        }
+
         // 四端建窗真正存活的 ViewInfo 来源：首次回灌必须走权威出口 `sync_view_data`。
         // 此处曾手写一份只覆盖 Select/List/Tree 的简化循环，漏掉 `set_repeater_data` 与
         // `expand_repeater_content` ⇒ 启动首页（start_view）的 Repeater 恒停在「1 delegate nodes」
@@ -10462,6 +10536,8 @@ impl WidgetFactory {
         // 同 `unregister_view`：孤儿视图也不得在回调 FIFO 里留队列（其 view_ref 与窗口视图
         // 共享同一模型 Arc，残留事件会在任务里改到活视图的模型）。
         crate::app::callback_pump::CallbackScheduler::forget(view_id);
+        // advice #31：此处**不清** `PENDING_STARTUP_ON_CREATE`——四端 `resumed` 都是先
+        // `remove_orphan_view` 再用同一 `view_ref` 登记窗口视图，待投递项须活到后者认领。
         // advice 10.6：孤儿视图的组件树随 `unregister` 一起被扔，它声明的 `Surface` 宿主名从此消失 ⇒ 在此归还。
         Self::release_orphan_stream_layers(stream_window);
     }
@@ -11087,7 +11163,9 @@ impl WidgetFactory {
                 }
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
+                    // advice #33：`Tab { pages: {{field}} }` 声明式页集合走数据通道（同 options/data/model），
+                    // 不落 attr_bindings（Tab 没有名为 pages 的字面属性）。
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
                         options_bindings.push((field_name.clone(), layout.id));
                         tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
                     } else if Self::is_layout_attr(attr_name) {
@@ -11374,7 +11452,7 @@ impl WidgetFactory {
                         }
                     }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else if Self::is_layout_attr(attr_name) {
                         // 布局类属性（含条件折叠出的 hidden）走 layout_bindings 通道，同主递归。
@@ -11513,8 +11591,12 @@ impl WidgetFactory {
                 "Option" | "Radio" | "GridItemLayout" | "ListItemLayout" | "TreeItemLayout"
                 | "TableRowLayout" | "TableColumnLayout" | "Column" | "DropdownItem" => (false, false),
                 // Tab 页容器：自身不建件，但页内子件经 register_dialog_inner_bindings 同口径登记。
-                "TabPage" | "TabItem" | "TabTemplate" | "PageTemplate" | "TabContentTemplate"
-                | "TabItemLayout" | "TabLabelTemplate" | "TabLeading" | "TabTrailing" => (false, true),
+                "TabPage" | "TabItem" | "TabTemplate" | "PageTemplate" | "TabContentTemplate" => (false, true),
+                // advice #33：TabItemLayout / TabLabelTemplate / TabLeading / TabTrailing 是
+                // TabControl 按逐页 header_vars 自行实例化的模板子树，绝不下钻进视图级布局/属性
+                // 绑定通道——否则模板内的 `hidden: {{dirty == 0}}` 等逐页条件会被视图级
+                // apply_layout_bindings 拿视图模型求值（报「未知字段 dirty」且烘成错误值）。
+                "TabItemLayout" | "TabLabelTemplate" | "TabLeading" | "TabTrailing" => (false, false),
                 // 自渲染结构容器：子件由宿主 create_widget 就地消费，不进布局通道（主递归同款）。
                 "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => (true, false),
                 // Badge 内层只进 attr_bindings（register_badge_inner_bindings 无 layout 参数）。
@@ -11612,7 +11694,9 @@ impl WidgetFactory {
             // 补 `GridItemLayout`（与 ListItemLayout 同族，判据见主递归处的说明）——
             // 浮层里写网格时，模板内的 `$字段` 若被当真实绑定登记，会在烤入期被视图级绑定
             // 消费成空（同 Repeater 委托母版那次踩坑）。
-            if component.tag == "Option" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
+            // advice #33：Tab 的 header 模板与插槽由 TabControl 按逐页 header_vars 自行实例化，
+            // 不进视图级绑定表（与 Repeater 委托母版同口径）。
+            if component.tag == "Option" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabItemLayout" || component.tag == "TabLabelTemplate" || component.tag == "TabLeading" || component.tag == "TabTrailing" {
                 continue;
             }
 
@@ -11629,7 +11713,7 @@ impl WidgetFactory {
                             }
                         }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else if Self::is_layout_attr(attr_name) {
                         // 布局类（含条件分支折叠出的 `hidden`）走 layout_bindings，
@@ -11712,7 +11796,7 @@ impl WidgetFactory {
                         }
                     }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
@@ -21663,6 +21747,228 @@ mod scalar_tree_root_sync_tests {
             "首次 sync_view_data 即应注入单根 Tree 数据，不得被标量诊断短路");
         drop(w);
         drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+    }
+}
+
+// ==================== advice #31：启动孤儿视图的 on_create 延后至最终窗口 ====================
+
+#[cfg(test)]
+mod advice31_startup_orphan_lifecycle_tests {
+    use super::*;
+    use crate::component::widget::tab::{TabControl, TabDynamicPage};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    static ON_CREATE_CALLS: AtomicU64 = AtomicU64::new(0);
+    static ON_CREATE_HIT_TAB: AtomicBool = AtomicBool::new(false);
+
+    struct StartupTabSeedView;
+
+    #[async_trait::async_trait]
+    impl View for StartupTabSeedView {
+        fn get_ui_content(&self) -> &str {
+            "Window { title: \"StartupTest\" width: 400px height: 300px }"
+        }
+        fn get_ui_name(&self) -> &str { "ui/__advice31_startup_seed" }
+        async fn on_create(&mut self) {
+            ON_CREATE_CALLS.fetch_add(1, Ordering::SeqCst);
+            let hit = crate::common::global_api::with_tab_by_id("startup_tab", |tab| {
+                tab.set_pages_from_data(vec![TabDynamicPage {
+                    title: "注入页".into(),
+                    type_key: String::new(),
+                    vars: [("method".into(), "GET".into())].into(),
+                }]);
+            });
+            ON_CREATE_HIT_TAB.store(hit, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CallbackHandler for StartupTabSeedView {
+        async fn handle_callback(&mut self, _handler_name: &str, _event: &Event) {}
+    }
+
+    fn tab_component() -> Component {
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 401;
+        tab.attributes.insert("id".into(), AttrValue::String("startup_tab".into()));
+        let mut page = Component::new("TabPage".to_string());
+        page.attributes.insert("title".into(), AttrValue::String("A".into()));
+        tab.children.push(page);
+        let mut root = Component::new("Window".to_string());
+        root.id = 400;
+        root.children.push(tab);
+        root
+    }
+
+    fn tab_layouts() -> Vec<LayoutResult> {
+        vec![LayoutResult {
+            id: 400, name: "Window".into(), x: 0.0, y: 0.0, width: 400.0, height: 300.0,
+            children: vec![LayoutResult {
+                id: 401, name: "Tab".into(), x: 0.0, y: 0.0, width: 400.0, height: 300.0,
+                children: Vec::new(),
+            }],
+        }]
+    }
+
+    /// 真机启动链路回归（desktop/android/ios/web 四端同源）：
+    /// `register_startup_orphan_view` 不得在即将销毁的孤儿树上执行 `on_create`；
+    /// `remove_orphan_view` 后以同一 `ViewRef` 登记最终窗口视图时，`on_create` 恰好执行一次，
+    /// 且其中的 `with_tab_by_id` 命中**存活的窗口注册表**（Tab 动态页与 header_vars 不丢）。
+    #[tokio::test]
+    async fn on_create_deferred_to_final_window_view_hits_surviving_registry() {
+        ON_CREATE_CALLS.store(0, Ordering::SeqCst);
+        ON_CREATE_HIT_TAB.store(false, Ordering::SeqCst);
+
+        let orphan_id = WidgetFactory::register_startup_orphan_view(Box::new(StartupTabSeedView)).await;
+        assert_eq!(ON_CREATE_CALLS.load(Ordering::SeqCst), 0, "孤儿注册不得调用 on_create");
+
+        let shared_view_ref = WidgetFactory::get_view_ref(orphan_id).expect("孤儿 ViewRef 应可取");
+        WidgetFactory::remove_orphan_view(orphan_id);
+
+        let final_id = WidgetFactory::register_view_with_components_and_view_ref(
+            "StartupWindow".into(),
+            "ui/__advice31_startup_seed".into(),
+            vec![tab_component()],
+            tab_layouts(),
+            Some(shared_view_ref),
+        ).await;
+
+        assert_eq!(ON_CREATE_CALLS.load(Ordering::SeqCst), 1, "on_create 应恰好执行一次");
+        assert!(ON_CREATE_HIT_TAB.load(Ordering::SeqCst), "on_create 的命令式调用须命中窗口视图的 Tab");
+
+        let reg = WidgetFactory::get_widget_registry_sync(final_id).expect("最终窗口注册表应存在");
+        let ptr = reg.lock().unwrap().get_any(401).map(|(p, _)| p).expect("Tab widget 应在");
+        {
+            let w = ptr.lock().unwrap();
+            let tab = w.as_any().downcast_ref::<TabControl>().expect("应为 TabControl");
+            assert_eq!(tab.get_page_count(), 1, "窗口视图应持有 on_create 注入的动态页");
+            assert_eq!(tab.page_header_vars(0).unwrap().get("method").map(String::as_str), Some("GET"));
+        }
+        VIEW_REGISTRY.write().unwrap().unregister(final_id);
+    }
+}
+
+// ==================== advice #33：Tab 声明式 pages 与逐页 header_vars ====================
+
+#[cfg(test)]
+mod advice33_tab_declarative_pages_tests {
+    use super::*;
+    use crate::component::widget::list::{FieldGettable, ListItemData};
+    use crate::component::widget::tab::TabControl;
+
+    #[derive(Clone)]
+    struct ReqTabRow {
+        title: String,
+        method: String,
+        dirty: i32,
+    }
+
+    impl FieldGettable for ReqTabRow {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            match name {
+                "title" => Some(huiyu_gui_common::Value::String(self.title.clone())),
+                "method" => Some(huiyu_gui_common::Value::String(self.method.clone())),
+                "dirty" => Some(huiyu_gui_common::Value::I32(self.dirty)),
+                _ => None,
+            }
+        }
+        fn get_field_names(&self) -> Vec<String> {
+            vec!["title".into(), "method".into(), "dirty".into()]
+        }
+    }
+
+    struct TabPagesView {
+        open_tabs: Vec<ReqTabRow>,
+    }
+
+    #[async_trait::async_trait]
+    impl View for TabPagesView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__advice33_tab_pages" }
+        fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
+        fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
+        fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+            if name != "open_tabs" { return None; }
+            Some(self.open_tabs.iter().cloned()
+                .map(|r| Box::new(r) as Box<dyn ListItemData>).collect())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CallbackHandler for TabPagesView {
+        async fn handle_callback(&mut self, _handler_name: &str, _event: &Event) {}
+    }
+
+    fn tab_pages_ui() -> Component {
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 501;
+        tab.attributes.insert("id".into(), AttrValue::String("req_tab_strip".into()));
+        tab.attributes.insert("pages".into(), AttrValue::Interpolation("open_tabs".into()));
+        let mut item_layout = Component::new("TabItemLayout".to_string());
+        let mut row = Component::new("HLayout".to_string());
+        let mut method = Component::new("Label".to_string());
+        method.attributes.insert("text".into(), AttrValue::Interpolation("method".into()));
+        let mut dot = Component::new("Label".to_string());
+        dot.attributes.insert("text".into(), AttrValue::String("●".into()));
+        dot.attributes.insert("hidden".into(), AttrValue::Expression("dirty == 0".into()));
+        row.children.push(method);
+        row.children.push(dot);
+        item_layout.children.push(row);
+        tab.children.push(item_layout);
+
+        let mut root = Component::new("Window".to_string());
+        root.id = 500;
+        root.children.push(tab);
+        root
+    }
+
+    fn row(title: &str, method: &str, dirty: i32) -> ReqTabRow {
+        ReqTabRow { title: title.into(), method: method.into(), dirty }
+    }
+
+    /// 声明式 `pages: {{open_tabs}}` 首屏回灌 + 后续模型变更重灌：
+    /// 每页 `header_vars` 含标题与模型标量字段；模型列表变化时页集合同步更新并保留选中页。
+    #[tokio::test]
+    async fn declarative_pages_drive_tab_pages_and_header_vars() {
+        let vr: ViewRef = Arc::new(AsyncMutex::new(Box::new(TabPagesView {
+            open_tabs: vec![row("GET /users", "GET", 1), row("POST /orders", "POST", 0)],
+        }) as Box<dyn View>));
+        let root = tab_pages_ui();
+        let layouts = huiyu_gui_ui::tree::locate::locate(&[root.clone()]);
+        let vid = WidgetFactory::register_view_with_components_and_view_ref(
+            "DeclarativeTab".into(),
+            "ui/__advice33_tab_pages".into(),
+            vec![root],
+            layouts,
+            Some(vr.clone()),
+        ).await;
+
+        let reg = WidgetFactory::get_widget_registry_sync(vid).expect("注册表应在");
+        let ptr = reg.lock().unwrap().get_any(501).map(|(p, _)| p).expect("Tab widget 应在");
+        {
+            let bindings = VIEW_REGISTRY.read().unwrap().get(vid).unwrap().options_bindings.clone();
+            assert!(bindings.iter().any(|(f, id)| f == "open_tabs" && *id == 501),
+                "pages: {{{{open_tabs}}}} 应登记进 options_bindings，实得 {:?}", bindings);
+            let w = ptr.lock().unwrap();
+            let tab = w.as_any().downcast_ref::<TabControl>().expect("应为 TabControl");
+            assert_eq!(tab.get_page_count(), 2, "首屏应按 open_tabs 建出 2 页");
+            assert_eq!(tab.page_header_vars(0).unwrap().get("method").map(String::as_str), Some("GET"));
+            assert_eq!(tab.page_header_vars(0).unwrap().get("dirty").map(String::as_str), Some("1"));
+            assert_eq!(tab.page_header_vars(1).unwrap().get("method").map(String::as_str), Some("POST"));
+            assert_eq!(tab.page_header_vars(1).unwrap().get("dirty").map(String::as_str), Some("0"));
+        }
+
+        // 追加一页并重推：页集合从唯一权威源重建，且保留当前选中索引
+        vr.lock().await.as_any_mut().unwrap().downcast_mut::<TabPagesView>().unwrap()
+            .open_tabs.push(row("DELETE /items/1", "DELETE", 0));
+        WidgetFactory::sync_view_data(vid).await;
+        {
+            let w = ptr.lock().unwrap();
+            let tab = w.as_any().downcast_ref::<TabControl>().unwrap();
+            assert_eq!(tab.get_page_count(), 3, "模型追加后应同步重建为 3 页");
+            assert_eq!(tab.page_header_vars(2).unwrap().get("method").map(String::as_str), Some("DELETE"));
+        }
         VIEW_REGISTRY.write().unwrap().unregister(vid);
     }
 }

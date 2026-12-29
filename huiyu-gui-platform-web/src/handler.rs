@@ -180,7 +180,7 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
     }
 
     debug!("Registering view from box... (wasm)");
-    let main_view_id = WidgetFactory::register_view_from_box(view).await;
+    let main_view_id = WidgetFactory::register_startup_orphan_view(view).await;
     huiyu_gui_core::common::global_api::get_instance().main_view_id = Some(main_view_id);
     WEB_MAIN_VIEW_ID.with(|c| *c.borrow_mut() = Some(main_view_id));
     debug!("Loading UI from View '{}' with {} windows, view_id: {}", resolved_name, multi_result.windows.len(), main_view_id);

@@ -172,6 +172,29 @@ mod tests {
         );
     }
 
+    /// advice #32 启动路径门禁：`global_api::create_view` 经 `#[view_impl]` 工厂建实例时
+    /// 必须走 `new()`（而非 `default()`），使同步 `on_init()` 钩子至少执行一次。
+    #[test]
+    fn on_init_runs_through_global_api_create_view() {
+        let view = global_api::create_view("ui/ac/m106_stack_layout_pages")
+            .expect("view 'ac/m106_stack_layout_pages' not registered");
+        let model = view
+            .as_any()
+            .expect("#[view_impl] 应代生 as_any")
+            .downcast_ref::<M106StackLayoutPages>()
+            .expect("downcast 应命中具体视图类型");
+        assert!(
+            model.hint.contains("当前页: 0"),
+            "on_init 应经启动路径工厂执行并播种 hint，实得: {:?}",
+            model.hint
+        );
+        assert!(
+            model.gallery_text.contains("画廊"),
+            "on_init 应播种绑定输入哨兵，实得: {:?}",
+            model.gallery_text
+        );
+    }
+
     /// 读数纯函数：越界 page 必须**如实**提示「未定义档位」，不得静默显示上一档文本。
     #[test]
     fn page_hint_reports_out_of_range_honestly() {

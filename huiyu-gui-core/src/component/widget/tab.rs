@@ -9,6 +9,7 @@ struct RenderTabItemArgs<'a> {
     w: f32,
     h: f32,
     title: &'a str,
+    vars: &'a HashMap<String, String>,
     selected: bool,
 }
 
@@ -922,6 +923,12 @@ impl TabControl {
         self.apply_item_template(template);
     }
 
+    /// 读取指定页的逐页 header 变量快照（advice #33）：静态 `TabPage { data-* }`、
+    /// 命令式 `set_tab_item_vars` 与声明式 `pages: {{field}}` 三条通道同口径。
+    pub fn page_header_vars(&self, index: usize) -> Option<HashMap<String, String>> {
+        self.pages.borrow().get(index).map(|p| p.header_vars.clone())
+    }
+
     /// 设置逐页 header 模板变量并重算该页宽度（advice §23）。
     /// 业务可写 `tab.set_tab_item_vars(i, [("method".into(), "GET".into())].into())`
     /// 让方法徽标等复合 header 随页数据切换；静态 DSL 页可用 `TabPage { data-method: "GET" }`。
@@ -992,6 +999,7 @@ impl TabControl {
     ///  Label/Text 分支**优先取节点自己声明的 `width`**（改造前只有 `_ =>` 兜底分支
     /// 读 width，模板里写死宽度的页签被 0.62 系数算窄 ⇒ 4 字以上中文标题必字压字）；
     /// 文字估算系数按脚本分开（全角 1.0em / 半角 0.55em，改造前的 0.62 是按拉丁文标定的）。
+    #[allow(dead_code)] // 无逐页变量的纯函数口径，单测用于钉住默认宽度估算
     fn estimate_node_width(&self, comp: &Component, title: &str) -> f32 {
         self.estimate_node_width_with_vars(comp, title, &HashMap::new())
     }
@@ -999,16 +1007,23 @@ impl TabControl {
     fn estimate_node_width_with_vars(
         &self, comp: &Component, title: &str, vars: &HashMap<String, String>,
     ) -> f32 {
+        // advice #33：逐页条件表达式命中 hidden/visible 的节点不占宽、不留间距。
+        if self.item_node_hidden(comp, title, vars) {
+            return 0.0;
+        }
         match comp.tag.as_str() {
             "HLayout" | "BoxLayout" => {
                 let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
-                let sum: f32 = comp.children.iter()
+                let visible: Vec<&Component> = comp.children.iter()
+                    .filter(|c| !self.item_node_hidden(c, title, vars)).collect();
+                let sum: f32 = visible.iter()
                     .map(|c| self.estimate_node_width_with_vars(c, title, vars)).sum();
-                sum + space * comp.children.len().saturating_sub(1) as f32
+                sum + space * visible.len().saturating_sub(1) as f32
             }
             "VLayout" => comp
                 .children
                 .iter()
+                .filter(|c| !self.item_node_hidden(c, title, vars))
                 .map(|c| self.estimate_node_width_with_vars(c, title, vars))
                 .fold(0.0f32, f32::max),
             "Label" | "Text" => {
@@ -1135,14 +1150,70 @@ impl TabControl {
         out
     }
 
-    /// 读取 header 模板节点上的字符串型属性（支持 String / Color / Interpolation / Template / Number）。
+    /// 读取 header 模板节点上的字符串型属性（支持 String / Color / Interpolation / Template / Number / Bool）。
     fn item_attr_str(&self, comp: &Component, key: &str) -> Option<String> {
         match comp.attributes.get(key)? {
             AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Interpolation(s)
             | AttrValue::Template(s) | AttrValue::Expression(s) => Some(s.clone()),
             AttrValue::Number(n, _) => Some(format!("{}", n)),
+            AttrValue::Bool(b) => Some(b.to_string()),
             _ => None,
         }
+    }
+
+    /// advice #33：按逐页 `header_vars` 求值 `TabItemLayout` 模板节点上的条件属性
+    /// （`hidden: {{dirty == 0}}` / `visible: {{count > 0}}` / `hidden: "true"`）。
+    /// 复用 `interp` 的唯一表达式求值器；任何求值失败出一次定向诊断并按「不隐藏」保守处理。
+    fn item_node_hidden(&self, comp: &Component, title: &str, vars: &HashMap<String, String>) -> bool {
+        use huiyu_gui_ui::tree::interp;
+        let lookup = |name: &str| -> Option<String> {
+            if name == "title" {
+                Some(title.to_string())
+            } else {
+                name.strip_prefix("row.").and_then(|k| vars.get(k))
+                    .or_else(|| vars.get(name))
+                    .cloned()
+            }
+        };
+        let eval_cond = |raw: &str, is_expr: bool| -> Option<bool> {
+            let src = if is_expr || raw.contains("{{") {
+                let wrapped = if raw.contains("{{") {
+                    raw.to_string()
+                } else {
+                    format!("{{{{{}}}}}", raw)
+                };
+                let (out, diag) = interp::render_template(&wrapped, &lookup);
+                if let Some(d) = diag {
+                    interp::warn_diag_once(&wrapped, &d);
+                    return None;
+                }
+                out
+            } else {
+                raw.to_string()
+            };
+            Some(interp::truth_of_text(&src))
+        };
+        if let Some(v) = comp.attributes.get("hidden") {
+            let (raw, is_expr) = match v {
+                AttrValue::Bool(b) => (b.to_string(), false),
+                AttrValue::Expression(s) => (s.clone(), true),
+                _ => (self.item_attr_str(comp, "hidden").unwrap_or_default(), false),
+            };
+            if eval_cond(&raw, is_expr).unwrap_or(false) {
+                return true;
+            }
+        }
+        if let Some(v) = comp.attributes.get("visible") {
+            let (raw, is_expr) = match v {
+                AttrValue::Bool(b) => (b.to_string(), false),
+                AttrValue::Expression(s) => (s.clone(), true),
+                _ => (self.item_attr_str(comp, "visible").unwrap_or_default(), false),
+            };
+            if !eval_cond(&raw, is_expr).unwrap_or(true) {
+                return true;
+            }
+        }
+        false
     }
 
     /// 按当前页变量实例化整棵 header 模板子树（含子件文本、颜色、尺寸与标识属性），
@@ -1178,6 +1249,23 @@ impl TabControl {
                     AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Template(s)
                     | AttrValue::Expression(s) => {
                         let r = self.resolve_item_vars(s, title, vars);
+                        // advice #33：`text` / `color` 等属性里含复合表达式时（如 `{{count + 1}}`），
+                        // 纯字段扫描留下的未解析 `{{...}}` 交 `interp` 唯一求值器补齐；
+                        // 仍失败则保留 `resolve_item_vars` 的原值（未知字段原样保留，不出空洞）。
+                        let r = if s.contains("{{") && r.contains("{{") {
+                            let lookup = |k: &str| -> Option<String> {
+                                if k == "title" {
+                                    Some(title.to_string())
+                                } else {
+                                    k.strip_prefix("row.").and_then(|x| vars.get(x))
+                                        .or_else(|| vars.get(k)).cloned()
+                                }
+                            };
+                            let (out, diag) = huiyu_gui_ui::tree::interp::render_template(s, &lookup);
+                            if diag.is_none() { out } else { r }
+                        } else {
+                            r
+                        };
                         if r != *s { *s = r; }
                     }
                     _ => {}
@@ -1200,34 +1288,46 @@ impl TabControl {
         vars: &HashMap<String, String>,
         selected: bool,
     ) {
+        static RENDER_TAB_DIAG_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !RENDER_TAB_DIAG_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            tracing::warn!("RENDER_TAB_DIAG id={} title={} x={} y={} w={} h={} vars={:?} tpl_tag={}", self.id, title, x, y, w, h, vars, template.tag);
+        }
         let inst = self.instantiate_item_template(template, title, vars);
-        self.render_tab_item(RenderTabItemArgs { render, comp: &inst, x, y, w, h, title, selected });
+        self.render_tab_item(RenderTabItemArgs { render, comp: &inst, x, y, w, h, title, vars, selected });
     }
 
     /// 即时渲染标签项模板子树于给定矩形区。`selected` 驱动未显式配色文字的主色/常规色切换，
     /// 实现选中/未选中两态。未知 tag 回退到 `render_child_component`（可渲染 Image/Badge 等）。
     fn render_tab_item(&self, args: RenderTabItemArgs<'_>) {
-    let RenderTabItemArgs { render, comp, x, y, w, h, title, selected } = args;
+    let RenderTabItemArgs { render, comp, x, y, w, h, title, vars, selected } = args;
+        // advice #33：逐页 hidden/visible 条件表达式命中即整棵子树跳过（含间距）。
+        if self.item_node_hidden(comp, title, vars) {
+            return;
+        }
         let theme = crate::theme::get_theme();
         match comp.tag.as_str() {
             "HLayout" | "BoxLayout" => {
                 let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
+                let visible: Vec<&Component> = comp.children.iter()
+                    .filter(|c| !self.item_node_hidden(c, title, vars)).collect();
                 let mut cx = x;
-                for (i, c) in comp.children.iter().enumerate() {
-                    let cw = self.estimate_node_width(c, title);
-                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x: cx, y, w: cw, h, title, selected });
-                    if i + 1 < comp.children.len() {
+                for (i, c) in visible.iter().enumerate() {
+                    let cw = self.estimate_node_width_with_vars(c, title, vars);
+                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x: cx, y, w: cw, h, title, vars, selected });
+                    if i + 1 < visible.len() {
                         cx += cw + space;
                     }
                 }
             }
             "VLayout" => {
                 let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
-                let n = comp.children.len();
+                let visible: Vec<&Component> = comp.children.iter()
+                    .filter(|c| !self.item_node_hidden(c, title, vars)).collect();
+                let n = visible.len();
                 let mut cy = y;
-                for (i, c) in comp.children.iter().enumerate() {
+                for (i, c) in visible.iter().enumerate() {
                     let ch = self.get_attr_px(c, "height").unwrap_or(h / n.max(1) as f32);
-                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x, y: cy, w, h: ch, title, selected });
+                    self.render_tab_item(RenderTabItemArgs { render, comp: c, x, y: cy, w, h: ch, title, vars, selected });
                     if i + 1 < n {
                         cy += ch + space;
                     }
@@ -7776,6 +7876,35 @@ mod item_header_template_tests {
             vars: [("method".into(), "GET".into())].into(),
         }]);
         assert_eq!(tab.pages.borrow()[0].header_vars.get("method").map(String::as_str), Some("GET"));
+    }
+
+    /// advice #33：TabItemLayout 子件按逐页 header_vars 求值 `hidden` / `visible` 条件表达式，
+    /// 隐藏节点既不渲染也不占页宽（dirty 圆点、计数 pill 等原型视觉元素的落地前提）。
+    #[test]
+    fn item_template_hidden_and_visible_expressions_follow_page_vars() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        let mut root = Component::new("HLayout".to_string());
+        root.attributes.insert("space".into(), AttrValue::Number(6.0, Some("px".into())));
+        let mut dot = Component::new("Label".to_string());
+        dot.attributes.insert("text".into(), AttrValue::String("●".into()));
+        dot.attributes.insert("width".into(), AttrValue::Number(6.0, Some("px".into())));
+        dot.attributes.insert("hidden".into(), AttrValue::Expression("dirty == 0".into()));
+        let mut pill = Component::new("Label".to_string());
+        pill.attributes.insert("text".into(), AttrValue::Interpolation("count".into()));
+        pill.attributes.insert("visible".into(), AttrValue::Expression("count > 0".into()));
+        root.children.push(dot.clone());
+        root.children.push(pill.clone());
+
+        let clean: HashMap<String, String> = [("dirty".into(), "0".into()), ("count".into(), "0".into())].into();
+        let dirty: HashMap<String, String> = [("dirty".into(), "1".into()), ("count".into(), "3".into())].into();
+        assert!(tab.item_node_hidden(&dot, "T", &clean), "dirty=0 应隐藏圆点");
+        assert!(!tab.item_node_hidden(&dot, "T", &dirty), "dirty=1 应显示圆点");
+        assert!(tab.item_node_hidden(&pill, "T", &clean), "count=0 应隐藏 pill");
+        assert!(!tab.item_node_hidden(&pill, "T", &dirty), "count>0 应显示 pill");
+        assert_eq!(tab.estimate_node_width_with_vars(&root, "T", &clean), 0.0,
+            "两子件全隐藏时模板不应占宽");
+        assert!(tab.estimate_node_width_with_vars(&root, "T", &dirty) >= 18.0,
+            "两子件均显示时应占 6 + 6(space) + pill 宽");
     }
 }
 

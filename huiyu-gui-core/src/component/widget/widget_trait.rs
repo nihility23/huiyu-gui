@@ -13306,6 +13306,45 @@ impl WidgetRegistry {
         })
     }
 
+    /// 该 id 是否为 TabControl（含容器内层件），供 `sync_view_data_inner` 把 `pages: {{…}}`
+    /// 分流到声明式页集合通道，而不是误走 Select/List/Tree/Table 分支。
+    pub fn is_widget_tab(&self, widget_id: u64) -> bool {
+        let ptr = self.widgets.get(&widget_id).cloned().or_else(|| self.find_nested_widget(widget_id));
+        match ptr {
+            Some(p) => match p.lock() {
+                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>().is_some(),
+                Err(_) => false,
+            },
+            None => false,
+        }
+    }
+
+    /// advice #33：`Tab { pages: {{field}} }` 声明式页集合回灌入口。
+    /// 返回 true 表示目标确为 TabControl（防止落回 List/Tree/Table 分支）。
+    /// 已存在的动态页保留上次选中索引与分屏态；页集合未变化时直接返回 true 且标脏集合不动。
+    pub fn set_tab_pages_data(&mut self, widget_id: u64, pages: Vec<crate::component::widget::tab::TabDynamicPage>) -> bool {
+        let Some(widget_ptr) = self.widgets.get(&widget_id) else { return false; };
+        let Ok(mut w) = widget_ptr.lock() else { return false; };
+        let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() else { return false; };
+
+        let same = tab.data_pages_snapshot().is_some_and(|(prev, _, _)| {
+            prev.len() == pages.len() && prev.iter().zip(&pages).all(|(a, b)| {
+                a.title == b.title && a.type_key == b.type_key && a.vars == b.vars
+            })
+        });
+        if same {
+            return true;
+        }
+        let prev = tab.data_pages_snapshot();
+        if let Some((_, selected, split)) = prev {
+            tab.restore_data_pages(pages, selected, split);
+        } else {
+            tab.set_pages_from_data(pages);
+        }
+        self.dirty_widgets.insert(widget_id);
+        true
+    }
+
     /// 为 List 组件设置数据，支持 Vec<基础类型/String/impl FieldGettable>
     pub fn set_list_data<T: crate::component::widget::list::ListItemData + 'static>(&mut self, widget_id: u64, items: Vec<T>) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id)
@@ -21399,6 +21438,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 // 无模板时按当前策略统一重算（ellipsis 溢出压缩也在此落地）
                 tab.refresh_page_widths();
             }
+            tracing::warn!("TAB_DIAG id={} dsl={:?} pages={} has_tpl={}", tab.id, component_dsl_id(component), tab.get_page_count(), tab.item_template.is_some());
 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
                 layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
@@ -22339,6 +22379,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 两通道均未命中（既非内置、也无模板/工厂）——首次告警、去重，
             // 让「写错组件名不再页面空白无处可查」。跳过 `Component`（嵌套定义已在 A1 提取处告警）。
             warn_unknown_tag_once(tag);
+            tracing::warn!("UNKNOWN_TAG_DIAG id={} dsl={:?} tag={}", component.id, component_dsl_id(component), tag);
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
         }

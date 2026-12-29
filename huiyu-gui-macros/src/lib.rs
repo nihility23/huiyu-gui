@@ -240,6 +240,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let mut get_arms = Vec::new();
     let mut get_field_any_arms = Vec::new();
     let mut get_field_items_arms = Vec::new();
+    let mut field_names_str = Vec::new();
 
     // 查找被 #[key] 标记的字段
     let mut key_field_ident: Option<Ident> = None;
@@ -258,6 +259,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             key_field_type_str = Some(ty);
         }
         let field_name_str = field_ident.to_string();
+        field_names_str.push(field_name_str.clone());
         let field_type = &field.ty;
         let ty_str = quote!(#field_type).to_string().replace(" ", "");
 
@@ -424,6 +426,11 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
                     #(#get_field_items_arms)*
                     _ => None,
                 }
+            }
+
+            // advice #33：枚举本结构体的全部字段名，供 Tab 声明式 `pages:` 逐页 header_vars。
+            fn get_field_names(&self) -> Vec<String> {
+                vec![#(#field_names_str.to_string()),*]
             }
         }
     };
@@ -2289,12 +2296,21 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         struct_name.span()
     );
 
+    // advice #32：`#[view]` 生成了 `new()` 并在其中调用同步 `on_init()`，启动路径的
+    // 视图工厂必须走 `new()` 才能让钩子真正执行；无 `on_init()` 时仍走 `default()`
+    // 零回归（也不要求业务类型一定有 `new()`）。
+    // 注意：`has_on_init` 是另一个宏函数 `view()` 里的局部变量，本函数需独立扫描源文件。
+    let factory_new_expr = if impl_has_on_init(&struct_name) {
+        quote! { #struct_name::new() }
+    } else {
+        quote! { #struct_name::default() }
+    };
     let register_block = quote! {
         #[::huiyu_gui::core::ctor::ctor(unsafe, crate_path = ::huiyu_gui::core::ctor)]
         fn #register_fn_name() {
             ::huiyu_gui::core::common::global_api::register_view_factory(
                 &#ui_name_value,
-                || Box::new(#struct_name::default())
+                || Box::new(#factory_new_expr)
             );
         }
     };
