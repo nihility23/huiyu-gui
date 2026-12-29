@@ -11291,9 +11291,21 @@ impl WidgetFactory {
             // 但仍需注册其内部子组件的绑定与回调（改全表版，并覆盖命名模板池 TabTemplate：
             // 页内 Code 的 @input 与 text:{{...}} 重放都依子件 component.id 登记才能命中）
             if component.tag == "Tab" && !component.children.is_empty() {
+                let mut page_idx = 0usize;
                 for tab_page in &component.children {
                     if tab_page.tag == "TabPage" || tab_page.tag == "TabItem" {
                         Self::collect_tab_page_hidden_binding(tab_page, layout_bindings);
+                        // advice #33：`TabPage { data-count: {{field}} }` 声明式逐页 header_vars，
+                        // 以 `page:{idx}:{var}` 伪属性登记到 Tab 自身的 attr_bindings；
+                        // 页索引只计 TabPage/TabItem（跳过 TabItemLayout 等模板插槽）。
+                        for (attr_name, attr_value) in &tab_page.attributes {
+                            if let Some(var_key) = attr_name.strip_prefix("data-")
+                                && let AttrValue::Interpolation(field_name) = attr_value {
+                                    attr_bindings.entry(component.id).or_default()
+                                        .push((format!("page:{page_idx}:{var_key}"), field_name.clone()));
+                                }
+                        }
+                        page_idx += 1;
                     }
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
                         // 与上面主递归跳过臂同步改为 include_click=true（两处同语义、易漏其一）。
@@ -11698,6 +11710,24 @@ impl WidgetFactory {
             // 不进视图级绑定表（与 Repeater 委托母版同口径）。
             if component.tag == "Option" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabItemLayout" || component.tag == "TabLabelTemplate" || component.tag == "TabLeading" || component.tag == "TabTrailing" {
                 continue;
+            }
+
+            // advice #38：Splitter / Dialog 等宿主内的 Tab，其 `TabPage { data-*={{field}} }`
+            // 也须登记进 Tab 自身的 attr_bindings（走与 11293 主路径同一伪属性协议）。
+            if component.tag == "Tab" {
+                let mut page_idx = 0usize;
+                for page in &component.children {
+                    if matches!(page.tag.as_str(), "TabPage" | "TabItem") {
+                        for (attr_name, attr_value) in &page.attributes {
+                            if let Some(var_key) = attr_name.strip_prefix("data-")
+                                && let AttrValue::Interpolation(field_name) = attr_value {
+                                    attr_bindings.entry(component.id).or_default()
+                                        .push((format!("page:{page_idx}:{var_key}"), field_name.clone()));
+                                }
+                        }
+                        page_idx += 1;
+                    }
+                }
             }
 
             for (attr_name, attr_value) in &component.attributes {

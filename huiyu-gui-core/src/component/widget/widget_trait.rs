@@ -2976,6 +2976,21 @@ impl WidgetRegistry {
 
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
+        // advice #33：`TabPage { data-*={{field}} }` 的声明式逐页 header_vars 回灌。
+        // 伪属性名 `page:{页索引}:{变量名}` 由 register_bindings 登记进 attr_bindings，
+        // 走与标量绑定同一条视图模型求值/重放通道，整树重建后亦自动重推，不依赖命令式补画。
+        if let Some(rest) = attr_name.strip_prefix("page:") {
+            if let Some((idx_s, key)) = rest.split_once(':')
+                && let Ok(idx) = idx_s.parse::<usize>()
+                && let Some(ptr) = self.find_tab_ptr_by_id(id)
+                && let Ok(mut w) = ptr.lock()
+                && let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    tab.set_page_header_var(idx, key, value.to_string());
+                    self.mark_dirty_full(id);
+                    self.request_full_render();
+                }
+            return;
+        }
         // A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
         // 在此拦截并写入能力集合（供 `{{field}}` 绑定驱动），不下发给组件（组件 set_attr 对其无感）。
         match attr_name {
@@ -13306,24 +13321,45 @@ impl WidgetRegistry {
         })
     }
 
+    /// 按 widget id 查找 TabControl 指针：主注册表 / 嵌套宿主 / Splitter 内部件。
+    /// Splitter 面板子件由 `Splitter::create_and_push` 内部持有、不进主 registry，
+    /// 故须与 `with_tab_by_id` 同口径下钻，否则 Splitter 内的 `Tab { pages: {{…}} }`
+    /// 声明式回灌恒找不到控件（advice #33 真机修复）。
+    fn find_tab_ptr_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        let ptr = self.widgets.get(&widget_id).cloned()
+            .or_else(|| self.find_nested_widget(widget_id))
+            .or_else(|| {
+                for sp in self.widgets.values() {
+                    if let Ok(w) = sp.lock()
+                        && let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>()
+                        && let Some(found) = splitter.find_widget_by_id(widget_id) {
+                            return Some(found);
+                        }
+                }
+                None
+            })?;
+        if ptr.lock().ok()?
+            .as_any()
+            .downcast_ref::<crate::component::widget::tab::TabControl>()
+            .is_some()
+        {
+            Some(ptr)
+        } else {
+            None
+        }
+    }
+
     /// 该 id 是否为 TabControl（含容器内层件），供 `sync_view_data_inner` 把 `pages: {{…}}`
     /// 分流到声明式页集合通道，而不是误走 Select/List/Tree/Table 分支。
     pub fn is_widget_tab(&self, widget_id: u64) -> bool {
-        let ptr = self.widgets.get(&widget_id).cloned().or_else(|| self.find_nested_widget(widget_id));
-        match ptr {
-            Some(p) => match p.lock() {
-                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>().is_some(),
-                Err(_) => false,
-            },
-            None => false,
-        }
+        self.find_tab_ptr_by_id(widget_id).is_some()
     }
 
     /// advice #33：`Tab { pages: {{field}} }` 声明式页集合回灌入口。
     /// 返回 true 表示目标确为 TabControl（防止落回 List/Tree/Table 分支）。
     /// 已存在的动态页保留上次选中索引与分屏态；页集合未变化时直接返回 true 且标脏集合不动。
     pub fn set_tab_pages_data(&mut self, widget_id: u64, pages: Vec<crate::component::widget::tab::TabDynamicPage>) -> bool {
-        let Some(widget_ptr) = self.widgets.get(&widget_id) else { return false; };
+        let Some(widget_ptr) = self.find_tab_ptr_by_id(widget_id) else { return false; };
         let Ok(mut w) = widget_ptr.lock() else { return false; };
         let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() else { return false; };
 
@@ -13342,6 +13378,10 @@ impl WidgetRegistry {
             tab.set_pages_from_data(pages);
         }
         self.dirty_widgets.insert(widget_id);
+        // Splitter 宿主自绘子件：页集合变化须让整帧重绘生效。
+        if !self.widgets.contains_key(&widget_id) {
+            self.request_full_render();
+        }
         true
     }
 
@@ -21340,7 +21380,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 match child.tag.as_str() {
                     // T1：标签项自定义模板（一段嵌入 DSL），整条标签栏共用；非标签页，采集后于循环后应用以折算各页宽度
                     "TabItemLayout" | "TabLabelTemplate" => {
-                        item_tpl = Some(child.clone());
+                        // advice #33：`TabItemLayout` 是逻辑包裹标签，不是可绘制组件；
+                        // 取其内容子树作为 item_template 根（单子直接取、多子包 VLayout），
+                        // 否则 `render_tab_item` 会把它落进 `_ => render_child_component`
+                        // 按 id 查不到 widget ⇒ 整条标签栏空白。
+                        item_tpl = Some(wrap_content(child));
                     }
                     // advice §24：标签条左/上、右/下附加操作插槽（各取最后一个声明）。
                     "TabLeading" => tab.set_leading_slot(child.clone()),
@@ -21408,10 +21452,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                         for (k, v) in &child.attributes {
                             if let Some(key) = k.strip_prefix("data-") {
                                 let val = match v {
-                                    AttrValue::String(s) | AttrValue::Color(s) | AttrValue::Interpolation(s)
+                                    AttrValue::String(s) | AttrValue::Color(s)
                                     | AttrValue::Template(s) => s.clone(),
                                     AttrValue::Bool(b) => b.to_string(),
                                     AttrValue::Number(n, _) => format!("{}", n),
+                                    // advice #33：运行期 `data-*={{field}}` 由 attr_bindings 回灌，
+                                    // 建件期不可把变量名当字面值塞进 header_vars（否则 pill 显示字段名）
+                                    AttrValue::Interpolation(_) | AttrValue::Expression(_) => continue,
                                     _ => continue,
                                 };
                                 header_vars.insert(key.to_string(), val);
@@ -21438,7 +21485,6 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 // 无模板时按当前策略统一重算（ellipsis 溢出压缩也在此落地）
                 tab.refresh_page_widths();
             }
-            tracing::warn!("TAB_DIAG id={} dsl={:?} pages={} has_tpl={}", tab.id, component_dsl_id(component), tab.get_page_count(), tab.item_template.is_some());
 
             tracing::debug!("Created TabControl at ({}, {}) size ({}, {}) with {} pages",
                 layout.x, layout.y, layout.width, layout.height, tab.get_page_count());
@@ -22379,7 +22425,6 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 两通道均未命中（既非内置、也无模板/工厂）——首次告警、去重，
             // 让「写错组件名不再页面空白无处可查」。跳过 `Component`（嵌套定义已在 A1 提取处告警）。
             warn_unknown_tag_once(tag);
-            tracing::warn!("UNKNOWN_TAG_DIAG id={} dsl={:?} tag={}", component.id, component_dsl_id(component), tag);
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
         }
