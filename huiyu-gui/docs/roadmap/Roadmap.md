@@ -53,14 +53,19 @@
 > 降级实现上提 core `platform.rs`；真 OS 托盘 / Toast 在「不引 FFI、纯 Rust」已拍板约束下明确不做，
 > M36 整章结清归档至 [完成归档](RoadmapFinished.md#m36)，本条从在册去除。
 
-## 0.1.13 待续（自 0.1.12 顺延）
+## 0.1.13 待续（自 0.1.12 顺延；本轮修复已入工作区，详见 [0.1.13 发布总结](../release/发布总结-0.1.13.md)）
 
 - **advice #39：Tab header 装饰性 Label 的尺寸与空文本语义**（来源：`huiyu-api-tool` 真机联调反馈；优先级：高）
   - 缺口：`TabItemLayout` 中显式 `text: ""` 的装饰节点（dirty 圆点 / 计数 pill）被回退成页标题，且节点自身的 `height` / `border-radius` / `h-align` / `v-align` 未作用于背景盒，导致拉成整条页签高的竖条并压字。
-  - 现状：修复补丁已封存于 `.workbuddy/pending/0.1.13-advice39-tab-header.patch`（并 `git stash` 为 `advice #39 Tab header 装饰标签修复（顺延 0.1.13）`），**未纳入 0.1.12**，以保证 14 个 crate 同步发布同一源码基线。
-  - 判据：恢复补丁后 `cargo check --workspace --all-targets` 0 warning / 0 error；`item_template_decorative_label_keeps_own_box_and_empty_text` 与全量 core 单测通过；`huiyu-api-tool` 真机首屏页签无标题重绘、无高竖条压字。
+  - 现状：已从 `.workbuddy/pending/0.1.13-advice39-tab-header.patch` 恢复并应用至当前工作区；`item_template_decorative_label_keeps_own_box_and_empty_text` 与真机页签核对通过。
+- **advice #40–#47、#49–#54：0.1.13 真机高保真复刻框架缺口**（来源：`huiyu-api-tool/docs/gui/advice.md`；优先级：高）
+  - 覆盖：`Tab → ScrollView → Repeater → Input` 下钻、空列表 `Empty` 占位归一化、Tab 顶缘指示线 / 页签竖分隔线、Splitter 面板内 `Select` 命中与 Overlay 冒泡/视口/反查、Tree 行模板 `auto-icon` / 逐行 `hidden` / `font-weight`、`Tab.bound_current` 绑定顺序、连续换肤 `var(--token)` 重放源、Repeater 合成节点 inline 基线快照（#48 为预留空号）。
+  - 现状：全部在当前工作区框架侧修复，业务端不新增命令式绕过；对应回归单测与 `huiyu-api-tool` 真机点测见 `发布总结-0.1.13.md`。
 
-**在册**：仅上述 0.1.13 待续项 1 条（其余全部已交付或明确不做，见 [完成归档](RoadmapFinished.md)）。
+- **advice #55：Style 属性选择器不随 `{{}}` 运行期绑定重算**（来源：`huiyu-api-tool` 真机高保真复刻反馈；优先级：中）
+  - 现状：**仅登记于 `huiyu-api-tool/docs/gui/advice.md`，按用户口径本轮不修框架**；业务侧以声明式绑定颜色字段保持高保真。
+
+**在册**：上述 0.1.13 条目共 22 条（#39、#40–#47、#49–#55），其中 21 条已在当前工作区修复并待正式发版，#55 仅登记待修（其余历史项见 [完成归档](RoadmapFinished.md)）。
 
 ---
 

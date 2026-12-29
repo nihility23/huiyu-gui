@@ -10029,6 +10029,10 @@ impl WidgetFactory {
                     // 锚点理论上必在（retain 只删它后面的注入兄弟）；万一树被外部改坏，
                     // 也夹到末尾而不是让 splice 越界 panic 掉整个 UI 线程。
                     let rp = (rp + 1).min(children.len());
+                    // advice #54：Repeater 合成节点换发新 id、不在解析期 INLINE_STYLES 快照里；
+                    // 在注入前把行数据烘出的 inline 样式登记为基线，换肤重放时才能守住
+                    // 「inline 恒胜」（否则 `.skin-skin-dot` 等 class 规则会冲掉 `{{bg}}` 烘值）。
+                    crate::ui::style_sheet::capture_inline(&injected);
                     children.splice(rp..rp, injected);
 
                     // 5. 逐注入顶层节点：先登记本层注入子树 id → (rid, i)（在内层展开注入新节点
@@ -22017,11 +22021,14 @@ mod advice33_tab_declarative_pages_tests {
 mod advice53_skin_replay_tests {
     use super::*;
     use crate::component::widget::layout::Layout;
+    use crate::component::widget::widget_trait::Widget;
+    use huiyu_gui_ui::style::color::Color;
     use huiyu_gui_ui::style::color_style::ColorStyle;
     use huiyu_gui_ui::tree::style::StyleTokens;
 
     fn bg_of(reg: &WidgetRegistry, id: u64) -> (u8, u8, u8) {
-        let w = reg.widgets.get(&id).unwrap().lock().unwrap();
+        let ptr = reg.get(id).unwrap();
+        let w = ptr.lock().unwrap();
         let layout = w.as_any().downcast_ref::<Layout>().unwrap();
         match layout.background.as_ref().unwrap() {
             ColorStyle::Color(c) => (c.red, c.green, c.blue),
@@ -22042,20 +22049,15 @@ mod advice53_skin_replay_tests {
         let cid = comp.id;
         let vid = 95301u64;
 
-        let mut styled = vec![comp.clone()];
         let mut blue = StyleTokens::new();
         blue.insert("panel-bg".into(), "#EAF3FF".into());
         crate::ui::style_sheet::set_style_tokens(blue.clone());
-        crate::ui::style_sheet::apply_to_tree(&mut styled);
         let mut layout = Layout::new(
             crate::component::widget::layout::LayoutType::VLayout, 0.0, 0.0, 100.0, 100.0,
         );
-        let expanded = huiyu_gui_ui::tree::style::attr_value_repr(
-            styled[0].attributes.get("background-color").unwrap(),
-        );
-        layout.set_background_style(expanded.parse().unwrap());
+        layout.set_background_style(ColorStyle::Color(Color { red: 234, green: 243, blue: 255, alpha: 255 }));
         let mut reg = WidgetRegistry::new();
-        reg.widgets.insert(cid, Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)));
+        reg.insert(cid, Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)));
         VIEW_REGISTRY.write().unwrap().register(ViewInfo::new(
             vid, "advice53".into(), "ui/__advice53".into(), vec![comp], vec![],
             Arc::new(Mutex::new(reg)),

@@ -590,23 +590,26 @@ fn pseudo_map_mut<'a>(comp: &'a mut Component, bucket: &str) -> &'a mut HashMap<
     }
 }
 
+/// 抓单个组件当前的 inline 样式属性（快照键 → 值）。
+fn inline_styles_of(comp: &Component) -> HashMap<String, AttrValue> {
+    let mut out = HashMap::new();
+    for k in STYLE_PROPS {
+        if let Some(v) = comp.attributes.get(*k) {
+            out.insert((*k).to_string(), v.clone());
+        }
+    }
+    for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+        if let Some(v) = pseudo_map(comp, bucket).get(*inner) {
+            out.insert(snap_key(style_key), v.clone());
+        }
+    }
+    out
+}
+
 /// 把 inline 样式属性抓进快照（仅首次；已存在则不动）。
 pub fn capture_inline_styles(components: &[Component], snap: &mut InlineStyleSnapshot) {
     for c in components {
-        snap.entry(c.id).or_insert_with(|| {
-            let mut out = HashMap::new();
-            for k in STYLE_PROPS {
-                if let Some(v) = c.attributes.get(*k) {
-                    out.insert((*k).to_string(), v.clone());
-                }
-            }
-            for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
-                if let Some(v) = pseudo_map(c, bucket).get(*inner) {
-                    out.insert(snap_key(style_key), v.clone());
-                }
-            }
-            out
-        });
+        snap.entry(c.id).or_insert_with(|| inline_styles_of(c));
         capture_inline_styles(&c.children, snap);
     }
 }
@@ -692,6 +695,8 @@ fn apply_styles_rec(
 
         // 先按快照还原 inline 样式属性，剔除旧 Style 注入；再逐项应用赢家（inline 恒胜，
         // 但声明 `!important` 的 Style 规则压过普通 inline，advice §2）。
+        // advice #54：Repeater 合成节点的 inline 基线由工厂在注入时登记进快照
+        // （见 `widget_factory.rs::expand_repeaters_in`），此处仍严格按快照判定 inline。
         let inline = snap.get(&comp.id);
         let mut keys: Vec<String> = ALL_STYLE_PROPS.iter().map(|k| snap_key(k)).collect();
         keys.extend(winners.iter().map(|(k, _)| snap_key(k)));
@@ -1193,5 +1198,35 @@ mod tests {
         assert_eq!(live[0].hover_attributes.get("color").map(attr_value_repr).as_deref(), Some("#e5736f"));
         assert_eq!(live[0].attributes.get("text").map(attr_value_repr).as_deref(), Some("删除"));
         assert_eq!(get(&live[0], "class"), Some("skin-danger"));
+    }
+
+    /// advice #54：Repeater 烘出的合成节点须在注入时登记 inline 基线，换肤重放才不会让
+    /// class 规则覆盖行数据烘出的 inline `background-color`（皮肤圆点变透明消失）。
+    #[test]
+    fn synthetic_repeater_node_keeps_baked_inline_over_class_rule() {
+        let (mut t, rules) = parse_rules(r##"
+            Style { selector: ".skin-skin-dot" background-color: "var(--surface-alt)" }
+            HLayout { Button { class: "skin-skin-dot" text: "" } }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        let mut tokens = StyleTokens::new();
+        tokens.insert("surface-alt".into(), "#f3f7fd".into());
+
+        // 模拟 Repeater 展开：模板克隆换发新 id，把 `background-color: {{bg}}` 烘成字面色，
+        // 并由工厂登记合成节点的 inline 基线快照。
+        let mut baked = t[0].children[0].clone().assign_new_ids().clone();
+        baked.attributes.insert("background-color".into(), AttrValue::String("#2F6FED".into()));
+        capture_inline_styles(&[baked.clone()], &mut snap);
+        t[0].children = vec![baked];
+
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &tokens);
+        assert_eq!(get(&t[0].children[0], "background-color"), Some("#2F6FED"),
+            "Repeater 烘出的 inline 背景色必须压过 class 规则");
+
+        tokens.insert("surface-alt".into(), "#f0f8f3".into());
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &tokens);
+        assert_eq!(get(&t[0].children[0], "background-color"), Some("#2F6FED"),
+            "连续换肤也不得冲掉合成节点的 inline 背景色");
     }
 }
