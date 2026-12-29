@@ -1300,6 +1300,10 @@ impl Input {
             self.height - 2.0 * actual_border_width
         );
 
+        // 光标先于文本绘制：竖线落在字形下层，只占字符间隙而不盖住字母像素
+        // （此前光标画在文字之上，会挖掉光标处字母的左缘，看起来像占了一个字的宽度）。
+        self.render_cursor(render);
+
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let (min, max) = if start <= end { (start, end) } else { (end, start) };
             let before_selection: String = self.text.chars().take(min).collect();
@@ -1373,7 +1377,6 @@ impl Input {
                 }
         }
 
-        self.render_cursor(render);
         self.render_clear_button(render);
         self.render_password_toggle(render);
         self.render_stepper(render);
@@ -1566,12 +1569,13 @@ impl Input {
     }
 
     pub fn render_cursor(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
-        if !self.is_focused || self.is_disabled {
+        // 每帧整控件重绘：熄灭相位直接不画即可，无需再铺一块背景色矩形「擦掉」光标。
+        // 旧实现在闪烁熄灭时仍画 2px 背景色矩形，既会挖掉光标处的字形像素
+        // （视觉上光标位置占用了字母宽度），在渐变/半透明背景上还会露出恒亮色条。
+        if !self.is_focused || self.is_disabled || !self.cursor_visible.get() {
             return;
         }
 
-        let theme = crate::theme::get_theme();
-        
         let border_width = 1.0f32;
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         
@@ -1594,12 +1598,8 @@ impl Input {
             radius: None,
         };
         
-        let color = if self.is_focused && self.cursor_visible.get() {
-            self.cursor_color
-        } else {
-            self.background_color.clone().unwrap_or(ColorStyle::Color(theme.input_bg_normal)).unwrap_or_color(theme.input_bg_normal)
-        };
-        
+        let color = self.cursor_color;
+
         let clip_rect = Rect::new(
             self.x + border_width,
             self.y + border_width,
@@ -2297,6 +2297,101 @@ mod tests {
         unfocused.ime_preedit = Some("拼".to_string());
         unfocused.set_attr("text", "abc");
         assert_eq!(unfocused.text, "abc", "未聚焦时防吸收门不生效");
+    }
+
+    /// 记录绘制指令顺序与光标矩形的轻量探针（验证光标不覆盖文本、熄灭相位不画占位矩形）。
+    struct CaretOrderProbe {
+        order: Vec<&'static str>,
+        caret_rect: Option<(i32, i32, i32, i32)>,
+        caret_pos: Option<usize>,
+        first_text_pos: Option<usize>,
+    }
+
+    impl CaretOrderProbe {
+        fn new() -> Self {
+            Self { order: Vec::new(), caret_rect: None, caret_pos: None, first_text_pos: None }
+        }
+    }
+
+    impl huiyu_gui_graphics::render::Render for CaretOrderProbe {
+        fn draw_shape(&mut self, shape: huiyu_gui_graphics::shape::Shape) {
+            match shape {
+                huiyu_gui_graphics::shape::Shape::Text(_) => {
+                    if self.first_text_pos.is_none() {
+                        self.first_text_pos = Some(self.order.len());
+                    }
+                    self.order.push("text");
+                }
+                huiyu_gui_graphics::shape::Shape::Rectangle(ShapeAttr(rect, attr)) => {
+                    let is_caret = rect.width == 2
+                        && attr.fill_attr.is_some_and(|f| match f.color_style {
+                            ColorStyle::Color(c) => c == self_caret_color(),
+                            _ => false,
+                        });
+                    if is_caret {
+                        self.caret_rect = Some((rect.x, rect.y, rect.width, rect.height));
+                        self.caret_pos = Some(self.order.len());
+                        self.order.push("caret");
+                    } else {
+                        self.order.push("rect");
+                    }
+                }
+                _ => self.order.push("other"),
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    fn self_caret_color() -> Color {
+        Input::new().cursor_color
+    }
+
+    /// 光标闪烁不占用字母宽度：
+    /// 亮相位光标位于文本下层（不挖掉字形像素），熄灭相位不画任何光标/擦除矩形。
+    #[test]
+    fn blinking_caret_never_occludes_text_or_draws_erase_rect() {
+        let mut inp = Input::new();
+        inp.x = 10.0;
+        inp.y = 5.0;
+        inp.text = "AB".into();
+        inp.cursor = 1;
+        inp.set_focused(true);
+        assert!(inp.is_cursor_visible());
+
+        let mut probe = CaretOrderProbe::new();
+        inp.render(&mut probe);
+        // 文本原点 x = 10 + padding_left 6 + border 1 = 17，前缀 "A" 宽 8 ⇒ 光标 x = 25。
+        assert_eq!(probe.caret_rect, Some((25, 11, 2, 20)), "亮相位应画 2px 光标于正确字符间隙");
+        assert!(probe.caret_pos.unwrap() < probe.first_text_pos.unwrap(),
+            "光标须在文本下层，不得覆盖字母像素");
+
+        // 走满一个闪烁周期进入熄灭相位
+        for _ in 0..inp.cursor_blink_interval {
+            inp.tick_cursor();
+        }
+        assert!(!inp.is_cursor_visible());
+        let mut off_probe = CaretOrderProbe::new();
+        inp.render(&mut off_probe);
+        assert!(off_probe.caret_rect.is_none(), "熄灭相位不得再画光标或背景色擦除矩形");
+        assert!(off_probe.first_text_pos.is_some(), "熄灭相位文本仍须完整绘制");
     }
 }
 

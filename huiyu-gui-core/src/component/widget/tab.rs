@@ -864,8 +864,17 @@ impl TabControl {
                 .collect()
         };
         *self.pages.borrow_mut() = new_pages;
-        // 动态页同样吃当前页签宽策略（等宽 / padding / ellipsis 压缩），与静态 DSL 页同口径
-        self.refresh_page_widths();
+        // advice #33：动态页按逐页 header_vars 折算模板宽度（与静态页 apply_item_template 同口径）；
+        // 若缺此步，首屏 `pages: {{…}}` 注入的动态页会沿用默认窄宽，方法徽标与标题互相压字。
+        if let Some(tpl) = self.item_template.clone() {
+            let mut pages = self.pages.borrow_mut();
+            for page in pages.iter_mut() {
+                page.width = self.estimate_item_width_with_vars(&tpl, &page.title, &page.header_vars);
+            }
+        } else {
+            // 动态页同样吃当前页签宽策略（等宽 / padding / ellipsis 压缩），与静态 DSL 页同口径
+            self.refresh_page_widths();
+        }
         // 副栏随全量重注清空（详见函数注释），分屏参数一并复位到未分屏态。
         self.split_pages.borrow_mut().clear();
         self.split_selected = 0;
@@ -937,6 +946,23 @@ impl TabControl {
             let mut pages = self.pages.borrow_mut();
             let Some(page) = pages.get_mut(index) else { return; };
             page.header_vars = vars;
+            self.item_template.as_ref()
+                .map(|t| self.estimate_item_width_with_vars(t, &page.title, &page.header_vars))
+        };
+        if let Some(w) = width {
+            if let Some(page) = self.pages.borrow_mut().get_mut(index) {
+                page.width = w;
+            }
+        }
+    }
+
+    /// advice #33：更新静态 `TabPage { data-*={{field}} }` 的单个逐页 header 变量并重算页宽，
+    /// 供 `apply_attr_bindings` 声明式回灌计数 pill 等逐页条件模板。
+    pub fn set_page_header_var(&mut self, index: usize, key: &str, value: String) {
+        let width = {
+            let mut pages = self.pages.borrow_mut();
+            let Some(page) = pages.get_mut(index) else { return; };
+            page.header_vars.insert(key.to_string(), value);
             self.item_template.as_ref()
                 .map(|t| self.estimate_item_width_with_vars(t, &page.title, &page.header_vars))
         };
@@ -1044,11 +1070,7 @@ impl TabControl {
         }
     }
 
-    /// 解析模板 Label 文本：`{{title}}`/`${title}`/`{title}` 替换为该页标题；空文本回退标题。
-    fn resolve_item_text(&self, comp: &Component, title: &str) -> String {
-        self.resolve_item_text_with_vars(comp, title, &HashMap::new())
-    }
-
+    /// 解析模板 Label 文本：`{{title}}`/`${title}`/`{title}` 替换为该页标题或逐页 header_vars；空文本回退标题。
     fn resolve_item_text_with_vars(
         &self, comp: &Component, title: &str, vars: &HashMap<String, String>,
     ) -> String {
@@ -1288,10 +1310,6 @@ impl TabControl {
         vars: &HashMap<String, String>,
         selected: bool,
     ) {
-        static RENDER_TAB_DIAG_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !RENDER_TAB_DIAG_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            tracing::warn!("RENDER_TAB_DIAG id={} title={} x={} y={} w={} h={} vars={:?} tpl_tag={}", self.id, title, x, y, w, h, vars, template.tag);
-        }
         let inst = self.instantiate_item_template(template, title, vars);
         self.render_tab_item(RenderTabItemArgs { render, comp: &inst, x, y, w, h, title, vars, selected });
     }
@@ -1334,7 +1352,7 @@ impl TabControl {
                 }
             }
             "Label" | "Text" => {
-                let text = self.resolve_item_text(comp, title);
+                let text = self.resolve_item_text_with_vars(comp, title, vars);
                 let fs = self.get_attr_px(comp, "font-size").unwrap_or(self.font_size());
                 // 方法徽标等需要底色与 var(--token) / color-mix：统一走 parse_color（advice §23）。
                 if let Some(bg_raw) = self.item_attr_str(comp, "background-color")
