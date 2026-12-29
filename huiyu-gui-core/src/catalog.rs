@@ -164,11 +164,12 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
     pair("ToolBar", &["button-width"]),
     pair("Tooltip", &["arrow-color", "arrow-size", "background-color", "bg-color", "border-color", "border-radius", "border-width", "delay", "direction", "font-family", "font-size", "font-weight", "gap", "max-width", "padding-h", "padding-v", "show-arrow", "target-text", "target-text-color", "text", "text-color"]),
-    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "filter-text", "id", "indent-width", "reapply-defaults", "row-height", "scroll-easing", "scroll-inertia", "search-fields", "search-match-key", "searchable"]),
+    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "auto-icon", "checkable", "drop-into", "expand-level", "expanded-keys", "filter-text", "id", "indent-width", "reapply-defaults", "row-height", "scroll-easing", "scroll-inertia", "search-fields", "search-match-key", "searchable"]),
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
     pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "stream", "volume"]),
     pair("VLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
+    pair("Rectangle", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
 ];
 
 /// 框架通用属性（所有组件均可书写，由布局/样式/注册表**泛化消费**，非逐 tag 工厂臂读取）。
@@ -1205,6 +1206,8 @@ mod tests {
     const FACTORY_SRC: &str = include_str!("component/widget/widget_trait.rs");
     /// 滚动容器源码——M106·X1 后它兼任 ScrollView 部分属性的**唯一消费点**（见门禁③ 的委托表）。
     const SCROLLVIEW_SRC: &str = include_str!("component/widget/scrollview.rs");
+    /// Tree 控件源码——可绑定展开态等属性在 `Tree::set_attr` 消费（绑定重放路径）。
+    const TREE_SRC: &str = include_str!("component/widget/tree.rs");
 
     fn factory_arm_tags() -> Vec<String> {
         // 抽取 create_widget_inner 的 8 空格缩进 match 臂首 tag（`"Tag" =>` / `"Tag" | ...`）。
@@ -1366,6 +1369,7 @@ mod tests {
         let build = consumer_literals(BUILD_SRC);
         let loader = consumer_literals(include_str!("component/widget/loader.rs"));
         let scrollview = consumer_literals(SCROLLVIEW_SRC);
+        let tree = consumer_literals(TREE_SRC);
         let locate_non_test = strip_test_modules(LOCATE_SRC);
         for (tag, attrs) in ATTRS {
             for a in *attrs {
@@ -1381,6 +1385,9 @@ mod tests {
                     // M106·X1：内容子树的拼装与 `space` 取值都收进了宿主那个唯一出口（两处各取一次会
                     // 拿不同版本的单位折算，详见 `wrap_content_template` 的文档）⇒ 工厂臂不再出现该字面量。
                     ("ScrollView", "space") => Some((&scrollview, "wrap_content_template")),
+                    // Tree 的可绑定展开/图标开关由 `Tree::set_attr` 在 `{{}}` 绑定重放时消费，
+                    // 建件臂不重复落值（避免在数据到达前就短路最后展开态）。
+                    ("Tree", "auto-icon" | "expand-level" | "expanded-keys") => Some((&tree, "set_attr")),
                     _ => None,
                 };
                 if let Some((functions, name)) = delegated {

@@ -104,6 +104,7 @@
 
 # 弹窗与通知
 
+- [类型安全弹窗与菜单服务 namedOverlay](named_overlay.md)
 - [对话框 dialog](dialog.md)
 - [侧滑抽屉 drawer](drawer.md)
 - [悬浮窗 floatLayout](float_layout.md)

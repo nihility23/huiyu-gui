@@ -12,7 +12,7 @@
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use huiyu_gui_ui::tree::style::{
     apply_styles_with_tokens, capture_inline_styles, expand_inline_style_tokens, extract_style_blocks, InlineStyleSnapshot,
@@ -70,6 +70,41 @@ static STYLE_TOKENS_VERSION: AtomicU64 = AtomicU64::new(1);
 /// 当前 token 表版本号（供绑定重放判断是否需要作废旧求值快照）。
 pub fn style_tokens_version() -> u64 {
     STYLE_TOKENS_VERSION.load(Ordering::Relaxed)
+}
+
+/// 主题 token 变更订阅者：每次 [`set_style_tokens`] 真正替换色板后，在重放与全量重绘完成后调用。
+///
+/// 供业务层对「无法用声明式 `var(--token)` 表达」的派生资源（如预生成徽标、外部画布配色）
+/// 做一次集中失效重算，避免把颜色逻辑分散到每个 `on_skin_click` 回调里（advice §10）。
+/// 回调在 `STYLE_TOKENS` / `VIEW_REGISTRY` 锁外执行，内部可安全再调 `style_tokens()` 或换肤 API。
+static TOKEN_CHANGED_LISTENERS: Lazy<RwLock<Vec<Arc<dyn Fn() + Send + Sync>>>> =
+    Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 注册主题 token 变更订阅，返回取消订阅的 guard（Drop 时自动移除）。
+pub fn on_style_tokens_changed<F>(f: F) -> StyleTokensListener
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(f);
+    TOKEN_CHANGED_LISTENERS.write().unwrap().push(cb.clone());
+    StyleTokensListener { cb }
+}
+
+/// 主题 token 变更订阅句柄；Drop 即注销，避免重复触发。
+pub struct StyleTokensListener {
+    cb: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Drop for StyleTokensListener {
+    fn drop(&mut self) {
+        let mut listeners = TOKEN_CHANGED_LISTENERS.write().unwrap();
+        listeners.retain(|l| !Arc::ptr_eq(l, &self.cb));
+    }
+}
+
+/// 当前订阅者数量（诊断 / 单测用）。
+pub fn style_tokens_listener_count() -> usize {
+    TOKEN_CHANGED_LISTENERS.read().unwrap().len()
 }
 
 /// 判断一个 `Style` 块是否声明为私有。
@@ -332,6 +367,11 @@ pub fn set_style_tokens(tokens: StyleTokens) -> bool {
     // 分页 / 表格图标等自绘组件不走 DSL Style 规则重放，但会在 render() 里读 token；
     // 即使本轮没有任何声明式属性变化，也要请一次全量重绘，否则切肤后它们停在旧像素。
     crate::ui::widget_factory::WidgetFactory::request_full_render_for_all_views();
+    // 锁外通知主题订阅者（回调内可安全再读 token 或请求重绘）。
+    let listeners = TOKEN_CHANGED_LISTENERS.read().unwrap().clone();
+    for cb in listeners {
+        cb();
+    }
     true
 }
 
@@ -543,5 +583,52 @@ mod tests {
         assert_eq!(bg(find_tag(&other[0].children, "Button").unwrap()), None,
             "同路径但不同根 id 的视图不得命中私有规则");
         clear_all();
+    }
+
+    /// 启动期 token 晚于 `.ui` 解析安装时，缓存命中重放仍须展开 `var(--token)`（advice §1）。
+    #[test]
+    fn late_token_install_expands_on_cached_tree_replay() {
+        let _g = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all();
+        let dsl = r##"Style { selector: ".brand" background-color: "var(--primary)" } VLayout { class: "brand" }"##;
+        let mut c = huiyu_gui_ui::tree::tokenizer::parse_layout(dsl);
+        capture_inline(&c);
+        extract_dsl_styles(&mut c);
+        apply_to_tree(&mut c);
+        assert_eq!(bg(&c[0]).as_deref(), Some("var(--primary)"), "未装 token 时保留原文");
+
+        let prev = style_tokens();
+        let mut tokens = StyleTokens::new();
+        tokens.insert("primary".into(), "#18A058".into());
+        set_style_tokens(tokens);
+        apply_to_tree(&mut c);
+        assert_eq!(bg(&c[0]).as_deref(), Some("#18A058"), "后装 token 重放即展开");
+        set_style_tokens(prev);
+        clear_all();
+    }
+
+    /// 主题 token 变更订阅：换肤后集中通知一次，取消订阅后不再触发（advice §10）。
+    #[test]
+    fn token_change_listener_notifies_and_unsubscribes() {
+        let _g = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = style_tokens();
+        let base = style_tokens_listener_count();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h2 = hits.clone();
+        let listener = on_style_tokens_changed(move || { h2.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+        let mut tokens = StyleTokens::new();
+        tokens.insert("primary".into(), "#409EFF".into());
+        set_style_tokens(tokens.clone());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+        set_style_tokens(tokens.clone());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1, "token 未变不通知");
+        tokens.insert("primary".into(), "#7C5CE0".into());
+        set_style_tokens(tokens);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 2);
+        drop(listener);
+        assert_eq!(style_tokens_listener_count(), base, "Drop 后应注销");
+        set_style_tokens(StyleTokens::new());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 2);
+        set_style_tokens(prev);
     }
 }

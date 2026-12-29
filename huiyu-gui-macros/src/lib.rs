@@ -576,17 +576,42 @@ fn field_is_state(attrs: &[syn::Attribute]) -> bool {
 /// 该属性同样只给本宏看：`strip_state_attrs` 会一并剥除，业务侧无需注册。
 fn field_default_lit(attrs: &[syn::Attribute]) -> Option<String> {
     for attr in attrs {
-        if !attr.path().is_ident("default") {
+        // 两种等价写法（advice §27）：`#[default = "lit"]` 与 `#[state(default = "lit")]`。
+        if !attr.path().is_ident("default") && !attr.path().is_ident("state") {
             continue;
         }
-        // 语法：`#[default = "字面量"]`——`MetaNameValue` 匹配 `path = expr`。
-        if let syn::Meta::NameValue(nv) = &attr.meta
-            && let syn::Expr::Lit(expr_lit) = &nv.value
-                && let syn::Lit::Str(s) = &expr_lit.lit {
-                    return Some(s.value());
-                }
+        if let Some(v) = meta_default_lit(&attr.meta) {
+            return Some(v);
+        }
     }
     None
+}
+
+/// 从 `Meta::NameValue`（`#[default = "lit"]`）或 `Meta::List`（`#[state(default = "lit")]`）
+/// 中抽出字符串字面量初值。
+fn meta_default_lit(meta: &syn::Meta) -> Option<String> {
+    match meta {
+        syn::Meta::NameValue(nv) if nv.path.is_ident("default") => {
+            if let syn::Expr::Lit(expr_lit) = &nv.value
+                && let syn::Lit::Str(s) = &expr_lit.lit
+            {
+                return Some(s.value());
+            }
+            None
+        }
+        syn::Meta::List(list) => {
+            let nested = list
+                .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                .ok()?;
+            for m in nested {
+                if let Some(v) = meta_default_lit(&m) {
+                    return Some(v);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// 重发结构体定义前剥掉字段上的 `#[state]` / `#[default = "..."]` 属性
@@ -1193,7 +1218,15 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             // 其余类型统一走 FromStr::from_str().unwrap_or_default()——与既有绑定臂的
             // `value.parse()` 口径完全一致（`Vec` 类字段本就绑不进 DSL，声明 `#[default]`
             // 也无效但不会因此红编，回落 Default）。
-            let init = if ty_str.contains("String") || ty_str.contains("& str") || ty_str.contains("&str") {
+            // `#[state(default = "Skin::Blue")]` 这类带路径/调用的构造表达式直接落为 Rust 初值，
+            // 不要求字段类型实现 `Default` 或 `FromStr`（advice §27）。
+            let expr_init = syn::parse_str::<syn::Expr>(&lit).ok().filter(|e| {
+                matches!(e, syn::Expr::Path(p) if p.path.segments.len() > 1)
+                    || matches!(e, syn::Expr::Call(_))
+            });
+            let init = if let Some(expr) = expr_init {
+                quote! { #expr }
+            } else if ty_str.contains("String") || ty_str.contains("& str") || ty_str.contains("&str") {
                 quote! { ::std::string::ToString::to_string(#lit) }
             } else if ty_str.contains("Option <") || ty_str.contains("Option<") {
                 // Option<T>：把字面量视作 Some(T::from_str(...)) 尝试；解析失败退化为 None。
@@ -2466,6 +2499,196 @@ pub fn bindable_widget_derive(input: TokenStream) -> TokenStream {
 }
 
 // ============================================================================
+// advice.md §29 · 类型安全弹窗 / 菜单服务 `#[overlay_names(ui = "...")]`
+// ----------------------------------------------------------------------------
+// 在枚举变体上以 `#[dialog("name_dialog")]` / `#[menu("tree_menu")]` 声明 UI 浮层名称，
+// 宏生成强类型句柄方法（dialog_name / menu_name / show / hide / toggle / popup）；
+// 给定 `ui = "..."` 时在编译期 `include_str!` 该 .ui 并逐名断言 `name:` 确实存在，
+// 让「名称字符串与 .ui 声明失配」从运行期静默失效变成 `cargo check` 硬错误。
+// ============================================================================
+
+/// 为枚举生成类型安全的 Dialog / ContextMenu 名称句柄与编译期名称校验。
+///
+/// ```ignore
+/// #[overlay_names(ui = "assets/ui/main.ui")]
+/// pub enum AppOverlay {
+///     #[dialog("name_dialog")] NameDialog,
+///     #[menu("tree_menu")] TreeMenu,
+/// }
+/// AppOverlay::NameDialog.show();
+/// AppOverlay::TreeMenu.popup(x, y);
+/// ```
+#[proc_macro_attribute]
+pub fn overlay_names(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let ui_path: Option<LitStr> = if attr.is_empty() {
+        None
+    } else {
+        match syn::parse::<syn::Meta>(attr) {
+            Ok(syn::Meta::NameValue(nv)) if nv.path.is_ident("ui") => match nv.value {
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) => Some(s),
+                _ => return syn::Error::new_spanned(nv.value, "expected `ui = \"path/to/file.ui\"`")
+                    .to_compile_error().into(),
+            },
+            Ok(m) => return syn::Error::new_spanned(m, "expected `ui = \"path/to/file.ui\"`")
+                .to_compile_error().into(),
+            Err(e) => return e.to_compile_error().into(),
+        }
+    };
+
+    let mut input = parse_macro_input!(item as DeriveInput);
+    let Data::Enum(ref mut data) = input.data else {
+        return syn::Error::new_spanned(&input.ident, "#[overlay_names] 只能标注 enum")
+            .to_compile_error().into();
+    };
+
+    struct VariantSpec {
+        ident: syn::Ident,
+        name: LitStr,
+        is_dialog: bool,
+    }
+    let mut specs: Vec<VariantSpec> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for variant in &mut data.variants {
+        let mut found: Option<(bool, LitStr)> = None;
+        let mut keep = Vec::new();
+        for a in std::mem::take(&mut variant.attrs) {
+            if a.path().is_ident("dialog") || a.path().is_ident("menu") {
+                if found.is_some() {
+                    return syn::Error::new_spanned(&a, "同一变体只能标注一次 #[dialog] 或 #[menu]")
+                        .to_compile_error().into();
+                }
+                match a.parse_args::<LitStr>() {
+                    Ok(lit) => found = Some((a.path().is_ident("dialog"), lit)),
+                    Err(e) => return e.to_compile_error().into(),
+                }
+            } else {
+                keep.push(a);
+            }
+        }
+        variant.attrs = keep;
+        if let Some((is_dialog, name)) = found {
+            if !seen.insert(name.value()) {
+                return syn::Error::new_spanned(&name, format!("重复的浮层名称: {}", name.value()))
+                    .to_compile_error().into();
+            }
+            specs.push(VariantSpec { ident: variant.ident.clone(), name, is_dialog });
+        }
+    }
+
+    let enum_ident = &input.ident;
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
+    let as_str_arms = specs.iter().map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        quote! { Self::#ident => #name }
+    });
+    let dialog_arms = specs.iter().map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        if s.is_dialog {
+            quote! { Self::#ident => Some(::huiyu_gui::core::common::named_overlay::DialogName::new(#name)) }
+        } else {
+            quote! { Self::#ident => None }
+        }
+    });
+    let menu_arms = specs.iter().map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        if !s.is_dialog {
+            quote! { Self::#ident => Some(::huiyu_gui::core::common::named_overlay::MenuName::new(#name)) }
+        } else {
+            quote! { Self::#ident => None }
+        }
+    });
+    let show_arms = specs.iter().filter(|s| s.is_dialog).map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        quote! { Self::#ident => ::huiyu_gui::core::common::named_overlay::show_dialog(
+            ::huiyu_gui::core::common::named_overlay::DialogName::new(#name)) }
+    });
+    let hide_arms = specs.iter().filter(|s| s.is_dialog).map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        quote! { Self::#ident => ::huiyu_gui::core::common::named_overlay::hide_dialog(
+            ::huiyu_gui::core::common::named_overlay::DialogName::new(#name)) }
+    });
+    let toggle_arms = specs.iter().filter(|s| s.is_dialog).map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        quote! { Self::#ident => ::huiyu_gui::core::common::named_overlay::toggle_dialog(
+            ::huiyu_gui::core::common::named_overlay::DialogName::new(#name)) }
+    });
+    let popup_arms = specs.iter().filter(|s| !s.is_dialog).map(|s| {
+        let ident = &s.ident;
+        let name = &s.name;
+        quote! { Self::#ident => ::huiyu_gui::core::common::named_overlay::popup_menu(
+            ::huiyu_gui::core::common::named_overlay::MenuName::new(#name), x, y) }
+    });
+    let all_variants = specs.iter().map(|s| {
+        let ident = &s.ident;
+        quote! { Self::#ident }
+    });
+
+    let compile_assert = ui_path.map(|path| {
+        let checks = specs.iter().map(|s| {
+            let name = &s.name;
+            quote! {
+                ::huiyu_gui::core::common::named_overlay::assert_overlay_name_in_ui(
+                    ::std::include_str!(#path), #name);
+            }
+        });
+        quote! {
+            const _: () = {
+                #(#checks)*
+            };
+        }
+    });
+
+    let expanded = quote! {
+        #input
+
+        impl #impl_generics #enum_ident #ty_generics #where_clause {
+            /// 该浮层在 `.ui` 中声明的 `name`（只读，供日志/诊断）。
+            pub const fn as_str(self) -> &'static str {
+                match self { #(#as_str_arms,)* }
+            }
+            /// Dialog 强类型句柄；菜单变体返回 `None`。
+            pub const fn dialog_name(self)
+                -> Option<::huiyu_gui::core::common::named_overlay::DialogName> {
+                match self { #(#dialog_arms,)* }
+            }
+            /// ContextMenu 强类型句柄；Dialog 变体返回 `None`。
+            pub const fn menu_name(self)
+                -> Option<::huiyu_gui::core::common::named_overlay::MenuName> {
+                match self { #(#menu_arms,)* }
+            }
+            /// 显示 Dialog 变体（菜单变体为 no-op）。
+            pub fn show(self) {
+                match self { #(#show_arms,)* _ => {} }
+            }
+            /// 隐藏 Dialog 变体（菜单变体为 no-op）。
+            pub fn hide(self) {
+                match self { #(#hide_arms,)* _ => {} }
+            }
+            /// 切换 Dialog 显隐（菜单变体为 no-op）。
+            pub fn toggle(self) {
+                match self { #(#toggle_arms,)* _ => {} }
+            }
+            /// 在窗口坐标弹出菜单变体，返回是否命中；Dialog 变体返回 `false`。
+            pub fn popup(self, x: f32, y: f32) -> bool {
+                match self { #(#popup_arms,)* _ => false }
+            }
+            /// 全部声明的浮层句柄。
+            pub const ALL: &'static [Self] = &[#(#all_variants,)*];
+        }
+
+        #compile_assert
+    };
+    expanded.into()
+}
+
+// ============================================================================
 // advice.md §5.2 · `#[view]` 宏扩展的纯函数单测
 // ----------------------------------------------------------------------------
 // 本 crate 是 proc-macro crate，无法在测试里直接展开 `#[view]`——展开侧的行为由下游
@@ -2646,5 +2869,22 @@ mod view_default_and_init_tests {
             }
         "#;
         assert!(parse_file_has_on_init(impl_src, "V"));
+    }
+
+    /// **advice §27 · `#[state(default = "字面量")]`**：无需为 `#[state]` 字段另派生 `Default`。
+    #[test]
+    fn field_default_lit_reads_state_default_alias() {
+        let fields = named_fields(
+            r#"
+            pub struct V {
+                #[state(default = "Skin::Blue")]
+                pub active: Skin,
+            }
+            "#,
+        );
+        let f = fields.iter().next().unwrap();
+        assert_eq!(field_default_lit(&f.attrs).as_deref(), Some("Skin::Blue"));
+        assert!(syn::parse_str::<syn::Expr>("Skin::Blue").is_ok());
+        assert!(field_is_state(&f.attrs));
     }
 }

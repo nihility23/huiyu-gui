@@ -316,7 +316,10 @@ fn is_structural_tag(tag: &str) -> bool {
 /// `collect_state_declarations` 阶段被摘除）；但在布局测量/排布中必须与结构标签
 /// 一样不占宽高、不占 `space` 间距，否则会在控件之间留下 50px 空白并造成伪溢出。
 fn is_layout_void_tag(tag: &str) -> bool {
-    is_structural_tag(tag) || tag == "BehaviorAnimation"
+    is_structural_tag(tag)
+        || tag == "BehaviorAnimation"
+        // Tab 自消费的 header / 插槽模板标签：不进主布局流，避免模板子树被当成普通子件排布。
+        || matches!(tag, "TabItemLayout" | "TabLabelTemplate" | "TabLeading" | "TabTrailing")
 }
 
 /// 判断组件是否为 `Repeater` 的**模板锚点**（与 [`is_hidden_component`] 同为「自身不参与容器排布」的判据）。
@@ -897,7 +900,7 @@ fn note_flow_straggler(found: &mut Option<String>, main_start: f32, main_availab
 ///
 /// `straggler` = 摆放循环里记下的**首个整件落在容器主轴之外**的子件站点（`None` 表示只是末件
 /// 探出去一点），点名它是为了让作者一眼定位到该缩哪一件。
-fn warn_flow_overflow_once(parent: &Component, is_vertical: bool, main_used: f32, main_available: f32, straggler: Option<String>, has_weight: bool) {
+fn warn_flow_overflow_once(parent: &Component, is_vertical: bool, main_used: f32, main_available: f32, straggler: Option<String>, has_weight: bool, overflow_children: &[String]) {
     let key = flow_overflow_key(parent, is_vertical);
     let fresh = FLOW_OVERFLOW_WARNED
         .write()
@@ -909,9 +912,15 @@ fn warn_flow_overflow_once(parent: &Component, is_vertical: bool, main_used: f32
     let over = main_used - main_available;
     let axis = if is_vertical { "高度" } else { "宽度" };
     let site = component_site_label(parent);
+    let parent_id = parent.id;
     let straggler = match straggler {
         Some(child) => format!("，自子件 `{child}` 起整件已落在容器之外"),
         None => "（末件探出容器）".to_string(),
+    };
+    let children_list = if overflow_children.is_empty() {
+        String::new()
+    } else {
+        format!("；溢出子件清单：{}", overflow_children.join("、"))
     };
     // 带 `weight` 时溢出另有专有意涵：定长件已经把池子吃干，权重件领到的是 0 份额。
     let weight_hint = if has_weight {
@@ -919,11 +928,27 @@ fn warn_flow_overflow_once(parent: &Component, is_vertical: bool, main_used: f32
     } else {
         ""
     };
+    let shrink_hint = if shrink_overflow_enabled(parent) {
+        "；已启用 shrink-overflow，定长子件按可用空间等比收缩"
+    } else {
+        "——框架不会自动裁剪，溢出部分会压住后继兄弟或落到容器之外；需要滚动请改用 ScrollView，\
+         否则给子件定小尺寸、改用 weight 按剩余空间分配，或声明 shrink-overflow: true 等比收缩"
+    };
     warn!(
-        "{site} 的子件累计{axis} {main_used:.1} 超出容器可用{axis} {main_available:.1}\
-         （溢出 {over:.1}）{straggler}{weight_hint}——框架不会自动裁剪，溢出部分会压住后继兄弟\
-         或落到容器之外；需要滚动请改用 ScrollView，否则给子件定小尺寸或改用 weight 按剩余空间分配"
+        "{site}（父容器 id={parent_id}）的子件累计{axis} {main_used:.1} 超出容器可用{axis} {main_available:.1}\
+         （溢出 {over:.1}）{straggler}{children_list}{weight_hint}{shrink_hint}"
     );
+}
+
+/// 顺序流容器是否启用定长子件等比收缩（advice §21：`shrink-overflow: true`）。
+/// 仅收缩主轴上的显式定长子件，不改 `weight` / `match_parent` / `wrap_content` 语义。
+fn shrink_overflow_enabled(parent: &Component) -> bool {
+    parent.attributes.get("shrink-overflow").is_some_and(|v| match v {
+        AttrValue::Bool(b) => *b,
+        AttrValue::String(s) | AttrValue::Color(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1"),
+        AttrValue::Number(n, _) => *n != 0.0,
+        _ => false,
+    })
 }
 
 /// 顺序流容器求解「单个子件尺寸」所需的一次统计结果（从摆放循环里机械抽出的载体，
@@ -944,6 +969,8 @@ struct FlowSizes {
     total_weight_y: i32,
     match_parent_unit_width: f32,
     match_parent_unit_height: f32,
+    /// 定长子件主轴等比收缩系数（`1.0` = 不收缩；仅 `shrink-overflow: true` 且溢出时 < 1）。
+    shrink_main: f32,
 }
 
 /// 求解单个流式子件在容器内容区里的 `(宽, 高)`。
@@ -965,6 +992,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
         total_weight_y,
         match_parent_unit_width,
         match_parent_unit_height,
+        shrink_main,
     } = *s;
     // `available_*_without_border` 在改造前与 `available_*` 同值（边框已在上游扣掉），
     // 保留原名以免两条 `match_parent` 分支的算式与抽取前出现可读的差异。
@@ -982,7 +1010,8 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
         Some(AttrValue::Number(v, unit)) => {
             let px_value = resolve_number_px(*v, unit.as_deref(), available_width);
             if px_value.abs() > 0.0001 {
-                px_value
+                // 横向主轴且启用 shrink-overflow：定长件等比收缩以塞进容器（advice §21）。
+                if !is_vertical && shrink_main < 1.0 { px_value * shrink_main } else { px_value }
             } else if total_weight_x > 0 {
                 // 「主轴宽」加权占位必须与纵轴同一套比例语义。
                 //
@@ -1033,7 +1062,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
         Some(AttrValue::Number(v, unit)) => {
             let px_value = resolve_number_px(*v, unit.as_deref(), available_height);
             let h = if px_value.abs() > 0.0001 {
-                px_value
+                if is_vertical && shrink_main < 1.0 { px_value * shrink_main } else { px_value }
             } else if total_weight_y > 0 {
                 if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                     weight_available_height * (*w as f32) / (total_weight_y as f32)
@@ -1137,6 +1166,7 @@ fn wrapped_content_size(component: &Component, dimension: &str, available_width:
                     total_weight_y: 0,
                     match_parent_unit_width: 0.0,
                     match_parent_unit_height: 0.0,
+                    shrink_main: 1.0,
                 },
             )
         })
@@ -2208,6 +2238,23 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     
     // 把「量一个子件占多大」抽成 [`flow_child_size`]，摆放循环逐件调用它 —— 抽取是纯机械的，
     // 分支顺序、`debug!` 文案、除数（`parent.children.len()`）都不变，故非换行档逐位等价。
+    // advice §21：`shrink-overflow: true` 时按主轴定长总量与可用空间的比算出等比收缩系数；
+    // 未声明或没有溢出时恒为 1.0（既有页面逐位不变）。间距与权重/撑满件不参与收缩。
+    let shrink_main = if shrink_overflow_enabled(parent)
+        && (if is_vertical { total_weight_y == 0 && match_parent_count_y == 0 } else { total_weight_x == 0 && match_parent_count_x == 0 })
+    {
+        let fixed_main = if is_vertical { fixed_height } else { fixed_width };
+        let gap_total = space * non_floating_count.saturating_sub(1) as f32;
+        let content = fixed_main - gap_total;
+        let budget = (if is_vertical { available_height } else { available_width }) - gap_total;
+        if budget > 0.0 && content > budget {
+            (budget / content).clamp(0.1, 1.0)
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
     let flow_sizes = FlowSizes {
         is_vertical,
         depth,
@@ -2220,6 +2267,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         total_weight_y,
         match_parent_unit_width,
         match_parent_unit_height,
+        shrink_main,
     };
 
     // 换行档必须先知道所有子件的尺寸才能定行（摆放循环是一边量一边放），所以在循环前整体多量
@@ -2246,7 +2294,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // advice §4.5：摆放循环顺带记下**首个整件落在容器主轴之外**的子件站点（溢出的可读点名，
     // 见 [`warn_flow_overflow_once`]）。零额外测量 —— 只在「本件起点已越界」且尚未记过时才建串。
     let mut overflow_straggler: Option<String> = None;
-    
+    // advice §21：溢出子件清单（最多 5 条，仅在本件确实越过容器主轴时收集，零告警则零分配）。
+    let mut overflow_children: Vec<String> = Vec::new();
+
     for (i, child) in parent.children.iter().enumerate() {
         // 结构 tag（VisualState / VisualStateTransition / ImplicitAnimation）不建件、不占几何：
         // 推入零尺寸占位（保持与父 children 逐位 zip 对齐）且不推进 offset、不占流位——
@@ -2304,12 +2354,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         // advice §4.5：本件的主轴起点已在容器可用长度之外 ⇒ 它就是「第一个整件掉出框外」的那一件。
         // 换行档刻意不记（`main_start` 是**行内**起点、每行归零，语义对不上；且溢出已被分行消化）。
         if !wrap_active {
-            note_flow_straggler(
-                &mut overflow_straggler,
-                if is_vertical { flow_offset_y } else { flow_offset_x },
-                main_available,
-                child,
-            );
+            let main_start = if is_vertical { flow_offset_y } else { flow_offset_x };
+            note_flow_straggler(&mut overflow_straggler, main_start, main_available, child);
+            let main_size = if is_vertical { child_height } else { child_width };
+            if main_available > 0.0 && main_start + main_size > main_available + 1.0 && overflow_children.len() < 5 {
+                overflow_children.push(format!("{}({main_size:.0}px @ {main_start:.0}px)", component_site_label(child)));
+            }
         }
 
         // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
@@ -2361,6 +2411,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         };
         
         let mut child_result = locate_component(child, &child_context, i, depth);
+        // `shrink-overflow` 收缩的是「槽位」：`locate_component` 仍按子件自身声明的定长尺寸返回，
+        // 这里把结果盒同步到收缩后的槽位，避免「游标按 100 推进、控件仍画 120」的画点分叉。
+        if shrink_main < 1.0 {
+            child_result.width = child_width;
+            child_result.height = child_height;
+        }
         // 流内像素偏移（advice §5 ①）：`x` / `y` 对**流式子件**表示「相对流布局落点的偏移」，
         // 只平移本件与子树，**不推进主轴游标**（不占流位，兄弟仍按原顺序紧排）。
         // 与浮层的 `x`/`y`（`locate_floating` 里的绝对坐标）语义区分：浮层在上方
@@ -2423,7 +2479,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         if main_axis_bounded(parent, main_key) {
             let main_used = if is_vertical { offset_y } else { offset_x };
             if flow_overflow_over_main(main_used, main_available) > 0.0 {
-                warn_flow_overflow_once(parent, is_vertical, main_used, main_available, overflow_straggler, main_weight > 0);
+                warn_flow_overflow_once(parent, is_vertical, main_used, main_available, overflow_straggler, main_weight > 0, &overflow_children);
             }
         }
     }
@@ -4918,12 +4974,34 @@ Window {
         assert!(!table.contains(&height_key) && !table.contains(&width_key), "用例键必须从干净开始");
         drop(table);
 
-        warn_flow_overflow_once(&list, true, 500.0, 200.0, Some("Label".to_string()), false);
-        warn_flow_overflow_once(&list, true, 900.0, 200.0, None, true);
-        warn_flow_overflow_once(&list, false, 900.0, 200.0, None, true);
+        warn_flow_overflow_once(&list, true, 500.0, 200.0, Some("Label".to_string()), false, &[]);
+        warn_flow_overflow_once(&list, true, 900.0, 200.0, None, true, &[]);
+        warn_flow_overflow_once(&list, false, 900.0, 200.0, None, true, &[]);
         let table = FLOW_OVERFLOW_WARNED.read().unwrap_or_else(|p| p.into_inner());
         assert!(table.contains(&height_key), "首次溢出必须登记");
         assert!(table.contains(&width_key), "另一轴的溢出是独立站点，不该被高度档吃掉");
+    }
+
+    /// advice §21：`shrink-overflow: true` 对定长子件按可用主轴等比收缩，消除溢出。
+    #[test]
+    fn shrink_overflow_scales_fixed_children_to_fit() {
+        let dsl = r#"
+            HLayout { width: 200 height: 40 shrink-overflow: true
+                Label { width: 120 height: 30 }
+                Label { width: 120 height: 30 }
+            }
+        "#;
+        let comps = parse_layout(dsl);
+        let r = locate(&comps);
+        let kids = &r[0].children;
+        assert!((kids[0].width - 100.0).abs() < 0.01, "120*200/240 应为 100，实际 {}", kids[0].width);
+        assert!((kids[1].width - 100.0).abs() < 0.01);
+        assert!(kids[1].x + kids[1].width <= 200.01, "收缩后不得溢出父容器");
+        // 未声明 shrink-overflow 时保持原语义（逐位不变）
+        let plain = r#"HLayout { width: 200 height: 40 Label { width: 120 height: 30 } Label { width: 120 height: 30 } }"#;
+        let c2 = parse_layout(plain);
+        let r2 = locate(&c2);
+        assert_eq!(r2[0].children[0].width, 120.0);
     }
 
     /// 绑定文本 + `wrap_content`（ 短期档）。

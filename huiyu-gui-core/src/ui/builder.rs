@@ -106,6 +106,20 @@ impl UiBuilder {
 
 pub fn parse_color(value: &str) -> Option<Color> {
     let value = value.trim();
+    // 主题 token 是全仓唯一的颜色解析入口：任何颜色属性（color / background-color /
+    // border-color / box-shadow / colors / tint / 伪类色…）只要出现 `var(--token)`，
+    // 都在这里按当前运行期样式 token 表展开，业务层无需为每个属性单独写 token 解析。
+    // 未登记 token 时展开结果与原串相同 → 直接返回 None（不递归）。
+    if value.contains("var(--") {
+        let tokens = crate::ui::style_sheet::style_tokens();
+        let expanded = huiyu_gui_ui::tree::style::expand_token_refs(value, &tokens);
+        return if expanded != value { parse_color(&expanded) } else { None };
+    }
+    // CSS `color-mix(in srgb, <color> <pct>%, <color> [pct%])`：阴影 / 强调色半透明派生
+    // 不再需要业务层按皮肤手写十六进制（advice §4）。
+    if value.to_ascii_lowercase().starts_with("color-mix(") {
+        return parse_color_mix(value);
+    }
     if value.starts_with('#') {
         let hex = value.trim_start_matches('#');
         match hex.len() {
@@ -124,6 +138,31 @@ pub fn parse_color(value: &str) -> Option<Color> {
             }
             _ => None,
         }
+    } else if let Some(inner) = value
+        .strip_prefix("rgba(")
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| value.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')))
+    {
+        // CSS `rgb(r, g, b)` / `rgba(r, g, b, a)`：通道支持 0–255 数值或百分比，
+        // 使 `color-mix(in srgb, rgb(255,0,0) 25%, transparent)` 与 `var(--token)` 同口径可解析。
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() != 3 && parts.len() != 4 {
+            return None;
+        }
+        let channel = |p: &str| -> Option<u8> {
+            let p = p.trim();
+            let v = if let Some(pct) = p.strip_suffix('%') {
+                pct.trim().parse::<f32>().ok()? / 100.0 * 255.0
+            } else {
+                p.parse::<f32>().ok()?
+            };
+            Some(v.round().clamp(0.0, 255.0) as u8)
+        };
+        let r = channel(parts[0])?;
+        let g = channel(parts[1])?;
+        let b = channel(parts[2])?;
+        let a = if parts.len() == 4 { channel(parts[3])? } else { 255 };
+        Some(Color::rgba(r, g, b, a))
     } else {
         // 内置英文色名关键字全集（ReadMe 记录的那一套）。本函数是全仓库唯一的颜色解析实现：
         // widget_trait 通过 `pub(crate) use` 再导出本函数供各 widget 复用，widget_factory 与
@@ -148,6 +187,77 @@ pub fn parse_color(value: &str) -> Option<Color> {
             _ => None,
         }
     }
+}
+
+/// 解析 `color-mix(in srgb, <color> [pct%], <color> [pct%])`（sRGB 线性权重混合）。
+///
+/// 两个色各带可选百分比；只给一个百分比时另一色取 `100% - pct`，都不给时各 50%。
+/// 支持 `transparent` 作其中一色（用于 `var(--primary) 30%, transparent` 这类主题阴影）。
+/// 非 `srgb` 色彩空间或格式非法一律返回 `None`，不 panic、不猜色。
+fn parse_color_mix(value: &str) -> Option<Color> {
+    let inner = value.trim().strip_prefix("color-mix(")?.strip_suffix(')')?.trim();
+    let parts = split_top_level_commas(inner);
+    if parts.len() != 3 || !parts[0].trim().eq_ignore_ascii_case("in srgb") {
+        return None;
+    }
+    let parse_side = |raw: &str| -> Option<(Color, Option<f32>)> {
+        let raw = raw.trim();
+        // 末尾百分比：`#409EFF 30%` / `transparent 70%` / `var(--primary) 30%`（已展开）。
+        let (color_str, pct) = match raw.rsplit_once(char::is_whitespace) {
+            Some((c, p)) if p.ends_with('%') => (c.trim(), Some(p.trim_end_matches('%').parse::<f32>().ok()? / 100.0)),
+            _ => (raw, None),
+        };
+        Some((parse_color(color_str)?, pct))
+    };
+    let (c1, p1) = parse_side(parts[1])?;
+    let (c2, p2) = parse_side(parts[2])?;
+    let (w1, w2) = match (p1, p2) {
+        (Some(a), Some(b)) => (a / (a + b), b / (a + b)),
+        (Some(a), None) => (a, (1.0 - a).max(0.0)),
+        (None, Some(b)) => ((1.0 - b).max(0.0), b),
+        (None, None) => (0.5, 0.5),
+    };
+    // CSS Color 5 的 srgb 混合按预乘 alpha 做：透明一侧不把自身 RGB 混进结果。
+    // 否则 `color-mix(in srgb, var(--primary) 30%, transparent)` 会把透明黑混入，
+    // 主色被压暗成 (19,47,77)，而正确结果应是主色原 RGB + 30% alpha。
+    let a1 = (c1.alpha as f32 / 255.0) * w1;
+    let a2 = (c2.alpha as f32 / 255.0) * w2;
+    let alpha = (a1 + a2).clamp(0.0, 1.0);
+    let mix = |v1: u8, v2: u8| -> u8 {
+        if alpha <= 0.0 {
+            0
+        } else {
+            ((v1 as f32 * a1 + v2 as f32 * a2) / alpha)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        }
+    };
+    Some(Color::rgba(
+        mix(c1.red, c2.red),
+        mix(c1.green, c2.green),
+        mix(c1.blue, c2.blue),
+        (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+    ))
+}
+
+/// 按顶层逗号切分（忽略 `rgb(…)` / `var(…)` 等括号内部逗号）。
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
 }
 
 pub fn get_attr_string(component: &Component, key: &str) -> Option<String> {
@@ -214,4 +324,31 @@ pub fn get_attr_color_style(component: &Component, key: &str) -> Option<huiyu_gu
         _ => None,
     };
     raw.and_then(|s| crate::ui::gradient_util::parse_color_style(s))
+}
+
+#[cfg(test)]
+mod color_token_and_mix_tests {
+    use super::*;
+
+    #[test]
+    fn parse_color_expands_style_tokens_and_color_mix() {
+        let prev = crate::ui::style_sheet::style_tokens();
+        let mut tokens = huiyu_gui_ui::tree::style::StyleTokens::new();
+        tokens.insert("primary".into(), "#409EFF".into());
+        crate::ui::style_sheet::set_style_tokens(tokens);
+
+        assert_eq!(parse_color("var(--primary)"), Some(Color::rgb(0x40, 0x9E, 0xFF)));
+        assert_eq!(parse_color("var(--missing)"), None);
+        // color-mix(in srgb, var(--primary) 30%, transparent) ⇒ 主色 + 30% alpha
+        let mixed = parse_color("color-mix(in srgb, var(--primary) 30%, transparent)").unwrap();
+        assert_eq!((mixed.red, mixed.green, mixed.blue), (0x40, 0x9E, 0xFF));
+        assert_eq!(mixed.alpha, 77); // 0.30 * 255 ≈ 76.5
+        // 双色等权混合
+        let half = parse_color("color-mix(in srgb, #ff0000, #0000ff)").unwrap();
+        assert_eq!((half.red, half.green, half.blue, half.alpha), (128, 0, 128, 255));
+        // 顶层逗号切分不得被 var()/rgb() 内部逗号干扰
+        assert!(parse_color("color-mix(in srgb, rgb(255,0,0) 25%, transparent)").is_some());
+        assert_eq!(parse_color("color-mix(in lab, #ff0000, #0000ff)"), None);
+        crate::ui::style_sheet::set_style_tokens(prev);
+    }
 }
