@@ -416,30 +416,55 @@ impl SimpleSelector {
         (u32::from(self.id.is_some()), (self.classes.len() + self.attrs.len()) as u32, u32::from(self.tag.is_some()))
     }
 
-    fn matches(&self, comp: &Component) -> bool {
+    /// 按「运行期覆盖层优先、组件树次之」匹配选择器（advice #56）。
+    /// 覆盖层只参与匹配，不改写 `Component.attributes` ⇒ `{{}}` 绑定源跨整树重建完整保留。
+    fn matches_with(&self, comp: &Component, overrides: &RuntimeAttrOverrides) -> bool {
         if let Some(t) = &self.tag
             && &comp.tag != t {
                 return false;
             }
+        let have_id = override_attr(overrides, comp.id, "id")
+            .map(|s| s.to_string())
+            .or_else(|| match comp.attributes.get("id") {
+                Some(AttrValue::String(s)) => Some(s.clone()),
+                _ => None,
+            });
         if let Some(want_id) = &self.id
-            && !matches!(comp.attributes.get("id"), Some(AttrValue::String(s)) if s == want_id) {
+            && have_id.as_deref() != Some(want_id.as_str()) {
                 return false;
             }
         if !self.classes.is_empty() {
-            let have = comp_class_list(comp);
+            let have: Vec<String> = match override_attr(overrides, comp.id, "class") {
+                Some(s) => s.split_whitespace().map(|x| x.to_string()).collect(),
+                None => comp_class_list(comp).into_iter().map(|s| s.to_string()).collect(),
+            };
             if !self.classes.iter().all(|c| have.iter().any(|h| h == c)) {
                 return false;
             }
         }
         if !self.attrs.is_empty()
             && !self.attrs.iter().all(|(k, want)| {
-                comp.attributes.get(k).is_some_and(|v| attr_value_repr(v) == *want)
+                let have = override_attr(overrides, comp.id, k)
+                    .map(|s| s.to_string())
+                    .or_else(|| comp.attributes.get(k).map(attr_value_repr));
+                have.as_deref() == Some(want.as_str())
             })
         {
             return false;
         }
         true
     }
+}
+
+/// 运行期 `{{}}` 绑定求值出的选择器属性覆盖层：`widget_id → 属性名 → 字面值`（advice #56）。
+///
+/// 与直接写 `Component.attributes` 的区别：后者会把 `data-status: {{data_status}}` 冲成静态
+/// 字符串，使 `apply_layout_bindings` 整树重建时重新登记的 `attr_bindings` 永久丢掉该绑定；
+/// 覆盖层则让选择器匹配、换肤重放都看到运行期字面值，同时组件树始终是原始 DSL 重放源。
+pub type RuntimeAttrOverrides = HashMap<u64, HashMap<String, String>>;
+
+fn override_attr<'a>(overrides: &'a RuntimeAttrOverrides, id: u64, key: &str) -> Option<&'a str> {
+    overrides.get(&id).and_then(|m| m.get(key)).map(|s| s.as_str())
 }
 
 /// 解析选择器：空白分隔的后代链（右端为目标自身，左端为祖先）。返回 `None` 表示非法选择器。
@@ -538,18 +563,33 @@ struct Ancestor {
 }
 
 impl Ancestor {
-    fn of(comp: &Component) -> Self {
+    fn of_with(comp: &Component, overrides: &RuntimeAttrOverrides) -> Self {
+        let o = overrides.get(&comp.id);
+        let mut attrs: Vec<(String, String)> = comp.attributes.iter()
+            .filter(|(k, _)| !k.starts_with('@') && !ALL_STYLE_PROPS.contains(&k.as_str()) && *k != "class" && *k != "id")
+            .filter(|(k, _)| o.is_none_or(|m| !m.contains_key(*k)))
+            .map(|(k, v)| (k.clone(), attr_value_repr(v)))
+            .collect();
+        if let Some(o) = o {
+            for (k, v) in o {
+                if !k.starts_with('@') && !ALL_STYLE_PROPS.contains(&k.as_str()) && k != "class" && k != "id" {
+                    attrs.push((k.clone(), v.clone()));
+                }
+            }
+        }
         Self {
             tag: comp.tag.clone(),
-            id: match comp.attributes.get("id") {
-                Some(AttrValue::String(s)) => Some(s.clone()),
-                _ => None,
+            id: o.and_then(|m| m.get("id"))
+                .cloned()
+                .or_else(|| match comp.attributes.get("id") {
+                    Some(AttrValue::String(s)) => Some(s.clone()),
+                    _ => None,
+                }),
+            classes: match o.and_then(|m| m.get("class")) {
+                Some(s) => s.split_whitespace().map(|x| x.to_string()).collect(),
+                None => comp_class_list(comp).into_iter().map(|s| s.to_string()).collect(),
             },
-            classes: comp_class_list(comp).into_iter().map(|s| s.to_string()).collect(),
-            attrs: comp.attributes.iter()
-                .filter(|(k, _)| !k.starts_with('@') && !ALL_STYLE_PROPS.contains(&k.as_str()) && *k != "class" && *k != "id")
-                .map(|(k, v)| (k.clone(), attr_value_repr(v)))
-                .collect(),
+            attrs,
         }
     }
 
@@ -568,10 +608,15 @@ impl Ancestor {
     }
 }
 
-/// 以 `target` + `ancestors`（自近及远）匹配已解析的后代选择器。
-fn matches_chain(parts: &[SimpleSelector], target: &Component, ancestors: &[Ancestor]) -> bool {
+/// 以 `target` + `ancestors`（自近及远）匹配已解析的后代选择器（运行期覆盖层优先）。
+fn matches_chain_with(
+    parts: &[SimpleSelector],
+    target: &Component,
+    ancestors: &[Ancestor],
+    overrides: &RuntimeAttrOverrides,
+) -> bool {
     let Some((last, rest)) = parts.split_last() else { return false };
-    if !last.matches(target) {
+    if !last.matches_with(target, overrides) {
         return false;
     }
     let mut ancestor_idx = 0usize;
@@ -677,13 +722,25 @@ pub fn apply_styles_with_tokens(
     snap: &InlineStyleSnapshot,
     tokens: &StyleTokens,
 ) {
+    apply_styles_with_tokens_and_overrides(components, rules, active_group, snap, tokens, &RuntimeAttrOverrides::new());
+}
+
+/// 同上，但选择器匹配时优先读取运行期属性覆盖层（advice #56）。
+pub fn apply_styles_with_tokens_and_overrides(
+    components: &mut [Component],
+    rules: &[StyleRule],
+    active_group: Option<&str>,
+    snap: &InlineStyleSnapshot,
+    tokens: &StyleTokens,
+    overrides: &RuntimeAttrOverrides,
+) {
     if snap.is_empty() {
         // 单测 / 未建快照的调用：把当前树上的属性视作 inline 基线。
         let mut owned = InlineStyleSnapshot::new();
         capture_inline_styles(components, &mut owned);
-        apply_styles_rec(components, rules, active_group, &owned, &[], tokens);
+        apply_styles_rec(components, rules, active_group, &owned, &[], tokens, overrides);
     } else {
-        apply_styles_rec(components, rules, active_group, snap, &[], tokens);
+        apply_styles_rec(components, rules, active_group, snap, &[], tokens, overrides);
     }
 }
 
@@ -694,6 +751,7 @@ fn apply_styles_rec(
     snap: &InlineStyleSnapshot,
     ancestors: &[Ancestor],
     tokens: &StyleTokens,
+    overrides: &RuntimeAttrOverrides,
 ) {
     // 收集本层所有启用规则，按 (specificity, order) 稳定排序 —— 同层后者胜。
     let mut enabled: Vec<&StyleRule> = rules.iter().filter(|r| r.enabled_for(active_group)).collect();
@@ -703,7 +761,7 @@ fn apply_styles_rec(
         let mut important_winners: Vec<(String, AttrValue)> = Vec::new();
         for rule in &enabled {
             let Some(parts) = parse_selector(&rule.selector) else { continue };
-            if !matches_chain(&parts, comp, ancestors) {
+            if !matches_chain_with(&parts, comp, ancestors, overrides) {
                 continue;
             }
             for (k, v) in &rule.props {
@@ -775,9 +833,9 @@ fn apply_styles_rec(
             pseudo_map_mut(comp, &bucket).insert(inner, v);
         }
         let mut next_ancestors = Vec::with_capacity(ancestors.len() + 1);
-        next_ancestors.push(Ancestor::of(comp));
+        next_ancestors.push(Ancestor::of_with(comp, overrides));
         next_ancestors.extend(ancestors.iter().cloned());
-        apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors, tokens);
+        apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors, tokens, overrides);
     }
 }
 
@@ -835,17 +893,32 @@ pub fn apply_styles_at_path_with_tokens(
     snap: &InlineStyleSnapshot,
     tokens: &StyleTokens,
 ) -> bool {
+    apply_styles_at_path_with_tokens_and_overrides(
+        components, path, rules, active_group, snap, tokens, &RuntimeAttrOverrides::new(),
+    )
+}
+
+/// 同上，并附带运行期属性覆盖层（advice #56）。
+pub fn apply_styles_at_path_with_tokens_and_overrides(
+    components: &mut [Component],
+    path: &[usize],
+    rules: &[StyleRule],
+    active_group: Option<&str>,
+    snap: &InlineStyleSnapshot,
+    tokens: &StyleTokens,
+    overrides: &RuntimeAttrOverrides,
+) -> bool {
     let Some((_, prefix)) = path.split_last() else { return false };
     // `apply_styles_rec` 的 ancestors 是自近及远，故把自根向下的前缀反转。
     let mut ancestors = Vec::with_capacity(prefix.len());
     let mut cursor: &mut [Component] = components;
     for &idx in prefix {
         let Some(c) = cursor.get_mut(idx) else { return false };
-        ancestors.insert(0, Ancestor::of(c));
+        ancestors.insert(0, Ancestor::of_with(c, overrides));
         cursor = &mut c.children;
     }
     let Some(target) = component_at_path_mut(components, path) else { return false };
-    apply_styles_rec(std::slice::from_mut(target), rules, active_group, snap, &ancestors, tokens);
+    apply_styles_rec(std::slice::from_mut(target), rules, active_group, snap, &ancestors, tokens, overrides);
     true
 }
 
@@ -1370,6 +1443,51 @@ mod tests {
         assert!(matches!(
             component_at_path(&t, &path2).unwrap().attributes.get("border-color"),
             Some(AttrValue::Interpolation(s)) if s == "focus_color"
+        ));
+    }
+
+    /// advice #56：运行期覆盖层驱动属性选择器命中，但绝不改写 `Component.attributes`
+    /// 上的 `{{}}` 绑定源；祖先链与换肤重放同样读到覆盖值。
+    #[test]
+    fn runtime_attr_overrides_match_selectors_without_mutating_bindings() {
+        let (mut t, rules) = parse_rules(r##"
+            Style { selector: ".status-pill" color: "#888888" }
+            Style { selector: ".status-pill[data-status=ok]" color: "#2E7D32" }
+            Style { selector: "[data-theme=dark] .status-pill" padding: "2px" }
+            VLayout { data-theme: "dark"
+                HLayout {
+                    Label { class: "status-pill" data-status: {{data_status}} text: "200" }
+                    Label { class: "status-pill" data-status: "pending" text: "200" }
+                }
+            }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &StyleTokens::new());
+        let id = t[0].children[0].children[0].id;
+        let path = component_path(&t, id).unwrap();
+        assert_eq!(get(component_at_path(&t, &path).unwrap(), "color"), Some("#888888"));
+
+        let mut overrides = RuntimeAttrOverrides::new();
+        overrides.entry(id).or_default().insert("data-status".into(), "ok".into());
+        assert!(apply_styles_at_path_with_tokens_and_overrides(
+            &mut t, &path, &rules, None, &snap, &StyleTokens::new(), &overrides,
+        ));
+        let pill = component_at_path(&t, &path).unwrap();
+        assert_eq!(get(pill, "color"), Some("#2E7D32"), "覆盖层应命中 data-status=ok");
+        assert_eq!(get(pill, "padding"), Some("2px"), "祖先属性选择器仍命中");
+        assert!(matches!(
+            pill.attributes.get("data-status"),
+            Some(AttrValue::Interpolation(s)) if s == "data_status"
+        ), "绑定源不得被求值字面值冲掉");
+        assert_eq!(get(&t[0].children[0].children[1], "color"), Some("#888888"), "兄弟节点不受影响");
+
+        // 整树换肤重放同样消费覆盖层，且组件树中的绑定源保持不变。
+        apply_styles_with_tokens_and_overrides(&mut t, &rules, None, &snap, &StyleTokens::new(), &overrides);
+        assert_eq!(get(component_at_path(&t, &path).unwrap(), "color"), Some("#2E7D32"));
+        assert!(matches!(
+            component_at_path(&t, &path).unwrap().attributes.get("data-status"),
+            Some(AttrValue::Interpolation(s)) if s == "data_status"
         ));
     }
 }

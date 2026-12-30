@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use huiyu_gui_ui::tree::style::{
-    apply_styles_with_tokens, capture_inline_styles, expand_inline_style_tokens, extract_style_blocks, InlineStyleSnapshot,
-    StyleRule, StyleTokens,
+    apply_styles_with_tokens_and_overrides, capture_inline_styles,
+    expand_inline_style_tokens, extract_style_blocks, InlineStyleSnapshot, StyleRule, StyleTokens,
 };
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 
@@ -228,6 +228,7 @@ struct PrivateApplyCtx<'a> {
     active: Option<&'a str>,
     snap: &'a InlineStyleSnapshot,
     tokens: &'a StyleTokens,
+    overrides: &'a huiyu_gui_ui::tree::style::RuntimeAttrOverrides,
 }
 
 /// 在全局规则已应用的基础上，按作用域叠加私有规则（inline 恒胜，同层后者胜）。
@@ -271,7 +272,7 @@ fn apply_private_scoped(
         combined.extend(extra);
         combined.sort_by_key(|r| r.order);
         let owned: Vec<StyleRule> = combined.iter().map(|r| (*r).clone()).collect();
-        apply_styles_with_tokens(std::slice::from_mut(c), &owned, ctx.active, ctx.snap, ctx.tokens);
+        apply_styles_with_tokens_and_overrides(std::slice::from_mut(c), &owned, ctx.active, ctx.snap, ctx.tokens, ctx.overrides);
         apply_private_scoped(
             &mut c.children,
             ctx,
@@ -285,6 +286,14 @@ fn apply_private_scoped(
 
 /// 把当前样式规则应用到组件树，并按 [`style_tokens`] 展开 `var(--token)`（inline 恒胜，同层后者胜）。
 pub fn apply_to_tree(components: &mut [Component]) {
+    apply_to_tree_with_overrides(components, &huiyu_gui_ui::tree::style::RuntimeAttrOverrides::new());
+}
+
+/// 同上，但选择器匹配优先读取运行期属性覆盖层（advice #56）。
+pub fn apply_to_tree_with_overrides(
+    components: &mut [Component],
+    overrides: &huiyu_gui_ui::tree::style::RuntimeAttrOverrides,
+) {
     let rules = STYLE_RULES.read().unwrap().clone();
     let private = PRIVATE_RULES.read().unwrap().clone();
     let tokens = STYLE_TOKENS.read().unwrap().clone();
@@ -298,7 +307,7 @@ pub fn apply_to_tree(components: &mut [Component]) {
     let snap = INLINE_STYLES.read().unwrap().clone();
 
     if !rules.is_empty() {
-        apply_styles_with_tokens(components, &rules, active.as_deref(), &snap, &tokens);
+        apply_styles_with_tokens_and_overrides(components, &rules, active.as_deref(), &snap, &tokens, overrides);
     }
     if !private.is_empty() {
         let base: Vec<&StyleRule> = rules.iter().collect();
@@ -307,6 +316,7 @@ pub fn apply_to_tree(components: &mut [Component]) {
             active: active.as_deref(),
             snap: &snap,
             tokens: &tokens,
+            overrides,
         };
         apply_private_scoped(components, &ctx, &base, 0, &[], true);
     }
@@ -324,10 +334,23 @@ pub fn has_attribute_selectors() -> bool {
 
 /// 对组件树中 `path` 指向的节点及其子树重跑样式规则（advice #55）。
 ///
-/// 运行期 `{{}}` 绑定把 `data-status` 等属性回灌进 `view.components` 后调用本函数，
+/// 运行期 `{{}}` 绑定把 `data-status` 等属性回灌后调用本函数，
 /// 让 `[key=value]` 选择器按新字面值重新命中；全局规则走带真实祖先链的局部重放，
 /// 私有规则按与 [`apply_to_tree`] 相同的路径作用域叠加。inline 基线由 `INLINE_STYLES` 守护。
 pub fn reapply_styles_at_path(components: &mut [Component], path: &[usize]) -> bool {
+    reapply_styles_at_path_with_overrides(
+        components,
+        path,
+        &huiyu_gui_ui::tree::style::RuntimeAttrOverrides::new(),
+    )
+}
+
+/// 同上，但选择器匹配优先读取运行期属性覆盖层（advice #56）。
+pub fn reapply_styles_at_path_with_overrides(
+    components: &mut [Component],
+    path: &[usize],
+    overrides: &huiyu_gui_ui::tree::style::RuntimeAttrOverrides,
+) -> bool {
     if path.is_empty() || !has_attribute_selectors() {
         return false;
     }
@@ -337,13 +360,14 @@ pub fn reapply_styles_at_path(components: &mut [Component], path: &[usize]) -> b
     let active = ACTIVE_GROUP.read().unwrap().clone();
     let snap = INLINE_STYLES.read().unwrap().clone();
     let root_id = components.get(path[0]).map(|c| c.id).unwrap_or(0);
-    if !huiyu_gui_ui::tree::style::apply_styles_at_path_with_tokens(
+    if !huiyu_gui_ui::tree::style::apply_styles_at_path_with_tokens_and_overrides(
         components,
         path,
         &rules,
         active.as_deref(),
         &snap,
         &tokens,
+        overrides,
     ) {
         return false;
     }
@@ -362,6 +386,7 @@ pub fn reapply_styles_at_path(components: &mut [Component], path: &[usize]) -> b
             active: active.as_deref(),
             snap: &snap,
             tokens: &tokens,
+            overrides,
         };
         let base: Vec<&StyleRule> = rules.iter().collect();
         let mut extra: Vec<&StyleRule> = Vec::new();
@@ -380,7 +405,7 @@ pub fn reapply_styles_at_path(components: &mut [Component], path: &[usize]) -> b
             inherited.sort_by_key(|r| r.order);
             let owned: Vec<StyleRule> = inherited.iter().map(|r| (*r).clone()).collect();
             if let Some(target) = huiyu_gui_ui::tree::style::component_at_path_mut(components, path) {
-                apply_styles_with_tokens(std::slice::from_mut(target), &owned, ctx.active, ctx.snap, ctx.tokens);
+                apply_styles_with_tokens_and_overrides(std::slice::from_mut(target), &owned, ctx.active, ctx.snap, ctx.tokens, ctx.overrides);
             }
         }
         if let Some(target) = huiyu_gui_ui::tree::style::component_at_path_mut(components, path) {

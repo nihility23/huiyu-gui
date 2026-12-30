@@ -533,6 +533,16 @@ pub struct ViewInfo {
     ///
     /// 默认 `false` ⇒ 新建视图 / 搬表之后都会在下一次最小重放前重建（自愈优先于省事）。
     pub(crate) attr_index_ready: bool,
+    ///  advice #56：属性选择器依赖的运行期 `{{}}` 求值覆盖层（widget_id → 属性名 → 字面值）。
+    ///
+    /// 只参与选择器匹配与换肤重放，**绝不写回 `components`**；否则 `data-status: {{data_status}}`
+    /// 会被冲成静态串，`apply_layout_bindings` 整树重建重登 `attr_bindings` 时该绑定永久丢失。
+    /// 按 widget_id 建键（DSL 组件 id 稳定），故跨整树重建保留；摘件时按 id 清理。
+    pub(crate) runtime_selector_attrs: huiyu_gui_ui::tree::style::RuntimeAttrOverrides,
+    ///  advice #56：最近一次按运行期选择器覆盖层推给活件的样式值（widget_id → 样式键 → 值）。
+    /// 局部样式重算以此作 diff 基线而非 `view.components`——后者保留原始 `var(--token)` /
+    /// `{{}}` 形态、不含运行期命中结果，直接当基线会让「err → ok」这类回落零 diff。
+    pub(crate) runtime_style_applied: HashMap<u64, HashMap<String, String>>,
     ///  上次重建绑定索引时的 `style_tokens_version()`（换肤时用于作废旧 token 绑定快照）。
     pub(crate) token_stamp: u64,
     ///  **增量建件（M106·C）的烘值指纹账**：`widget_id → 上次推给该件的字面属性集`。
@@ -629,6 +639,8 @@ impl ViewInfo {
             bound_scalar_fields: HashSet::new(),
             field_stamp: HashMap::new(),
             attr_index_ready: false,
+            runtime_selector_attrs: huiyu_gui_ui::tree::style::RuntimeAttrOverrides::new(),
+            runtime_style_applied: HashMap::new(),
             token_stamp: crate::ui::style_sheet::style_tokens_version(),
             baked_fingerprints: HashMap::new(),
             list_data_cache: HashMap::new(),
@@ -835,6 +847,8 @@ impl Clone for ViewInfo {
             bound_scalar_fields: self.bound_scalar_fields.clone(),
             field_stamp: self.field_stamp.clone(),
             attr_index_ready: self.attr_index_ready,
+            runtime_selector_attrs: self.runtime_selector_attrs.clone(),
+            runtime_style_applied: self.runtime_style_applied.clone(),
             token_stamp: self.token_stamp,
             // 烘值指纹账同理随克隆沿用：`widget_registry` 是 `Arc` 共享的同一件表，
             // 本表描述的是那批**活体实例**推过的值，与视图快照是否被拷过无关。
@@ -2896,7 +2910,13 @@ impl WidgetFactory {
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         for view in view_registry.views.values_mut() {
             let mut styled = view.components.clone();
-            crate::ui::style_sheet::apply_to_tree(&mut styled);
+            crate::ui::style_sheet::apply_to_tree_with_overrides(&mut styled, &view.runtime_selector_attrs);
+            // 同步运行期选择器样式账，供后续 `refresh_selector_styles` 正确 diff 回落。
+            let mut applied = HashMap::new();
+            for c in &styled {
+                Self::collect_styles(c, &mut applied);
+            }
+            view.runtime_style_applied = applied;
             let mut changes: Vec<(u64, String, String)> = Vec::new();
             fn collect(
                 old: &[Component],
@@ -4840,6 +4860,8 @@ impl WidgetFactory {
             // 增量指纹账同理作废：本路径下面建的是全新实例，旧账描述的是已销毁对象推过的值。
             // 不清也不会错（实例新烘的值本就等于树里的值），只是残留一堆查无此件的条目。
             view_info.baked_fingerprints.clear();
+            // 整树重建换新实例：上次推给旧件的样式账作废，下一拍选择器重算按当前树重新对齐。
+            view_info.runtime_style_applied.clear();
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             let mut bg_map = HashMap::new();
@@ -5329,6 +5351,8 @@ impl WidgetFactory {
                 view_info.tree_data_cache.retain(|wid, _| !gone(*wid));
                 view_info.table_data_cache.retain(|wid, _| !gone(*wid));
                 view_info.baked_fingerprints.retain(|wid, _| !gone(*wid));
+                view_info.runtime_selector_attrs.retain(|wid, _| !gone(*wid));
+                view_info.runtime_style_applied.retain(|wid, _| !gone(*wid));
             }
 
             // ---- 2) survivor：刷几何 + 按指纹重烘值 ----
@@ -7562,30 +7586,34 @@ impl WidgetFactory {
         path: &[usize],
         out: &mut HashMap<u64, HashMap<String, String>>,
     ) {
-        use huiyu_gui_ui::tree::style::current_style_values;
         let Some(comp) = huiyu_gui_ui::tree::style::component_at_path(components, path) else { return };
-        fn collect(comp: &huiyu_gui_ui::tree::tokenizer::Component, out: &mut HashMap<u64, HashMap<String, String>>) {
-            out.insert(comp.id, current_style_values(comp));
-            for c in &comp.children {
-                collect(c, out);
-            }
-        }
-        collect(comp, out);
+        Self::collect_styles(comp, out);
     }
 
-    /// advice #55：运行期 `{{}}` 绑定回灌改写了 `[key=value]` 属性选择器依赖的
-    /// `data-*` / `class` 等属性后，把求值结果回写 `view.components`（供后续换肤重放），
-    /// 局部重跑样式规则，并把命中的样式属性 diff 下发活件。
+    fn collect_styles(
+        comp: &huiyu_gui_ui::tree::tokenizer::Component,
+        out: &mut HashMap<u64, HashMap<String, String>>,
+    ) {
+        use huiyu_gui_ui::tree::style::current_style_values;
+        out.insert(comp.id, current_style_values(comp));
+        for c in &comp.children {
+            Self::collect_styles(c, out);
+        }
+    }
+
+    /// advice #55/#56：运行期 `{{}}` 绑定回灌改写了 `[key=value]` 属性选择器依赖的
+    /// `data-*` / `class` 等属性后，局部重跑样式规则，并把命中的样式属性 diff 下发活件。
     ///
     /// 设计要点：
-    /// - 仅在 `updates` 非空且存在属性选择器规则时进入（绝大多数视图零开销早退）；
-    /// - 按真实路径重算（`reapply_styles_at_path`），保留祖先链与 inline 基线（advice #54），
-    ///   不冲掉 `{{}}` 样式绑定，也不把 `var(--token)` 覆盖进 `view.components`（advice #53）；
+    /// - 求值字面值只登记进 `view.runtime_selector_attrs` 覆盖层，**绝不写 `view.components`**：
+    ///   组件树是 `var(--token)`（advice #53）与 `{{}}` 绑定（advice #56）的唯一重放源，
+    ///   一旦被字面值覆盖，`apply_layout_bindings` 整树重建重登 `attr_bindings` 会永久丢绑定；
+    /// - 在 `view.components` 的克隆上按真实路径重算（`reapply_styles_at_path_with_overrides`），
+    ///   保留祖先链与 inline 基线（advice #54），换肤重放同用覆盖层 ⇒ 连续换肤不丢运行期状态；
     /// - 锁序：`VIEW_REGISTRY` 写锁 → `widget_registry` 锁，与 `reapply_styles_to_live_views` 同序；
     ///   本函数只在绑定重放**释放 widget 锁之后**调用，避免 widget → VIEW 反序。
     fn refresh_selector_styles(view_id: ViewId, updates: &[(u64, String, String)]) {
         use huiyu_gui_ui::tree::style::widget_attr_for_style_prop;
-        use huiyu_gui_ui::tree::tokenizer::AttrValue;
         if updates.is_empty() {
             return;
         }
@@ -7594,9 +7622,10 @@ impl WidgetFactory {
         let mut touched: Vec<Vec<usize>> = Vec::new();
         for (wid, attr, value) in updates {
             let Some(path) = huiyu_gui_ui::tree::style::component_path(&view.components, *wid) else { continue };
-            if let Some(comp) = huiyu_gui_ui::tree::style::component_at_path_mut(&mut view.components, &path) {
-                comp.attributes.insert(attr.clone(), AttrValue::String(value.clone()));
-            }
+            view.runtime_selector_attrs
+                .entry(*wid)
+                .or_default()
+                .insert(attr.clone(), value.clone());
             touched.push(path);
         }
         if touched.is_empty() {
@@ -7605,21 +7634,26 @@ impl WidgetFactory {
         // 浅层优先：父节点重放先于子节点，避免子节点属性被父的重算结果覆盖。
         touched.sort_by_key(|p| p.len());
         touched.dedup();
-        let mut changes: Vec<(u64, String, String)> = Vec::new();
+        let mut styled = view.components.clone();
         for path in &touched {
-            let mut before = HashMap::new();
-            Self::styles_in_subtree(&view.components, path, &mut before);
-            crate::ui::style_sheet::reapply_styles_at_path(&mut view.components, path);
-            let mut after = HashMap::new();
-            Self::styles_in_subtree(&view.components, path, &mut after);
-            for (id, after_map) in &after {
-                let before_map = before.get(id);
-                for (key, val) in after_map {
-                    if before_map.and_then(|m| m.get(key)) != Some(val) {
-                        changes.push((*id, key.clone(), val.clone()));
-                    }
+            crate::ui::style_sheet::reapply_styles_at_path_with_overrides(
+                &mut styled, path, &view.runtime_selector_attrs,
+            );
+        }
+        // 以「上次推给活件的运行期样式」为基线逐项 diff（含 err→ok 回落），再刷新账本。
+        let mut after_all = HashMap::new();
+        for path in &touched {
+            Self::styles_in_subtree(&styled, path, &mut after_all);
+        }
+        let mut changes: Vec<(u64, String, String)> = Vec::new();
+        for (id, after_map) in &after_all {
+            let before_map = view.runtime_style_applied.get(id);
+            for (key, val) in after_map {
+                if before_map.and_then(|m| m.get(key)) != Some(val) {
+                    changes.push((*id, key.clone(), val.clone()));
                 }
             }
+            view.runtime_style_applied.insert(*id, after_map.clone());
         }
         if changes.is_empty() {
             return;
@@ -11165,9 +11199,15 @@ impl WidgetFactory {
                 continue;
             }
 
-            // hidden 组件：不创建控件、不注册事件/绑定、不递归子树（display:none 全链路截断，
-            // 布局层已推零尺寸空占位保证与 components 逐位 zip 对齐，此处直接跳过即可）。
+            // hidden 组件：不创建控件、不派发事件（display:none 全链路截断，布局层已推
+            // 零尺寸空占位保证与 components 逐位 zip 对齐），但**仍须登记它的 {{}} 绑定**：
+            // 如 `hidden: {{meta_text == ""}}` 的状态徽标初始隐藏，若跳过登记，转为可见后
+            // `text: {{status_label}}` / `data-status: {{data_status}}` 永远推不到该控件（advice #56）。
             if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
+                Self::register_hidden_subtree_bindings(
+                    std::slice::from_ref(component), registry, callback_handlers, bindings,
+                    reverse_bindings, options_bindings, attr_bindings, layout_bindings,
+                );
                 continue;
             }
             
@@ -11258,106 +11298,10 @@ impl WidgetFactory {
                         }
             }
             
-            for (attr_name, attr_value) in &component.attributes {
-                if let Some(event_name) = attr_name.strip_prefix('@') {
-                    // 特殊处理 @filter-method：映射为 EventType::Filter 回调
-                    if event_name == "filter-method" {
-                        if let AttrValue::String(handler) = attr_value {
-                            callback_handlers.insert((layout.id, EventType::Filter), handler.clone());
-                            tracing::debug!("Registered Filter handler for widget id={}: {}", layout.id, handler);
-                            // 同时在 Select 上设置 filter_method 字段
-                            if let Some(widget_ptr) = registry.get(layout.id)
-                                && let Ok(mut w) = widget_ptr.lock() {
-                                    w.set_attr("filter-method", handler);
-                                }
-                        }
-                    } else if let Some(event_type) = EventType::from_dsl(event_name)
-                        && let AttrValue::String(handler) = attr_value {
-                            callback_handlers.insert((layout.id, event_type), handler.clone());
-                            tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, layout.id, handler);
-                            // 全局快捷键（应用内）：额外登记到注册表，使 dispatch_global_key
-                            // 能在「无组件聚焦」时向该 id 派发事件（普通 @keydown 仅走聚焦输入框）。
-                            match event_type {
-                                EventType::GlobalKeyDown => registry.mark_global_keydown(layout.id),
-                                EventType::GlobalKeyUp => registry.mark_global_keyup(layout.id),
-                                _ => {}
-                            }
-                        }
-                }
-                
-                if let AttrValue::Interpolation(field_name) = attr_value {
-                    // advice #33：`Tab { pages: {{field}} }` 声明式页集合走数据通道（同 options/data/model），
-                    // 不落 attr_bindings（Tab 没有名为 pages 的字面属性）。
-                    if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
-                        options_bindings.push((field_name.clone(), layout.id));
-                        tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
-                    } else if Self::is_layout_attr(attr_name) {
-                        // 布局类属性（width/height/padding/margin/x/y/weight 等）走独立通道：
-                        // 它们被 locate 在构建前消费，不能当作普通 widget 字段绑定（后者经
-                        // set_widget_attr 仅改控件自身矩形、不重排父/兄弟），登记到 layout_bindings。
-                        let list = layout_bindings.entry(layout.id).or_default();
-                        let pair = (attr_name.clone(), field_name.clone());
-                        if !list.contains(&pair) {
-                            list.push(pair);
-                        }
-                        tracing::debug!("Registered layout binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
-                    } else {
-                        bindings.insert(field_name.clone(), layout.id);
-                        reverse_bindings.insert(layout.id, field_name.clone());
-                        // 记录属性绑定：widget_id -> [(attr_name, field_name)]
-                        attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), field_name.clone()));
-                        // 绑定文本×wrap_content×Label/Button 额外进布局通道，
-                        // 供 `apply_layout_bindings` 将解析后的字符串烘回组件树 ⇒ locate 真测量宽。
-                        // attr_bindings 仍保留（运行期文本显示不回退），两者不互斥。
-                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
-                            Self::push_layout_binding(layout_bindings, layout.id, attr_name, field_name);
-                        }
-                        tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
-                    }
-                }
-                // `{{表达式}}`（`AttrValue::Expression`）与纯字段绑定共用同一套登记表，
-                // 但**不入** `bindings`/`reverse_bindings`——那两张是「字段名 → 控件」反查表，
-                // 一条表达式可同时依赖多个字段，塞进去会让任一字段变更都误命中该控件。
-                // 入表文本统一包回 `{{}}`（见 [`Self::wrap_expr_binding`]），表类型一字不改。
-                if let AttrValue::Expression(expr) = attr_value
-                    && let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
-                        if Self::is_layout_attr(attr_name) {
-                            let list = layout_bindings.entry(layout.id).or_default();
-                            let pair = (attr_name.clone(), wrapped);
-                            if !list.contains(&pair) {
-                                list.push(pair);
-                            }
-                            tracing::debug!("Registered layout expression binding: {expr} -> widget id={} (attr={})", layout.id, attr_name);
-                        } else {
-                            attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), wrapped.clone()));
-                            // 表达式文本同样属于绑定形态 ⇒ wrap_content 候选额外进布局通道。
-                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
-                                Self::push_layout_binding(layout_bindings, layout.id, attr_name, &wrapped);
-                            }
-                            tracing::debug!("Registered expression binding: {expr} -> widget id={} (attr={})", layout.id, attr_name);
-                        }
-                    }
-                // 反引号 `...` 模板：内含 {{field}} 时才登记为单向属性绑定；
-                // 纯静态文本（无 {{}}）无需绑定，初值已由 get_attr_string 直接写入。
-                if let AttrValue::Template(tmpl) = attr_value
-                    && tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
-                        if Self::is_layout_attr(attr_name) {
-                            let list = layout_bindings.entry(layout.id).or_default();
-                            let pair = (attr_name.clone(), tmpl.clone());
-                            if !list.contains(&pair) {
-                                list.push(pair);
-                            }
-                            tracing::debug!("Registered layout template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
-                        } else {
-                            attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                            // 模板与字面插值同形态 ⇒ wrap_content 候选额外进布局通道。
-                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
-                                Self::push_layout_binding(layout_bindings, layout.id, attr_name, tmpl);
-                            }
-                            tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
-                        }
-                    }
-            }
+            Self::register_attr_bindings_for_component(
+                component, layout.id, registry, callback_handlers, bindings,
+                reverse_bindings, options_bindings, attr_bindings, layout_bindings,
+            );
             
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
@@ -11637,6 +11581,9 @@ impl WidgetFactory {
                             }
                         }
                     }
+                if let Some(tmpl) = Self::quoted_interpolation_expr(attr_name, attr_value) {
+                    attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl));
+                }
             }
 
             // Badge 子组件由 Badge 内部持有并经 id 转发 Click 事件，
@@ -11669,6 +11616,153 @@ impl WidgetFactory {
         let pair = (attr_name.to_string(), expr.to_string());
         if !list.contains(&pair) {
             list.push(pair);
+        }
+    }
+
+    /// advice #56：双引号字符串里写 `color: "{{status_fg}}"` / `background-color: "{{status_bg}}"`
+    /// 时，tokenizer 产 `AttrValue::String`（而非 Interpolation/Template），此前从不登记为绑定，
+    /// 活件样式属性插值因此全量/最小两条重放路径都不下发。与反引号模板同口径登记单向属性绑定，
+    /// 求值经 `eval_binding_expr` → `resolve_expr_style_tokens` 展开 `var(--token)`。
+    fn quoted_interpolation_expr(attr_name: &str, attr_value: &AttrValue) -> Option<String> {
+        if matches!(attr_name, "options" | "data" | "model" | "pages") || Self::is_layout_attr(attr_name) {
+            return None;
+        }
+        match attr_value {
+            AttrValue::String(s) if s.contains("{{") => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// 单个组件的属性/事件绑定登记（主递归与隐藏子树共用唯一出口，避免两处漂移）。
+    #[allow(clippy::too_many_arguments)]
+    fn register_attr_bindings_for_component(
+        component: &Component,
+        id: u64,
+        registry: &mut WidgetRegistry,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut Vec<(String, u64)>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for (attr_name, attr_value) in &component.attributes {
+            if let Some(event_name) = attr_name.strip_prefix('@') {
+                if event_name == "filter-method" {
+                    if let AttrValue::String(handler) = attr_value {
+                        callback_handlers.insert((id, EventType::Filter), handler.clone());
+                        tracing::debug!("Registered Filter handler for widget id={}: {}", id, handler);
+                        if let Some(widget_ptr) = registry.get(id)
+                            && let Ok(mut w) = widget_ptr.lock() {
+                                w.set_attr("filter-method", handler);
+                            }
+                    }
+                } else if let Some(event_type) = EventType::from_dsl(event_name)
+                    && let AttrValue::String(handler) = attr_value {
+                        callback_handlers.insert((id, event_type), handler.clone());
+                        tracing::debug!("Registered {:?} handler for widget id={}: {}", event_type, id, handler);
+                        match event_type {
+                            EventType::GlobalKeyDown => registry.mark_global_keydown(id),
+                            EventType::GlobalKeyUp => registry.mark_global_keyup(id),
+                            _ => {}
+                        }
+                    }
+            }
+
+            if let AttrValue::Interpolation(field_name) = attr_value {
+                // advice #33：`Tab { pages: {{field}} }` 走数据通道，不落 attr_bindings。
+                if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
+                    options_bindings.push((field_name.clone(), id));
+                    tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, id, attr_name);
+                } else if Self::is_layout_attr(attr_name) {
+                    Self::push_layout_binding(layout_bindings, id, attr_name, field_name);
+                    tracing::debug!("Registered layout binding: {} -> widget id={} (attr={})", field_name, id, attr_name);
+                } else {
+                    bindings.insert(field_name.clone(), id);
+                    reverse_bindings.insert(id, field_name.clone());
+                    attr_bindings.entry(id).or_default().push((attr_name.clone(), field_name.clone()));
+                    if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                        Self::push_layout_binding(layout_bindings, id, attr_name, field_name);
+                    }
+                    tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, id, attr_name);
+                }
+            }
+            if let AttrValue::Expression(expr) = attr_value
+                && let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
+                    if Self::is_layout_attr(attr_name) {
+                        Self::push_layout_binding(layout_bindings, id, attr_name, &wrapped);
+                        tracing::debug!("Registered layout expression binding: {expr} -> widget id={} (attr={})", id, attr_name);
+                    } else {
+                        attr_bindings.entry(id).or_default().push((attr_name.clone(), wrapped.clone()));
+                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                            Self::push_layout_binding(layout_bindings, id, attr_name, &wrapped);
+                        }
+                        tracing::debug!("Registered expression binding: {expr} -> widget id={} (attr={})", id, attr_name);
+                    }
+                }
+            if let AttrValue::Template(tmpl) = attr_value
+                && tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
+                    if Self::is_layout_attr(attr_name) {
+                        Self::push_layout_binding(layout_bindings, id, attr_name, tmpl);
+                        tracing::debug!("Registered layout template binding: {:?} -> widget id={} (attr={})", tmpl, id, attr_name);
+                    } else {
+                        attr_bindings.entry(id).or_default().push((attr_name.clone(), tmpl.clone()));
+                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                            Self::push_layout_binding(layout_bindings, id, attr_name, tmpl);
+                        }
+                        tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, id, attr_name);
+                    }
+                }
+            // advice #56：`color: "{{field}}"` 这类双引号样式插值也须纳入绑定表。
+            if let Some(tmpl) = Self::quoted_interpolation_expr(attr_name, attr_value) {
+                attr_bindings.entry(id).or_default().push((attr_name.clone(), tmpl));
+            }
+        }
+    }
+
+    /// 初始隐藏子树的绑定登记（advice #56）：不建控件、不注册事件回调，只把 `{{}}` 属性 /
+    /// 布局绑定按相同 id 登记进表，使 `hidden` 由假变真（显示）时重放能立刻送达。
+    #[allow(clippy::too_many_arguments)]
+    fn register_hidden_subtree_bindings(
+        components: &[Component],
+        registry: &mut WidgetRegistry,
+        callback_handlers: &mut HashMap<(u64, EventType), String>,
+        bindings: &mut HashMap<String, u64>,
+        reverse_bindings: &mut HashMap<u64, String>,
+        options_bindings: &mut Vec<(String, u64)>,
+        attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+    ) {
+        for component in components {
+            let id = component.id;
+            Self::register_attr_bindings_for_component(
+                component, id, registry, callback_handlers, bindings,
+                reverse_bindings, options_bindings, attr_bindings, layout_bindings,
+            );
+            if component.children.is_empty() {
+                continue;
+            }
+            match component.tag.as_str() {
+                "ScrollView" => Self::register_scrollview_inner_bindings(
+                    &component.children, bindings, reverse_bindings, options_bindings,
+                    callback_handlers, attr_bindings, layout_bindings,
+                ),
+                "Badge" => Self::register_badge_inner_bindings(
+                    &component.children, bindings, reverse_bindings, options_bindings,
+                    callback_handlers, attr_bindings,
+                ),
+                "Dialog" | "Drawer" | "FloatLayout" | "Splitter" | "Tab" => Self::register_dialog_inner_bindings(
+                    RegisterDialogInnerBindingsArgs {
+                        components: &component.children, bindings, reverse_bindings,
+                        options_bindings, callback_handlers, attr_bindings, layout_bindings,
+                        include_click: true,
+                    },
+                ),
+                _ => Self::register_hidden_subtree_bindings(
+                    &component.children, registry, callback_handlers, bindings,
+                    reverse_bindings, options_bindings, attr_bindings, layout_bindings,
+                ),
+            }
         }
     }
 
@@ -11908,6 +12002,9 @@ impl WidgetFactory {
                             }
                         }
                     }
+                if let Some(tmpl) = Self::quoted_interpolation_expr(attr_name, attr_value) {
+                    attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl));
+                }
             }
 
             // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记；Repeater 委托子节点不下探（同上）。
@@ -11965,8 +12062,11 @@ impl WidgetFactory {
                 // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
                 if let AttrValue::Template(tmpl) = attr_value
                     && tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
-                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                    }
+                    attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                }
+                if let Some(tmpl) = Self::quoted_interpolation_expr(attr_name, attr_value) {
+                    attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl));
+                }
             }
 
             // 递归处理子组件（Repeater 委托子节点不下探，同其余内层登记器）
@@ -22292,14 +22392,19 @@ mod advice55_attr_selector_tests {
             ((136, 136, 136, 255), Some((240, 240, 240, 255))),
             "兄弟节点不受影响"
         );
-        // 组件树也须回灌字面值，供后续换肤重放继续命中同一规则。
+        // 运行期字面值进覆盖层供换肤重放；组件树仍保留 {{}} 绑定源（advice #56）。
         {
             let views = VIEW_REGISTRY.read().unwrap();
-            let path = huiyu_gui_ui::tree::style::component_path(&views.get(vid).unwrap().components, pill_id).unwrap();
-            let c = huiyu_gui_ui::tree::style::component_at_path(&views.get(vid).unwrap().components, &path).unwrap();
+            let vi = views.get(vid).unwrap();
+            assert_eq!(
+                vi.runtime_selector_attrs.get(&pill_id).and_then(|m| m.get("data-status")).map(|s| s.as_str()),
+                Some("err")
+            );
+            let path = huiyu_gui_ui::tree::style::component_path(&vi.components, pill_id).unwrap();
+            let c = huiyu_gui_ui::tree::style::component_at_path(&vi.components, &path).unwrap();
             assert_eq!(
                 c.attributes.get("data-status").map(huiyu_gui_ui::tree::style::attr_value_repr).as_deref(),
-                Some("err")
+                Some("{{data_status}}")
             );
         }
 
@@ -22312,6 +22417,197 @@ mod advice55_attr_selector_tests {
             "最小重放改回 ok 后应回落默认规则"
         );
 
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+
+    /// advice #56：首屏全量重放 + 布局绑定整树重建之后，`data-status: {{data_status}}`
+    /// 必须仍在 `attr_bindings` 里，回调收尾最小重放才能推它并重算属性选择器。
+    #[tokio::test]
+    async fn min_replay_keeps_selector_binding_across_layout_rebuild() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".status-pill" color: "#888888" background-color: "#f0f0f0" }
+            Style { selector: ".status-pill[data-status=ok]" color: "#2E7D32" background-color: "#E8F5E9" }
+            HLayout {
+                Label {
+                    class: "status-pill"
+                    data-status: {{data_status}}
+                    text: {{status_label}}
+                }
+                Label { text: "侧栏" hidden: {{show_extra}} }
+            }
+        "##);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        let pill_id = 9_560_002u64;
+        comps[0].id = 9_560_001u64;
+        comps[0].children[0].id = pill_id;
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+
+        let fields = Arc::new(Mutex::new(HashMap::from([
+            ("data_status".into(), String::new()),
+            ("status_label".into(), String::new()),
+            ("show_extra".into(), "0".into()),
+        ])));
+        let view: Box<dyn View> = Box::new(StatusView { fields: fields.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice56".into(), "ui/__advice56".into(), view, comps, layouts,
+        ).await;
+
+        // 复刻窗口视图注册收尾：全量属性重放 + 布局绑定重排（整树重建）。
+        WidgetFactory::apply_attr_bindings(vid).await;
+        WidgetFactory::apply_layout_bindings(vid).await;
+        {
+            let views = VIEW_REGISTRY.read().unwrap();
+            let vi = views.get(vid).unwrap();
+            assert!(
+                vi.attr_bindings.get(&pill_id).is_some_and(|list| list.iter().any(|(k, _)| k == "data-status")),
+                "整树重建后 data-status 绑定不得丢失"
+            );
+            let path = huiyu_gui_ui::tree::style::component_path(&vi.components, pill_id).unwrap();
+            let c = huiyu_gui_ui::tree::style::component_at_path(&vi.components, &path).unwrap();
+            assert_eq!(
+                c.attributes.get("data-status").map(huiyu_gui_ui::tree::style::attr_value_repr).as_deref(),
+                Some("{{data_status}}"),
+                "选择器运行期求值不得冲掉组件树上的 {{}} 绑定源"
+            );
+        }
+
+        // 点击「发送」：模型切到 ok，仅走回调收尾最小重放。
+        fields.lock().unwrap().insert("data_status".into(), "ok".into());
+        fields.lock().unwrap().insert("status_label".into(), "200 OK".into());
+        fields.lock().unwrap().insert("show_extra".into(), "1".into());
+        let min = WidgetFactory::apply_attr_bindings_min(vid).await;
+        assert!(min.applied);
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), pill_id),
+            ((46, 125, 50, 255), Some((232, 245, 233, 255))),
+            "最小重放推 data-status=ok 后应命中绿色属性选择器"
+        );
+
+        // 换肤重放须继续命中同一运行期状态。
+        crate::ui::style_sheet::set_style_tokens(crate::ui::style_sheet::style_tokens());
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), pill_id),
+            ((46, 125, 50, 255), Some((232, 245, 233, 255))),
+            "换肤重放后仍须保持绿色属性选择器命中"
+        );
+
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+
+    /// advice #56：双引号样式属性插值 `color: "{{fg}}"` 纳入绑定重放并展开 `var(--token)`。
+    #[tokio::test]
+    async fn quoted_style_attr_interpolation_replays_and_expands_tokens() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+        crate::ui::style_sheet::set_style_tokens(huiyu_gui_ui::tree::style::StyleTokens::from([
+            ("ok-fg".into(), "#2E7D32".into()),
+        ]));
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            VLayout {
+                Label { text: "200 OK" color: "{{fg}}" background-color: "{{bg}}" }
+            }
+        "##);
+        let label_id = 9_560_102u64;
+        comps[0].id = 9_560_101u64;
+        comps[0].children[0].id = label_id;
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let fields = Arc::new(Mutex::new(HashMap::from([
+            ("fg".into(), "var(--ok-fg)".into()),
+            ("bg".into(), "#E8F5E9".into()),
+        ])));
+        let view: Box<dyn View> = Box::new(StatusView { fields: fields.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice56_style".into(), "ui/__advice56_style".into(), view, comps, layouts,
+        ).await;
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), label_id),
+            ((46, 125, 50, 255), Some((232, 245, 233, 255))),
+            "双引号样式插值须经重放下发并展开 var(--token)"
+        );
+        fields.lock().unwrap().insert("bg".into(), "#FEF0F0".into());
+        WidgetFactory::apply_attr_bindings_min(vid).await;
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), label_id),
+            ((46, 125, 50, 255), Some((254, 240, 240, 255))),
+            "最小重放同样须下发样式属性插值"
+        );
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+
+    /// advice #56：初始 `hidden` 为真时，隐藏组件上的 `{{}}` 绑定也必须登记，
+    /// 否则等 `hidden` 翻假、控件被创建出来后，`text` / `data-status` 永远推不到它。
+    #[tokio::test]
+    async fn initially_hidden_component_keeps_attr_bindings_for_reveal() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".status-pill" color: "#888888" }
+            Style { selector: ".status-pill[data-status=ok]" color: "#2E7D32" }
+            HLayout {
+                Label {
+                    class: "status-pill"
+                    data-status: {{data_status}}
+                    text: {{status_label}}
+                    hidden: {{show_pill}}
+                }
+            }
+        "##);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        let pill_id = 9_560_202u64;
+        comps[0].id = 9_560_201u64;
+        comps[0].children[0].id = pill_id;
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+
+        let fields = Arc::new(Mutex::new(HashMap::from([
+            ("show_pill".into(), "1".into()),
+            ("data_status".into(), String::new()),
+            ("status_label".into(), String::new()),
+        ])));
+        let view: Box<dyn View> = Box::new(StatusView { fields: fields.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice56_hidden".into(), "ui/__advice56_hidden".into(), view, comps, layouts,
+        ).await;
+        {
+            let views = VIEW_REGISTRY.read().unwrap();
+            let list = views.get(vid).unwrap().attr_bindings.get(&pill_id);
+            assert!(list.is_some_and(|l| l.iter().any(|(k, _)| k == "data-status")),
+                "初始隐藏的标签仍须登记 data-status 绑定");
+            assert!(list.is_some_and(|l| l.iter().any(|(k, _)| k == "text")),
+                "初始隐藏的标签仍须登记 text 绑定");
+        }
+        fields.lock().unwrap().insert("show_pill".into(), "0".into());
+        fields.lock().unwrap().insert("data_status".into(), "ok".into());
+        fields.lock().unwrap().insert("status_label".into(), "200 OK".into());
+        WidgetFactory::apply_layout_bindings(vid).await;
+        WidgetFactory::apply_attr_bindings_min(vid).await;
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        let reg = reg_arc.lock().unwrap();
+        let ptr = reg.get(pill_id).expect("显示后应创建 Label 控件");
+        let label = ptr.lock().unwrap();
+        let label = label.as_any().downcast_ref::<Label>().unwrap();
+        assert_eq!(label.text, "200 OK", "显示后 text 绑定须送达");
+        assert_eq!(label.color, huiyu_gui_ui::style::color::Color { red: 46, green: 125, blue: 50, alpha: 255 },
+            "显示后属性选择器须命中绿色");
+        drop(reg);
         VIEW_REGISTRY.write().unwrap().unregister(vid);
         crate::ui::style_sheet::set_style_tokens(saved_tokens);
         crate::ui::style_sheet::clear_all();
