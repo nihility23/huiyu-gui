@@ -7547,6 +7547,91 @@ impl WidgetFactory {
     }
 
     /// 从 View 获取绑定字段的值，并应用到绑定的 Widget 属性上
+    /// advice #55：运行期 `{{}}` 回灌的属性是否参与样式选择器匹配。
+    /// 样式属性自身受 `apply_styles_rec` 的 live_bindings 保护，不回写组件树；
+    /// 事件属性也不参与选择器。
+    fn is_selector_relevant_attr(attr: &str, keys: &HashSet<String>) -> bool {
+        !attr.starts_with('@')
+            && !huiyu_gui_ui::tree::style::ALL_STYLE_PROPS.contains(&attr)
+            && keys.contains(attr)
+    }
+
+    /// 采集子树中每个组件的当前样式值（按组件 id 分组）。
+    fn styles_in_subtree<'a>(
+        components: &'a [huiyu_gui_ui::tree::tokenizer::Component],
+        path: &[usize],
+        out: &mut HashMap<u64, HashMap<String, String>>,
+    ) {
+        use huiyu_gui_ui::tree::style::current_style_values;
+        let Some(comp) = huiyu_gui_ui::tree::style::component_at_path(components, path) else { return };
+        fn collect(comp: &huiyu_gui_ui::tree::tokenizer::Component, out: &mut HashMap<u64, HashMap<String, String>>) {
+            out.insert(comp.id, current_style_values(comp));
+            for c in &comp.children {
+                collect(c, out);
+            }
+        }
+        collect(comp, out);
+    }
+
+    /// advice #55：运行期 `{{}}` 绑定回灌改写了 `[key=value]` 属性选择器依赖的
+    /// `data-*` / `class` 等属性后，把求值结果回写 `view.components`（供后续换肤重放），
+    /// 局部重跑样式规则，并把命中的样式属性 diff 下发活件。
+    ///
+    /// 设计要点：
+    /// - 仅在 `updates` 非空且存在属性选择器规则时进入（绝大多数视图零开销早退）；
+    /// - 按真实路径重算（`reapply_styles_at_path`），保留祖先链与 inline 基线（advice #54），
+    ///   不冲掉 `{{}}` 样式绑定，也不把 `var(--token)` 覆盖进 `view.components`（advice #53）；
+    /// - 锁序：`VIEW_REGISTRY` 写锁 → `widget_registry` 锁，与 `reapply_styles_to_live_views` 同序；
+    ///   本函数只在绑定重放**释放 widget 锁之后**调用，避免 widget → VIEW 反序。
+    fn refresh_selector_styles(view_id: ViewId, updates: &[(u64, String, String)]) {
+        use huiyu_gui_ui::tree::style::widget_attr_for_style_prop;
+        use huiyu_gui_ui::tree::tokenizer::AttrValue;
+        if updates.is_empty() {
+            return;
+        }
+        let mut view_registry = VIEW_REGISTRY.write().unwrap();
+        let Some(view) = view_registry.get_mut(view_id) else { return };
+        let mut touched: Vec<Vec<usize>> = Vec::new();
+        for (wid, attr, value) in updates {
+            let Some(path) = huiyu_gui_ui::tree::style::component_path(&view.components, *wid) else { continue };
+            if let Some(comp) = huiyu_gui_ui::tree::style::component_at_path_mut(&mut view.components, &path) {
+                comp.attributes.insert(attr.clone(), AttrValue::String(value.clone()));
+            }
+            touched.push(path);
+        }
+        if touched.is_empty() {
+            return;
+        }
+        // 浅层优先：父节点重放先于子节点，避免子节点属性被父的重算结果覆盖。
+        touched.sort_by_key(|p| p.len());
+        touched.dedup();
+        let mut changes: Vec<(u64, String, String)> = Vec::new();
+        for path in &touched {
+            let mut before = HashMap::new();
+            Self::styles_in_subtree(&view.components, path, &mut before);
+            crate::ui::style_sheet::reapply_styles_at_path(&mut view.components, path);
+            let mut after = HashMap::new();
+            Self::styles_in_subtree(&view.components, path, &mut after);
+            for (id, after_map) in &after {
+                let before_map = before.get(id);
+                for (key, val) in after_map {
+                    if before_map.and_then(|m| m.get(key)) != Some(val) {
+                        changes.push((*id, key.clone(), val.clone()));
+                    }
+                }
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        let mut reg = view.widget_registry.lock().unwrap();
+        for (id, key, val) in changes {
+            let widget_key = widget_attr_for_style_prop(&key);
+            reg.set_widget_attr(id, widget_key, &val);
+        }
+        reg.request_full_render();
+    }
+
     /// 在 on_create 后调用，实现 View→Widget 的初始数据同步
     ///
     /// 返回 [`ReplayOutcome`] 记账（下发 / 同值短路计数）。计数查询走
@@ -7574,6 +7659,13 @@ impl WidgetFactory {
 
         let mut outcome = ReplayOutcome::default();
         let perf_on = crate::common::perf::enabled();
+        // advice #55：无属性选择器规则时保持零分配、零重算。
+        let selector_keys = if crate::ui::style_sheet::has_attribute_selectors() {
+            crate::ui::style_sheet::selector_attr_keys()
+        } else {
+            HashSet::new()
+        };
+        let mut relevant_updates: Vec<(u64, String, String)> = Vec::new();
         if let Some(view_ref) = view_ref {
             // 归类：只读取值路径（D3）——model→widget 的属性绑定重放（`{{}}` 取值整体替换 /
             // 反引号模板插值）。它的取值与 `set_widget_attr` 全程无 `.await`，故持锁区间极短，
@@ -7601,10 +7693,15 @@ impl WidgetFactory {
                         outcome.calls += 1;
                     }
                     reg.set_widget_attr(*widget_id, attr_name, &value);
+                    if !selector_keys.is_empty() && Self::is_selector_relevant_attr(attr_name, &selector_keys) {
+                        relevant_updates.push((*widget_id, attr_name.clone(), value.clone()));
+                    }
                     tracing::debug!("Applied attr binding: widget={} attr={} expr={} value={}", widget_id, attr_name, expr, value);
                 }
             }
         }
+        // 锁已释放（不应在持有 reg / 视图锁时再取 VIEW_REGISTRY 写锁）。
+        Self::refresh_selector_styles(view_id, &relevant_updates);
         outcome
     }
 
@@ -7679,6 +7776,13 @@ impl WidgetFactory {
         };
 
         let perf_on = crate::common::perf::enabled();
+        // advice #55：最小重放同样要触发属性选择器重算（无规则表时零开销）。
+        let selector_keys = if crate::ui::style_sheet::has_attribute_selectors() {
+            crate::ui::style_sheet::selector_attr_keys()
+        } else {
+            HashSet::new()
+        };
+        let mut relevant_updates: Vec<(u64, String, String)> = Vec::new();
         let mut outcome = MinReplay::default();
         // 同一表达式引用多个字段时，最小重放会按字段逐个命中**同一条**绑定（全量重放按
         // 组件遍历、天然不会重复）。去重键取 (widget, attr, 原文) 全等——只在真的重复推送时
@@ -7719,10 +7823,15 @@ impl WidgetFactory {
                         outcome.calls += 1;
                     }
                     let guard_before = guard_skip_count();
+                    let updates_before = relevant_updates.len();
                     reg.set_widget_attr(b.widget_id, &b.attr, &value);
+                    if !selector_keys.is_empty() && Self::is_selector_relevant_attr(&b.attr, &selector_keys) {
+                        relevant_updates.push((b.widget_id, b.attr.clone(), value.clone()));
+                    }
                     // **advice §8.1**：护栏拒收 = 没送达。`set_widget_attr` 是无返回值的公共
                     // 出口（应用侧也在直接调，不改签名），故按「拒收计数有没有涨」判本条是否落笔。
                     if guard_skip_count() != guard_before {
+                        relevant_updates.truncate(updates_before);
                         refused_any = true;
                         outcome.refused += 1;
                         tracing::debug!(
@@ -7752,6 +7861,8 @@ impl WidgetFactory {
         }
         drop(v);
         Self::restore_attr_index(view_id, field_attrs, field_stamp);
+        // 所有视图/widget 锁均已释放，再按建议 #55 重算属性选择器样式。
+        Self::refresh_selector_styles(view_id, &relevant_updates);
         outcome
     }
 
@@ -22088,6 +22199,121 @@ mod advice53_skin_replay_tests {
 
         VIEW_REGISTRY.write().unwrap().unregister(vid);
         crate::ui::style_sheet::set_style_tokens(prev_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+}
+
+/// advice #55：`Style` 的 `[key=value]` 属性选择器随 `{{field}}` 运行期绑定重算。
+#[cfg(test)]
+mod advice55_attr_selector_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+
+    struct StatusView {
+        fields: Arc<Mutex<HashMap<String, String>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for StatusView {}
+
+    #[async_trait]
+    impl View for StatusView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "ui/__advice55"
+        }
+        fn get_field(&self, name: &str) -> Option<String> {
+            self.fields.lock().unwrap().get(name).cloned()
+        }
+    }
+
+    fn label_colors(reg: &WidgetRegistry, id: u64) -> ((u8, u8, u8, u8), Option<(u8, u8, u8, u8)>) {
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        let ptr = reg.get(id).unwrap_or_else(|| panic!("widget {id} 未建档"));
+        let guard = ptr.lock().unwrap();
+        let label = guard.as_any().downcast_ref::<Label>().expect("应为 Label");
+        let fg = (label.color.red, label.color.green, label.color.blue, label.color.alpha);
+        let bg = label.background_color.as_ref().and_then(|s| match s {
+            ColorStyle::Color(c) => Some((c.red, c.green, c.blue, c.alpha)),
+            _ => None,
+        });
+        (fg, bg)
+    }
+
+    #[tokio::test]
+    async fn runtime_data_attr_binding_recomputes_style_attribute_selector() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".status-pill" color: "#888888" background-color: "#f0f0f0" }
+            Style { selector: ".status-pill[data-status=err]" color: "#F56C6C" background-color: "#fef0f0" }
+            HLayout {
+                Label { class: "status-pill" data-status: {{data_status}} text: "405" }
+                Label { class: "status-pill" data-status: "ok" text: "200" }
+            }
+        "##);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        assert!(crate::ui::style_sheet::has_attribute_selectors());
+        assert!(crate::ui::style_sheet::selector_attr_keys().contains("data-status"));
+
+        let root_id = 9_550_001u64;
+        let pill_id = 9_550_002u64;
+        let other_id = 9_550_003u64;
+        comps[0].id = root_id;
+        comps[0].children[0].id = pill_id;
+        comps[0].children[1].id = other_id;
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+
+        let fields = Arc::new(Mutex::new(HashMap::from([("data_status".into(), "ok".into())])));
+        let view: Box<dyn View> = Box::new(StatusView { fields: fields.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice55".into(), "ui/__advice55".into(), view, comps, layouts,
+        ).await;
+
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        assert_eq!(label_colors(&reg_arc.lock().unwrap(), pill_id), ((136, 136, 136, 255), Some((240, 240, 240, 255))));
+
+        // 模型切到 err：全量重放后属性选择器须立即生效。
+        fields.lock().unwrap().insert("data_status".into(), "err".into());
+        WidgetFactory::apply_attr_bindings(vid).await;
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), pill_id),
+            ((245, 108, 108, 255), Some((254, 240, 240, 255))),
+            "运行期 data-status=err 应命中属性选择器"
+        );
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), other_id),
+            ((136, 136, 136, 255), Some((240, 240, 240, 255))),
+            "兄弟节点不受影响"
+        );
+        // 组件树也须回灌字面值，供后续换肤重放继续命中同一规则。
+        {
+            let views = VIEW_REGISTRY.read().unwrap();
+            let path = huiyu_gui_ui::tree::style::component_path(&views.get(vid).unwrap().components, pill_id).unwrap();
+            let c = huiyu_gui_ui::tree::style::component_at_path(&views.get(vid).unwrap().components, &path).unwrap();
+            assert_eq!(
+                c.attributes.get("data-status").map(huiyu_gui_ui::tree::style::attr_value_repr).as_deref(),
+                Some("err")
+            );
+        }
+
+        // 最小重放路径（回调收尾热路径）同样要重算。
+        fields.lock().unwrap().insert("data_status".into(), "ok".into());
+        WidgetFactory::apply_attr_bindings_min(vid).await;
+        assert_eq!(
+            label_colors(&reg_arc.lock().unwrap(), pill_id),
+            ((136, 136, 136, 255), Some((240, 240, 240, 255))),
+            "最小重放改回 ok 后应回落默认规则"
+        );
+
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
         crate::ui::style_sheet::clear_all();
     }
 }

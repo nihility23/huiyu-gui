@@ -53,6 +53,10 @@ enum StyleScope {
 /// 每个组件（id 全局唯一）最初的 inline 样式属性，运行期重放幂等性的唯一依据。
 static INLINE_STYLES: Lazy<RwLock<InlineStyleSnapshot>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// 全部 `[key=value]` 属性选择器涉及的属性键（advice #55）。
+/// 运行期 `{{}}` 绑定回灌时据此做零成本过滤：没有属性选择器的视图完全不进入重算路径。
+static ATTR_SELECTOR_KEYS: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
+
 /// 已弃用的皮肤分组状态（恒为 `None`，只为兼容 `set_active_group` 公有 API 保留）。
 static ACTIVE_GROUP: Lazy<RwLock<Option<String>>> = Lazy::new(|| RwLock::new(None));
 
@@ -183,6 +187,14 @@ pub fn extract_dsl_styles(components: &mut Vec<Component>) {
         let mut one = vec![block];
         for rule in extract_style_blocks(&mut one, order) {
             order += 1;
+            // advice #55：登记属性选择器键，供运行期 `{{}}` 绑定回灌增量过滤。
+            let mut keys = rule.attr_selector_keys();
+            if rule.has_class_selector() {
+                keys.push("class".to_string());
+            }
+            if !keys.is_empty() {
+                ATTR_SELECTOR_KEYS.write().unwrap().extend(keys);
+            }
             match &scope {
                 Some(s) => new_private.push((format!("{:?}|{}", s, rule.dedupe_key()), rule, s.clone())),
                 None => new_global.push(rule),
@@ -300,6 +312,84 @@ pub fn apply_to_tree(components: &mut [Component]) {
     }
 }
 
+/// 当前登记的属性选择器键集合（advice #55；空集合 = 视图无需运行期样式重算）。
+pub fn selector_attr_keys() -> HashSet<String> {
+    ATTR_SELECTOR_KEYS.read().unwrap().clone()
+}
+
+/// 是否登记了带 `[key=value]` 的样式规则。
+pub fn has_attribute_selectors() -> bool {
+    !ATTR_SELECTOR_KEYS.read().unwrap().is_empty()
+}
+
+/// 对组件树中 `path` 指向的节点及其子树重跑样式规则（advice #55）。
+///
+/// 运行期 `{{}}` 绑定把 `data-status` 等属性回灌进 `view.components` 后调用本函数，
+/// 让 `[key=value]` 选择器按新字面值重新命中；全局规则走带真实祖先链的局部重放，
+/// 私有规则按与 [`apply_to_tree`] 相同的路径作用域叠加。inline 基线由 `INLINE_STYLES` 守护。
+pub fn reapply_styles_at_path(components: &mut [Component], path: &[usize]) -> bool {
+    if path.is_empty() || !has_attribute_selectors() {
+        return false;
+    }
+    let rules = STYLE_RULES.read().unwrap().clone();
+    let private = PRIVATE_RULES.read().unwrap().clone();
+    let tokens = STYLE_TOKENS.read().unwrap().clone();
+    let active = ACTIVE_GROUP.read().unwrap().clone();
+    let snap = INLINE_STYLES.read().unwrap().clone();
+    let root_id = components.get(path[0]).map(|c| c.id).unwrap_or(0);
+    if !huiyu_gui_ui::tree::style::apply_styles_at_path_with_tokens(
+        components,
+        path,
+        &rules,
+        active.as_deref(),
+        &snap,
+        &tokens,
+    ) {
+        return false;
+    }
+    if !private.is_empty() {
+        let parent_path = &path[..path.len() - 1];
+        let is_top_level = parent_path.is_empty();
+        let child_root_id = if is_top_level {
+            huiyu_gui_ui::tree::style::component_at_path(components, path)
+                .map(|c| c.id)
+                .unwrap_or(root_id)
+        } else {
+            root_id
+        };
+        let ctx = PrivateApplyCtx {
+            private: &private,
+            active: active.as_deref(),
+            snap: &snap,
+            tokens: &tokens,
+        };
+        let base: Vec<&StyleRule> = rules.iter().collect();
+        let mut extra: Vec<&StyleRule> = Vec::new();
+        for (rule, scope) in &private {
+            let hit = match scope {
+                StyleScope::FileRoots(ids) => is_top_level && ids.contains(&child_root_id),
+                StyleScope::Container { root_id: rid, path: sp } => *rid == child_root_id && sp == path,
+            };
+            if hit {
+                extra.push(rule);
+            }
+        }
+        let mut inherited = base;
+        if !extra.is_empty() {
+            inherited.extend(extra);
+            inherited.sort_by_key(|r| r.order);
+            let owned: Vec<StyleRule> = inherited.iter().map(|r| (*r).clone()).collect();
+            if let Some(target) = huiyu_gui_ui::tree::style::component_at_path_mut(components, path) {
+                apply_styles_with_tokens(std::slice::from_mut(target), &owned, ctx.active, ctx.snap, ctx.tokens);
+            }
+        }
+        if let Some(target) = huiyu_gui_ui::tree::style::component_at_path_mut(components, path) {
+            apply_private_scoped(&mut target.children, &ctx, &inherited, child_root_id, path, false);
+        }
+    }
+    true
+}
+
 /// 抓拍组件的 inline 样式属性（仅首次；解析缓存未命中时由 `parse_layout_cached` 调用）。
 pub fn capture_inline(components: &[Component]) {
     let mut snap = INLINE_STYLES.write().unwrap();
@@ -392,6 +482,7 @@ pub fn clear_all() {
     PRIVATE_RULES.write().unwrap().clear();
     PRIVATE_KEYS.write().unwrap().clear();
     INLINE_STYLES.write().unwrap().clear();
+    ATTR_SELECTOR_KEYS.write().unwrap().clear();
     *ACTIVE_GROUP.write().unwrap() = None;
     STYLE_TOKENS.write().unwrap().clear();
 }

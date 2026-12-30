@@ -298,6 +298,34 @@ impl StyleRule {
             (Some(_), None) => false,
         }
     }
+
+    /// 选择器是否含 `[key=value]` 属性选择器。
+    /// 运行期 `{{}}` 绑定改写属性时据此判断是否需要重算样式（advice #55）。
+    pub fn has_attr_selector(&self) -> bool {
+        parse_selector(&self.selector)
+            .is_some_and(|parts| parts.iter().any(|p| !p.attrs.is_empty()))
+    }
+
+    /// 选择器是否含 `.class` 匹配（运行期 `class: {{field}}` 亦须重算）。
+    pub fn has_class_selector(&self) -> bool {
+        parse_selector(&self.selector)
+            .is_some_and(|parts| parts.iter().any(|p| !p.classes.is_empty()))
+    }
+
+    /// 全部属性选择器涉及的属性键（去重），供运行期绑定增量过滤。
+    pub fn attr_selector_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        if let Some(parts) = parse_selector(&self.selector) {
+            for p in parts {
+                for (k, _) in p.attrs {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
+        }
+        keys
+    }
 }
 
 /// `AttrValue` 的稳定字符串表示（用于去重键与运行期 `set_attr` 下发）。
@@ -751,6 +779,74 @@ fn apply_styles_rec(
         next_ancestors.extend(ancestors.iter().cloned());
         apply_styles_rec(&mut comp.children, rules, active_group, snap, &next_ancestors, tokens);
     }
+}
+
+/// 在组件树里按自顶向下的下标路径定位节点。
+pub fn component_path(components: &[Component], id: u64) -> Option<Vec<usize>> {
+    fn walk(components: &[Component], id: u64, prefix: &mut Vec<usize>) -> bool {
+        for (i, c) in components.iter().enumerate() {
+            if c.id == id {
+                prefix.push(i);
+                return true;
+            }
+            prefix.push(i);
+            if walk(&c.children, id, prefix) {
+                return true;
+            }
+            prefix.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    walk(components, id, &mut path).then_some(path)
+}
+
+/// 按路径只读访问组件节点。
+pub fn component_at_path<'a>(components: &'a [Component], path: &[usize]) -> Option<&'a Component> {
+    let mut cursor = components;
+    let (last, prefix) = path.split_last()?;
+    for &idx in prefix {
+        cursor = &cursor.get(idx)?.children;
+    }
+    cursor.get(*last)
+}
+
+/// 按路径可变访问组件节点。
+pub fn component_at_path_mut<'a>(components: &'a mut [Component], path: &[usize]) -> Option<&'a mut Component> {
+    let (last, prefix) = path.split_last()?;
+    let mut cursor = components;
+    for &idx in prefix {
+        cursor = &mut cursor.get_mut(idx)?.children;
+    }
+    cursor.get_mut(*last)
+}
+
+/// 对 `path` 指向的节点及其子树重放样式规则，并保留从根到父的真实祖先链。
+///
+/// 与 [`apply_styles_with_tokens`] 的差别是**局部性**：运行期 `{{}}` 绑定改写某个节点的
+/// `data-*` 后，只重算该节点子树，不整树 sweep；而祖先链一致保证了
+/// `[data-theme=dark] .card` 这类后代属性选择器仍能命中（advice #55）。
+/// inline 基线仍由 `snap` 守护，运行期绑定形态仍受保护（advice #54）。
+pub fn apply_styles_at_path_with_tokens(
+    components: &mut [Component],
+    path: &[usize],
+    rules: &[StyleRule],
+    active_group: Option<&str>,
+    snap: &InlineStyleSnapshot,
+    tokens: &StyleTokens,
+) -> bool {
+    let Some((_, prefix)) = path.split_last() else { return false };
+    // `apply_styles_rec` 的 ancestors 是自近及远，故把自根向下的前缀反转。
+    let mut ancestors = Vec::with_capacity(prefix.len());
+    let mut cursor: &mut [Component] = components;
+    for &idx in prefix {
+        let Some(c) = cursor.get_mut(idx) else { return false };
+        ancestors.insert(0, Ancestor::of(c));
+        cursor = &mut c.children;
+    }
+    let Some(target) = component_at_path_mut(components, path) else { return false };
+    apply_styles_rec(std::slice::from_mut(target), rules, active_group, snap, &ancestors, tokens);
+    true
 }
 
 #[cfg(test)]
@@ -1228,5 +1324,52 @@ mod tests {
         apply_styles_with_tokens(&mut t, &rules, None, &snap, &tokens);
         assert_eq!(get(&t[0].children[0], "background-color"), Some("#2F6FED"),
             "连续换肤也不得冲掉合成节点的 inline 背景色");
+    }
+
+    /// advice #55：按路径局部重算 `[key=value]` 属性选择器，须保留真实祖先链、
+    /// inline 基线与运行期 `{{}}` 样式绑定，且不影响兄弟节点。
+    #[test]
+    fn apply_styles_at_path_recomputes_attribute_selectors_with_ancestors() {
+        let (mut t, rules) = parse_rules(r##"
+            Style { selector: ".status-pill" color: "#888888" background-color: "#f0f0f0" }
+            Style { selector: ".status-pill[data-status=err]" color: "#F56C6C" background-color: "#fef0f0" }
+            Style { selector: "[data-theme=dark] .status-pill" padding: "2px" }
+            VLayout { data-theme: "dark"
+                HLayout {
+                    Label { class: "status-pill" data-status: "ok" text: "200" }
+                    Label { class: "status-pill" data-status: "ok" text: "200" }
+                }
+            }
+        "##);
+        let mut snap = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut snap);
+        apply_styles_with_tokens(&mut t, &rules, None, &snap, &StyleTokens::new());
+        assert_eq!(get(&t[0].children[0].children[0], "color"), Some("#888888"));
+
+        // 模拟运行期绑定把第一个 pill 的 data-status 回灌成 "err"。
+        let path = component_path(&t, t[0].children[0].children[0].id).unwrap();
+        component_at_path_mut(&mut t, &path)
+            .unwrap()
+            .attributes
+            .insert("data-status".into(), AttrValue::String("err".into()));
+        assert!(apply_styles_at_path_with_tokens(&mut t, &path, &rules, None, &snap, &StyleTokens::new()));
+
+        let pill = component_at_path(&t, &path).unwrap();
+        assert_eq!(get(pill, "color"), Some("#F56C6C"), "属性选择器命中 err");
+        assert_eq!(get(pill, "background-color"), Some("#fef0f0"));
+        assert_eq!(get(pill, "padding"), Some("2px"), "祖先 [data-theme=dark] 后代选择器仍命中");
+        assert_eq!(get(&t[0].children[0].children[1], "color"), Some("#888888"), "兄弟节点不受影响");
+
+        // 绑定保护的 inline 样式也不能被局部重放冲掉。
+        let path2 = component_path(&t, t[0].children[0].children[1].id).unwrap();
+        component_at_path_mut(&mut t, &path2)
+            .unwrap()
+            .attributes
+            .insert("border-color".into(), AttrValue::Interpolation("focus_color".into()));
+        assert!(apply_styles_at_path_with_tokens(&mut t, &path2, &rules, None, &snap, &StyleTokens::new()));
+        assert!(matches!(
+            component_at_path(&t, &path2).unwrap().attributes.get("border-color"),
+            Some(AttrValue::Interpolation(s)) if s == "focus_color"
+        ));
     }
 }
