@@ -871,6 +871,21 @@ impl ScrollView {
         *self.anim_rects.borrow_mut() = HashMap::new();
     }
 
+    /// advice #60：运行期换肤后，按整棵最新组件树重算的继承底色刷新内容自持子件。
+    /// 建件期 `inner_bg_map` 把旧皮肤 `BgSource::Explicit` 注入到无显式底色的 Label/Button 等，
+    /// 此前换肤只刷主注册表 ⇒ ScrollView 内表头/留白条残留旧皮肤底色。
+    pub(crate) fn refresh_inner_inherited_bg(
+        &self,
+        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+    ) {
+        *self.inner_bg_map.borrow_mut() = bg_map.clone();
+        for c in self.cached_widgets.borrow().iter() {
+            crate::component::widget::widget_trait::apply_inherited_bg_for_id(
+                &c.widget, &c.tag, c.template_id, bg_map,
+            );
+        }
+    }
+
     /// **M106·X1 · 宿主内层增量的落地入口**：换新内容子树快照 + 按 `reuse` 复用旧实例重建内层账。
     ///
     /// 这是「Repeater 的行装在 `ScrollView` 里」那一类页面能走增量的前提（分流闸门判据⑧ 当年整类拒掉

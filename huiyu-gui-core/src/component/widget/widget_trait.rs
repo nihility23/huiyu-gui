@@ -21368,6 +21368,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(d) = get_attr_string(component, "tab-item-divider") {
                 tab.tab_item_divider = matches!(d.trim(), "true" | "1" | "yes");
             }
+            // advice #61：条带左内边距（padding-left / tab-strip-padding-left），兼容 Number 与带单位字符串
+            let strip_pad = |key: &str| {
+                get_attr_float(component, key).or_else(|| {
+                    get_attr_string(component, key)
+                        .and_then(|s| crate::ui::attr_parse::parse_f32(&s))
+                })
+            };
+            if let Some(pl) = strip_pad("padding-left").or_else(|| strip_pad("tab-strip-padding-left"))
+                && pl > 0.0 {
+                    tab.strip_padding_left = pl;
+                }
             if let Some(fs) = get_attr_float(component, "tab-font-size")
                 && fs > 0.0 { tab.tab_font_size = fs; }
             if let Some(sp) = get_attr_float(component, "tab-item-spacing")
@@ -22773,7 +22784,19 @@ pub(crate) fn apply_inherited_bg(
     component: &Component,
     bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
 ) {
-    if component.tag == "Badge" {
+    apply_inherited_bg_for_id(widget, &component.tag, component.id, bg_map);
+}
+
+/// 按 `(tag, template_id)` 注入继承底色，与 [`apply_inherited_bg`] 同源。
+///抽出本入口供换肤时刷新宿主自持内部件（它们不在主注册表、没有 `Component` 句柄可传，
+/// 但缓存里保留了建件期的 `tag` 与 `template_id`）。
+pub(crate) fn apply_inherited_bg_for_id(
+    widget: &WidgetPtr,
+    tag: &str,
+    id: u64,
+    bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+) {
+    if tag == "Badge" {
         if let Ok(mut w) = widget.lock()
             && let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                 badge.inject_inherited_bg(bg_map);
@@ -22782,39 +22805,67 @@ pub(crate) fn apply_inherited_bg(
     }
     // Loading 的透明/无背景擦除色与 Label 同源：继承纯色 > 主题面兜底，
     // 使「父级深色容器里的无背景 Loading」不压一块主题色块。
-    if component.tag == "Loading" {
-        if let Some(&bgs) = bg_map.get(&component.id)
+    if tag == "Loading" {
+        if let Some(&bgs) = bg_map.get(&id)
             && let Ok(mut w) = widget.lock()
                 && let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
                     loading.inherited_bg = Some(bgs);
                 }
         return;
     }
-    if component.tag == "CheckBox" {
-        if let Some(&bgs) = bg_map.get(&component.id)
+    if tag == "CheckBox" {
+        if let Some(&bgs) = bg_map.get(&id)
             && let Ok(mut w) = widget.lock()
                 && let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                     checkbox.set_inherited_bg(Some(bgs));
                 }
         return;
     }
-    if component.tag == "Button" {
-        if let Some(&bgs) = bg_map.get(&component.id)
+    if tag == "Button" {
+        if let Some(&bgs) = bg_map.get(&id)
             && let Ok(mut w) = widget.lock()
                 && let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     button.set_inherited_bg(Some(bgs));
                 }
         return;
     }
-    if component.tag != "Label" && component.tag != "Text" {
+    if tag != "Label" && tag != "Text" {
         return;
     }
-    if let Some(&bgs) = bg_map.get(&component.id)
+    if let Some(&bgs) = bg_map.get(&id)
         && let Ok(mut w) = widget.lock()
             && let Some(label) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>()
                 && label.background_color.is_none() {
                     label.set_inherited_bg(Some(bgs));
                 }
+}
+
+/// 按具体 widget 类型注入继承底色（不依赖 `Component` / tag 快照）。
+/// 供 Tab `content_widgets` 等只保留 `WidgetPtr` 与 template_id 的宿主自持子件换肤重刷。
+pub(crate) fn apply_inherited_bg_for_widget(
+    widget: &WidgetPtr,
+    id: u64,
+    bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+) {
+    if let Ok(mut w) = widget.lock() {
+        if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+            badge.inject_inherited_bg(bg_map);
+            return;
+        }
+        let Some(&bgs) = bg_map.get(&id) else {
+            return;
+        };
+        if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+            loading.inherited_bg = Some(bgs);
+        } else if let Some(cb) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+            cb.set_inherited_bg(Some(bgs));
+        } else if let Some(b) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+            b.set_inherited_bg(Some(bgs));
+        } else if let Some(l) = w.as_any_mut().downcast_mut::<crate::component::widget::label::Label>()
+            && l.background_color.is_none() {
+                l.set_inherited_bg(Some(bgs));
+            }
+    }
 }
 
 /// 样式 token 重放后刷新已建控件的「继承底色」。
@@ -22843,6 +22894,18 @@ pub(crate) fn refresh_inherited_bg(registry: &WidgetRegistry, components: &[Comp
         }
     }
     visit(components, registry, &bg_map);
+    // advice #60：Tab / ScrollView 的自持内部件不进主注册表，主树 visit 扫不到它们。
+    // 它们建件时把当时皮肤色烘成 BgSource::Explicit，若不在此按同一份新 bg_map 重刷，
+    // 换肤后页内留白、表头等处会永久残留旧皮肤底色（文字却已切到新色板）。
+    for widget in registry.widgets.values() {
+        if let Ok(w) = widget.lock() {
+            if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                tab.refresh_inner_inherited_bg(&bg_map);
+            } else if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                scroll.refresh_inner_inherited_bg(&bg_map);
+            }
+        }
+    }
 }
 
 /// 祖先不再有可继承纯色时清掉构建期烘焙的旧底色，避免换肤后残留色块。

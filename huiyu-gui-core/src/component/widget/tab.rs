@@ -599,6 +599,10 @@ pub struct TabControl {
     /// 页签间竖分隔线（DSL `tab-item-divider: true`）：默认 false（存量零回归）；
     /// Line 风格下在每个页签右缘画 1px `border_color`（对齐原型 `.req-tab` 的 `border-right`）。
     pub tab_item_divider: bool,
+    /// 条带主轴起始内边距（DSL `padding-left` / `tab-strip-padding-left`）：默认 0（存量零回归）。
+    /// advice #61：同时作用于页签排布起点、选中指示条起点、条带裁剪与点击命中（统一走
+    /// `strip_content_main_start`），使首个页签可与上方表单控件左缘对齐。
+    pub strip_padding_left: f32,
     /// 选中页签按下底色（DSL `tab-active-pressed-bg-color`）：可选，按压时覆盖 `tab-active-bg-color`。
     pub tab_active_pressed_bg_color: Option<String>,
     /// 当前按下的页签索引（供按压底色与 `:active` 语义使用）；未按下为 None。
@@ -718,6 +722,7 @@ impl TabControl {
             tab_active_bg_color: None,
             tab_indicator_top: false,
             tab_item_divider: false,
+            strip_padding_left: 0.0,
             tab_active_pressed_bg_color: None,
             pressed_tab: None,
             active_value: String::new(),
@@ -2367,11 +2372,14 @@ impl TabControl {
     /// 标签条主轴可视长度基准（未扣除两端滚动箭头占位，仅按 + 钉住扣减）：
     /// 作为「是否溢出/是否显示箭头」的判定基准，与 `strip_arrows_shown` 无循环依赖。
     fn strip_viewport_main_raw(&self) -> f32 {
-        if self.strip_add_pinned() {
+        // advice #61：条带首端内边距与滚动箭头同口径让出可视主轴长，
+        // 保证右端裁剪/溢出判定与 strip_content_main_start 起点一致。
+        let base = if self.strip_add_pinned() {
             (self.strip_main_extent() - TAB_ADD_W - self.item_spacing()).max(0.0)
         } else {
             self.strip_main_extent()
-        }
+        };
+        (base - self.strip_padding_left).max(0.0)
     }
 
     /// 标签条主轴可视长度（裁剪/滚动实际用）：在 `strip_viewport_main_raw` 基础上再扣除
@@ -2460,7 +2468,9 @@ impl TabControl {
     /// 卡片绘制起点、裁剪区起点、命中折算均以此为准，使标签不再滚入箭头下方。
     #[inline]
     fn strip_content_main_start(&self) -> f32 {
-        self.strip_main_start() + if self.strip_arrows_shown() { TAB_SCROLL_ARROW_W } else { 0.0 }
+        self.strip_main_start()
+            + self.strip_padding_left
+            + if self.strip_arrows_shown() { TAB_SCROLL_ARROW_W } else { 0.0 }
     }
 
     /// 溢出滚动箭头的命中/绘制几何。返回 `Some((prev_main0, prev_main1, next_main0, next_main1, cross0, cross1))`：
@@ -3319,7 +3329,7 @@ impl TabControl {
         Vec::new()
     }
 
-    /// 同一 Tab 页内只允许一个输入件持有焦点（advice #40）。
+    /// 同一 Tab 页内只允许一个输入件持有焦点（advice #40、#59）。
     /// 与 `ScrollView::clear_other_input_focus` / `Splitter::clear_focus_except` 同语义。
     fn clear_focused_editors_except(&self, except: &WidgetPtr) {
         use crate::component::widget::{code::Code, input::Input, rich_text::RichEditor, textarea::TextArea};
@@ -3339,6 +3349,14 @@ impl TabControl {
                     code.set_focused(false);
                 }
             }
+        }
+        // advice #59：页内 ScrollView 自持的 Repeater 输入件同属「同一 Tab 页」，
+        // 点击另一输入件时也必须释放其焦点，否则两个光标同时常亮。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.clear_other_input_focus(except);
+                }
         }
     }
 
@@ -3392,8 +3410,20 @@ impl TabControl {
 
     /// 清除所有页面中 Input/TextArea 的焦点和 hover 状态
     /// 当外部组件（如 Select）获得焦点时调用
-    pub fn clear_input_focus(&self) -> bool {
+    pub fn clear_input_focus(&mut self) -> bool {
         let mut any_changed = false;
+        // advice #59：页内 ScrollView 自持的 Repeater 输入件不在 Tab 的 cached/content 表里，
+        // 此前失焦只清 Tab 直属输入 ⇒ 点击 URL / 空白区 / 切换标签后页内光标残影不消失。
+        // 下钻到页内 ScrollView（它自己会把发生跃变的子件 mark_child_dirty 以擦除旧光标像素）。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(mut sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    if scroll.clear_input_focus() {
+                        any_changed = true;
+                    }
+                    self.pending_events.extend(scroll.take_pending_events());
+                }
+        }
         let pages = self.pages.borrow();
         for page in pages.iter() {
             for c in &page.cached_widgets {
@@ -3477,8 +3507,17 @@ impl TabControl {
     /// 转发光标闪烁到内容组件
     /// 帧同步驱动光标闪烁，返回是否有光标变化
     pub fn tick_cursor(&self) -> bool {
-        let interactive = self.find_interactive_widgets();
         let mut any_changed = false;
+        // advice #59：`has_focused_input()` 已下钻页内 ScrollView，故 LoadingTick 会持续调本函数；
+        // 若此处不下钻，ScrollView 内的 Repeater 输入件 `tick_cursor` 永不执行 ⇒ 光标常亮不闪烁。
+        for sv_ptr in self.page_scrollviews() {
+            if let Ok(sv) = sv_ptr.lock()
+                && let Some(scroll) = sv.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                    && scroll.tick_cursor() {
+                        any_changed = true;
+                    }
+        }
+        let interactive = self.find_interactive_widgets();
         for widget_ptr in &interactive {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>()
@@ -3688,6 +3727,32 @@ impl TabControl {
         let mut bg_map = HashMap::new();
         crate::component::widget::widget_trait::compute_inherited_bg_map(std::slice::from_ref(template), seed, &mut bg_map);
         *self.inner_bg_map.borrow_mut() = bg_map;
+    }
+
+    /// advice #60：运行期换肤后，按整棵最新组件树重算的继承底色刷新页内自持子件。
+    /// 此前 `inner_bg_map` 与内件的 `inherited_bg` 只在建页时烘一次（旧皮肤 `BgSource::Explicit`），
+    /// 换肤重放只扫主注册表 ⇒ 页内 14px 留白 / `.skin-kv-head` 等旧底色块永久残留。
+    pub(crate) fn refresh_inner_inherited_bg(
+        &self,
+        bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+    ) {
+        *self.inner_bg_map.borrow_mut() = bg_map.clone();
+        // 主栏 + 分屏副栏两页集合都要刷；容器模板走 cached_widgets（带 tag 快照），
+        // 非容器模板走 content_widgets（按具体类型注入），避免任一路径残留旧皮肤底色。
+        for pane in [TabPane::Main, TabPane::Split] {
+            let pages = self.pane_pages(pane).borrow();
+            for page in pages.iter() {
+                for c in &page.cached_widgets {
+                    crate::component::widget::widget_trait::apply_inherited_bg_for_id(
+                        &c.widget, &c.tag, c.template_id, bg_map,
+                    );
+                }
+                for (i, w) in page.content_widgets.iter().enumerate() {
+                    let id = page.content_widget_ids.get(i).copied().unwrap_or(0);
+                    crate::component::widget::widget_trait::apply_inherited_bg_for_widget(w, id, bg_map);
+                }
+            }
+        }
     }
 
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
@@ -6540,6 +6605,11 @@ impl Widget for TabControl {
             "tab-item-divider" => {
                 self.tab_item_divider = matches!(value.trim(), "true" | "1" | "yes");
             }
+            // advice #61：条带左内边距（与上方表单控件左缘对齐）
+            "padding-left" | "tab-strip-padding-left" => {
+                self.strip_padding_left = crate::ui::attr_parse::parse_f32(value).unwrap_or(0.0).max(0.0);
+                self.refresh_page_widths();
+            }
             "tab-position" => {
                 self.tab_position = match value {
                     "bottom" => TabPosition::Bottom,
@@ -8540,5 +8610,198 @@ mod tab_content_input_tests {
         let (_, selected, split) = tab.data_pages_snapshot().unwrap();
         tab.restore_data_pages(vec![page("A"), page("B")], selected, split);
         assert_eq!(tab.selected_index, 1, "current 绑定须高于页集合快照的旧选中态");
+    }
+}
+
+#[cfg(test)]
+mod advice_59_60_61_tests {
+    use super::*;
+    use crate::component::widget::input::Input;
+    use crate::component::widget::scrollview::ScrollView;
+    use crate::component::widget::widget_trait::{WidgetRegistry, create_widget, refresh_inherited_bg};
+    use huiyu_gui_ui::tree::locate::LayoutResult;
+
+    fn layout(id: u64, tag: &str, w: f32, h: f32) -> LayoutResult {
+        LayoutResult {
+            id, name: tag.to_string(), x: 0.0, y: 0.0, width: w, height: h, children: Vec::new(),
+        }
+    }
+
+    /// advice #59：焦点落在 Tab 页内 ScrollView 自持的 Input 时，
+    /// tick_cursor 与 clear_input_focus 必须下钻，否则光标常亮且失焦残影不消失。
+    #[test]
+    fn page_scrollview_input_blinks_and_loses_focus_via_tab() {
+        let mut inp_comp = Component::new("Input".to_string());
+        inp_comp.id = 8602;
+        inp_comp.attributes.insert("width".into(), AttrValue::Number(140.0, Some("px".into())));
+        inp_comp.attributes.insert("height".into(), AttrValue::Number(30.0, Some("px".into())));
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8601;
+        root.children.push(inp_comp);
+
+        let mut sv_comp = Component::new("ScrollView".to_string());
+        sv_comp.id = 8600;
+        let sv_ptr = create_widget(&sv_comp, &layout(8600, "ScrollView", 400.0, 300.0), 1.0).unwrap();
+        {
+            let mut g = sv_ptr.lock().unwrap();
+            let sv = g.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            sv.set_content_template(Some(root));
+            // 走与真实点击相同的 handle_content_click 链路建立 focused_child 与 Input 焦点
+            sv.handle_content_click(20.0, 15.0, &std::collections::HashSet::new(), &mut TabNoopRender);
+        }
+
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.add_page("Env");
+        // 容器模板（VLayout）页的子件走 cached_widgets，ScrollView 作为叶子被 Tab 自持
+        tab.pages.borrow_mut()[0].cached_widgets.push(CachedWidget {
+            template_id: 8600,
+            tag: "ScrollView".to_string(),
+            widget: sv_ptr.clone(),
+            click_handler: None,
+            dsl_id: String::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+        });
+
+        assert!(tab.has_focused_input(), "页内 ScrollView 聚焦时 Tab 应报告有聚焦输入");
+        let input_ptr = {
+            let g = sv_ptr.lock().unwrap();
+            let sv = g.as_any().downcast_ref::<ScrollView>().unwrap();
+            sv.find_widget_by_id(8602).unwrap()
+        };
+        let visible_before = input_ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_cursor_visible();
+        let mut flipped = false;
+        for _ in 0..10 {
+            if tab.tick_cursor() {
+                flipped = true;
+            }
+        }
+        assert!(flipped, "Tab 必须下钻 tick_cursor，否则光标常亮不闪烁");
+        let visible_after = input_ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().is_cursor_visible();
+        assert_ne!(visible_before, visible_after, "10 帧后光标可见性应翻转一次（~530ms）");
+
+        assert!(tab.clear_input_focus(), "失焦应报告有状态跃变以触发重绘擦除旧光标");
+        assert!(!tab.has_focused_input(), "失焦后 Tab 不应再报告聚焦输入");
+        {
+            let inp = input_ptr.lock().unwrap();
+            let inp = inp.as_any().downcast_ref::<Input>().unwrap();
+            assert!(!inp.is_focused, "页内 Input 应被 set_focused(false)");
+            assert!(!inp.is_cursor_visible(), "页内光标应隐藏，不留残影");
+        }
+    }
+
+    /// advice #60：换肤重算整棵组件树的继承底色时，Tab 页内自持子件的
+    /// inherited_bg 必须从旧皮肤 Explicit 同步到新皮肤，不能永久停在旧色块。
+    #[test]
+    fn skin_replay_refreshes_inner_inherited_bg_of_hosted_children() {
+        use crate::component::widget::label::{BgSource, Label};
+        use crate::ui::style_sheet::{apply_to_tree, set_style_tokens};
+        use huiyu_gui_ui::tree::style::StyleTokens;
+
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        set_style_tokens(StyleTokens::from([("panel-bg".into(), "#f7f9fd".into())]));
+
+        let mut child = Component::new("Label".to_string());
+        child.id = 8612;
+        let mut parent = Component::new("VLayout".to_string());
+        parent.id = 8611;
+        parent.attributes.insert("background-color".into(), AttrValue::String("var(--panel-bg)".into()));
+        let mut child2 = child.clone();
+        child2.id = 8614;
+        let mut child3 = child.clone();
+        child3.id = 8615;
+        parent.children.extend([child.clone(), child2.clone(), child3.clone()]);
+        let mut root = Component::new("Window".to_string());
+        root.id = 8610;
+        root.children.push(parent);
+
+        let mut blue = vec![root.clone()];
+        apply_to_tree(&mut blue);
+        let mut old_map = HashMap::new();
+        crate::component::widget::widget_trait::compute_inherited_bg_map(&blue, None, &mut old_map);
+        assert!(matches!(old_map.get(&8612), Some(BgSource::Explicit(c)) if c.red == 0xf7 && c.blue == 0xfd));
+
+        let lbl_ptr = create_widget(&child, &layout(8612, "Label", 100.0, 20.0), 1.0).unwrap();
+        crate::component::widget::widget_trait::apply_inherited_bg(&lbl_ptr, &child, &old_map);
+        assert!(matches!(lbl_ptr.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().inherited_bg,
+            Some(BgSource::Explicit(c)) if c.red == 0xf7));
+
+        // 再建两只同样烘焙了旧蓝底色的 Label，分别放进非容器页 content_widgets 与分屏副栏
+        let lbl2_ptr = create_widget(&child2, &layout(8614, "Label", 100.0, 20.0), 1.0).unwrap();
+        crate::component::widget::widget_trait::apply_inherited_bg(&lbl2_ptr, &child2, &old_map);
+        let lbl3_ptr = create_widget(&child3, &layout(8615, "Label", 100.0, 20.0), 1.0).unwrap();
+        crate::component::widget::widget_trait::apply_inherited_bg(&lbl3_ptr, &child3, &old_map);
+
+        let mut tab_comp = Component::new("Tab".to_string());
+        tab_comp.id = 8613;
+        let tab_ptr = create_widget(&tab_comp, &layout(8613, "Tab", 400.0, 300.0), 1.0).unwrap();
+        {
+            let mut g = tab_ptr.lock().unwrap();
+            let tab = g.as_any_mut().downcast_mut::<TabControl>().unwrap();
+            tab.add_page("P");
+            tab.pages.borrow_mut()[0].cached_widgets.push(CachedWidget {
+                template_id: 8612,
+                tag: "Label".to_string(),
+                widget: lbl_ptr.clone(),
+                click_handler: None,
+                dsl_id: String::new(),
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 20.0,
+            });
+            let page = &mut tab.pages.borrow_mut()[0];
+            page.content_widgets.push(lbl2_ptr.clone());
+            page.content_widget_ids.push(8614);
+            tab.split_pages.borrow_mut().push(TabPage::new("S"));
+            tab.split_pages.borrow_mut()[0].cached_widgets.push(CachedWidget {
+                template_id: 8615,
+                tag: "Label".to_string(),
+                widget: lbl3_ptr.clone(),
+                click_handler: None,
+                dsl_id: String::new(),
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 20.0,
+            });
+        }
+
+        let mut reg = WidgetRegistry::new();
+        reg.insert(8613, tab_ptr);
+        set_style_tokens(StyleTokens::from([("panel-bg".into(), "#111827".into())]));
+        let mut dark = vec![root];
+        apply_to_tree(&mut dark);
+        refresh_inherited_bg(&reg, &dark);
+        for (name, ptr) in [("cached_widgets", &lbl_ptr), ("content_widgets", &lbl2_ptr), ("split_pages", &lbl3_ptr)] {
+            assert!(matches!(ptr.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().inherited_bg,
+                Some(BgSource::Explicit(c)) if c.red == 0x11 && c.green == 0x18 && c.blue == 0x27),
+                "换肤后 {name} 中自持 Label 的继承底色应同步为暗色板");
+        }
+        set_style_tokens(StyleTokens::new());
+    }
+
+    /// advice #61：Tab 条带左内边距须同时作用于页签排布、指示条起点与点击命中。
+    #[test]
+    fn strip_padding_left_shifts_start_viewport_and_hit() {
+        let mut comp = Component::new("Tab".to_string());
+        comp.id = 8620;
+        comp.attributes.insert("padding-left".into(), AttrValue::String("16px".into()));
+        let tab_ptr = create_widget(&comp, &layout(8620, "Tab", 400.0, 36.0), 1.0).unwrap();
+        {
+            let mut g = tab_ptr.lock().unwrap();
+            let tab = g.as_any_mut().downcast_mut::<TabControl>().unwrap();
+            assert_eq!(tab.strip_padding_left, 16.0);
+            assert_eq!(tab.strip_content_main_start(), 16.0, "首个页签与选中指示条须从 padding-left 起");
+            assert_eq!(tab.strip_viewport_main(), 384.0, "可视主轴长应同步扣掉左内边距");
+            tab.add_page("Params");
+            assert!(matches!(tab.handle_mouse_pressed(16.0 + 8.0, 10.0), TabStripAction::Selected(0)),
+                "左内边距之后的页签应可命中（返回 Selected(0) 而非箭头/加号等动作）");
+            assert_eq!(tab.pressed_tab, Some(0), "首个页签须被按下");
+            tab.set_attr("tab-strip-padding-left", "24");
+            assert_eq!(tab.strip_content_main_start(), 24.0, "运行期属性同样生效");
+        }
     }
 }
