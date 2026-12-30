@@ -4860,8 +4860,19 @@ impl WidgetFactory {
             // 增量指纹账同理作废：本路径下面建的是全新实例，旧账描述的是已销毁对象推过的值。
             // 不清也不会错（实例新烘的值本就等于树里的值），只是残留一堆查无此件的条目。
             view_info.baked_fingerprints.clear();
-            // 整树重建换新实例：上次推给旧件的样式账作废，下一拍选择器重算按当前树重新对齐。
-            view_info.runtime_style_applied.clear();
+            // 整树重建换新实例：上次推给旧件的样式账作废。有属性选择器规则时以本轮建件
+            // 依据的原始 `components`（DSL 样式）为新账基线，收尾 `sync_runtime_selector_styles`
+            // 再只补推「运行期选择器命中」的差异（advice #57）；
+            // 无规则时直接清空，收尾零开销早退。
+            if crate::ui::style_sheet::has_attribute_selectors() {
+                let mut base = HashMap::new();
+                for c in components {
+                    Self::collect_styles(c, &mut base);
+                }
+                view_info.runtime_style_applied = base;
+            } else {
+                view_info.runtime_style_applied.clear();
+            }
             let mut reverse_bindings = HashMap::new();
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             let mut bg_map = HashMap::new();
@@ -5137,6 +5148,9 @@ impl WidgetFactory {
         // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
         // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
         drop(view_registry);
+        // advice #57：新建/显露活件只按原始 `components` 烘样式，这里把运行期属性选择器
+        // 命中的样式差异补推给新实例，消除「属性最小重放 → 布局重建」的先后顺序依赖。
+        Self::sync_runtime_selector_styles(view_id, components);
         // 回注被视图锁挡掉时，登记一轮补做——投 `UiMessage::SyncViewData`（「数据回灌 +
         // 属性绑定 + 布局绑定」三步一体），由泵下一轮把新树重新灌满。这就是把「静默丢态」
         // 换成「延后一轮」的那一笔；幂等性由该处理臂自己的 memo 去重保证。
@@ -5532,6 +5546,8 @@ impl WidgetFactory {
         }?;
 
         // 出 VIEW 写锁后才碰这三条腿（它们各自还要再取 VIEW 读锁，持写锁调用即自死锁）。
+        // advice #57：增量新建的 Repeater 合成节点同样按本轮树重算运行期选择器样式。
+        Self::sync_runtime_selector_styles(view_id, components);
         // 增量档同样可能把某个 `Surface` 从树上摘掉，故 10.6 的归还照走。
         Self::sync_html_for_view(view_id);
         Self::sync_video_for_view(view_id);
@@ -7664,6 +7680,83 @@ impl WidgetFactory {
             reg.set_widget_attr(id, widget_key, &val);
         }
         reg.request_full_render();
+    }
+
+    /// advice #57：建件 / 整树重建 / Repeater 增量建件收尾，把运行期选择器样式补推给活件。
+    ///
+    /// 补齐两条 `refresh_selector_styles`（绑定变化 → 局部重算）覆盖不到的缺口：
+    /// 1. **初始 `hidden` 首次显现**：回调收尾阶段 ① 的属性最小重放先于阶段 ② 的布局重建，
+    ///    ① 算出的 `set_widget_attr` 落在当时尚不存在的控件上；② 新建件只按原始 `components`
+    ///    烘 DSL 样式，故停在默认色，直到下一次换肤全树重放才纠正；
+    /// 2. **Repeater 合成节点**：行数据由 `expand_repeaters_in` 烘成字面值注入 `components`
+    ///    后才建件，这些节点不在 `attr_bindings` 里，`refresh_selector_styles` 拿不到它们的更新。
+    ///
+    /// 设计要点：
+    /// - 仅在克隆树上 `apply_to_tree_with_overrides`（含 `runtime_selector_attrs` 覆盖层），
+    ///   `view.components` 始终是原始 `var(--token)` 与 `{{}}` 的唯一重放源（advice #53/#56）；
+    /// - 以 `runtime_style_applied`（建件期基线）逐项 diff，只下发「运行期选择器命中」的差异，
+    ///   已烘入的 DSL 样式零重复下发；无属性选择器规则时零开销早退；
+    /// - 锁序固定 `VIEW_REGISTRY` 写锁 → `widget_registry` 锁，调用点均在释放 VIEW 写锁之后。
+    fn sync_runtime_selector_styles(view_id: ViewId, components: &[Component]) {
+        use huiyu_gui_ui::tree::style::widget_attr_for_style_prop;
+        if !crate::ui::style_sheet::has_attribute_selectors() {
+            return;
+        }
+        let (styled, changes, reg_arc) = {
+            let mut view_registry = VIEW_REGISTRY.write().unwrap();
+            let Some(view) = view_registry.get_mut(view_id) else { return };
+            // 视图级早退：全局 ATTR_SELECTOR_KEYS 会被同进程其它视图的规则污染，
+            // 若本视图既无运行期覆盖层、组件树里也没有选择器关注的属性键，就不必全树重算。
+            let keys = crate::ui::style_sheet::selector_attr_keys();
+            if view.runtime_selector_attrs.is_empty()
+                && !Self::subtree_has_selector_attrs(components, &keys) {
+                return;
+            }
+            let mut styled = components.to_vec();
+            crate::ui::style_sheet::apply_to_tree_with_overrides(&mut styled, &view.runtime_selector_attrs);
+            let mut after = HashMap::new();
+            for c in &styled {
+                Self::collect_styles(c, &mut after);
+            }
+            let mut changes = Vec::new();
+            for (id, after_map) in &after {
+                let before = view.runtime_style_applied.get(id);
+                for (key, val) in after_map {
+                    if before.and_then(|m| m.get(key)) != Some(val) {
+                        changes.push((*id, key.clone(), val.clone()));
+                    }
+                }
+            }
+            view.runtime_style_applied = after;
+            (styled, changes, view.widget_registry.clone())
+        };
+        if changes.is_empty() {
+            return;
+        }
+        let mut reg = reg_arc.lock().unwrap();
+        reg.reapply_template_styles(&styled);
+        crate::component::widget::widget_trait::refresh_inherited_bg(&reg, &styled);
+        for (id, key, val) in changes {
+            reg.set_widget_attr(id, widget_attr_for_style_prop(&key), &val);
+        }
+        reg.request_full_render();
+    }
+
+    /// 组件树中是否存在全局已登记选择器关注的属性键（含类选择器时由
+    /// `style_sheet::extract_dsl_styles` 登记对应键）。
+    fn subtree_has_selector_attrs(nodes: &[Component], keys: &HashSet<String>) -> bool {
+        fn walk(nodes: &[Component], keys: &HashSet<String>) -> bool {
+            for c in nodes {
+                if keys.iter().any(|k| c.attributes.contains_key(k)) {
+                    return true;
+                }
+                if walk(&c.children, keys) {
+                    return true;
+                }
+            }
+            false
+        }
+        walk(nodes, keys)
     }
 
     /// 在 on_create 后调用，实现 View→Widget 的初始数据同步
@@ -10146,8 +10239,11 @@ impl WidgetFactory {
                         anchor_hidden
                     };
                     let mut injected: Vec<Component> = Vec::new();
+                    // advice #57：攒齐本轮合成节点的 inline 基线后再统一落盘（读锁/写锁分离）。
+                    let mut synthetic_inline = huiyu_gui_ui::tree::style::InlineStyleSnapshot::new();
                     for (i, slot) in new_slots.iter().enumerate() {
                         let item = items.get(i);
+                        let template = templates.get(i);
                         for node in slot {
                             let mut baked = node.clone();
                             if let Some(h) = &anchor_hidden {
@@ -10156,6 +10252,9 @@ impl WidgetFactory {
                             if let Some(item) = item {
                                 repeater_mod::bake_component(&mut baked, item.as_ref(), i);
                             }
+                            crate::ui::style_sheet::capture_synthetic_inline_into(
+                                template, node, &baked, &mut synthetic_inline,
+                            );
                             injected.push(baked);
                         }
                     }
@@ -10174,10 +10273,10 @@ impl WidgetFactory {
                     // 锚点理论上必在（retain 只删它后面的注入兄弟）；万一树被外部改坏，
                     // 也夹到末尾而不是让 splice 越界 panic 掉整个 UI 线程。
                     let rp = (rp + 1).min(children.len());
-                    // advice #54：Repeater 合成节点换发新 id、不在解析期 INLINE_STYLES 快照里；
-                    // 在注入前把行数据烘出的 inline 样式登记为基线，换肤重放时才能守住
-                    // 「inline 恒胜」（否则 `.skin-skin-dot` 等 class 规则会冲掉 `{{bg}}` 烘值）。
-                    crate::ui::style_sheet::capture_inline(&injected);
+                    // advice #54/#57：Repeater 合成节点换发新 id、不在解析期 INLINE_STYLES 快照里；
+                    // 只把「母版原始 inline + 骨架 `{{}}` 样式绑定烘值」登记为基线，换肤重放守住
+                    // 「inline 恒胜」而不把解析期 Style 烘出的默认色固化成 inline（否则 #57 选择器失效）。
+                    crate::ui::style_sheet::commit_synthetic_inline(&synthetic_inline);
                     children.splice(rp..rp, injected);
 
                     // 5. 逐注入顶层节点：先登记本层注入子树 id → (rid, i)（在内层展开注入新节点
@@ -22611,5 +22710,174 @@ mod advice55_attr_selector_tests {
         VIEW_REGISTRY.write().unwrap().unregister(vid);
         crate::ui::style_sheet::set_style_tokens(saved_tokens);
         crate::ui::style_sheet::clear_all();
+    }
+
+    /// advice #57 ①：初始 hidden 的标签在回调收尾「先属性最小重放、后布局重建」后首次显现，
+    /// 不换肤即须命中 `[data-status=ok]`（新建件必须消费 `runtime_selector_attrs` 覆盖层）。
+    #[tokio::test]
+    async fn hidden_reveal_without_skin_replay_hits_runtime_selector_style() {
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".status-pill" color: "#888888" background-color: "#f0f0f0" }
+            Style { selector: ".status-pill[data-status=ok]" color: "#2E7D32" background-color: "#E8F5E9" }
+            VLayout {
+                Label {
+                    class: "status-pill"
+                    data-status: {{data_status}}
+                    text: {{status_label}}
+                    hidden: {{meta_text == ""}}
+                }
+            }
+        "##);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        let pill_id = 9_570_102u64;
+        comps[0].id = 9_570_101u64;
+        comps[0].children[0].id = pill_id;
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+
+        let fields = Arc::new(Mutex::new(HashMap::from([
+            ("data_status".into(), String::new()),
+            ("status_label".into(), String::new()),
+            ("meta_text".into(), String::new()),
+        ])));
+        let view: Box<dyn View> = Box::new(StatusView { fields: fields.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice57_hidden".into(), "ui/__advice57_hidden".into(), view, comps, layouts,
+        ).await;
+
+        // 模拟点击「发送」：回调收尾 ① 最小重放 → ② 布局重建（此时才新建 Label 活件）。
+        fields.lock().unwrap().insert("data_status".into(), "ok".into());
+        fields.lock().unwrap().insert("status_label".into(), "200 OK".into());
+        fields.lock().unwrap().insert("meta_text".into(), "200 OK · 12ms".into());
+        WidgetFactory::apply_callback_replay(vid, false).await;
+
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        let reg = reg_arc.lock().unwrap();
+        let ptr = reg.get(pill_id).expect("hidden 翻假后应新建 Label 活件");
+        let guard = ptr.lock().unwrap();
+        let label = guard.as_any().downcast_ref::<Label>().expect("应为 Label");
+        assert_eq!(label.text, "200 OK");
+        assert_eq!(
+            label_colors_from_label(label),
+            ((46, 125, 50, 255), Some((232, 245, 233, 255))),
+            "首次显现即须命中 [data-status=ok]，不得等换肤触发"
+        );
+        drop(guard);
+        drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+
+    /// advice #57 ②：Repeater 由空切一条 `method=GET` 的记录后，合成节点不换肤即须
+    /// 命中 `[data-method=GET]`（覆盖 Repeater 增量/全量两条建件腿）。
+    #[tokio::test]
+    async fn repeater_synthetic_node_without_skin_replay_hits_runtime_selector_style() {
+        use crate::component::widget::list::ListItemData;
+        use huiyu_gui_common::Value;
+
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_tokens = crate::ui::style_sheet::style_tokens();
+        crate::ui::style_sheet::clear_all();
+
+        #[derive(Clone)]
+        struct MethodRow { method: String, code: String }
+        impl crate::component::widget::list::FieldGettable for MethodRow {
+            fn get_field_value(&self, name: &str) -> Option<Value> {
+                Some(match name {
+                    "method" => Value::String(self.method.clone()),
+                    "code" => Value::String(self.code.clone()),
+                    _ => return None,
+                })
+            }
+        }
+        struct HistoryView { rows: Arc<Mutex<Vec<MethodRow>>> }
+        #[async_trait]
+        impl CallbackHandler for HistoryView {}
+        impl View for HistoryView {
+            fn get_ui_content(&self) -> &str { "" }
+            fn get_ui_name(&self) -> &str { "ui/__advice57_repeater" }
+            fn get_field_as_any_vec(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+                (name == "rows").then(|| {
+                    self.rows.lock().unwrap().iter()
+                        .map(|r| Box::new(r.clone()) as Box<dyn ListItemData>)
+                        .collect()
+                })
+            }
+        }
+
+        let mut comps = huiyu_gui_ui::tree::tokenizer::parse_layout(r##"
+            Style { selector: ".hist-method" color: "#888888" }
+            Style { selector: ".hist-method[data-method=GET]" color: "#2E7D32" }
+            VLayout {
+                Repeater { model: {{rows}}
+                    HLayout {
+                        Label { class: "hist-method" data-method: {{method}} text: {{method}} width: 60px height: 20px }
+                    }
+                }
+            }
+        "##);
+        crate::ui::style_sheet::capture_inline(&comps);
+        crate::ui::style_sheet::extract_dsl_styles(&mut comps);
+        crate::ui::style_sheet::apply_to_tree(&mut comps);
+        comps[0].id = 9_570_201u64;
+        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&comps, 300, 200);
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let view: Box<dyn View> = Box::new(HistoryView { rows: rows.clone() });
+        let vid = WidgetFactory::register_view_with_box(
+            "advice57_repeater".into(), "ui/__advice57_repeater".into(), view, comps, layouts,
+        ).await;
+
+        rows.lock().unwrap().push(MethodRow { method: "GET".into(), code: "200".into() });
+        WidgetFactory::sync_view_data(vid).await;
+
+        // 从组件树找到合成 Label 的 id，再核对活件颜色。
+        let methods: Vec<(u64, String)> = {
+            let views = VIEW_REGISTRY.read().unwrap();
+            fn collect(nodes: &[Component], out: &mut Vec<(u64, String)>) {
+                for c in nodes {
+                    if c.tag == "Label"
+                        && let Some(AttrValue::String(s)) = c.attributes.get("text") {
+                            out.push((c.id, s.clone()));
+                        }
+                    collect(&c.children, out);
+                }
+            }
+            let mut out = Vec::new();
+            collect(&views.get(vid).unwrap().components, &mut out);
+            out
+        };
+        assert_eq!(methods.len(), 1, "Repeater 应展开出一条合成 Label");
+        let (method_id, _) = &methods[0];
+        let reg_arc = WidgetFactory::get_widget_registry_sync(vid).unwrap();
+        let reg = reg_arc.lock().unwrap();
+        let ptr = reg.get(*method_id).expect("合成 Label 应建活件");
+        let guard = ptr.lock().unwrap();
+        let label = guard.as_any().downcast_ref::<Label>().expect("应为 Label");
+        assert_eq!(
+            label_colors_from_label(label),
+            ((46, 125, 50, 255), None),
+            "Repeater 合成节点须在展开当轮即命中 [data-method=GET]，不得等换肤触发"
+        );
+        drop(guard);
+        drop(reg);
+        VIEW_REGISTRY.write().unwrap().unregister(vid);
+        crate::ui::style_sheet::set_style_tokens(saved_tokens);
+        crate::ui::style_sheet::clear_all();
+    }
+
+    fn label_colors_from_label(label: &Label) -> ((u8, u8, u8, u8), Option<(u8, u8, u8, u8)>) {
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        let bg = label.background_color.as_ref().and_then(|s| match s {
+            ColorStyle::Color(c) => Some((c.red, c.green, c.blue, c.alpha)),
+            _ => None,
+        });
+        let c = &label.color;
+        ((c.red, c.green, c.blue, c.alpha), bg)
     }
 }

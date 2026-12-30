@@ -687,6 +687,51 @@ pub fn capture_inline_styles(components: &[Component], snap: &mut InlineStyleSna
     }
 }
 
+/// 为 Repeater 合成节点登记 inline 基线（advice #54 + #57）。
+///
+/// `template` 是解析期模板母版（其 id 在 `baseline` 中保有真正的 inline 快照），
+/// `skeleton` 是换发新 id、但尚未烘行数据的骨架（保留 `{{}}` 绑定形态），
+/// `synthetic` 是按当前行烘值后的注入节点。
+///
+/// 合成节点的 inline 基线 = **母版原始 inline** + **骨架中 `{{}}` 样式绑定烘出的字面值**。
+/// 解析期 Style 规则烘进模板母版的默认样式绝不登记为 inline —— 否则它会被当成
+/// 「inline 恒胜」基线永久压住后续 `[key=value]` 属性选择器（advice #57 根因）。
+pub fn capture_synthetic_inline_styles(
+    template: Option<&Component>,
+    skeleton: &Component,
+    synthetic: &Component,
+    baseline: &InlineStyleSnapshot,
+    out: &mut InlineStyleSnapshot,
+) {
+    let mut inline = template
+        .and_then(|t| baseline.get(&t.id))
+        .cloned()
+        .unwrap_or_default();
+    let is_bound = |v: Option<&AttrValue>| match v {
+        Some(AttrValue::Interpolation(_)) | Some(AttrValue::Expression(_)) | Some(AttrValue::Template(_)) => true,
+        // 双引号 `{{field}}` 插值在词法层是 `AttrValue::String`（advice #56 口径）。
+        Some(AttrValue::String(s)) => s.contains("{{"),
+        _ => false,
+    };
+    for k in STYLE_PROPS {
+        if is_bound(skeleton.attributes.get(*k))
+            && let Some(v) = synthetic.attributes.get(*k) {
+                inline.insert((*k).to_string(), v.clone());
+            }
+    }
+    for (style_key, bucket, inner, _) in PSEUDO_STYLE_PROPS {
+        if is_bound(pseudo_map(skeleton, bucket).get(*inner))
+            && let Some(v) = pseudo_map(synthetic, bucket).get(*inner) {
+                inline.insert(snap_key(style_key), v.clone());
+            }
+    }
+    out.entry(synthetic.id).or_insert(inline);
+    let t_children = template.map(|t| t.children.as_slice()).unwrap_or(&[]);
+    for ((tc, sc), cc) in t_children.iter().zip(&skeleton.children).zip(&synthetic.children) {
+        capture_synthetic_inline_styles(Some(tc), sc, cc, baseline, out);
+    }
+}
+
 /// 从组件树取「快照键 → 当前样式值」，供运行期 diff 下发到 widget。
 pub fn current_style_values(comp: &Component) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -1489,5 +1534,40 @@ mod tests {
             component_at_path(&t, &path).unwrap().attributes.get("data-status"),
             Some(AttrValue::Interpolation(s)) if s == "data_status"
         ));
+    }
+
+    /// advice #57：Repeater 合成节点登记 inline 基线时，只保留母版真正的 inline 与
+    /// `{{}}` 烘出的行数据色；解析期 Style 规则烘进模板的默认色不得固化成 inline。
+    #[test]
+    fn synthetic_inline_baseline_excludes_baked_class_defaults() {
+        let (mut t, rules) = parse_rules(r##"
+            Style { selector: ".hist-method" color: "#888888" }
+            Style { selector: ".hist-method[data-method=GET]" color: "#2E7D32" }
+            HLayout {
+                Label { class: "hist-method" data-method: {{method}} text: {{method}} background-color: "{{bg}}" }
+            }
+        "##);
+        let mut baseline = InlineStyleSnapshot::new();
+        capture_inline_styles(&t, &mut baseline);
+        apply_styles_with_tokens(&mut t, &rules, None, &baseline, &StyleTokens::new());
+        let template = t[0].children[0].clone();
+        assert_eq!(get(&template, "color"), Some("#888888"), "模板母版已烘入 class 默认色");
+
+        let mut skeleton = template.clone();
+        skeleton.assign_new_ids();
+        let mut synthetic = skeleton.clone();
+        synthetic.attributes.insert("data-method".into(), AttrValue::String("GET".into()));
+        synthetic.attributes.insert("text".into(), AttrValue::String("GET".into()));
+        synthetic.attributes.insert("background-color".into(), AttrValue::String("#E8F5E9".into()));
+        let mut additions = InlineStyleSnapshot::new();
+        capture_synthetic_inline_styles(Some(&template), &skeleton, &synthetic, &baseline, &mut additions);
+        // 重新合成的树按新基线重跑规则：属性选择器命中绿色，行数据烘出的 inline 背景色守住。
+        skeleton = synthetic.clone();
+        apply_styles_with_tokens_and_overrides(
+            std::slice::from_mut(&mut skeleton), &rules, None, &additions, &StyleTokens::new(),
+            &RuntimeAttrOverrides::new(),
+        );
+        assert_eq!(get(&skeleton, "color"), Some("#2E7D32"), "解析期烘入的默认灰不应压住 [data-method=GET]");
+        assert_eq!(get(&skeleton, "background-color"), Some("#E8F5E9"), "行数据烘出的 inline 色仍恒胜");
     }
 }

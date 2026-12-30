@@ -421,6 +421,36 @@ pub fn capture_inline(components: &[Component]) {
     capture_inline_styles(components, &mut snap);
 }
 
+/// advice #57：按「母版原始 inline + 骨架 `{{}}` 样式绑定烘值」为单个 Repeater 合成节点
+/// 准备 inline 基线条目，收集到 `out` 后由 [`commit_synthetic_inline`] 统一落盘。
+/// 读锁与写锁严格分离，不在持读锁期间写全局表。
+pub fn capture_synthetic_inline_into(
+    template: Option<&Component>,
+    skeleton: &Component,
+    synthetic: &Component,
+    out: &mut huiyu_gui_ui::tree::style::InlineStyleSnapshot,
+) {
+    let baseline = INLINE_STYLES.read().unwrap();
+    huiyu_gui_ui::tree::style::capture_synthetic_inline_styles(
+        template, skeleton, synthetic, &baseline, out,
+    );
+}
+
+/// 把本轮 Repeater 展开攒下的合成节点 inline 基线一次性并入全局快照。
+///
+/// 合成节点按 index 复用骨架时 id 不变、但当轮烘值可能已变（如 `opacity: {{alpha}}`），
+/// 故同 id 必须**覆盖**为当轮基线，不能像解析期那样「仅首次登记」——否则全树样式重放
+/// 会按上一轮的 inline 基线把新烘值还原回去。
+pub fn commit_synthetic_inline(additions: &huiyu_gui_ui::tree::style::InlineStyleSnapshot) {
+    if additions.is_empty() {
+        return;
+    }
+    let mut snap = INLINE_STYLES.write().unwrap();
+    for (id, inline) in additions {
+        snap.insert(*id, inline.clone());
+    }
+}
+
 /// 当前启用的皮肤分组。
 #[deprecated(
     note = "样式分组为历史机制，恒为 None；换肤请改用 set_style_tokens 与 var(--token)，将在 0.2.0 移除"
