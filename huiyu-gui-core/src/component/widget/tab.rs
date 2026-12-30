@@ -4022,7 +4022,7 @@ impl TabControl {
     pub fn set_inner_widget_attr(&mut self, id: u64, attr: &str, value: &str) -> bool {
         if let Some(w) = self.find_widget_by_id(id)
             && let Ok(mut widget) = w.lock() {
-                widget.set_attr(attr, value);
+                crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **widget, attr, value);
                 return true;
             }
         false

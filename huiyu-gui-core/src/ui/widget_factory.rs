@@ -1456,9 +1456,11 @@ impl WidgetFactory {
                 .and_then(|v| v.as_str())
                 .and_then(|s| {
                     // 浮层关闭（Dialog/Drawer/Popup 等）以 `Event::new(Click, id).with_value("close")`
-                    // 携带「关闭原因」，并另发语义化 @close；该值是原因枚举而非业务 handler 名。
-                    // 若 `(widget_id, Click)` 无路由，不得把它当 handler 查找并误报「回调无人处理」。
-                    if s == "close" && routed.is_none() {
+                    // 携带「关闭原因」，并另发语义化 @close；Dialog 的确定/取消同样以
+                    // `with_value("confirm" | "cancel")` 携带结果枚举并另发 @confirm/@cancel。
+                    // 这些串是原因/结果枚举而非业务 handler 名：若 `(widget_id, Click)` 无路由，
+                    // 不得把它当 handler 查找并误报「回调无人处理」（advice #63 复现中实测）。
+                    if matches!(s, "close" | "confirm" | "cancel") && routed.is_none() {
                         None
                     } else {
                         Some(s.to_string())

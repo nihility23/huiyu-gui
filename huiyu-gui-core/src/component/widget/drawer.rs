@@ -688,7 +688,7 @@ impl Drawer {
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
         if let Some(dc) = self.content_children.iter_mut().find(|dc| dc.id == widget_id) {
             if let Ok(mut w) = dc.widget.lock() {
-                w.set_attr(attr_name, value);
+                crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
             }
             return true;
         }

@@ -1196,7 +1196,7 @@ impl Dialog {
             return false;
         };
         if let Ok(mut w) = self.content_children[idx].widget.lock() {
-            w.set_attr(attr_name, value);
+            crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
         }
         if attr_name == "text" {
             self.reflow_after_text_change(idx);

@@ -5110,7 +5110,7 @@ impl ScrollView {
     ) -> bool {
         if let Some(widget_ptr) = self.find_widget_by_id(widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
-                w.set_attr(attr_name, value);
+                crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
             }
             if mark_dirty {
                 self.mark_child_dirty(&widget_ptr);

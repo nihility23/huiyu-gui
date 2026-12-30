@@ -959,6 +959,65 @@ pub fn widget_common_attr(w: &mut dyn Widget, attr_name: &str, value: &str) {
     }
 }
 
+/// 运行期 `background-color` 的**通用写通道**（advice #63）。
+///
+/// 建树期 `create_widget` 通过 `get_attr_color_style(component, "background-color")` 为
+/// `Tree`/`TabControl`/`ScrollView`/`List`/`Table`/`Dialog` 等 16 类宿主与内容控件设置
+/// `background_color`；但其中多数既未派生 `BindableWidget`、手写 `set_attr` 也无该属性臂，
+/// 运行期 `set_widget_attr` 下发 `background-color` 会被静默丢弃。
+/// 一旦换肤只走样式重放而不整树重建（浮层开合后常见），这些活件便永久停在旧皮肤色，
+/// 表现为「蓝 → 切暗夜黑后集合树/页签外缘残留浅色块」。
+///
+/// 本函数按 `as_any_mut()` 对全部持有 `background_color` 的控件统一下钻，
+/// 与建树期同源 `parse_color_style` 解析；已由派生宏/手写臂处理过的控件写同值幂等。
+pub(crate) fn apply_runtime_background_color(w: &mut dyn Widget, value: &str) -> bool {
+    use crate::component::widget::{
+        dialog::Dialog, drawer::Drawer, float_layout::FloatLayout,
+        grid_view::GridView, image::Image, label::Label, list::List,
+        loading::Loading, mouse_area::MouseArea, path_layout::PathLayout,
+        popup::Popup, scrollview::ScrollView, select::Select, splitter::Splitter,
+        sprite_animation::SpriteAnimation, surface::Surface,
+        swipe_layout::SwipeLayout, tab::TabControl, table::Table,
+        textarea::TextArea, tree::Tree, video::Video,
+    };
+    if let Some(cs) = crate::ui::gradient_util::parse_color_style(value) {
+        macro_rules! try_bg {
+            ($($ty:path),+ $(,)?) => {{
+                let mut hit = false;
+                $(
+                    if !hit {
+                        if let Some(widget) = w.as_any_mut().downcast_mut::<$ty>() {
+                            widget.background_color = Some(cs.clone());
+                            hit = true;
+                        }
+                    }
+                )+
+                hit
+            }};
+        }
+        try_bg!(
+            Dialog, Drawer, FloatLayout, GridView, Image, Label, List,
+            Loading, MouseArea, PathLayout, Popup, ScrollView, Select,
+            Splitter, SpriteAnimation, Surface, SwipeLayout, TabControl,
+            Table, TextArea, Tree, Video,
+        )
+    } else {
+        false
+    }
+}
+
+/// 属性下发的**唯一收口**：先走控件自身的 `set_attr`，再由
+/// [`apply_runtime_background_color`] 补齐「建树期读、运行期无臂」的 `background-color`。
+///
+/// 主注册表与所有宿主内部穿透（ScrollView/Splitter/Tab/Dialog/Drawer/FloatLayout/Badge）
+/// 必须统一走这里，否则同一控件在主表能换肤、挪进宿主后换肤失效（#63 的两条分叉路径）。
+pub(crate) fn set_widget_attr_with_common(w: &mut dyn Widget, attr_name: &str, value: &str) {
+    w.set_attr(attr_name, value);
+    if matches!(attr_name, "background-color" | "background") {
+        apply_runtime_background_color(w, value);
+    }
+}
+
 /// 「布局属性没有运行期写通道」的一次性告警（advice §67 建议 3）。
 fn warn_layout_attr_without_channel(attr_name: &str) {
     use std::collections::HashSet;
@@ -3141,7 +3200,7 @@ impl WidgetRegistry {
                             | "width"
                             | "height"
                     );
-                w.set_attr(attr_name, value);
+                set_widget_attr_with_common(&mut **w, attr_name, value);
                 self.attr_value_memo.insert(memo_key, value.to_string());
                 if !attr_unchanged {
                     self.dirty_widgets.insert(id);
@@ -22894,17 +22953,40 @@ pub(crate) fn refresh_inherited_bg(registry: &WidgetRegistry, components: &[Comp
         }
     }
     visit(components, registry, &bg_map);
-    // advice #60：Tab / ScrollView 的自持内部件不进主注册表，主树 visit 扫不到它们。
+    // advice #60/#63：Tab / ScrollView 的自持内部件不进主注册表，主树 visit 扫不到它们。
     // 它们建件时把当时皮肤色烘成 BgSource::Explicit，若不在此按同一份新 bg_map 重刷，
     // 换肤后页内留白、表头等处会永久残留旧皮肤底色（文字却已切到新色板）。
-    for widget in registry.widgets.values() {
-        if let Ok(w) = widget.lock() {
+    //
+    // #63：宿主可多层嵌套（Tab → ScrollView → VLayout → HLayout → Label），
+    // #60 的「Tab/ScrollView 单层刷新」碰不到「Tab 页内 ScrollView 的 cached_widgets」：
+    // 内层 Label 的 inherited_bg 永久停在旧皮肤，换肤后表头 24px 文字带残留旧浅色条。
+    // 沿 `child_widget_entries` 逐层下钻（与 locate_inner_widget 全递归兜底同源），
+    // 深度上限 8 与 `widgets_including_host_inner` 一致。
+    let mut frontier: Vec<(u64, WidgetPtr)> = registry
+        .widgets
+        .iter()
+        .map(|(&id, ptr)| (id, ptr.clone()))
+        .collect();
+    for _depth in 0..=8 {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for (_id, ptr) in frontier {
+            let Ok(w) = ptr.lock() else { continue; };
             if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
                 tab.refresh_inner_inherited_bg(&bg_map);
             } else if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                 scroll.refresh_inner_inherited_bg(&bg_map);
             }
+            for (cid, child) in w.child_widget_entries() {
+                if bg_map.contains_key(&cid) {
+                    apply_inherited_bg_for_widget(&child, cid, &bg_map);
+                }
+                next.push((cid, child));
+            }
         }
+        frontier = next;
     }
 }
 
@@ -30201,5 +30283,127 @@ mod mouse_session_rebuild_tests {
         let w = ptr.lock().unwrap();
         let tree = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>().unwrap();
         assert!(!tree.auto_icon, "auto-icon: false 不得被默认 true 覆盖");
+    }
+}
+
+#[cfg(test)]
+mod advice_63_tests {
+    use super::*;
+    use std::any::Any;
+    use crate::component::widget::label::{BgSource, Label};
+    use crate::component::widget::tab::TabControl;
+    use huiyu_gui_ui::tree::locate::LayoutResult;
+    use huiyu_gui_ui::tree::style::StyleTokens;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn lay(id: u64, tag: &str) -> LayoutResult {
+        LayoutResult {
+            id,
+            name: tag.to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 40.0,
+            children: Vec::new(),
+        }
+    }
+
+    /// advice #63：建树期读 `background-color`、但无 `BindableWidget` 派生/手写臂的控件，
+    /// 换肤重放下发 `background-color` 必须真正落到活件字段，不能静默丢弃。
+    #[test]
+    fn runtime_background_color_reaches_widgets_without_build_only_arm() {
+        use crate::component::widget::{
+            dialog::Dialog, drawer::Drawer, float_layout::FloatLayout,
+            grid_view::GridView, list::List, popup::Popup,
+            scrollview::ScrollView, table::Table, tree::Tree,
+        };
+        let value = "#151b26";
+        let expected = crate::ui::gradient_util::parse_color_style(value).unwrap();
+        let cases: Vec<(Box<dyn Widget>, &str)> = vec![
+            (Box::new(Tree::new(0.0, 0.0, 200.0, 300.0)), "Tree"),
+            (Box::new(TabControl::new(0.0, 0.0, 400.0, 300.0)), "Tab"),
+            (Box::new(ScrollView::new(0.0, 0.0, 200.0, 300.0)), "ScrollView"),
+            (Box::new(List::new(0.0, 0.0, 200.0, 300.0)), "List"),
+            (Box::new(Table::new(0.0, 0.0, 200.0, 300.0)), "Table"),
+            (Box::new(Dialog::new(0.0, 0.0, 300.0, 200.0, "T")), "Dialog"),
+            (Box::new(Drawer::new(0.0, 0.0, 300.0, 200.0, "T")), "Drawer"),
+            (Box::new(FloatLayout::new(0.0, 0.0, 300.0, 200.0)), "FloatLayout"),
+            (Box::new(Popup::new(0.0, 0.0, 200.0, 100.0)), "Popup"),
+            (Box::new(GridView::new(0.0, 0.0, 200.0, 300.0)), "GridView"),
+        ];
+        for (mut boxed, name) in cases {
+            set_widget_attr_with_common(&mut *boxed, "background-color", value);
+            let bg = boxed.as_any().downcast_ref::<Tree>().map(|w| w.background_color.clone())
+                .or_else(|| boxed.as_any().downcast_ref::<TabControl>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<ScrollView>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<List>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<Table>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<Dialog>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<Drawer>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<FloatLayout>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<Popup>().map(|w| w.background_color.clone()))
+                .or_else(|| boxed.as_any().downcast_ref::<GridView>().map(|w| w.background_color.clone()))
+                .expect("所有样本都应带 background_color 字段");
+            assert_eq!(bg, Some(expected.clone()), "{name} 的运行期 background-color 未生效");
+        }
+    }
+
+    /// advice #63：宿主可多层嵌套（Tab → ScrollView → Label）。换肤重算整树继承底色时，
+    /// 必须沿 `child_widget_entries` 逐层下钻，不能只刷新顶层 Tab/ScrollView 的直接子件，
+    /// 否则内层 Label 的 BgSource::Explicit 永久停在旧皮肤（表头残留浅色条）。
+    #[test]
+    fn nested_host_inherited_bg_refreshes_on_skin_replay() {
+        struct NestedHost {
+            children: Vec<(u64, WidgetPtr)>,
+        }
+        impl Widget for NestedHost {
+            fn render(&self, _render: &mut dyn Render) {}
+            fn set_position(&mut self, _x: f32, _y: f32) {}
+            fn set_size(&mut self, _width: f32, _height: f32) {}
+            fn get_position(&self) -> (f32, f32) { (0.0, 0.0) }
+            fn get_size(&self) -> (f32, f32) { (200.0, 40.0) }
+            fn as_any(&self) -> &dyn Any { self }
+            fn as_any_mut(&mut self) -> &mut dyn Any { self }
+            fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> { self.children.clone() }
+        }
+        fn ptr(w: impl Widget + 'static) -> WidgetPtr {
+            Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+        }
+
+        let _g = crate::ui::style_sheet::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ui::style_sheet::set_style_tokens(StyleTokens::from([("kv-bg".into(), "#f3f7fd".into())]));
+        let mut parent = Component::new("HLayout".to_string());
+        parent.id = 9101;
+        parent.attributes.insert("background-color".into(), AttrValue::String("var(--kv-bg)".into()));
+        let mut child = Component::new("Label".to_string());
+        child.id = 9102;
+        parent.children.push(child.clone());
+        let mut root = Component::new("Window".to_string());
+        root.id = 9100;
+        root.children.push(parent.clone());
+        let mut blue = vec![root.clone()];
+        crate::ui::style_sheet::apply_to_tree(&mut blue);
+        let mut old_map = HashMap::new();
+        compute_inherited_bg_map(&blue, None, &mut old_map);
+
+        let label = create_widget_inner(&child, &lay(9102, "Label"), 1.0).unwrap();
+        apply_inherited_bg(&label, &child, &old_map);
+        assert!(matches!(label.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().inherited_bg,
+            Some(BgSource::Explicit(c)) if c.red == 0xf3));
+
+        // 三层嵌套宿主：TabHost → ScrollHost → Label（Label 在 depth=3）
+        let inner = ptr(NestedHost { children: vec![(9102, label.clone())] });
+        let outer = ptr(NestedHost { children: vec![(9101, inner.clone())] });
+        let mut reg = WidgetRegistry::new();
+        reg.insert(9103, outer);
+
+        crate::ui::style_sheet::set_style_tokens(StyleTokens::from([("kv-bg".into(), "#161c28".into())]));
+        let mut dark = vec![root];
+        crate::ui::style_sheet::apply_to_tree(&mut dark);
+        refresh_inherited_bg(&reg, &dark);
+        assert!(matches!(label.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().inherited_bg,
+            Some(BgSource::Explicit(c)) if c.red == 0x16 && c.green == 0x1c && c.blue == 0x28),
+            "多层宿主内的 Label 继承底色应同步为暗色板");
+        crate::ui::style_sheet::set_style_tokens(StyleTokens::new());
     }
 }

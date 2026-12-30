@@ -188,7 +188,7 @@ impl Badge {
         for (id, widget) in self.content_widgets.borrow().iter() {
             if *id == child_id
                 && let Ok(mut w) = widget.lock() {
-                    w.set_attr(attr_name, value);
+                    crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
                     return true;
                 }
         }

@@ -1028,13 +1028,13 @@ impl Splitter {
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
         if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
             if let Ok(mut w) = c.widget.lock() {
-                w.set_attr(attr_name, value);
+                crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
             }
             return true;
         }
         if let Some(ct) = self.containers.iter().find(|ct| ct.id == widget_id) {
             if let Ok(mut w) = ct.widget.lock() {
-                w.set_attr(attr_name, value);
+                crate::component::widget::widget_trait::set_widget_attr_with_common(&mut **w, attr_name, value);
             }
             return true;
         }
