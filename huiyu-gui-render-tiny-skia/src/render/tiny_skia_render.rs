@@ -2783,14 +2783,52 @@ impl TinySkiaRender {
         }
 
         
+        // 描边居中于路径时有一半落在矩形外：贴着 ScrollView 视口边缘的控件
+        // 外半圈会被裁掉，导致同一按钮左 1px、其余 2px（advice #64）。
+        // 与方角 draw_square_border 口径统一：路径内缩半线宽，让描边完整落在
+        // 控件矩形内（外缘仍与原矩形对齐，圆角外径保持不变）。
+        let stroke_width = draw_attr
+            .stroke_attr
+            .as_ref()
+            .map(|s| (s.line_width as f32).max(0.0))
+            .unwrap_or(0.0);
+        let (px, py, pw, ph, tl, tr, br, bl) = Self::inset_rect_for_stroke(rectangle, stroke_width);
         let path = if !has_radius {
-            PathBuilder::from_rect(tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h).unwrap_or_else(|| {
+            PathBuilder::from_rect(tiny_skia::Rect::from_xywh(px, py, pw, ph).unwrap_or_else(|| {
                 tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()
             }))
-        } else {
+        } else if stroke_width <= 0.0 {
             self.round_rectangle_path(rectangle)
+        } else {
+            Self::round_rect_path_xywh(RoundRectPathXywhArgs { x: px, y: py, w: pw, h: ph, tl, tr, br, bl })
         };
         self.draw_path(&path, draw_attr, false);
+    }
+
+    /// 把带描边的矩形路径向内缩 `stroke_width / 2`，使居中描边的外缘恰好落在原矩形边界上。
+    /// 圆角半径同步减去内缩量，保证描边外缘圆弧半径与未内缩时一致；保留 f32 精度，
+    /// 以便 1px 描边（半像素内缩）在高 DPI 下也能左右/上下对称。
+    pub(crate) fn inset_rect_for_stroke(
+        rectangle: &Rectangle,
+        stroke_width: f32,
+    ) -> (f32, f32, f32, f32, f32, f32, f32, f32) {
+        let (x, y) = (rectangle.x as f32, rectangle.y as f32);
+        let (w, h) = (rectangle.width as f32, rectangle.height as f32);
+        let (tl, tr, br, bl) = rectangle.radius.map(|r| {
+            (r.top_left.to_f32(), r.top_right.to_f32(), r.bottom_right.to_f32(), r.bottom_left.to_f32())
+        }).unwrap_or((0.0, 0.0, 0.0, 0.0));
+        if stroke_width <= 0.0 {
+            return (x, y, w, h, tl, tr, br, bl);
+        }
+        let inset = (stroke_width * 0.5).min(w * 0.5).min(h * 0.5);
+        let clamp = |r: f32| (r - inset).max(0.0);
+        (
+            x + inset,
+            y + inset,
+            (w - inset * 2.0).max(0.0),
+            (h - inset * 2.0).max(0.0),
+            clamp(tl), clamp(tr), clamp(br), clamp(bl),
+        )
     }
 
     /// 生成圆角矩形的矢量路径
@@ -6372,6 +6410,26 @@ mod draw_path_no_mask_tests {
         // 路径 1..11，左缘 1−2−1=−2 越出裁剪窗：必须回退到遮罩。
         assert!(!r.shape_inside_clip(&rect_path(1.0, 5.0, 10.0, 10.0), &attr,
             Transform::from_scale(1.0, 1.0), clip));
+    }
+
+    /// advice #64：居中描边须内缩半线宽，使描边外缘与原矩形边界对齐，
+    /// 贴着视口左侧的控件不再出现「左 1px、其余 2px」的边框粗细不一致。
+    #[test]
+    fn stroked_round_rect_insets_path_by_half_stroke_width() {
+        let rect = Rectangle::new_with_radius(10, 20, 100, 40, Radius::new_with_same(Unit::Px(6)));
+        let (x, y, w, h, tl, tr, br, bl) = TinySkiaRender::inset_rect_for_stroke(&rect, 2.0);
+        assert_eq!((x, y, w, h), (11.0, 21.0, 98.0, 38.0));
+        assert_eq!((tl, tr, br, bl), (5.0, 5.0, 5.0, 5.0));
+
+        // 1px 描边半像素内缩须保留精度，避免取整后左右不对称。
+        let (x, _, w, _, _, _, _, _) = TinySkiaRender::inset_rect_for_stroke(&rect, 1.0);
+        assert_eq!((x, w), (10.5, 99.0));
+
+        // 无描边时几何原样返回。
+        assert_eq!(
+            TinySkiaRender::inset_rect_for_stroke(&rect, 0.0),
+            (10.0, 20.0, 100.0, 40.0, 6.0, 6.0, 6.0, 6.0)
+        );
     }
 
     #[test]

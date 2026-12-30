@@ -7027,6 +7027,31 @@ impl ScrollView {
         }
     }
 
+    /// 脏子件增量重绘的裁剪框（屏幕空间）：四周预留描边余量后再夹到 ScrollView 视口。
+    ///
+    /// 居中描边（如 `border-width: 2px` 的圆角 Button）有半圈落在子件自身矩形之外；
+    /// 仅按子件紧包围盒裁剪会把贴视口一侧的半圈截掉，令同一按钮左右/上下边框粗细不一，
+    /// 且与全量重绘（按视口裁剪）结果不一致（advice #64）。余量取 4px 逻辑值，覆盖
+    /// 常见描边宽度与抗锯齿外扩；夹到视口保证属性动画越界的子件仍不污染相邻组件。
+    pub(crate) fn dirty_child_clip_rect(
+        child: (f32, f32, f32, f32),
+        viewport: (f32, f32, f32, f32),
+    ) -> Option<(f32, f32, f32, f32)> {
+        const STROKE_PAD: f32 = 4.0;
+        let (ox1, oy1, ox2, oy2) = child;
+        let (vx, vy, vw, vh) = viewport;
+        let clip_left = (ox1 - STROKE_PAD).max(vx);
+        let clip_top = (oy1 - STROKE_PAD).max(vy);
+        let clip_right = (ox2 + STROKE_PAD).min(vx + vw);
+        let clip_bottom = (oy2 + STROKE_PAD).min(vy + vh);
+        let clip_w = clip_right - clip_left;
+        let clip_h = clip_bottom - clip_top;
+        if clip_w <= 0.0 || clip_h <= 0.0 {
+            return None;
+        }
+        Some((clip_left, clip_top, clip_w, clip_h))
+    }
+
     /// 滚动条滑块 / 轨道颜色：取当前皮肤 `var(--scrollbar)` token，随换肤同步。
     /// 无 token 时回落到既有固定灰，保证未注册色板的宿主逐像素不变。
     fn scrollbar_colors() -> (Color, Color) {
@@ -7581,20 +7606,17 @@ impl Widget for ScrollView {
                             && slider.show_value {
                                 ox2 = ox2.max(cx + cw + 44.0);
                             }
-                        let clip_top = oy1.max(self.y);
-                        let clip_bottom = oy2.min(self.y + self.height);
-                        let clip_h = (clip_bottom - clip_top).max(0.0);
-                        // 水平方向同样夹到内容视口 [self.x, self.x+inner_w]。属性动画
-                        // (PropertyAnimation 的 x/y 为绝对语义) 会把子组件位移到视口之外
-                        // （如绝对 x 小于 self.x），若只按子组件自身矩形 [ox1,ox2] 裁剪，
-                        // 其越界部分会绘制到相邻组件（如左侧导航列表）之上，而邻居组件本帧
-                        // 不重绘、其像素被就地覆盖后不会恢复 → 残留"多余的帧动画"。
-                        let clip_left = ox1.max(self.x);
-                        let clip_right = ox2.min(self.x + inner_w);
-                        let clip_w = (clip_right - clip_left).max(0.0);
-                        if clip_h <= 0.0 || clip_w <= 0.0 {
+                        // 增量重绘裁剪框四周须留描边余量再夹到视口：圆角按钮等控件的
+                        // border 由 tiny-skia 居中描边，外半圈落在自身矩形之外；若仅按
+                        // [ox1,ox2]×[oy1,oy2] 裁剪，贴着视口左侧/顶部/底部的子件会被截掉
+                        // 半圈描边（如 border-width: 2px 呈左 1px、其余 2px），与全量重绘
+                        // 按视口裁剪的结果不一致（advice #64）。
+                        let Some((clip_left, clip_top, clip_w, clip_h)) = Self::dirty_child_clip_rect(
+                            (ox1, oy1, ox2, oy2),
+                            (self.x, self.y, inner_w, self.height),
+                        ) else {
                             continue;
-                        }
+                        };
                         // 应用滚动偏移：将 widget 位置临时设为屏幕坐标再渲染，
                         // 与 render_template_content 保持一致，否则 dirty 子组件
                         // 会画在内容空间坐标上（不随滚动移动）。
@@ -9813,5 +9835,36 @@ mod scrollbar_theme_tests {
         assert_eq!((thumb2.red, thumb2.green, thumb2.blue), (0xbb, 0xa9, 0xee));
         assert_ne!(sv.scrollbar_signature(), sig_blue, "换肤后须重绘滚动条装饰");
         crate::ui::style_sheet::set_style_tokens(saved);
+    }
+
+    /// advice #64：贴视口左侧的脏子件在增量重绘时不得截掉外描边的左半圈，
+    /// 同时仍须夹在视口内，避免属性动画越界污染相邻组件。
+    #[test]
+    fn dirty_child_clip_rect_keeps_stroke_room_and_clamps_to_viewport() {
+        let viewport = (100.0, 50.0, 300.0, 200.0);
+        // 子件左缘紧贴内容视口左边（如 Params 页「+ 添加参数」）：
+        // 左半圈被视口裁掉不可避免，但上下与右侧须各有 4px 描边余量。
+        let (x, y, w, h) = ScrollView::dirty_child_clip_rect(
+            (100.0, 120.0, 163.0, 146.0),
+            viewport,
+        ).expect("可见子件须有裁剪框");
+        assert_eq!((x, y, w, h), (100.0, 116.0, 67.0, 34.0));
+
+        // 居中子件四周均留 4px 余量，左右/上下对称。
+        let (x, y, w, h) = ScrollView::dirty_child_clip_rect(
+            (150.0, 100.0, 210.0, 130.0),
+            viewport,
+        ).expect("可见子件须有裁剪框");
+        assert_eq!((x, y, w, h), (146.0, 96.0, 68.0, 38.0));
+
+        // 属性动画把子件移出视口左侧：裁剪框仍夹在视口内，不越界。
+        let (x, y, w, h) = ScrollView::dirty_child_clip_rect(
+            (20.0, 100.0, 120.0, 130.0),
+            viewport,
+        ).expect("部分相交须有裁剪框");
+        assert_eq!((x, y, w, h), (100.0, 96.0, 24.0, 38.0));
+
+        // 完全在视口外：无裁剪框。
+        assert!(ScrollView::dirty_child_clip_rect((10.0, 10.0, 50.0, 40.0), viewport).is_none());
     }
 }
