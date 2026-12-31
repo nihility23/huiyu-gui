@@ -3427,35 +3427,25 @@ impl WidgetRegistry {
                     }
             }
         }
-        // 既不在主表、也不是任何宿主持有的内部件（件已随子树重建消失）⇒ 报未命中。
-        //
-        // 兜底告警（advice §66 建议 4）：若该 id 经**全递归**寻址确实存在，说明这是「通道到不了」
-        // 而不是「件已消失」。本条缺口的放大器一直是静默——写错属性名与通道缺口在屏上是同一种空。
-        // 按 `(id, attr)` 去重，勿逐帧刷（绑定重放每轮都会走到这里）。
-        if self.locate_inner_widget(id).is_some() {
-            Self::warn_inner_attr_unreachable(id, attr_name);
+        // 全递归兜底（0.1.16）：上面逐宿主手写通道只覆盖一层/白名单组合，
+        // Splitter→ScrollView/Tab/Dialog→行模板{Repeater/Tree} 等任意嵌套会「件存在但到不了」，
+        // 表现为换肤/绑定更新时行背景色、名称颜色与文本停在首帧初值（advice §66 建议 4 兜底告警）。
+        // 直接复用与 `locate_inner_widget_with_host` 同源的全递归寻址写入属性，并按宿主类型标脏：
+        // ScrollView 内容在脏区体系内标脏宿主即可；浮层/页内件不在脏区体系，须整帧重绘。
+        if let Some((host_id, host_is_scroll, target)) = self.locate_inner_widget_with_host(id)
+            && let Ok(mut w) = target.lock()
+        {
+            set_widget_attr_with_common(&mut **w, attr_name, value);
+            if inner_changed {
+                if host_is_scroll {
+                    self.mark_dirty(host_id);
+                } else {
+                    self.mark_dirty_full(host_id);
+                }
+            }
+            return true;
         }
         false
-    }
-
-    /// 「件确实存在、但穿透通道没送到」的一次性告警（advice §66 建议 4）。
-    fn warn_inner_attr_unreachable(id: u64, attr_name: &str) {
-        use std::collections::HashSet;
-        use std::sync::{Mutex, OnceLock};
-        static WARNED: OnceLock<Mutex<HashSet<(u64, String)>>> = OnceLock::new();
-        let seen = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
-        let mut guard = match seen.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if guard.insert((id, attr_name.to_string())) {
-            tracing::warn!(
-                "inner attr `{}` for widget {} was not delivered although the widget exists inside a \
-                 host sub-tree — the host's inner channel does not reach it",
-                attr_name,
-                id
-            );
-        }
     }
 
     /// 标记脏 widget 并设置需要全量渲染
@@ -27307,6 +27297,35 @@ mod inner_tween_gap_a_tests {
             "前提：id=21 必须是「不进主注册表」的内部件，否则本组用例测不到缺口"
         );
         (reg, label)
+    }
+
+    /// 0.1.16 回归：嵌套宿主内的 `{{}}` 绑定属性必须可达（Splitter → Drawer → Label）。
+    /// 修复前 `Splitter::set_inner_widget_attr` 只递归 Splitter/TabControl，
+    /// Splitter 面板内二级宿主（Drawer/ScrollView/Dialog/FloatLayout 等）里的行模板子件
+    /// 收不到 `background-color` / `color` / `text` 下发，换肤与绑定更新停在首帧初值。
+    #[test]
+    fn nested_host_inner_attr_reaches_deep_label() {
+        use crate::component::widget::splitter::{ContainerWidget, Splitter};
+
+        let (mut reg, label) = host_with_inner();
+        let drawer = reg.widgets.remove(&20).expect("抽屉宿主应先在主表");
+        let mut splitter = Splitter::new(0.0, 0.0, 800.0, 600.0);
+        splitter.containers.push(ContainerWidget {
+            widget: drawer,
+            id: 20,
+            dsl_id: String::new(),
+            tag: "Drawer".into(),
+            panel: 0,
+        });
+        reg.insert(10, ptr(splitter));
+
+        reg.set_widget_attr(21, "text", "更新后");
+        let got = label.lock().unwrap();
+        assert_eq!(
+            got.as_any().downcast_ref::<Label>().unwrap().text,
+            "更新后",
+            "Splitter 二级宿主内 Label 的 text 绑定必须送达"
+        );
     }
 
     fn height_of(p: &WidgetPtr) -> f32 {
