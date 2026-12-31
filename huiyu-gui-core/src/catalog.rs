@@ -117,7 +117,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Icon", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Image", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "focused", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
-    pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "text-direction", "v-align"]),
+    pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "inline-edit", "multiline", "text", "text-direction", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
     pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "filter-by", "filter-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "sort-by", "sort-order"]),
     // Loader：运行期按需装载一段 `.ui` 片段。`source`/`active` 都可写 `{{}}` 绑定；
@@ -1388,6 +1388,9 @@ mod tests {
                     // Tree 的可绑定展开/图标开关由 `Tree::set_attr` 在 `{{}}` 绑定重放时消费，
                     // 建件臂不重复落值（避免在数据到达前就短路最后展开态）。
                     ("Tree", "auto-icon" | "expand-level" | "expanded-keys") => Some((&tree, "set_attr")),
+                    // 行/页签模板子件的 `inline-edit` 由 Tree::is_inline_edit_target 识别，
+                    // 供双击事件回传原文字精确矩形，不建独立 widget。
+                    ("Label", "inline-edit") => Some((&tree, "is_inline_edit_target")),
                     _ => None,
                 };
                 if let Some((functions, name)) = delegated {

@@ -12760,12 +12760,16 @@ impl WidgetRegistry {
                         && let Ok(cw) = cptr.lock() {
                             if let Some(tree) = cw.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
                                 && let Some((key, node_data)) = tree.node_data_at_point(x, y) {
+                                    let rect = tree.inline_edit_rect_for_node(&key);
                                     events.push(Event::new(EventType::DoubleClick, cid)
-                                        .with_target_node(key, node_data));
+                                        .with_target_node(key, node_data)
+                                        .with_inline_edit_rect(rect));
                                 } else if let Some(tab) = cw.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
                                     && let Some(idx) = tab.strip_index_at(x, y) {
+                                        let rect = tab.inline_edit_rect_for_index(idx);
                                         events.push(Event::new(EventType::DoubleClick, cid)
-                                            .with_item(idx, String::new()));
+                                            .with_item(idx, String::new())
+                                            .with_inline_edit_rect(rect));
                                     } else if !has_inner {
                                         events.push(Event::new(EventType::DoubleClick, cid));
                                     }
@@ -12798,11 +12802,22 @@ impl WidgetRegistry {
         // 故 deepest_dbclick_target 无法命中；用只读 strip_index_at 反查命中页签并派发
         // @doubleclick（携带 item_index），供页签内联重命名等场景绑定。
         for (&id, widget) in &self.widgets {
-            if let Ok(w) = widget.lock()
-                && let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
-                && let Some(idx) = tab.strip_index_at(x, y) {
-                    events.push(Event::new(EventType::DoubleClick, id).with_item(idx, String::new()));
-                }
+            if let Ok(w) = widget.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                    && let Some(idx) = tab.strip_index_at(x, y) {
+                        let rect = tab.inline_edit_rect_for_index(idx);
+                        events.push(Event::new(EventType::DoubleClick, id)
+                            .with_item(idx, String::new())
+                            .with_inline_edit_rect(rect));
+                    }
+                if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
+                    && let Some((key, node_data)) = tree.node_data_at_point(x, y) {
+                        let rect = tree.inline_edit_rect_for_node(&key);
+                        events.push(Event::new(EventType::DoubleClick, id)
+                            .with_target_node(key, node_data)
+                            .with_inline_edit_rect(rect));
+                    }
+            }
         }
         // `advice 10.4`：`@doubleclick` 必须派发到**任意命中件**，而不只是 MouseArea / Table。
         // 只发**父链最深**那一件：祖先靠 `bubble_events` 上抛，与点击冒泡同语义；命中件没注册

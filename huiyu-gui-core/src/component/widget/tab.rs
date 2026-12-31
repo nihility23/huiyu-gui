@@ -2898,6 +2898,116 @@ impl TabControl {
         None
     }
 
+    /// 指定页签标题在窗口逻辑坐标下的原位编辑矩形 `(x, y, w, h)`。
+    ///
+    /// 与 `render` 的条带槽位及 `render_tab_item` 的 HLayout/VLayout 几何同源：
+    /// `TabItemLayout` 中声明 `inline-edit: "true"` 的 Label 决定编辑框左缘，右缘延伸到
+    /// 页签内容区右缘（给输入留足宽度，且不覆盖关闭 ×）；无模板时整块标题槽位可编辑。
+    pub fn inline_edit_rect_for_index(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let pages = self.pages.borrow();
+        if index >= pages.len() || pages[index].hidden {
+            return None;
+        }
+        let (sx, sy, sw, sh) = self.strip_rect();
+        let vertical = self.is_vertical();
+        let mut main_offset = self.strip_content_main_start() - self.strip_scroll;
+        for (i, page) in pages.iter().enumerate() {
+            if page.hidden {
+                continue;
+            }
+            let main_extent = self.page_main_extent(page);
+            let slot_len = main_extent + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
+            let main_pos = main_offset + self.item_spacing() * 0.5;
+            if i == index {
+                let (item_x, item_y, item_w, item_h) = if vertical {
+                    (sx + 6.0, main_pos, (sw - 12.0).max(0.0), main_extent)
+                } else {
+                    (main_pos, sy, main_extent, sh)
+                };
+                let (tx, ty, _th) = match &self.item_template {
+                    Some(it) => {
+                        let inst = self.instantiate_item_template(it, &page.title, &page.header_vars);
+                        self.find_inline_edit_pos(&inst, &page.title, &page.header_vars, item_x, item_y, item_w, item_h)?
+                    }
+                    None => (item_x, item_y, item_h),
+                };
+                return if vertical {
+                    Some((sx, ty, sw, (item_y + item_h - ty).max(1.0)))
+                } else {
+                    Some((tx, sy, (item_x + item_w - tx).max(1.0), sh))
+                };
+            }
+            main_offset += slot_len + self.item_spacing();
+        }
+        None
+    }
+
+    fn find_inline_edit_pos(
+        &self,
+        comp: &Component,
+        title: &str,
+        vars: &HashMap<String, String>,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> Option<(f32, f32, f32)> {
+        if self.item_node_hidden(comp, title, vars) {
+            return None;
+        }
+        match comp.tag.as_str() {
+            "HLayout" | "BoxLayout" => {
+                let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
+                let visible: Vec<&Component> = comp.children.iter()
+                    .filter(|c| !self.item_node_hidden(c, title, vars)).collect();
+                let mut cx = x;
+                for (i, c) in visible.iter().enumerate() {
+                    let cw = self.estimate_node_width_with_vars(c, title, vars);
+                    if let Some(found) = self.find_inline_edit_pos(c, title, vars, cx, y, cw, h) {
+                        return Some(found);
+                    }
+                    if i + 1 < visible.len() {
+                        cx += cw + space;
+                    }
+                }
+                None
+            }
+            "VLayout" => {
+                let space = self.get_attr_px(comp, "space").unwrap_or(0.0);
+                let visible: Vec<&Component> = comp.children.iter()
+                    .filter(|c| !self.item_node_hidden(c, title, vars)).collect();
+                let n = visible.len();
+                let mut cy = y;
+                for (i, c) in visible.iter().enumerate() {
+                    let ch = self.get_attr_px(c, "height").unwrap_or(h / n.max(1) as f32);
+                    if let Some(found) = self.find_inline_edit_pos(c, title, vars, x, cy, w, ch) {
+                        return Some(found);
+                    }
+                    if i + 1 < n {
+                        cy += ch + space;
+                    }
+                }
+                None
+            }
+            _ if crate::component::widget::tree::Tree::is_inline_edit_target(comp) => {
+                let has_h = comp.attributes.contains_key("height");
+                let node_h = if has_h { self.get_attr_px(comp, "height").unwrap_or(h) } else { h };
+                let v_align = self.item_attr_str(comp, "v-align").unwrap_or_default();
+                let ny = if has_h {
+                    match v_align.as_str() {
+                        "top" => y,
+                        "bottom" => y + h - node_h,
+                        _ => y + (h - node_h) * 0.5,
+                    }
+                } else {
+                    y
+                };
+                Some((x, ny, node_h))
+            }
+            _ => None,
+        }
+    }
+
     /// 删除指定索引标签页，返回其原标题；同步收缩选中索引。同时失效悬停态。
     fn remove_page_at(&mut self, index: usize) -> Option<String> {
         let title = {
@@ -8803,5 +8913,34 @@ mod advice_59_60_61_tests {
             tab.set_attr("tab-strip-padding-left", "24");
             assert_eq!(tab.strip_content_main_start(), 24.0, "运行期属性同样生效");
         }
+    }
+
+    #[test]
+    fn inline_edit_rect_for_index_starts_at_title_label_and_covers_tab_slot() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 38.0);
+        tab.tab_height = 38.0;
+        tab.add_page("获取短信验证码");
+
+        let mut method = Component::new("Label".to_string());
+        method.attributes.insert("text".into(), AttrValue::String("POST".into()));
+        method.attributes.insert("width".into(), AttrValue::Number(36.0, Some("px".into())));
+        let mut title = Component::new("Label".to_string());
+        title.attributes.insert("text".into(), AttrValue::Interpolation("title".into()));
+        title.attributes.insert("inline-edit".into(), AttrValue::String("true".into()));
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".into(), AttrValue::Number(38.0, Some("px".into())));
+        row.attributes.insert("space".into(), AttrValue::Number(6.0, Some("px".into())));
+        row.children.push(method);
+        row.children.push(title);
+        tab.set_item_template(row);
+
+        let slot = tab.pages.borrow()[0].width;
+        // 槽位起点 = item_spacing/2 (TAB_GAP=4 ⇒ 2)，标题 Label 左缘 = 2 + 36 + 6 = 44。
+        assert_eq!(
+            tab.inline_edit_rect_for_index(0),
+            Some((44.0, 0.0, slot - 42.0, 38.0)),
+            "原位编辑框应从标题 Label 左缘起，铺满页签内容区且不覆盖关闭 ×"
+        );
+        assert_eq!(tab.inline_edit_rect_for_index(1), None);
     }
 }

@@ -398,6 +398,12 @@ pub struct Event {
     /// `@click` / `@contextmenu` / `@doubleclick` 回调可直接读取它定位弹出菜单或锚点，
     /// 无需在业务层根据布局常量反推屏幕坐标。非鼠标事件恒为 `None`。
     pub pointer_pos: Option<(f32, f32)>,
+    /// 双击命中的可编辑文本精确矩形（窗口逻辑像素 `(x, y, w, h)`），由 Tree 行模板 /
+    /// Tab 页签模板中声明 `inline-edit: "true"` 的 Label 几何算出。
+    ///
+    /// 内联重命名等场景据此把编辑器严丝合缝放在原文字位置，而非按鼠标落点猜偏移；
+    /// 非可编辑文本命中恒为 `None`。
+    pub inline_edit_rect: Option<(f32, f32, f32, f32)>,
     /// 鼠标落点所属 Tree 节点的 key（advice §15）：`@contextmenu` / `@click` 回调无需再
     /// `peek_widget_by_id::<Tree>(..).get_selected_key()` 兜底。非 Tree 命中恒为 `None`。
     pub target_node_key: Option<String>,
@@ -435,6 +441,7 @@ impl Clone for Event {
             drop_child_index: self.drop_child_index,
             drop_candidate_rect: self.drop_candidate_rect,
             pointer_pos: self.pointer_pos,
+            inline_edit_rect: self.inline_edit_rect,
             target_node_key: self.target_node_key.clone(),
             target_node_data: None,
             repeater_item_key: self.repeater_item_key.clone(),
@@ -469,6 +476,7 @@ impl Event {
             drop_child_index: None,
             drop_candidate_rect: None,
             pointer_pos: None,
+            inline_edit_rect: None,
             target_node_key: None,
             target_node_data: None,
             repeater_item_key: None,
@@ -480,6 +488,12 @@ impl Event {
     /// 写入触发事件的鼠标窗口坐标（链式调用；非鼠标事件不调用）。
     pub fn with_pointer_pos(mut self, x: f32, y: f32) -> Self {
         self.pointer_pos = Some((x, y));
+        self
+    }
+
+    /// 写入双击命中的可编辑文本原位矩形（窗口逻辑像素 `(x, y, w, h)`）。
+    pub fn with_inline_edit_rect(mut self, rect: Option<(f32, f32, f32, f32)>) -> Self {
+        self.inline_edit_rect = rect;
         self
     }
 
@@ -623,6 +637,7 @@ impl Event {
             drop_child_index: self.drop_child_index,
             drop_candidate_rect: self.drop_candidate_rect,
             pointer_pos: self.pointer_pos,
+            inline_edit_rect: self.inline_edit_rect,
             target_node_key: self.target_node_key.clone(),
             target_node_data: None,
             repeater_item_key: self.repeater_item_key.clone(),

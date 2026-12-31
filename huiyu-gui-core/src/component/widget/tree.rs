@@ -2946,6 +2946,66 @@ impl Tree {
         Some((info.key, node.data.clone_any()))
     }
 
+    /// 行模板中声明 `inline-edit: "true"` 的 Label 在窗口逻辑坐标下的精确矩形 `(x, y, w, h)`。
+    ///
+    /// 与 `render_item_with_template` / `get_clicked_child` 共用同一套行几何算式（缩进、
+    /// 箭头列、勾选列、节点图标、HLayout 间距与 v-align），使内联编辑器直接落在原文字位置，
+    /// 不再按双击鼠标落点反推偏移。模板未标记或节点被过滤/折叠时返回 `None`。
+    pub fn inline_edit_rect_for_node(&self, key: &str) -> Option<(f32, f32, f32, f32)> {
+        let template = self.item_layout_template.as_ref()?;
+        if super::row_template::has_stack(template) {
+            return None;
+        }
+        let (row_index, path, display) = (0..self.visible_count()).find_map(|i| {
+            let (p, k, d) = self.get_node_at_row_index(i)?;
+            (k == key).then_some((i, p, d))
+        })?;
+        let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+        let item_y = self.y - self.scroll_offset + row_index as f32 * item_height;
+        let depth = path.len().saturating_sub(1);
+        let content_start_x = self.base_content_x()
+            + (depth as f32) * self.indent_width
+            + self.node_icon_room(&path);
+        let content_w = self.width - (content_start_x - self.x);
+        if content_w <= 0.0 {
+            return None;
+        }
+        let node = self.find_node_by_path(&path)?;
+        let row = RowDataCtx {
+            data: &*node.data,
+            index: row_index,
+            key: node.data.key(),
+            display_value: display,
+        };
+        let positions = self.calc_hlayout_child_positions(
+            template, content_start_x, item_y, content_w, item_height, Some(&row),
+        );
+        for (cx, _cy, cw, child) in positions {
+            if !Self::is_inline_edit_target(child) {
+                continue;
+            }
+            let ch = if self.is_match_parent(child, "height") {
+                item_height
+            } else {
+                self.size_or_row(child, "height", item_height, Some(&row))
+            };
+            let cy = self.child_y_in_row(template, child, item_y, item_height, ch);
+            return Some((cx, cy, cw, ch));
+        }
+        None
+    }
+
+    /// 行/页签模板子件是否声明为内联编辑目标（`inline-edit: "true"`）。
+    pub(crate) fn is_inline_edit_target(component: &Component) -> bool {
+        match component.attributes.get("inline-edit") {
+            Some(AttrValue::Bool(b)) => *b,
+            Some(AttrValue::String(s)) | Some(AttrValue::Interpolation(s)) => {
+                s.eq_ignore_ascii_case("true") || s == "1"
+            }
+            _ => false,
+        }
+    }
+
     /// 根据鼠标坐标获取被点击的节点信息
     pub fn get_clicked_node_info(&self, mx: f32, my: f32) -> Option<TreeClickInfo> {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
@@ -5279,5 +5339,34 @@ mod tests {
         let p2 = tree.calc_hlayout_child_positions(&row, 0.0, 0.0, 260.0, 30.0, Some(&ctx(&hidden)));
         assert_eq!(p1.len(), 2, "激活行应显示 ⋯ 按钮");
         assert_eq!(p2.len(), 1, "非激活行应隐藏 ⋯ 按钮且不占位");
+    }
+
+    #[test]
+    fn inline_edit_rect_for_node_matches_row_template_label_geometry() {
+        let mut tree = Tree::new(10.0, 20.0, 300.0, 300.0);
+        tree.set_data(vec![TNode::leaf("父"), TNode::leaf("目标")]);
+
+        let mut badge = Component::new("Label".to_string());
+        badge.attributes.insert("width".to_string(), AttrValue::Number(40.0, Some("px".to_string())));
+        let mut name = Component::new("Label".to_string());
+        name.attributes.insert("text".to_string(), AttrValue::Interpolation("name".to_string()));
+        name.attributes.insert("inline-edit".to_string(), AttrValue::String("true".to_string()));
+        name.attributes.insert("width".to_string(), AttrValue::Number(0.0, Some("px".to_string())));
+        name.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(30.0, Some("px".to_string())));
+        row.attributes.insert("space".to_string(), AttrValue::Number(4.0, Some("px".to_string())));
+        row.children.push(badge);
+        row.children.push(name);
+        tree.set_item_layout_template(row);
+
+        // 内容起点 = x(10)+箭头列(20)=30；徽标 40 + 间距 4 ⇒ 名称列 x=74；
+        // 第二行 y=20+30=50；弹性列宽 = 300-(74-10)=236。
+        assert_eq!(
+            tree.inline_edit_rect_for_node("目标"),
+            Some((74.0, 50.0, 236.0, 30.0)),
+            "原位编辑矩形应与行模板 Label 的绘制几何逐位一致"
+        );
+        assert_eq!(tree.inline_edit_rect_for_node("不存在"), None);
     }
 }
