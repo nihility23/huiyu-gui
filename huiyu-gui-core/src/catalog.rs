@@ -359,7 +359,7 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Button" | "Link" | "SpeedDial" | "ToolBar" => &["click", "doubleclick"],
         // Dropdown 额外绑定 @command / @visible-change 事件。
         "Dropdown" => &["click", "command", "visible-change"],
-        "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "doubleclick", "select", "change", "scroll", "drop"],
+        "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "doubleclick", "select", "change", "scroll", "drop", "contextmenu"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
         // M32 通用手势：opt-in（gesture-enabled）后派发 tap/doubletap/pan/swipe/pinch 等。

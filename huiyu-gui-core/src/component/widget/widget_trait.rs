@@ -5965,9 +5965,33 @@ impl WidgetRegistry {
                 let (wx, wy) = w.get_position();
                 let (ww, wh) = w.get_size();
                 if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                    events.push(Event::new(EventType::ContextMenu, *id)
-                        .with_value(format!("{:.0},{:.0}", x, y)));
+                    let mut ev = Event::new(EventType::ContextMenu, *id)
+                        .with_value(format!("{:.0},{:.0}", x, y));
+                    // Tab 条带右键：把命中页签索引一并交给 @contextmenu（如页签关闭菜单），
+                    // 右键空白处则不带 item_index，由业务侧自行兜底。
+                    if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                        && let Some(idx) = tab.strip_index_at(x, y) {
+                            ev = ev.with_item_index(idx);
+                        }
+                    events.push(ev);
                 }
+                // Splitter 面板内的子件不进主注册表：与双击同口径按命中内部子件补发
+                // @contextmenu，并附带 Tab 条带页签索引或 Tree 节点 key。
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>()
+                    && let Some((cid, cptr)) = splitter.hit_content_child_widget(x, y)
+                    && let Ok(cw) = cptr.lock() {
+                        let mut ev = Event::new(EventType::ContextMenu, cid)
+                            .with_value(format!("{:.0},{:.0}", x, y));
+                        if let Some(tab) = cw.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                            && let Some(idx) = tab.strip_index_at(x, y) {
+                                ev = ev.with_item_index(idx);
+                            }
+                        if let Some(tree) = cw.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
+                            && let Some((key, node_data)) = tree.node_data_at_point(x, y) {
+                                ev = ev.with_target_node(key, node_data);
+                            }
+                        events.push(ev);
+                    }
                 // ScrollView/TabControl 内部内容组件穿透命中（含 Label 等非交互组件，
                 // template_id 即 @contextmenu 注册的组件 id）
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
@@ -30348,6 +30372,51 @@ mod mouse_session_rebuild_tests {
         assert!(menus.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
         let dbl = reg.handle_mouse_dbclick(42.0, 33.0);
         assert!(dbl.iter().all(|e| e.pointer_pos == Some((42.0, 33.0))));
+    }
+
+    /// 右键命中 Tab 条带时应把页签索引放进 ContextMenu 事件，供业务弹出页签操作菜单。
+    #[test]
+    fn tab_strip_context_menu_carries_item_index() {
+        let mut tab = crate::component::widget::tab::TabControl::new(0.0, 0.0, 400.0, 200.0);
+        tab.tab_height = 38.0;
+        tab.add_page("A");
+        tab.add_page("B");
+        let mut reg = WidgetRegistry::new();
+        reg.insert(9, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+
+        let menus = reg.handle_context_menu(30.0, 14.0);
+        assert!(menus.iter().any(|e| e.event_type == crate::event::event::EventType::ContextMenu
+            && e.widget_id == 9 && e.item_index == Some(0)),
+            "右键第一个页签应携带 item_index=0");
+        let blank = reg.handle_context_menu(395.0, 14.0);
+        assert!(blank.iter().all(|e| e.item_index.is_none()),
+            "右键页签栏空白/追加区不应误带页签索引");
+    }
+
+    /// Splitter 面板内的 Tab 不进主注册表：右键条带仍须派发到内部子件 id 并带页签索引。
+    #[test]
+    fn splitter_inner_tab_context_menu_carries_item_index() {
+        use crate::component::widget::splitter::{Splitter, SplitterChild};
+        let mut tab = crate::component::widget::tab::TabControl::new(0.0, 0.0, 400.0, 200.0);
+        tab.tab_height = 38.0;
+        tab.add_page("A");
+        tab.add_page("B");
+        let mut sp = Splitter::new(0.0, 0.0, 800.0, 400.0);
+        sp.children.push(SplitterChild {
+            widget: Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)),
+            id: 21,
+            dsl_id: "req_tab_strip".into(),
+            tag: "Tab".into(),
+            click_handler: None,
+            panel: 0,
+        });
+        let mut reg = WidgetRegistry::new();
+        reg.insert(3, Arc::new(Mutex::new(Box::new(sp) as Box<dyn Widget>)));
+
+        let menus = reg.handle_context_menu(30.0, 14.0);
+        assert!(menus.iter().any(|e| e.event_type == crate::event::event::EventType::ContextMenu
+            && e.widget_id == 21 && e.item_index == Some(0)),
+            "Splitter 内部 Tab 右键应命中内部子件 id=21 并携带 item_index=0");
     }
 
     /// advice #45：DSL `auto-icon: false` 须在建件期落到 `Tree.auto_icon`，
