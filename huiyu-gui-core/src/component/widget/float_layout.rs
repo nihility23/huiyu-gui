@@ -923,6 +923,73 @@ impl FloatLayout {
         }
     }
 
+    /// 点击浮层外部时清除内容输入焦点，并上抛 `@blur`（内容变化时补发 `@change`）。
+    ///
+    /// 浮层子件不进主 `WidgetRegistry`，基础层的清焦点链触及不到；双击内联编辑条
+    /// 正是借此在「点击其他地方」时收到 `@blur` 并保存。
+    /// `press_pos` 为本次按下坐标：落在内容子件矩形内说明点是浮层自身，保持焦点不动，
+    /// 避免编辑条内点击先失焦提交、再重新聚焦。返回是否发生焦点/悬停跃变（供标脏）。
+    pub fn blur_input_focus_on_outside_press(
+        &mut self,
+        events: &mut Vec<Event>,
+        press_pos: Option<(f32, f32)>,
+    ) -> bool {
+        if !self.is_visible || self.collapsed {
+            return false;
+        }
+        if let Some((x, y)) = press_pos
+            && self.host_content_hit(x, y)
+        {
+            return false;
+        }
+        let mut state_changed = false;
+        for fc in &self.children {
+            if let Ok(mut w) = fc.widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let interacted = input.is_focused || input.is_hovered;
+                    if input.is_focused {
+                        input.finalize_ime_preedit(true);
+                        if input.is_number {
+                            input.normalize_number();
+                        }
+                        let text_changed = input.text != input.text_on_focus;
+                        let cur = input.text.clone();
+                        input.set_focused(false);
+                        // Blur 携带当前文本，业务据此提交，不依赖 @input 回调的入队顺序
+                        events.push(Event::new(EventType::Blur, fc.id).with_value(cur.clone()));
+                        if text_changed {
+                            events.push(Event::new(EventType::Change, fc.id).with_value(cur));
+                        }
+                    }
+                    if input.is_hovered {
+                        input.is_hovered = false;
+                    }
+                    state_changed |= interacted;
+                } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let interacted = ta.is_focused || ta.is_hovered;
+                    if ta.is_focused {
+                        ta.finalize_ime_preedit(true);
+                        let text_changed = ta.text != ta.text_on_focus;
+                        let cur = ta.text.clone();
+                        ta.set_focused(false);
+                        events.push(Event::new(EventType::Blur, fc.id).with_value(cur.clone()));
+                        if text_changed {
+                            events.push(Event::new(EventType::Change, fc.id).with_value(cur));
+                        }
+                    }
+                    if ta.is_hovered {
+                        ta.is_hovered = false;
+                    }
+                    state_changed |= interacted;
+                }
+            }
+        }
+        if self.focused_child.take().is_some() {
+            state_changed = true;
+        }
+        state_changed
+    }
+
     /// 转发字符输入到聚焦的内容子组件（Input/TextArea）。返回是否命中。
     pub fn handle_char_input(&mut self, c: char) -> bool {
         let wp = match self.focused_child.as_ref() {

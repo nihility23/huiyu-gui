@@ -5742,15 +5742,37 @@ impl WidgetRegistry {
     /// 在 overlay/Select 等拦截点击时调用，确保 Input/TextArea/Select 等组件正确失焦
     /// `exclude_id` 指定不需要清除焦点的组件 ID（通常是被点击的 Select）
     fn clear_base_layer_focus_and_hover(&mut self, events: &mut Vec<Event>, exclude_id: Option<u64>) {
+        self.clear_base_layer_focus_and_hover_at(events, exclude_id, None);
+    }
+
+    /// 同 [`Self::clear_base_layer_focus_and_hover`]，额外携带本次按下坐标 `press_pos`。
+    /// 供 `FloatLayout` 内容输入判断「点的是编辑条自身还是外部」：点自身不派发 `@blur`，
+    /// 点外部则清焦点并上抛 `@blur/@change`，让内联编辑点击别处即失焦保存。
+    fn clear_base_layer_focus_and_hover_at(
+        &mut self,
+        events: &mut Vec<Event>,
+        exclude_id: Option<u64>,
+        press_pos: Option<(f32, f32)>,
+    ) {
+        // 点在已聚焦的输入框自身时不做失焦（宿主作用域换表后，浮层内容输入会暂时成为主表件）
+        let mut keep_focus: Option<u64> = None;
         for (id, widget) in &self.widgets {
             if exclude_id == Some(*id) {
                 continue;
             }
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    let (ix, iy) = input.get_position();
+                    let (iw, ih) = input.get_size();
+                    let press_on_self = press_pos.is_some_and(|(x, y)| {
+                        x >= ix && x <= ix + iw && y >= iy && y <= iy + ih
+                    });
+                    if press_on_self && input.is_focused {
+                        keep_focus = Some(*id);
+                    }
                     // 记录进入时的焦点/悬停态：只有发生跃变的件才需要重画（下方据此决定是否标脏）。
-                    let state_changed = input.is_focused || input.is_hovered;
-                    if input.is_focused {
+                    let state_changed = !press_on_self && (input.is_focused || input.is_hovered);
+                    if !press_on_self && input.is_focused {
                         // InputNumber：失焦先把输入解析/钳制/按精度归一化，再据规范化后的文本判断是否变化
                         // 归一化前先上屏 IME 合成串，令 changed/cur 与 set_focused 内部收尾同口径，
                         // 保证随失焦派发的 @change value 含合成串（而非上屏前的空串）。
@@ -5769,7 +5791,7 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Change, *id).with_value(cur));
                         }
                     }
-                    if input.is_hovered {
+                    if !press_on_self && input.is_hovered {
                         input.is_hovered = false;
                     }
                     // 仅在焦点/悬停跃变时标脏：既未聚焦也未悬停的 Input 外观与上一帧一致，无需重画。
@@ -5781,9 +5803,17 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    let (tx, ty) = textarea.get_position();
+                    let (tw, th) = textarea.get_size();
+                    let press_on_self = press_pos.is_some_and(|(x, y)| {
+                        x >= tx && x <= tx + tw && y >= ty && y <= ty + th
+                    });
+                    if press_on_self && textarea.is_focused {
+                        keep_focus = Some(*id);
+                    }
                     // 记录进入时的焦点/悬停态，仅在跃变时标脏（理由同 Input，避免无谓扩大 damage 矩形）。
-                    let state_changed = textarea.is_focused || textarea.is_hovered;
-                    if textarea.is_focused {
+                    let state_changed = !press_on_self && (textarea.is_focused || textarea.is_hovered);
+                    if !press_on_self && textarea.is_focused {
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
                         // 先上屏合成串，令 cur 反映上屏后的全文。
                         if textarea.finalize_ime_preedit(true) {
@@ -5797,7 +5827,7 @@ impl WidgetRegistry {
                             events.push(Event::new(EventType::Change, *id).with_value(cur));
                         }
                     }
-                    if textarea.is_hovered {
+                    if !press_on_self && textarea.is_hovered {
                         textarea.is_hovered = false;
                     }
                     if state_changed {
@@ -5887,6 +5917,11 @@ impl WidgetRegistry {
                     && splitter.clear_input_focus() {
                         self.dirty_widgets.insert(*id);
                     }
+                // FloatLayout：内容子件不进主表，点浮层外部时清内部输入焦点并上抛 @blur/@change
+                if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>()
+                    && fl.blur_input_focus_on_outside_press(events, press_pos) {
+                        self.dirty_widgets.insert(*id);
+                    }
                 // Badge: 清除内部子组件（Button/Label）的 hover 状态
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>()
                     && badge.clear_content_interaction() {
@@ -5894,9 +5929,9 @@ impl WidgetRegistry {
                     }
             }
         }
-        // 中心焦点指针归位：清焦点后，被排除件(exclude_id)若存在则仍持焦，否则无焦点。
+        // 中心焦点指针归位：清焦点后，被排除件(exclude_id)或本次点击自身的输入件仍持焦，否则无焦点。
         // 与各件自身 is_focused 取并集，令 Tab 遍历起点/焦点环/浮层归还统一以此为准。
-        self.focused_id = exclude_id;
+        self.focused_id = keep_focus.or(exclude_id);
     }
 
     ///  覆盖层拦截的失焦副作用：按下命中**拦截型常驻覆盖层**时内容层收不到按下
@@ -5904,8 +5939,13 @@ impl WidgetRegistry {
     /// 「不相交双发」模式下内容层收到按下时的 blur 行为。上抛 Blur/Change 事件（与
     /// [`handle_mouse_click`](Self::handle_mouse_click) 同形），由调用方走既有校验/回调链。
     pub fn blur_focus_for_overlay_press(&mut self) -> Vec<Event> {
+        self.blur_focus_for_overlay_press_at(0.0, 0.0)
+    }
+
+    /// 同 [`Self::blur_focus_for_overlay_press`]，携带按下坐标以区分浮层内/外点击。
+    pub fn blur_focus_for_overlay_press_at(&mut self, x: f32, y: f32) -> Vec<Event> {
         let mut events = Vec::new();
-        self.clear_base_layer_focus_and_hover(&mut events, None);
+        self.clear_base_layer_focus_and_hover_at(&mut events, None, Some((x, y)));
         events
     }
 
@@ -6027,7 +6067,7 @@ impl WidgetRegistry {
         let host = self.scope_host_at(x, y, true);
         let scoped = match host {
             Some(h) => {
-                self.clear_base_layer_focus_and_hover(&mut events, None);
+                self.clear_base_layer_focus_and_hover_at(&mut events, None, Some((x, y)));
                 self.begin_host_scope(h)
             }
             None => false,
@@ -6060,7 +6100,7 @@ impl WidgetRegistry {
 
         // 点击时先清除所有组件的焦点和 hover 状态
         // 后续的点击处理会为被点击的组件重新设置焦点
-        self.clear_base_layer_focus_and_hover(&mut events, None);
+        self.clear_base_layer_focus_and_hover_at(&mut events, None, Some((x, y)));
 
         // 每次按下先复位所有 List 的待提交点击（独立 + ScrollView 内嵌套），随后本轮命中的
         // List 会在各自按下处理里重新记录 pending。抬起后的 MouseClickEvent 只在本轮 pending
@@ -28391,6 +28431,81 @@ mod dropdown_m43_tests {
         assert_eq!(events.iter().filter(|e| e.event_type == EventType::Command).count(), 1, "不得双发");
         assert!(!read::<crate::component::widget::dropdown::Dropdown, _>(&inner, |d| d.is_expanded), "选完即收起");
         assert!(!has_overlay(&reg, DD_TID), "收起须注销 Overlay");
+    }
+
+    /// 内联编辑条（FloatLayout 内 Input）在点击浮层外部时应失焦并上抛带最新文本的 `@blur`/`@change`；
+    /// 点击编辑条自身则保持焦点，避免先提交再重聚焦打断编辑。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn float_layout_input_blurs_and_emits_value_on_outside_press() {
+        use crate::component::widget::float_layout::FloatLayout;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        const FL_ID: u64 = 91;
+        const INPUT_ID: u64 = 9101;
+
+        let mut inp = Component::new("Input".to_string());
+        inp.id = INPUT_ID;
+        inp.attributes.insert("value".to_string(), AttrValue::String("旧名称".to_string()));
+        inp.attributes.insert("width".to_string(), AttrValue::Number(150.0, Some("px".to_string())));
+        inp.attributes.insert("height".to_string(), AttrValue::Number(30.0, Some("px".to_string())));
+        let mut host = Component::new("FloatLayout".to_string());
+        host.children.push(inp);
+
+        let mut fl = FloatLayout::new(0.0, 0.0, 180.0, 40.0);
+        fl.show();
+        fl.build_content_children(&host, 0.0, 0.0, 180.0, 40.0);
+        fl.focus_declared_input();
+        assert!(fl.host_content_hit(5.0, 5.0), "测试按下点应落在编辑条内容子件内");
+        let fl = ptr(fl);
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(FL_ID, fl.clone());
+        let entry = fl
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<FloatLayout>()
+            .expect("顶层应是 FloatLayout")
+            .create_overlay_entry(FL_ID, 800.0, 600.0);
+        reg.register_overlay(entry);
+
+        let inner = fl
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<FloatLayout>()
+            .expect("顶层应是 FloatLayout")
+            .find_widget_by_id(INPUT_ID)
+            .expect("编辑条内 Input 应已建件");
+        // 模拟用户已输入新文本（@input 已回灌业务侧，此处直接改控件文本）
+        {
+            let mut g = inner.lock().unwrap();
+            if let Some(i) = g.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                i.text = "新名称".to_string();
+            }
+        }
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+
+        // 点编辑条自身：不派发 @blur，焦点保持
+        let inside = reg.handle_mouse_click(5.0, 5.0, &mut render);
+        assert!(inside.iter().all(|e| e.event_type != EventType::Blur),
+            "点编辑条自身不得失焦: {:?}", brief(&inside));
+        assert!(read::<crate::component::widget::input::Input, _>(&inner, |i| i.is_focused),
+            "编辑条内点击应保持焦点");
+
+        // 点别处：失焦并上抛带最新文本的 @blur 与 @change
+        let outside = reg.handle_mouse_click(500.0, 400.0, &mut render);
+        let blur = outside
+            .iter()
+            .find(|e| e.event_type == EventType::Blur && e.widget_id == INPUT_ID)
+            .unwrap_or_else(|| panic!("点外部须派发 @blur，实得: {:?}", brief(&outside)));
+        assert_eq!(blur.text(), "新名称", "@blur 应携带当前编辑文本");
+        assert!(outside.iter().any(|e| e.event_type == EventType::Change && e.widget_id == INPUT_ID),
+            "文本相对聚焦时已变，须补发 @change");
+        assert!(!read::<crate::component::widget::input::Input, _>(&inner, |i| i.is_focused),
+            "失焦后 Input 不应再持焦");
     }
 
     /// **平滑滚动**（渐进/惯性）帧里收起的内部浮层，其 Unregister 必须在 tick 里被消费。

@@ -3043,7 +3043,7 @@ impl Application {
                                 && let Some(view_id) = view_id
                                     && let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                         let mut registry = widget_registry.lock().unwrap();
-                                        let mut blur_events = registry.blur_focus_for_overlay_press();
+                                        let mut blur_events = registry.blur_focus_for_overlay_press_at(pos.x, pos.y);
                                         if !blur_events.is_empty() {
                                             registry.run_form_validation(&mut blur_events);
                                             registry.update_ime_mode();
