@@ -1120,6 +1120,11 @@ pub struct WidgetRegistry {
     select_just_collapsed: bool,
     /// 标记是否需要全量渲染（如 Tree 从无数据变为有数据时）
     needs_full_render: bool,
+    /// 增量帧宿主局部重绘区（绝对逻辑坐标）：Splitter/Tab 等宿主的内部子件变化时不强制
+    /// clear 整帧，而是把受影响子件的盒子记在这里，由 `render_dirty_widget_one` 合并
+    /// `Widget::dirty_region_hint` 裁剪重绘 + 仅提交该区域。`RefCell` 与 `mouse_ids` 同口径：
+    /// 鼠标/点击循环持有 `self.widgets` 不可变借用时也能就地登记，不触发整帧。
+    dirty_region_hints: RefCell<HashMap<u64, Vec<(f32, f32, f32, f32)>>>,
     /// Overlay 层条目列表（弹框/下拉等覆盖层，最后渲染）
     overlay_entries: Vec<OverlayEntry>,
     /// 标记 overlay 是否刚发生变化（新增/移除），需要全量渲染
@@ -2022,6 +2027,7 @@ impl WidgetRegistry {
             dsl_index: HashMap::new(),
             select_just_collapsed: false,
             needs_full_render: false,
+            dirty_region_hints: RefCell::new(HashMap::new()),
             overlay_entries: Vec::new(),
             overlay_changed: false,
             overlay_removed: false,
@@ -3348,6 +3354,19 @@ impl WidgetRegistry {
             .map(|prev| prev != value)
             .unwrap_or(true);
         self.attr_value_memo.insert(inner_memo_key, value.to_string());
+        // 先取内件几何快照：下方遍历会持有宿主 widget 的 MutexGuard，
+        // 此时再递归 locate_inner_widget 会回锁同一把宿主锁而自死锁。
+        let inner_rect = if inner_changed {
+            self.locate_inner_widget(id).and_then(|ptr| {
+                ptr.lock().ok().map(|w| {
+                    let (x, y) = w.get_position();
+                    let (rw, rh) = w.get_size();
+                    (x, y, rw, rh)
+                })
+            })
+        } else {
+            None
+        };
         for (sid, widget_ptr) in &self.widgets {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
@@ -3361,22 +3380,28 @@ impl WidgetRegistry {
                 // Splitter：S1 兜底——id 可能是其面板内部子件（不进主注册表），穿透设置并标脏容器
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
                     && splitter.set_inner_widget_attr(id, attr_name, value) {
-                        // 下钻已兼及 Splitter→Tab 页内件——页内件不在脏区体系内，
-                        // 需整帧重绘才能刷新其像素（与下方顶层 Tab 分支同处理）。
+                        // 下钻已兼及 Splitter→Tab 页内件：只把受影响内件盒登记为该 Splitter
+                        // 的增量脏区，由宿主自底向上重画该局部，不请求整帧 clear。
                         if inner_changed {
                             self.dirty_widgets.insert(*sid);
-                            self.needs_full_render = true;
+                            if let Some(r) = inner_rect {
+                                Self::push_dirty_region(&self.dirty_region_hints, *sid, r);
+                            } else {
+                                self.needs_full_render = true;
+                            }
                         }
                         return true;
                     }
-                // Tab： 兜底——id 可能是其页内容子件（编辑区容器化后的页内 Code 等，
-                // 不进主注册表），经当前页优先下钻穿透设属性；页内子件不在脏区体系内（见
-                // collect_dirty 侧注释），需整帧重绘才能刷新其像素。
+                // Tab：同 Splitter，页内子件属性变化登记局部脏区而非整帧。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>()
                     && tab.set_inner_widget_attr(id, attr_name, value) {
                         if inner_changed {
                             self.dirty_widgets.insert(*sid);
-                            self.needs_full_render = true;
+                            if let Some(r) = inner_rect {
+                                Self::push_dirty_region(&self.dirty_region_hints, *sid, r);
+                            } else {
+                                self.needs_full_render = true;
+                            }
                         }
                         return true;
                     }
@@ -3431,7 +3456,7 @@ impl WidgetRegistry {
         // Splitter→ScrollView/Tab/Dialog→行模板{Repeater/Tree} 等任意嵌套会「件存在但到不了」，
         // 表现为换肤/绑定更新时行背景色、名称颜色与文本停在首帧初值（advice §66 建议 4 兜底告警）。
         // 直接复用与 `locate_inner_widget_with_host` 同源的全递归寻址写入属性，并按宿主类型标脏：
-        // ScrollView 内容在脏区体系内标脏宿主即可；浮层/页内件不在脏区体系，须整帧重绘。
+        // ScrollView 标脏宿主；Splitter/Tab 面板登记内件盒走增量；浮层仍须整帧重绘。
         if let Some((host_id, host_is_scroll, target)) = self.locate_inner_widget_with_host(id)
             && let Ok(mut w) = target.lock()
         {
@@ -3439,8 +3464,20 @@ impl WidgetRegistry {
             if inner_changed {
                 if host_is_scroll {
                     self.mark_dirty(host_id);
-                } else {
+                } else if self.host_is_overlay(host_id) {
+                    // 浮层内容不在基础层增量提交路径内，仍须整帧刷新。
                     self.mark_dirty_full(host_id);
+                } else {
+                    // Splitter/Tab 面板内件变化：登记内件盒为局部脏区，
+                    // 消除「单个深层内件换色/改字 → 整帧 clear + 全屏 swizzle」。
+                    let (tx, ty) = w.get_position();
+                    let (tw, th) = w.get_size();
+                    self.dirty_widgets.insert(host_id);
+                    if tw > 0.0 && th > 0.0 {
+                        Self::push_dirty_region(&self.dirty_region_hints, host_id, (tx, ty, tw, th));
+                    } else {
+                        self.needs_full_render = true;
+                    }
                 }
             }
             return true;
@@ -3464,6 +3501,61 @@ impl WidgetRegistry {
     /// 故重建后必须强制一次全量渲染，由父容器背景刷净整帧再重绘各控件。
     pub fn request_full_render(&mut self) {
         self.needs_full_render = true;
+    }
+
+    /// 登记宿主增量帧的局部重绘区（不请求整帧；调用方须自行把 host_id 插入脏集）。
+    /// 外扩 2px 覆盖 1px 描边/抗锯齿足迹，故足以擦净旧文字尾部而不放大到整窗。
+    pub fn record_dirty_region(&self, host_id: u64, rect: (f32, f32, f32, f32)) {
+        Self::push_dirty_region(&self.dirty_region_hints, host_id, rect);
+    }
+
+    /// 宿主是否为浮层（Dialog/Drawer/FloatLayout）：浮层内容不进基础层增量提交路径，
+    /// 其内部件变化仍须 `mark_dirty_full`；Splitter/Tab 面板则可走局部脏区。
+    fn host_is_overlay(&self, host_id: u64) -> bool {
+        let Some(host) = self.get(host_id) else { return false; };
+        let Ok(h) = host.lock() else { return false; };
+        let a = h.as_any();
+        a.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
+            || a.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
+            || a.downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
+    }
+
+    /// 与 `record_dirty_region` 同口径，但直接接 `dirty_region_hints` 字段：
+    /// 遍历 `self.widgets` 的循环里可只借这一 disjoint 字段，避免与 `&self.widgets` 冲突。
+    fn push_dirty_region(
+        hints: &RefCell<HashMap<u64, Vec<(f32, f32, f32, f32)>>>,
+        host_id: u64,
+        rect: (f32, f32, f32, f32),
+    ) {
+        let (x, y, w, h) = rect;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let pad = 2.0;
+        hints
+            .borrow_mut()
+            .entry(host_id)
+            .or_default()
+            .push((x - pad, y - pad, w + pad * 2.0, h + pad * 2.0));
+    }
+
+    /// 宿主内件变更的局部标脏：直接接已定位的内件指针，求其绝对布局盒登记到宿主脏区；
+    /// 找不到有效几何时返回 false，由调用方保留整帧兜底。
+    fn record_inner_region_by_ptr(&self, host_id: u64, inner: &WidgetPtr) -> bool {
+        let Ok(w) = inner.lock() else { return false; };
+        let (x, y) = w.get_position();
+        let (rw, rh) = w.get_size();
+        if rw <= 0.0 || rh <= 0.0 {
+            return false;
+        }
+        Self::push_dirty_region(&self.dirty_region_hints, host_id, (x, y, rw, rh));
+        true
+    }
+
+    /// 取走本帧登记的宿主局部重绘区；与控件自身 `dirty_region_hint()` 合并消费。
+    fn take_dirty_region_hint(&self, id: u64) -> Option<Vec<(f32, f32, f32, f32)>> {
+        let v = self.dirty_region_hints.borrow_mut().remove(&id)?;
+        if v.is_empty() { None } else { Some(v) }
     }
 
     /// 测试专用：读取当前是否挂着全量重绘请求（用于钉住 `set_style_tokens` 换肤契约第 ③ 环）。
@@ -3701,6 +3793,7 @@ impl WidgetRegistry {
 
     pub fn clear_dirty(&mut self) {
         self.dirty_widgets.clear();
+        self.dirty_region_hints.borrow_mut().clear();
         self.select_just_collapsed = false;
         self.needs_full_render = false;
         self.overlay_changed = false;
@@ -5092,8 +5185,24 @@ impl WidgetRegistry {
                 has_anim = true;
             }
             if needs_repaint {
-                // 面板子件真实变化且不在脏区体系内，需整帧重绘宿主 Splitter 才能反映其变化
-                self.mark_dirty_full(spid);
+                // 面板内动画子件真实变化：登记其布局盒为宿主局部脏区，避免一个自转的
+                // Loading/Sprite 把一个 2880×1659 画布钉成每帧全屏重绘。
+                self.dirty_widgets.insert(spid);
+                let regions = if let Ok(w) = sptr.lock() {
+                    w.as_any()
+                        .downcast_ref::<crate::component::widget::splitter::Splitter>()
+                        .map(|splitter| splitter.take_anim_dirty_rects())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                if regions.is_empty() {
+                    self.needs_full_render = true;
+                } else {
+                    for r in regions {
+                        self.record_dirty_region(spid, r);
+                    }
+                }
             }
         }
 
@@ -5467,11 +5576,20 @@ impl WidgetRegistry {
         // C3 通用钩子：控件自述行区间 → 整帧夹进区间并集（兜底裁剪，防控件画出去）
         // 并登记局部脏区（后端支持脏矩形时呈现走局部提交）。控件返回 None 时整控件重画，
         // 行为与引入钩子前逐位一致。
-        let hint = if Self::c3_row_dirty_hook_enabled() {
+        let mut hint = if Self::c3_row_dirty_hook_enabled() {
             widget.dirty_region_hint().filter(|r| !r.is_empty())
         } else {
             None
         };
+        // 宿主内件（Splitter 面板 / Tab 页）变化时由注册表登记的局部重绘区，
+        // 与控件自身 C3 提示合并：两处都可能需要同一帧刷新（如条悬停 + 页内文本变）。
+        if let Some(extra) = self.take_dirty_region_hint(id) {
+            if let Some(h) = hint.as_mut() {
+                h.extend(extra);
+            } else {
+                hint = Some(extra);
+            }
+        }
         if let Some(rects) = hint {
             // 并集作为兜底裁剪窗（多矩形时取包围盒；后端还会与既有 clip 栈求交）。
             let mut u = rects[0];
@@ -7260,9 +7378,20 @@ impl WidgetRegistry {
                             if bar_hit {
                                 self.dirty_widgets.insert(*id);
                                 self.dragging_widget_id = Some(*id);
+                                // 按下仅使该条进入拖动高亮：登记条带为局部脏区，避免整帧重绘。
+                                if let Some(bar) = splitter.dragging_bar.or(splitter.hovered_bar) {
+                                    Self::push_dirty_region(&self.dirty_region_hints, *id, splitter.bar_hit_region(bar));
+                                }
                             } else if splitter.hit_content_child(x, y, render) {
                                 self.dirty_widgets.insert(*id);
-                                self.needs_full_render = true;
+                                // 点击只改命中子件的聚焦/光标/按下态：登记子件盒为局部脏区，
+                                // 不再把单次点击放大成整帧 clear + 全屏 swizzle。
+                                if let Some((_, child)) = splitter.hit_content_child_widget(x, y)
+                                    && let Ok(cw) = child.lock() {
+                                        let (cx, cy) = cw.get_position();
+                                        let (cww, cwh) = cw.get_size();
+                                        Self::push_dirty_region(&self.dirty_region_hints, *id, (cx, cy, cww, cwh));
+                                    }
                                 // 下钻子件（如只读运行日志 TextArea）起拖后登记本容器为拖拽目标，
                                 // 后续移动才能经快速路径 handle_content_drag 续选。
                                 if splitter.has_active_content_drag() {
@@ -9702,9 +9831,16 @@ impl WidgetRegistry {
                     // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽 /
                     // Tab 页内 Code 拖选与滚动条拖拽）+ 冒泡回收
                     if splitter.has_children() {
-                        splitter.handle_content_mouse_release(x, y);
+                        let released_rects = splitter.handle_content_mouse_release(x, y);
                         events.extend(splitter.take_pending_events());
-                        self.dirty_widgets.insert(*id);
+                        // 只登记抬起时真实复位了按下/选区态的子件盒为局部脏区；
+                        // 无状态变化时连脏都不标，彻底消除「has_children() 恒真 → 全幅 damage」。
+                        if !released_rects.is_empty() {
+                            self.dirty_widgets.insert(*id);
+                            for r in released_rects {
+                                Self::push_dirty_region(&self.dirty_region_hints, *id, r);
+                            }
+                        }
                     }
                 }
 
@@ -13579,10 +13715,21 @@ impl WidgetRegistry {
         } else {
             tab.set_pages_from_data(pages);
         }
+        let (tx, ty) = tab.get_position();
+        let (tw, th) = tab.get_size();
+        drop(w);
         self.dirty_widgets.insert(widget_id);
-        // Splitter 宿主自绘子件：页集合变化须让整帧重绘生效。
+        // Splitter 宿主自绘子件：页集合变化登记该 Tab 的布局盒为宿主局部脏区，
+        // 无需把整个窗口钉成全帧（仅在定位不到宿主几何时保留整帧兜底）。
+        // 注意先 drop(w) 再递归寻址，避免回锁同一个 widget_ptr 自死锁。
         if !self.widgets.contains_key(&widget_id) {
-            self.request_full_render();
+            if let Some((host_id, _, _)) = self.locate_inner_widget_with_host(widget_id)
+                && tw > 0.0 && th > 0.0 {
+                    self.dirty_widgets.insert(host_id);
+                    self.record_dirty_region(host_id, (tx, ty, tw, th));
+                } else {
+                    self.request_full_render();
+                }
         }
         true
     }
@@ -14331,7 +14478,8 @@ impl WidgetRegistry {
     /// 标脏按宿主类型区分，与 [`Self::with_widget_by_id`] / [`Self::set_inner_attr_penetrating`]
     /// 既有约定同口径，且**只在 `changed` 时落脏**：
     /// - ScrollView 宿主：内容在脏区体系内，标脏宿主即可，宿主渲染路径顺带重绘内部子件；
-    /// - 其余宿主（Tab 页 / Splitter 面板 / 浮层）：内件不在脏区体系内，需整帧重绘才画得出来。
+    /// - Splitter / Tab 面板宿主：登记内件布局盒为局部脏区，走宿主增量提交；
+    /// - 浮层宿主（Dialog / Drawer / FloatLayout）：不在基础层增量提交路径内，仍须整帧重绘。
     ///
     /// ⚠ 旧实现命中即 `needs_full_render = true`、不看数据是否变：未 opt-in 脏集的视图每轮全量
     /// 回灌都会把 ScrollView 内的 Repeater 重推一遍同值数据 ⇒ 每拍被迫整帧渲染（「每帧全量」风暴）。
@@ -14351,8 +14499,18 @@ impl WidgetRegistry {
         if changed {
             if host_is_scroll {
                 self.mark_dirty(host_id);
-            } else {
+            } else if self.host_is_overlay(host_id) {
                 self.mark_dirty_full(host_id);
+            } else {
+                // 非浮层、非 ScrollView 宿主内件数据变更：登记其布局盒为局部重绘区，取代整帧。
+                let (ix, iy) = inner.get_position();
+                let (iw, ih) = inner.get_size();
+                self.dirty_widgets.insert(host_id);
+                if iw > 0.0 && ih > 0.0 {
+                    self.record_dirty_region(host_id, (ix, iy, iw, ih));
+                } else {
+                    self.needs_full_render = true;
+                }
             }
         }
         true
@@ -14766,12 +14924,21 @@ impl WidgetRegistry {
                     return true;
                 }
         if let Some(inner_widget) = self.find_nested_widget(widget_id)
-            && let Ok(mut iw) = inner_widget.lock()
-                && let Some(tree) = iw.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+            && let Ok(mut guard) = inner_widget.lock()
+                && let Some(tree) = guard.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     tree.restore_expanded_paths(expanded);
                     tree.restore_selected_path(selected);
-                    // 内部子组件不在脏区体系内，需整帧重绘才能体现展开/选中变化
-                    self.needs_full_render = true;
+                    let (ix, iy) = tree.get_position();
+                    let (rw, rh) = tree.get_size();
+                    drop(guard);
+                    // 嵌套 Tree 展开/选中变化：登记其布局盒为宿主局部脏区，取代整帧重绘。
+                    if let Some((host_id, _, _)) = self.locate_inner_widget_with_host(widget_id)
+                        && rw > 0.0 && rh > 0.0 {
+                            self.dirty_widgets.insert(host_id);
+                            self.record_dirty_region(host_id, (ix, iy, rw, rh));
+                        } else {
+                            self.needs_full_render = true;
+                        }
                     return true;
                 }
         false
@@ -15636,8 +15803,8 @@ impl WidgetRegistry {
         // 3. Splitter 面板路径：嵌套在 SplitterPanel 里的 Tree（如设计器项目树 `project_tree`）
         //    不进主注册表、也不在插槽 ScrollView 内，前两条路径都搜不到——须经 Splitter 递归下钻
         //    children/containers（含嵌套 Splitter/Tab 页内件）按 DSL id 命中。命中后页内容不在脏区
-        // 体系内，需标脏宿主 Splitter 整帧重绘（与 `with_tab_by_id` 的  path 3、
-        // `set_tree_data_from_items` 的  Splitter 穿透同口径）。返回是否命中。
+        // 体系内，需标脏宿主 Splitter 并登记该 Tree 的布局盒走局部增量提交
+        // （与 `with_tab_by_id` 的 path 3、`set_tree_data_from_items` 的 Splitter 穿透同口径）。
         let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
         for (sid, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock()
@@ -15652,7 +15819,11 @@ impl WidgetRegistry {
                 && let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     f(tree);
                 }
-            self.mark_dirty_full(splitter_id);
+            // 页内 Tree 状态变化：登记其布局盒到宿主局部脏区，取代整帧。
+            self.dirty_widgets.insert(splitter_id);
+            if !self.record_inner_region_by_ptr(splitter_id, &ptr) {
+                self.needs_full_render = true;
+            }
             return true;
         }
         // 4. 浮层宿主路径：Dialog/Drawer/FloatLayout 的内容子件不进主注册表、也不在插槽
@@ -15784,8 +15955,8 @@ impl WidgetRegistry {
         }
         // 3. Splitter 面板路径（嵌套在 SplitterPanel 里的 Tab 不进主注册表，
         //    设计器编辑区 editor_tabs 即此形态）——经 Splitter 递归下钻 children/containers 命中。
-        //    页集合变化改写 Splitter 自渲染内容且页内件不在脏区体系内，需标脏宿主 Splitter 整帧重绘
-        // （与 set_tree_data_* 的  穿透同处理）。
+        //    页集合变化登记该 Tab 的布局盒到宿主 Splitter 局部脏区，取代整帧重绘
+        // （与 set_tree_data_* 的 Splitter 穿透同处理）。
         let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
         for (sid, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock()
@@ -15800,7 +15971,11 @@ impl WidgetRegistry {
                 && let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     f(tab);
                 }
-            self.mark_dirty_full(splitter_id);
+            // 页内 Tab 状态变化：登记其布局盒到宿主局部脏区，取代整帧。
+            self.dirty_widgets.insert(splitter_id);
+            if !self.record_inner_region_by_ptr(splitter_id, &ptr) {
+                self.needs_full_render = true;
+            }
             return true;
         }
         false
@@ -29415,6 +29590,67 @@ mod c3_hook_tests {
             vec![3, 12, 55, 77, 90],
             "脏渲染必须按 id 升序（z-order）确定性进行，不得随 HashSet 迭代序漂移"
         );
+    }
+
+    /// 注册表登记的宿主局部脏区应与控件自身 `dirty_region_hint()` 合并消费：
+    /// 既压兜底裁剪窗，又逐块登记精确 damage；消费后一次性清空，不泄漏到下一帧。
+    #[test]
+    fn registry_merges_host_local_region_with_widget_hint() {
+        let (registry, probe) = probe_registry();
+        probe
+            .lock()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<HintProbe>()
+            .unwrap()
+            .incremental
+            .set(true);
+        let host_rect = (10.0, 30.0, 60.0, 20.0);
+        registry.record_dirty_region(1, host_rect);
+        let mut render = ClipRecordingRender::new();
+        registry.render_dirty_widgets(&mut render);
+        assert_eq!(
+            render.damages,
+            vec![(0.0, 20.0, 400.0, 52.0), (8.0, 28.0, 64.0, 24.0)],
+            "控件 hint 与宿主登记区应逐块提交，外扩 2px 覆盖抗锯齿"
+        );
+        assert!(registry.take_dirty_region_hint(1).is_none(), "局部脏区应一次性消费");
+    }
+
+    /// Splitter 面板内的深层 Label 改字：只标脏宿主 + 登记 Label 布局盒，不请求整帧；
+    /// 增量渲染时 clip/damage 被裁到该 Label 附近，不再把全屏钉为 full damage。
+    #[test]
+    fn splitter_inner_attr_change_uses_local_dirty_region() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::splitter::Splitter;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut lbl = Component::new("Label".to_string());
+        lbl.id = 9201;
+        lbl.attributes.insert("id".to_string(), AttrValue::String("deep_label".to_string()));
+        lbl.attributes.insert("text".to_string(), AttrValue::String("初值".to_string()));
+        let mut sp = Splitter::new(0.0, 0.0, 600.0, 400.0);
+        sp.build_children(&[lbl]);
+        let label_ptr = sp.find_widget_by_id(9201).expect("面板内 Label 应可达");
+        {
+            let mut g = label_ptr.lock().unwrap();
+            g.set_position(12.0, 40.0);
+            g.set_size(80.0, 24.0);
+        }
+        let mut reg = WidgetRegistry::new();
+        reg.insert(72, Arc::new(Mutex::new(Box::new(sp) as Box<dyn Widget>)));
+
+        assert!(reg.set_inner_attr_penetrating(9201, "text", "更新后"));
+        assert!(reg.dirty_widgets.contains(&72), "宿主 Splitter 应被标脏");
+        assert!(!reg.needs_full_render, "单个内件属性变更不得请求整帧重绘");
+        let hint = reg.take_dirty_region_hint(72).expect("应登记内件局部脏区");
+        assert_eq!(hint.len(), 1);
+        assert_eq!(hint[0], (10.0, 38.0, 84.0, 28.0), "脏区应裁到 Label 盒并外扩 2px");
+        let text = match label_ptr.lock() {
+            Ok(w) => w.as_any().downcast_ref::<Label>().map(|l| l.text.clone()),
+            Err(_) => None,
+        };
+        assert_eq!(text, Some("更新后".to_string()), "属性应真正落到面板内 Label");
     }
 }
 

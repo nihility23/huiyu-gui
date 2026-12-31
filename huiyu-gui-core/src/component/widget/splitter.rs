@@ -196,6 +196,13 @@ pub struct Splitter {
     /// ③：本轮折叠/展开产生的新比例，待宿主按其持有的 id 发 `@change` 后取走。
     #[bind(skip)]
     collapse_change: Option<f32>,
+    /// 增量帧局部脏区：条/折叠按钮悬停态跃变涉及的旧/新条带矩形（绝对逻辑坐标）。
+    /// 仅条带提亮时无需重绘全部面板与子件；`dirty_region_hint` 读取并清空本表。
+    #[bind(skip)]
+    hover_dirty_rects: std::cell::RefCell<Vec<(f32, f32, f32, f32)>>,
+    /// 面板内动画子件本帧真实重绘的矩形（绝对逻辑坐标），供宿主局部增量提交。
+    #[bind(skip)]
+    anim_dirty_rects: std::cell::RefCell<Vec<(f32, f32, f32, f32)>>,
 }
 
 impl Splitter {
@@ -232,6 +239,8 @@ impl Splitter {
             collapsed: vec![None],
             collapse_saved: vec![None],
             hovered_button: None,
+            hover_dirty_rects: std::cell::RefCell::new(Vec::new()),
+            anim_dirty_rects: std::cell::RefCell::new(Vec::new()),
             collapse_change: None,
         }
     }
@@ -397,6 +406,74 @@ impl Splitter {
                 )
             }
         }
+    }
+
+    /// 分隔条按下/拖拽命中的局部脏区（含指示点余量与抗锯齿外扩）。
+    pub fn bar_hit_region(&self, i: usize) -> (f32, f32, f32, f32) {
+        let (x, y, w, h) = self.bar_rect_at(i);
+        match self.direction {
+            SplitDirection::Horizontal => (x - 1.0, y - 4.0, w + 2.0, h + 8.0),
+            SplitDirection::Vertical => (x - 4.0, y - 1.0, w + 8.0, h + 2.0),
+        }
+    }
+
+    /// 把分隔条（含指示点余量）或折叠按钮的矩形登记为增量脏区。
+    /// 只重画旧/新条带即可完整擦除上一帧提亮并画上当前提亮，无需重绘整个 Splitter。
+    fn push_hover_rects(&self, bar: Option<usize>, button: Option<(usize, CollapseSide)>) {
+        let mut v = self.hover_dirty_rects.borrow_mut();
+        if let Some(i) = bar {
+            let (x, y, w, h) = self.bar_rect_at(i);
+            // 指示点沿条长 ±6px、2px 大小，两端各留 4px；条厚两侧各留 1px 覆盖抗锯齿。
+            let (px, py, pw, ph) = match self.direction {
+                SplitDirection::Horizontal => (x - 1.0, y - 4.0, w + 2.0, h + 8.0),
+                SplitDirection::Vertical => (x - 4.0, y - 1.0, w + 8.0, h + 2.0),
+            };
+            v.push((px, py, pw, ph));
+        }
+        if let Some((i, side)) = button {
+            let (x, y, w, h) = self.collapse_rect(i, side);
+            v.push((x - 1.0, y - 1.0, w + 2.0, h + 2.0));
+        }
+    }
+
+    /// 面板内动画子件真实重绘时登记其布局盒，供宿主局部增量提交。
+    fn push_anim_repaint_rect(&self, w: &dyn Widget) {
+        let (x, y) = w.get_position();
+        let (rw, rh) = w.get_size();
+        if rw > 0.0 && rh > 0.0 {
+            self.anim_dirty_rects.borrow_mut().push((x, y, rw, rh));
+        }
+    }
+
+    /// 递归取走本层及嵌套 Splitter 的动画子件局部脏区。
+    pub fn take_anim_dirty_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        let mut out = std::mem::take(&mut *self.anim_dirty_rects.borrow_mut());
+        for c in &self.children {
+            if let Ok(w) = c.widget.lock()
+                && let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                    out.extend(inner.take_anim_dirty_rects());
+                }
+        }
+        out
+    }
+
+    /// 递归取走本层及嵌套 Splitter 的悬停脏区（外层注册表只能看见最外层 Splitter）。
+    fn take_hover_dirty_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        let mut out = std::mem::take(&mut *self.hover_dirty_rects.borrow_mut());
+        out.extend(self.take_anim_dirty_rects());
+        for c in &self.children {
+            if let Ok(w) = c.widget.lock()
+                && let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                    out.extend(inner.take_hover_dirty_rects());
+                }
+        }
+        for c in &self.containers {
+            if let Ok(w) = c.widget.lock()
+                && let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                    out.extend(inner.take_hover_dirty_rects());
+                }
+        }
+        out
     }
 
     /// ③：命中的折叠按钮 `(条索引, 折叠侧)`；未开 `collapsible` 时恒不命中。
@@ -1211,12 +1288,14 @@ impl Splitter {
             if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
                 loading.tick();
                 // 加载指示器逐帧自转：每帧都是真实像素变化，需重绘。
+                self.push_anim_repaint_rect(&**w);
                 repaint = true;
                 keep = true;
                 continue;
             }
             if let Some(sprite) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
                 if sprite.tick(now_ms) {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 } else if sprite.is_playing() {
@@ -1252,6 +1331,7 @@ impl Splitter {
                 if carousel.autoplay && carousel.get_item_count() > 1 {
                     carousel.update();
                     // 轮播切换为真实像素变化，保持重绘 + 驱动（与设计器无关，行为对齐改造前）。
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1274,6 +1354,7 @@ impl Splitter {
                 let scrolled = scroll.advance_scroll_anim();
                 let (sub_repaint, sub_keep) = scroll.tick_animations();
                 if scrolled || sub_repaint {
+                    self.push_anim_repaint_rect(&*scroll);
                     repaint = true;
                     keep = true;
                 }
@@ -1289,6 +1370,7 @@ impl Splitter {
             }
             if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                 if list.advance_scroll_anim() {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1296,6 +1378,7 @@ impl Splitter {
             }
             if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                 if tree.advance_scroll_anim() {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1303,6 +1386,7 @@ impl Splitter {
             }
             if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                 if table.advance_scroll_anim() {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1310,6 +1394,7 @@ impl Splitter {
             }
             if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                 if ta.advance_scroll_anim() {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1317,6 +1402,7 @@ impl Splitter {
             }
             if let Some(re) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                 if re.advance_scroll_anim() {
+                    self.push_anim_repaint_rect(&**w);
                     repaint = true;
                     keep = true;
                 }
@@ -1760,29 +1846,40 @@ impl Splitter {
 
     /// 抬起：复位所有子件按下/拖拽态（Button 高亮 / Input 选区拖拽 / Slider 拖拽 /
     /// Tab 页内件拖拽态）。`x/y` 为抬起点，仅透传给 Tab 的通用抬起兜底钩子。
-    pub fn handle_content_mouse_release(&mut self, x: f32, y: f32) {
+    /// 返回**真实发生状态变化**的子件布局盒，供宿主登记增量脏区；不再因「has_children() 恒真」
+    /// 把每次点击抬起都放大成全幅重绘，也不会漏掉抬起点落在空白处时的按下态复位。
+    pub fn handle_content_mouse_release(&mut self, x: f32, y: f32) -> Vec<(f32, f32, f32, f32)> {
+        let mut dirty = Vec::new();
         for c in &self.children {
             if let Ok(mut w) = c.widget.lock() {
+                let mut changed = false;
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
-                    btn.is_pressed = false;
+                    if btn.is_pressed {
+                        btn.is_pressed = false;
+                        changed = true;
+                    }
                 }
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
                     && input.is_dragging {
                         input.end_drag_selection();
+                        changed = true;
                     }
                 if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>()
                     && ta.is_dragging {
                         ta.end_drag_selection();
+                        changed = true;
                     }
                 // Tree：滚动条拖拽抬起复位，避免残留 is_dragging_scrollbar 态
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>()
                     && tree.is_scrolling() {
                         tree.handle_mouse_released();
+                        changed = true;
                     }
                 // TabControl：转发抬起到页内件（Code 扩选/滚动条滑块、页内 Splitter 条等），
                 // 冒泡事件（@select / 页内 Splitter @change 等）一并回收上抛。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     tab.handle_mouse_release(x, y);
+                    changed = true;
                     let bubbled = tab.take_pending_events();
                     if !bubbled.is_empty() {
                         self.pending_events.extend(bubbled);
@@ -1791,16 +1888,25 @@ impl Splitter {
                 // S4：嵌套 Splitter——内层条拖拽结束，按「抬起定值」冒泡内层 @change，
                 // 并递归复位更深层子件的按下/拖拽态（其冒泡事件一并回收）。
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                    inner.handle_content_mouse_release(x, y);
+                    dirty.extend(inner.handle_content_mouse_release(x, y));
                     if inner.is_dragging {
                         inner.handle_mouse_release();
                         self.pending_events.push(Event::new(EventType::Change, c.id).with_value(inner.split_ratio));
+                        changed = true;
                     }
                     let bubbled = inner.take_pending_events();
                     self.pending_events.extend(bubbled);
                 }
+                if changed {
+                    let (cx, cy) = w.get_position();
+                    let (cw, ch) = w.get_size();
+                    if cw > 0.0 && ch > 0.0 {
+                        dirty.push((cx, cy, cw, ch));
+                    }
+                }
             }
         }
+        dirty
     }
 
     /// 拖拽续传：把拖拽喂给处于拖拽态的子件（Slider 手柄 / Input 选区 / TextArea 滚条）。
@@ -1916,7 +2022,10 @@ impl Splitter {
             return false;
         }
         let before = self.is_hovered;
+        let old_bar = self.hovered_bar;
+        let old_button = self.hovered_button;
         self.hovered_bar = None;
+        self.hovered_button = None;
         let mut changed = false;
         for c in &self.children {
             if let Ok(mut w) = c.widget.lock()
@@ -1925,6 +2034,10 @@ impl Splitter {
                 }
         }
         self.update_is_hovered();
+        if old_bar != self.hovered_bar || old_button != self.hovered_button {
+            self.push_hover_rects(old_bar, old_button);
+            self.push_hover_rects(self.hovered_bar, self.hovered_button);
+        }
         changed || (before != self.is_hovered)
     }
 
@@ -2314,6 +2427,8 @@ impl Clickable for Splitter {
 
 impl Hoverable for Splitter {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        let old_bar = self.hovered_bar;
+        let old_button = self.hovered_button;
         if self.is_dragging {
             self.update_ratio_from_position(mx, my);
         }
@@ -2326,6 +2441,10 @@ impl Hoverable for Splitter {
             self.handle_content_mouse_move(mx, my);
         }
         self.update_is_hovered();
+        if old_bar != self.hovered_bar || old_button != self.hovered_button {
+            self.push_hover_rects(old_bar, old_button);
+            self.push_hover_rects(self.hovered_bar, self.hovered_button);
+        }
     }
 
     fn is_hovered(&self) -> bool {
@@ -2585,11 +2704,22 @@ impl Widget for Splitter {
     }
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
-        // 始终完整重绘：面板背景覆盖整个组件矩形，天然清除分隔条旧位置。
-        // 曾尝试"新旧条之间增量清除"优化，但清除矩形宽高经 i32 截断后比
-        // 实际覆盖范围少约 1px，拖拽时旧条边缘残留 1px 轨迹线；且组件仅
-        // 数个矩形，全量重绘开销可忽略，故移除该优化。
+        // 整树帧 / 拖拽帧 / 无局部提示时：完整重绘全部面板 + 容器 + 分隔条 + 子件，
+        // 面板背景覆盖整个组件矩形，天然清除分隔条旧位置。
+        // 悬停提亮帧由 `dirty_region_hint` 把增量重绘裁到旧/新条带，不进这条全画路径。
         self.render_full(render, &theme);
+    }
+
+    /// C3 局部脏区钩子：仅条/折叠按钮悬停态跃变时自述旧/新条带矩形。
+    /// 拖拽会改变面板几何与全部子件位置，返回 `None` 保留完整重绘。
+    fn dirty_region_hint(&self) -> Option<Vec<(f32, f32, f32, f32)>> {
+        if self.is_dragging || self.nested_dragging() {
+            self.hover_dirty_rects.borrow_mut().clear();
+            self.anim_dirty_rects.borrow_mut().clear();
+            return None;
+        }
+        let rects = self.take_hover_dirty_rects();
+        if rects.is_empty() { None } else { Some(rects) }
     }
 
     /// 面板子件 id 明细：按建件时旁挂的 DSL `id:`（[`SplitterChild::dsl_id`] /
@@ -4100,5 +4230,70 @@ mod tests {
         assert!(matches!(s.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]));
         // advice #51：Overlay 命中链须能从 Splitter 反查到 Tab 页内 Select 指针
         assert!(s.find_widget_by_id(4901).is_some(), "Splitter 应下钻 Tab 页内 Select");
+    }
+
+    /// 局部脏区：条悬停态跃变只自述旧/新条带（约 1px 宽 × 整条高），不是整个 Splitter 矩形；
+    /// 取走后再次询问为 `None`，避免同一区域在连续帧重复提交。
+    #[test]
+    fn hover_bar_records_only_strip_dirty_region() {
+        use crate::operation::hoverable::Hoverable;
+
+        let mut s = new_splitter();
+        let (bx, by, bw, bh) = s.bar_rect_at(0);
+        assert!(s.dirty_region_hint().is_none(), "未悬停时不应有任何局部脏区");
+
+        s.handle_mouse_move(bx + bw / 2.0, by + bh / 2.0);
+        assert_eq!(s.hovered_bar, Some(0));
+        let rects = s.dirty_region_hint().expect("悬停跃变应给出局部脏区");
+        assert_eq!(rects.len(), 1, "旧态无条无需重绘，只需提交新悬停条带");
+        assert_eq!(rects[0], s.bar_hit_region(0));
+        for &(_, _, w, h) in &rects {
+            assert!(w <= bw + 8.0, "条脏区宽度应局限于条带附近，实得 {w}");
+            assert!((h - (bh + 8.0)).abs() < 0.01, "条脏区高度应覆盖整条，实得 {h}");
+        }
+        assert!(s.dirty_region_hint().is_none(), "局部脏区应一次性取走");
+    }
+
+    /// 拖拽改变所有面板几何与子件位置，必须退回 `None` 走完整重绘，并清空悬停/动画残留脏区。
+    #[test]
+    fn dragging_disables_partial_dirty_hint() {
+        use crate::operation::clickable::Clickable;
+        use crate::operation::hoverable::Hoverable;
+
+        let mut s = new_splitter();
+        let (bx, by, bw, bh) = s.bar_rect_at(0);
+        s.handle_mouse_move(bx + bw / 2.0, by + bh / 2.0);
+        assert!(s.dirty_region_hint().is_some());
+        s.anim_dirty_rects.borrow_mut().push((10.0, 10.0, 20.0, 20.0));
+
+        assert!(s.handle_mouse_click(bx + bw / 2.0, by + bh / 2.0));
+        assert!(s.is_dragging);
+        assert!(s.dirty_region_hint().is_none(), "拖拽帧不得走局部提交");
+        assert!(s.hover_dirty_rects.borrow().is_empty(), "拖拽应清空悬停残留");
+        assert!(s.anim_dirty_rects.borrow().is_empty(), "拖拽应清空动画残留");
+    }
+
+    /// 抬起只返回真实复位了按下态的子件盒；未按下时抬起不应登记任何脏区。
+    #[test]
+    fn mouse_release_returns_only_changed_child_rect() {
+        use crate::component::widget::button::Button;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut btn_comp = Component::new("Button".to_string());
+        btn_comp.id = 8701;
+        btn_comp.attributes.insert("id".to_string(), AttrValue::String("btn".to_string()));
+        let mut s = new_splitter();
+        s.build_children(&[btn_comp]);
+        let ptr = s.find_widget_by_id(8701).expect("Button 应可达");
+        {
+            let mut g = ptr.lock().unwrap();
+            let btn = g.as_any_mut().downcast_mut::<Button>().unwrap();
+            btn.set_position(20.0, 20.0);
+            btn.set_size(120.0, 36.0);
+            btn.is_pressed = true;
+        }
+        let rects = s.handle_content_mouse_release(80.0, 38.0);
+        assert_eq!(rects, vec![(20.0, 20.0, 120.0, 36.0)], "仅复位了按下态的子件盒应入脏区");
+        assert!(s.handle_content_mouse_release(80.0, 38.0).is_empty(), "重复抬起无状态变化，不应再落脏");
     }
 }

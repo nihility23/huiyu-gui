@@ -4583,6 +4583,9 @@ impl Render for TinySkiaRender {
         self.frame_reusable = false;
         // 尺寸变化：buffer 也被重建，必须整幅拷贝+全量提交
         self.full_damage.store(true, Ordering::Relaxed);
+        // 旧尺寸的浮层背景快照（整幅 Pixmap / 区域字节）与新画布步幅不再兼容，
+        // 必须一并丢弃，否则后续 restore_background 的无校验 copy_from_slice 会 panic。
+        self.clear_saved_background();
         // 尺寸变化，丢弃旧尺寸的 mask 缓存（含跨带共享注册表：其条目按 (clip, band_y0)
         // 索引而未带画布尺寸，若不随 resize 清空，旧尺寸 mask 会被带实例命中并建立到新
         // pixmap 上，触发 tiny-skia「Pixmap and Mask are expected to have the same size」）。
@@ -4631,6 +4634,7 @@ impl Render for TinySkiaRender {
         // 但保守标记不可复用，待本次提交后恢复。文本缓存不失效（缩放因子未变）。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
+        self.clear_saved_background();
         self.clip_mask.lock().unwrap().clear();
         self.clip_registry.lock().unwrap().entries.clear();
     }
@@ -5488,10 +5492,19 @@ impl Render for TinySkiaRender {
         // C2′：区域快照优先，只读借用（同一快照可在一帧内恢复多次）。
         if let Ok(regions) = self.saved_background_regions.read()
             && let Some(snapshots) = regions.as_ref() {
+                let mut skipped = false;
                 if let Ok(mut pixmap) = self.pixmap.write() {
                     let stride = self.width as usize * 4;
+                    let (cw, ch) = (pixmap.width() as usize, pixmap.height() as usize);
                     let data = pixmap.data_mut();
                     for (r, bytes) in snapshots {
+                        // 尺寸变化后残留的旧区域快照不可回贴，跳过并靠 full_damage 整幅重画。
+                        if r.x as usize + r.width as usize > cw
+                            || r.y as usize + r.height as usize > ch
+                            || bytes.len() < r.width as usize * r.height as usize * 4 {
+                            skipped = true;
+                            continue;
+                        }
                         for row in 0..r.height as usize {
                             let dst = (r.y as usize + row) * stride + r.x as usize * 4;
                             let src = row * r.width as usize * 4;
@@ -5499,6 +5512,9 @@ impl Render for TinySkiaRender {
                                 .copy_from_slice(&bytes[src..src + r.width as usize * 4]);
                         }
                     }
+                }
+                if skipped {
+                    self.full_damage.store(true, Ordering::Relaxed);
                 }
                 // 只登记局部脏区：不再置 full_damage，present 可走局部提交（收益的另一半）。
                 // 走 `push_damage_rect` 与其余登记口同一套去重/合并/上限退化口径，避免
@@ -5513,7 +5529,16 @@ impl Render for TinySkiaRender {
         if let Ok(saved) = self.saved_background.read()
             && let Some(bg) = saved.as_ref() {
                 if let Ok(mut pixmap) = self.pixmap.write() {
-                    pixmap.data_mut().copy_from_slice(bg.data());
+                    if bg.width() == pixmap.width()
+                        && bg.height() == pixmap.height()
+                        && bg.data().len() == pixmap.data().len() {
+                            pixmap.data_mut().copy_from_slice(bg.data());
+                        } else {
+                            // 窗口 resize 期间残留的旧尺寸快照：整幅铺主题底色，
+                            // 由随后的 full_damage 全帧重画，杜绝 copy_from_slice 长度不等 panic。
+                            let [r, g, b, a] = self.clear_rgba;
+                            pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
+                        }
                 }
                 // 整幅恢复背景，画面全变，需全量提交
                 self.full_damage.store(true, Ordering::Relaxed);
@@ -8580,3 +8605,35 @@ mod scroll_blit_roundtrip_tests {
 
 
 
+
+#[cfg(test)]
+mod overlay_bg_resize_tests {
+    use super::*;
+
+    /// 窗口 resize 时浮层背景快照必须失效：旧 64×32 Pixmap 回贴到 64×48 画布
+    /// 会在 `restore_background` 的 copy_from_slice 触发长度不等 panic（真机 ESC 关弹窗复现）。
+    #[test]
+    fn resize_discards_stale_saved_background_and_restore_is_safe() {
+        let mut r = TinySkiaRender::new(64, 32);
+        r.save_background();
+        assert!(r.has_saved_background());
+        r.resize(64, 48);
+        assert!(!r.has_saved_background(), "resize 必须丢弃旧尺寸整幅快照");
+        r.restore_background();
+
+        // 防御性校验：即便旧尺寸快照绕过 resize 残留，restore 也不得 panic。
+        *r.saved_background.write().unwrap() = Some(Pixmap::new(64, 32).unwrap());
+        r.restore_background();
+    }
+
+    /// resize_preserving 同样要丢弃区域快照，避免旧物理矩形越界回贴。
+    #[test]
+    fn resize_preserving_discards_stale_saved_background_regions() {
+        let mut r = TinySkiaRender::new(64, 32);
+        r.save_background_regions(&[(0.0, 0.0, 16.0, 16.0)]);
+        assert!(r.has_saved_background());
+        r.resize_preserving(64, 48);
+        assert!(!r.has_saved_background(), "resize_preserving 必须丢弃旧区域快照");
+        r.restore_background();
+    }
+}
