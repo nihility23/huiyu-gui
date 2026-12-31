@@ -1368,6 +1368,39 @@ impl Splitter {
     /// 双击转发到面板内容子件（Tab 页内 Code/Table、顶层 Code、嵌套 Splitter）。
     /// 与 [`Self::hit_content_child`] 同绝对坐标口径，返回子件冒泡的语义事件，
     /// 由 `WidgetRegistry` 按视图派发，补齐「Splitter → Tab → Code」嵌套双击链。
+    /// 命中面板内子件的 `(component.id, WidgetPtr)`（绝对窗口坐标口径，含嵌套 Splitter）。
+    /// 面板子件不进主 `WidgetRegistry`，通用双击/上下文反查若只扫主表会落到外层背景容器；
+    /// 借本方法按命中子件 id 派发 `@doubleclick` / 回填 Tree 节点上下文。
+    pub fn hit_content_child_widget(&self, mx: f32, my: f32) -> Option<(u64, WidgetPtr)> {
+        for c in &self.children {
+            let Ok(w) = c.widget.lock() else { continue };
+            let (wx, wy) = w.get_position();
+            let (ww, wh) = w.get_size();
+            if mx >= wx && mx <= wx + ww && my >= wy && my <= wy + wh {
+                let id = c.id;
+                let ptr = c.widget.clone();
+                drop(w);
+                return Some((id, ptr));
+            }
+        }
+        for c in &self.containers {
+            let Ok(w) = c.widget.lock() else { continue };
+            let (wx, wy) = w.get_position();
+            let (ww, wh) = w.get_size();
+            if mx >= wx && mx <= wx + ww && my >= wy && my <= wy + wh {
+                if let Some(inner) = w.as_any().downcast_ref::<Splitter>()
+                    && let Some(hit) = inner.hit_content_child_widget(mx, my) {
+                    return Some(hit);
+                }
+                let id = c.id;
+                let ptr = c.widget.clone();
+                drop(w);
+                return Some((id, ptr));
+            }
+        }
+        None
+    }
+
     pub fn handle_content_dbclick(&mut self, mx: f32, my: f32) -> Vec<Event> {
         let entries: Vec<(u64, WidgetPtr)> = self.children.iter()
             .map(|c| (c.id, c.widget.clone()))

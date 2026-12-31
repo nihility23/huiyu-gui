@@ -101,7 +101,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     // Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
     pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "name", "placement", "size", "split", "trigger"]),
     pair("FileDialog", &["filters", "mode", "offset-x", "offset-y", "position", "title"]),
-    pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "offset-x", "offset-y", "position", "visible"]),
+    pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "resizable", "focused", "id", "min-height", "min-width", "name", "offset-x", "offset-y", "padding", "padding-left", "padding-right", "padding-top", "padding-bottom", "position", "visible"]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),
     pair("FrameAnimation", &["running"]),
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
@@ -116,7 +116,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     // advice §3：Icon 与 Image 同源渲染，缺省 fit: contain；属性集与 Image 对齐。
     pair("Icon", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Image", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
-    pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
+    pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "focused", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
     pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "text-direction", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
     pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "filter-by", "filter-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "sort-by", "sort-order"]),
@@ -359,7 +359,7 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Button" | "Link" | "SpeedDial" | "ToolBar" => &["click", "doubleclick"],
         // Dropdown 额外绑定 @command / @visible-change 事件。
         "Dropdown" => &["click", "command", "visible-change"],
-        "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
+        "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "doubleclick", "select", "change", "scroll", "drop"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
         // M32 通用手势：opt-in（gesture-enabled）后派发 tap/doubletap/pan/swipe/pinch 等。

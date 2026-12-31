@@ -2564,6 +2564,24 @@ impl WidgetRegistry {
         *self.mouse_ids.borrow_mut() = None;
     }
 
+    /// 建件期声明式 `focused: true` 的聚焦收口：清旧焦点并令新件成为当前焦点。
+    /// 用于内联重命名等场景——双击重建模板后输入框立即获得键盘焦点，无需二次点击。
+    /// 不返回 Blur/Change 事件（建件期不派发回调）。
+    pub(crate) fn focus_by_id_on_build(&mut self, id: u64) {
+        let mut ignored = Vec::new();
+        self.clear_base_layer_focus_and_hover(&mut ignored, None);
+        self.focused_id = Some(id);
+        self.set_widget_focused_state(id, true);
+        self.dirty_widgets.insert(id);
+    }
+
+    /// 宿主内层内容子件的建件期聚焦：子件自身已由宿主 `focus_declared_input` 置为聚焦，
+    /// 此处仅把注册表焦点指针指向它，避免整树重建持锁期间再次遍历/清理全部主表控件。
+    pub(crate) fn focus_inner_id_on_build(&mut self, id: u64) {
+        self.focused_id = Some(id);
+        self.dirty_widgets.insert(id);
+    }
+
     pub fn get(&self, id: u64) -> Option<WidgetPtr> {
         self.widgets.get(&id).cloned()
     }
@@ -12730,10 +12748,28 @@ impl WidgetRegistry {
                 // 与单击 hit_content_child 同口径，缺此臂时嵌套 Code 双击只会落到单击定位而不选词。
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     let inner_events = splitter.handle_content_dbclick(x, y);
-                    if !inner_events.is_empty() {
+                    let has_inner = !inner_events.is_empty();
+                    if has_inner {
                         self.dirty_widgets.insert(*id);
                         events.extend(inner_events);
                     }
+                    // Splitter 面板子件不进主注册表：命中 Tree / Tab 页签条等子件时按子件 id
+                    // 补发通用 @doubleclick（Tree 附节点 key、Tab 附页签索引），使面板内
+                    // `@doubleclick` 回调与顶层控件同口径。
+                    if let Some((cid, cptr)) = splitter.hit_content_child_widget(x, y)
+                        && let Ok(cw) = cptr.lock() {
+                            if let Some(tree) = cw.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
+                                && let Some((key, node_data)) = tree.node_data_at_point(x, y) {
+                                    events.push(Event::new(EventType::DoubleClick, cid)
+                                        .with_target_node(key, node_data));
+                                } else if let Some(tab) = cw.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                                    && let Some(idx) = tab.strip_index_at(x, y) {
+                                        events.push(Event::new(EventType::DoubleClick, cid)
+                                            .with_item(idx, String::new()));
+                                    } else if !has_inner {
+                                        events.push(Event::new(EventType::DoubleClick, cid));
+                                    }
+                        }
                 }
                 // Code：双击选词并把光标精确定位到词尾（宿主作用域下页内 Code 同样经通用链命中）。
                 // 同时回报 @cursorchange（状态栏行列）与 @select（选中词），与单击/拖选同一事件口径。
@@ -12758,10 +12794,17 @@ impl WidgetRegistry {
                     }
             }
         }
+        // Tab 页签双击：TabControl 走自绘 TabItemLayout 模板，其子件不在主注册表，
+        // 故 deepest_dbclick_target 无法命中；用只读 strip_index_at 反查命中页签并派发
+        // @doubleclick（携带 item_index），供页签内联重命名等场景绑定。
+        for (&id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock()
+                && let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>()
+                && let Some(idx) = tab.strip_index_at(x, y) {
+                    events.push(Event::new(EventType::DoubleClick, id).with_item(idx, String::new()));
+                }
+        }
         // `advice 10.4`：`@doubleclick` 必须派发到**任意命中件**，而不只是 MouseArea / Table。
-        // `catalog.rs` 早已把 `doubleclick` 声明给 Canvas / Surface / Button / Link / SpeedDial /
-        // ToolBar，但派发端只有 MouseArea 与 Table 会合成该事件 —— 其余控件写 `@doubleclick`
-        // 一直静默不触发（本项目不得不在宫格外层套一层透明 MouseArea 绕开）。
         // 只发**父链最深**那一件：祖先靠 `bubble_events` 上抛，与点击冒泡同语义；命中件没注册
         // 该事件时引擎判 `Miss`、零副作用。
         if let Some((tid, (lx, ly))) = self.deepest_dbclick_target(x, y) {
@@ -17985,6 +18028,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(disabled) = get_attr_bool(component, "disabled") {
                 input.is_disabled = disabled;
             }
+            // focused：声明式初始聚焦（如内联编辑条的 `focused: {{rename_focused}}`）。
+            // 建件期烘成 Bool 后在此落值，主表 Input 与浮层内容子件语义一致。
+            if let Some(focused) = get_attr_bool(component, "focused") {
+                input.set_focused(focused);
+            }
             if let Some(password) = get_attr_bool(component, "password") {
                 input.is_password = password;
             }
@@ -21042,18 +21090,37 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 Some(AttrValue::String(s)) => fl.collapsible = s != "false" && s != "0",
                 _ => {}
             }
+            // 右下角 resize 手柄开关（缺省 true 保持既有浮窗行为；内联编辑条可关）
+            match component.attributes.get("resizable") {
+                Some(AttrValue::Bool(b)) => fl.resizable = *b,
+                Some(AttrValue::String(s)) => fl.resizable = s != "false" && s != "0",
+                _ => {}
+            }
             // 记录 Overlay 源 id（事件打标签用），= FloatLayout 的 component.id
             fl.float_id = component.id;
-            // 构建自定义内容子组件：内容区绝对矩形 = 面板整块四边各留 PAD。
+            // 构建自定义内容子组件：内容区绝对矩形 = 面板整块四边各留 PAD（未声明 padding 时
+            // 沿用缺省 16px；声明 `padding: 0` 等则按声明值，使紧贴尺寸的内联编辑条不被 16px 内边距挤没）。
             // 子件由 FloatLayout 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
             {
-                const PAD: f32 = 16.0;
-                let cx = layout.x + PAD;
-                let cy = layout.y + PAD;
-                let cw = (layout.width - 2.0 * PAD).max(0.0);
-                let ch = (layout.height - 2.0 * PAD).max(0.0);
+                let (pl, pt, pr, pb) = if component.attributes.contains_key("padding")
+                    || component.attributes.contains_key("padding-left")
+                    || component.attributes.contains_key("padding-top")
+                    || component.attributes.contains_key("padding-right")
+                    || component.attributes.contains_key("padding-bottom") {
+                    crate::component::widget::layout_util::padding(component)
+                } else {
+                    (16.0, 16.0, 16.0, 16.0)
+                };
+                let cx = layout.x + pl;
+                let cy = layout.y + pt;
+                let cw = (layout.width - pl - pr).max(0.0);
+                let ch = (layout.height - pt - pb).max(0.0);
                 if !component.children.is_empty() {
                     fl.build_content_children(component, cx, cy, cw, ch);
+                    // 声明式聚焦：子件 `focused: true` 时自动聚焦其 Input/TextArea
+                    if component.children.iter().any(|c| get_attr_bool(c, "focused").unwrap_or(false)) {
+                        fl.focus_declared_input();
+                    }
                 }
             }
 
@@ -22688,7 +22755,7 @@ fn get_attr_url(component: &Component, key: &str) -> Option<String> {
 /// 两种写法（与 [`video_stream_attr`] / `MouseArea::set_attr` 同口径）。
 /// 静态属性只认 `AttrValue::Bool` 会让字符串写法在建件期静默失效（实测启动中心卡片
 /// 悬停信号从不触发），故此处统一收口。
-fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
+pub(crate) fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
     match component.attributes.get(key) {
         Some(AttrValue::Bool(b)) => Some(*b),
         Some(AttrValue::String(s)) => match s.trim().to_ascii_lowercase().as_str() {

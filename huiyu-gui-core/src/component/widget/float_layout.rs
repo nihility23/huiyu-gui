@@ -138,6 +138,8 @@ pub struct FloatLayout {
     pub collapsed: bool,
     /// 是否显示并启用右上角「收起」球（`collapsible: false` 隐藏并禁用；已收起态点球复展不受限）
     pub collapsible: bool,
+    /// 是否显示并启用右下角缩放手柄（`resizable: false` 时隐藏并禁用，用于内联编辑条等小浮层）
+    pub resizable: bool,
     /// 收起前保存的面板矩形（复展时还原）
     saved_x: f32,
     saved_y: f32,
@@ -183,6 +185,7 @@ impl FloatLayout {
             is_resizing: false,
             collapsed: false,
             collapsible: true,
+            resizable: true,
             saved_x: 0.0,
             saved_y: 0.0,
             saved_w: 0.0,
@@ -256,8 +259,8 @@ impl FloatLayout {
             return true;
         }
 
-        // ② 右下角 resize 手柄
-        if Self::in_rect(mx, my, self.resize_grip_rect()) {
+        // ② 右下角 resize 手柄（`resizable: false` 时禁用）
+        if self.resizable && Self::in_rect(mx, my, self.resize_grip_rect()) {
             self.is_resizing = true;
             self.is_dragging = false;
             return true;
@@ -516,6 +519,7 @@ impl FloatLayout {
         let (x, y, width, height) = (self.x, self.y, self.width, self.height);
         let collapsed = self.collapsed;
         let collapsible = self.collapsible;
+        let resizable = self.resizable;
         let bg_opt = self.background_color.clone();
         let border_opt = self.border_color.clone();
         let bw_opt = self.border_width;
@@ -581,20 +585,22 @@ impl FloatLayout {
                 }
             }
 
-            // 右下角 resize 手柄（两条短斜线示意）
-            let hx = x + width - RESIZE_GRIP;
-            let hy = y + height - RESIZE_GRIP;
-            let grip_color = ColorStyle::Color(theme.on_surface_color);
-            for k in 0..3 {
-                let off = (k as f32) * 4.0;
-                let l1 = Rectangle::new(
-                    (hx + 6.0 + off) as i32,
-                    (hy + RESIZE_GRIP - 3.0) as i32,
-                    (RESIZE_GRIP - off - 6.0).max(2.0) as i32,
-                    2,
-                );
-                render.draw_shape(Shape::Rectangle(ShapeAttr(l1,
-                    DrawAttr::new().fill_attr(FillAttr::new().color_style(grip_color.clone())))));
+            // 右下角 resize 手柄（两条短斜线示意；`resizable: false` 时隐藏）
+            if resizable {
+                let hx = x + width - RESIZE_GRIP;
+                let hy = y + height - RESIZE_GRIP;
+                let grip_color = ColorStyle::Color(theme.on_surface_color);
+                for k in 0..3 {
+                    let off = (k as f32) * 4.0;
+                    let l1 = Rectangle::new(
+                        (hx + 6.0 + off) as i32,
+                        (hy + RESIZE_GRIP - 3.0) as i32,
+                        (RESIZE_GRIP - off - 6.0).max(2.0) as i32,
+                        2,
+                    );
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(l1,
+                        DrawAttr::new().fill_attr(FillAttr::new().color_style(grip_color.clone())))));
+                }
             }
 
                 // 右上角「收起」小圆钮 + 几何向下箭头（`collapsible: false` 时整块不绘）
@@ -1044,6 +1050,41 @@ impl FloatLayout {
     }
 
     /// 当前聚焦的内容子组件是否为文本输入。
+    /// 已聚焦内容子件的 component.id（供 WidgetRegistry 把焦点指针指向宿主内层子件）。
+    pub fn focused_inner_id(&self) -> Option<u64> {
+        self.children.iter().find(|fc| {
+            fc.widget.lock().map(|w| crate::component::widget::widget_trait::ime_mode_of_widget(&**w) != 0).unwrap_or(false)
+        }).map(|fc| fc.id)
+    }
+
+    /// 声明式聚焦：内容子件写了 `focused: true` 时，使首个可编辑 Input/TextArea 获得焦点
+    /// 并登记为 `focused_child`（键盘/IME 事件经宿主作用域转发给它）。
+    pub fn focus_declared_input(&mut self) {
+        self.clear_focus();
+        for fc in &self.children {
+            if let Ok(mut w) = fc.widget.lock() {
+                if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    if !input.is_disabled && !input.is_readonly {
+                        input.set_focused(true);
+                        input.cursor = input.text.chars().count();
+                        let wp = fc.widget.clone();
+                        drop(w);
+                        self.focused_child = Some(wp);
+                        return;
+                    }
+                } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    if !ta.is_readonly {
+                        ta.set_focused(true);
+                        let wp = fc.widget.clone();
+                        drop(w);
+                        self.focused_child = Some(wp);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn has_focused_input(&self) -> bool {
         match self.focused_child.as_ref() {
             Some(wp) => match wp.lock() {

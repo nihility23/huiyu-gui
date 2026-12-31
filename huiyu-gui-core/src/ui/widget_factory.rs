@@ -8060,6 +8060,9 @@ impl WidgetFactory {
                 | "space" | "gap"
                 | "hidden"
                 | "opacity"
+                // 建件期聚焦（FloatLayout/Input 声明式 `focused: {{flag}}`）：
+                // 随布局绑定重放烘回组件树，供建件时消费而非只推给活体控件。
+                | "focused"
                 // Layout 方向：跟随数据绑定切纵/横，与 apply_layout_attr 命令式腿共用同一闭环。
                 | "direction"
         )
@@ -8260,7 +8263,14 @@ impl WidgetFactory {
         for c in components.iter_mut() {
             if let Some(attrs) = resolved.get(&c.id) {
                 for (name, val) in attrs {
-                    c.attributes.insert(name.clone(), Self::parse_layout_value(name, val));
+                    // `focused` 是建件期属性（FloatLayout 及其内层 Input 在建件时消费），
+                    // 不进 live widget 的 set_widget_attr 通道故须一并烘回组件树；
+                    // 其余非布局绑定仍由 push_resolved_non_layout_attrs 推给活体控件。
+                    if name == "focused" {
+                        c.attributes.insert(name.clone(), AttrValue::Bool(val == "true" || val == "1"));
+                    } else {
+                        c.attributes.insert(name.clone(), Self::parse_layout_value(name, val));
+                    }
                 }
             }
             if !c.children.is_empty() {
@@ -11316,7 +11326,22 @@ impl WidgetFactory {
                 // 无显式 background-color 的 Label 注入「最近纯色祖先」底色，替代旧「恒铺主题 surface(白)」
                 // 语义，避免在非白底容器上出现白框/白字吞没。详见 widget_trait::apply_inherited_bg。
                 crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
-                registry.insert(layout.id, widget);
+                registry.insert(layout.id, widget.clone());
+                // 声明式 `focused: true`（如内联重命名 Input）：建件后即置为当前焦点，
+                // 双击进入编辑态后可直接打字，无需再点一次输入框。
+                if component.tag != "FloatLayout"
+                    && crate::component::widget::widget_trait::get_attr_bool(component, "focused").unwrap_or(false) {
+                    registry.focus_by_id_on_build(layout.id);
+                }
+                // FloatLayout 声明 `focused: true` 时，焦点指针指向其内部已聚焦的内容子件：
+                // `focused_host_id` 据此进入宿主作用域，使内联编辑框在双击后可直接打字。
+                if component.tag == "FloatLayout"
+                    && crate::component::widget::widget_trait::get_attr_bool(component, "focused").unwrap_or(false)
+                    && let Ok(w) = widget.lock()
+                    && let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>()
+                    && let Some(cid) = fl.focused_inner_id() {
+                        registry.focus_inner_id_on_build(cid);
+                    }
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
                 // 主递归落入注册表 → 据入参 parent_id 登记父链，供冒泡检测自内向外走链。
                 if let Some(pid) = parent_id {
@@ -12057,8 +12082,8 @@ impl WidgetFactory {
                             if event_name == "filter-method" {
                                 callback_handlers.insert((component.id, EventType::Filter), handler.clone());
                             } else if let Some(event_type) = EventType::from_dsl(event_name) {
-                                callback_handlers.insert((component.id, event_type), handler.clone());
-                            }
+                                    callback_handlers.insert((component.id, event_type), handler.clone());
+                        }
                         }
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" || attr_name == "model" || attr_name == "pages" {
