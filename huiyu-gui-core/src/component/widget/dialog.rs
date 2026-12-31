@@ -970,6 +970,30 @@ impl Dialog {
         self.position_children();
     }
 
+    /// 布局容器是否必须建出自身 Widget 并登记为 `DialogChild`。
+    ///
+    /// 0.1.16 修复：此前 `emit_subtree` 对 `VLayout/HLayout` 只递归布置其子件，
+    /// 容器自身不建件 ⇒ 写在卡片容器上的 `border-color: {{skin_dark_border}}`、
+    /// `background-color: "var(--surface-alt)"` 等外观属性既无人绘制，绑定回灌在
+    /// `Dialog::set_inner_widget_attr` 中也永远 MISS（表现为主题卡片选中边框不变色）。
+    /// 仅在容器声明了外观属性或 `{{}}` 绑定时补建件，避免给纯排版容器平白增加绘制开销。
+    fn needs_container_widget(c: &Component) -> bool {
+        const PAINT_ATTRS: [&str; 6] = [
+            "background",
+            "background-color",
+            "border-color",
+            "border-width",
+            "border-radius",
+            "box-shadow",
+        ];
+        c.attributes.iter().any(|(k, v)| {
+            PAINT_ATTRS.contains(&k.as_str())
+                || matches!(v, AttrValue::Interpolation(_))
+                || matches!(v, AttrValue::Expression(_))
+                || matches!(v, AttrValue::Template(t) if t.contains("{{"))
+        })
+    }
+
     /// 递归展开一棵子树：容器 → 布局其子；叶子 → create_widget 并登记 DialogChild。
     /// `_chain` 预留参数（当前未用于跨层继承底色，保持签名稳定）。
     fn emit_subtree(&mut self, c: &Component, x: f32, y: f32, w: f32, h: f32, _chain: &mut Vec<String>) {
@@ -979,12 +1003,20 @@ impl Dialog {
         }
         let tag = c.tag.as_str();
         if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
+            // 容器自身先于其子件登记：overlay 按 content_children 顺序绘制，
+            // 容器背景/边框在后、子件在前，不会被子件遮盖。
+            if Self::needs_container_widget(c) {
+                self.create_and_push(c, x, y, w, h);
+            }
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
             // `padding-left/top/right/bottom` 在对话框内容里静默失效）。
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_vertical(EmitVerticalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
         } else if tag == "HLayout" {
+            if Self::needs_container_widget(c) {
+                self.create_and_push(c, x, y, w, h);
+            }
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(EmitHorizontalArgs { container: c, kids: &c.children, x: x + pl, y: y + pt, w: (w - pl - pr).max(0.0), h: (h - pt - pb).max(0.0), space, chain: _chain });
@@ -2655,5 +2687,49 @@ mod tests {
         tree.set_default_checked("grp:医院");
         let keys = tree.get_checked_keys();
         assert!(keys.contains(&"心内科".to_string()) && keys.contains(&"呼吸科".to_string()), "容器勾选应传播到叶子，实得 {keys:?}");
+    }
+
+    /// 0.1.16：Dialog 内容区 HLayout 内的 VLayout 卡片若声明了 border-color {{}} 绑定，
+    /// 容器自身必须建件并登记为 DialogChild，否则选中边框在运行期永远 MISS。
+    #[test]
+    fn nested_layout_container_border_binding_reaches_dialog_child() {
+        let mut card = Component::new("VLayout".to_string());
+        card.id = 9003;
+        card.attributes.insert("width".to_string(), AttrValue::String("200px".to_string()));
+        card.attributes.insert("height".to_string(), AttrValue::String("74px".to_string()));
+        card.attributes.insert("border-width".to_string(), AttrValue::String("2px".to_string()));
+        card.attributes.insert(
+            "border-color".to_string(),
+            AttrValue::Interpolation("skin_dark_border".to_string()),
+        );
+        let mut label = Component::new("Label".to_string());
+        label.id = 9004;
+        label.attributes.insert("text".to_string(), AttrValue::String("深色".to_string()));
+        card.children.push(label);
+
+        let mut row = Component::new("HLayout".to_string());
+        row.id = 9002;
+        row.children.push(card);
+
+        let mut host = Component::new("VLayout".to_string());
+        host.id = 9001;
+        host.children.push(row);
+
+        let mut dlg = Dialog::new(0.0, 0.0, 500.0, 300.0, "换肤");
+        dlg.build_content_children(&host, 0.0, 0.0, 500.0, 300.0);
+        assert!(
+            dlg.content_children.iter().any(|dc| dc.id == 9003),
+            "带外观绑定的嵌套 VLayout 应登记为 DialogChild"
+        );
+        assert!(
+            dlg.set_inner_widget_attr(9003, "border-color", "#20808D"),
+            "嵌套 VLayout 的 border-color 绑定必须命中"
+        );
+        let style = dlg.content_children.iter()
+            .find(|dc| dc.id == 9003)
+            .and_then(|dc| dc.widget.lock().ok())
+            .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::layout::Layout>()
+                .and_then(|l| l.border_color.clone()));
+        assert_eq!(style, Some(ColorStyle::Color(Color::rgb(0x20, 0x80, 0x8D))));
     }
 }

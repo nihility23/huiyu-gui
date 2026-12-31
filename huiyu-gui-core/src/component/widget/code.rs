@@ -2279,6 +2279,27 @@ impl Widget for Code {
                     self.gutter_fg = c;
                 }
             }
+            // 建树期 create_widget 臂支持背景 / 前景 / 语法色，但运行期 set_attr 过去只覆盖
+            // current-line/selection/gutter 四类 ⇒ 换肤时 Code 底色与词法色停在首帧。
+            // 统一走 parse_color_style，与其余控件同口径支持 `var(--token)` 与纯色。
+            "background-color" | "color" | "keyword-color" | "string-color" | "comment-color"
+            | "number-color" | "type-color" | "func-color" => {
+                if let Some(huiyu_gui_ui::style::color_style::ColorStyle::Color(c)) =
+                    crate::ui::gradient_util::parse_color_style(value)
+                {
+                    match attr_name {
+                        "background-color" => self.bg = c,
+                        "color" => self.fg = c,
+                        "keyword-color" => self.keyword_color = c,
+                        "string-color" => self.string_color = c,
+                        "comment-color" => self.comment_color = c,
+                        "number-color" => self.number_color = c,
+                        "type-color" => self.type_color = c,
+                        "func-color" => self.func_color = c,
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2530,6 +2551,27 @@ mod tests {
         let before = code.current_line_color;
         code.set_attr("current-line-color", "not-a-color");
         assert_eq!(code.current_line_color, before);
+    }
+
+    #[test]
+    fn set_attr_runtime_paint_colors_and_tokens() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        code.set_attr("background-color", "#181818");
+        code.set_attr("color", "#FAFAFA");
+        code.set_attr("keyword-color", "#22D3EE");
+        assert_eq!(code.bg, Color::rgb(0x18, 0x18, 0x18));
+        assert_eq!(code.fg, Color::rgb(0xFA, 0xFA, 0xFA));
+        assert_eq!(code.keyword_color, Color::rgb(0x22, 0xD3, 0xEE));
+
+        crate::ui::style_sheet::set_style_tokens(
+            [("surface".to_string(), "#FFFFFF".to_string())].into(),
+        );
+        code.set_attr("background-color", "var(--surface)");
+        assert_eq!(code.bg, Color::rgb(0xFF, 0xFF, 0xFF));
+
+        // 非法色串保持原值不覆盖。
+        code.set_attr("background-color", "not-a-color");
+        assert_eq!(code.bg, Color::rgb(0xFF, 0xFF, 0xFF));
     }
 
     #[test]
