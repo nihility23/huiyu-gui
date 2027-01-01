@@ -22,6 +22,8 @@ pub const STYLE_PROPS: &[&str] = &[
     "background-color", "color", "font-size", "font-family", "font-weight",
     "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
     "colors", "tint", "box-shadow",
+    // Code 组件当前行/选区/行号槽配色：随换肤走 token 重放，避免停在首帧静态色
+    "current-line-color", "selection-color", "gutter-background-color", "gutter-color",
     // Dialog 内置按钮栏样式（advice §25）：Style class 可直接定制确定/取消按钮色与尺寸，
     // 业务层不必再 `show-buttons: false` 手拼 HLayout + Button。
     "confirm-color", "cancel-color", "button-width", "button-font-size",
@@ -51,6 +53,7 @@ pub const ALL_STYLE_PROPS: &[&str] = &[
     "background-color", "color", "font-size", "font-family", "font-weight",
     "border-width", "border-color", "border-radius", "opacity", "padding", "margin",
     "colors", "tint", "box-shadow",
+    "current-line-color", "selection-color", "gutter-background-color", "gutter-color",
     "confirm-color", "cancel-color", "button-width", "button-font-size",
     "hover-background-color", "hover-color", "hover-border-color",
     "pressed-background-color", "pressed-color", "pressed-border-color",

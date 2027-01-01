@@ -1549,7 +1549,9 @@ impl Splitter {
                 let is_input = w.as_any()
                     .downcast_ref::<crate::component::widget::input::Input>().is_some()
                     || w.as_any()
-                        .downcast_ref::<crate::component::widget::textarea::TextArea>().is_some();
+                        .downcast_ref::<crate::component::widget::textarea::TextArea>().is_some()
+                    || w.as_any()
+                        .downcast_ref::<crate::component::widget::code::Code>().is_some();
                 if is_input {
                     drop(w);
                     let _ = self.clear_focus_except(Some(&wp));
@@ -1757,6 +1759,17 @@ impl Splitter {
                         self.pending_overlay.push(crate::component::widget::scrollview::InnerSelectOverlayReq::Register(
                             select.create_overlay_entry(cid, vp_w, vp_h)));
                     }
+                }
+                return true;
+            }
+            // Code：SplitterPanel 内的 SQL 编辑区——非只读时点击聚焦并定位光标、
+            // 登记为 Splitter 聚焦子件，使后续字符/按键/IME 沿 Splitter→Code 链下钻。
+            // 缺此分支时点击落到末尾 Label 兜底被吞掉，实机表现为「不能编辑 SQL」。
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                if !code.readonly {
+                    code.set_focused(true);
+                    code.start_drag_selection(mx, my, render);
+                    self.focused_child = Some(wp.clone());
                 }
                 return true;
             }
@@ -4145,6 +4158,34 @@ mod tests {
         assert!(evs.iter().any(|e| e.event_type == EventType::Select
             && e.widget_id == 3501 && e.value.as_ref().and_then(|v| v.as_str()) == Some("greet")),
             "应回报选中词，实得 {evs:?}");
+    }
+
+    /// 0.1.16 回归：SplitterPanel 内的 Code 点击必须聚焦并登记为聚焦子件，
+    /// 否则字符/按键沿 Splitter→Code 下钻链断掉（实机「不能编辑 SQL」）。
+    #[test]
+    fn splitter_panel_code_press_focuses_for_editing() {
+        use crate::component::widget::code::Code;
+
+        let mut s = new_splitter();
+        s.build_children(&[comp("Code", 3551)]);
+        let wp = s.find_widget_by_id(3551).expect("Code 应作为面板子件存在");
+        {
+            let mut g = wp.lock().unwrap();
+            let code = g.as_any_mut().downcast_mut::<Code>().unwrap();
+            code.readonly = false;
+            code.set_text("SELECT 1;");
+        }
+        let (cx, cy) = {
+            let g = wp.lock().unwrap();
+            let code = g.as_any().downcast_ref::<Code>().unwrap();
+            (code.x + 32.0, code.y + 10.0)
+        };
+        let mut render = NoopRender;
+        assert!(s.hit_content_child(cx, cy, &mut render));
+        assert!(wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().is_focused);
+        assert!(s.has_focused_input(), "Splitter 必须登记 Code 为聚焦输入件以接收字符");
+        assert!(s.handle_char_input('X'), "字符应能下钻到面板内 Code");
+        assert!(wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.contains('X'));
     }
 
     /// advice #44：面板内 Select 点击应展开并冒泡 Overlay 注册/注销与 @change，

@@ -1125,6 +1125,9 @@ pub struct WidgetRegistry {
     /// `Widget::dirty_region_hint` 裁剪重绘 + 仅提交该区域。`RefCell` 与 `mouse_ids` 同口径：
     /// 鼠标/点击循环持有 `self.widgets` 不可变借用时也能就地登记，不触发整帧。
     dirty_region_hints: RefCell<HashMap<u64, Vec<(f32, f32, f32, f32)>>>,
+    /// 增量帧内「先铺父底色再重画」的局部区域（hover 背景/半透明抗锯齿切换）：
+    /// 取代把这些单件视觉态升级为整帧 clear，避免旧字形/半透明底叠印。
+    local_clear_regions: RefCell<HashMap<u64, (crate::component::widget::label::BgSource, (f32, f32, f32, f32))>>,
     /// Overlay 层条目列表（弹框/下拉等覆盖层，最后渲染）
     overlay_entries: Vec<OverlayEntry>,
     /// 标记 overlay 是否刚发生变化（新增/移除），需要全量渲染
@@ -2028,6 +2031,7 @@ impl WidgetRegistry {
             select_just_collapsed: false,
             needs_full_render: false,
             dirty_region_hints: RefCell::new(HashMap::new()),
+            local_clear_regions: RefCell::new(HashMap::new()),
             overlay_entries: Vec::new(),
             overlay_changed: false,
             overlay_removed: false,
@@ -3507,6 +3511,18 @@ impl WidgetRegistry {
     /// 外扩 2px 覆盖 1px 描边/抗锯齿足迹，故足以擦净旧文字尾部而不放大到整窗。
     pub fn record_dirty_region(&self, host_id: u64, rect: (f32, f32, f32, f32)) {
         Self::push_dirty_region(&self.dirty_region_hints, host_id, rect);
+    }
+
+    /// 单件视觉态（hover 背景切换等）局部清底重绘：增量帧先按父底色铺净控件盒，
+    /// 再让控件自绘，消除半透明/抗锯齿边缘在旧像素上的逐次叠印，无需升级整帧。
+    pub fn request_local_clear(
+        &self,
+        id: u64,
+        parent_bg: crate::component::widget::label::BgSource,
+        rect: (f32, f32, f32, f32),
+    ) {
+        self.local_clear_regions.borrow_mut().insert(id, (parent_bg, rect));
+        self.record_dirty_region(id, rect);
     }
 
     /// 宿主是否为浮层（Dialog/Drawer/FloatLayout）：浮层内容不进基础层增量提交路径，
@@ -5572,6 +5588,26 @@ impl WidgetRegistry {
         // 系数取自全局唯一真源 + 父链现算（值与上一次整树渲染逐位相等）。
         let alpha = self.widget_alpha_effective(id);
         render.push_alpha(alpha);
+        // 单件 hover 背景切换的局部清底：先以父底色铺净控件盒（含 2px 抗锯齿外缘），
+        // 再自绘控件，避免半透明背景/字形边缘在旧帧上逐次叠印。
+        if let Some((parent_bg, (cx, cy, cw, ch))) = self.local_clear_regions.borrow_mut().remove(&id) {
+            use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+            use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+            use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+            let pad = 2.0f32;
+            let rect = Rectangle::new(
+                (cx - pad).floor() as i32,
+                (cy - pad).floor() as i32,
+                (cw + pad * 2.0).ceil() as i32,
+                (ch + pad * 2.0).ceil() as i32,
+            );
+            let attr = DrawAttr::new().fill_attr(
+                FillAttr::new().color_style(
+                    huiyu_gui_ui::style::color_style::ColorStyle::Color(parent_bg.resolve()),
+                ),
+            );
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+        }
         widget.set_render_incremental(true);
         // C3 通用钩子：控件自述行区间 → 整帧夹进区间并集（兜底裁剪，防控件画出去）
         // 并登记局部脏区（后端支持脏矩形时呈现走局部提交）。控件返回 None 时整控件重画，
@@ -11557,15 +11593,15 @@ impl WidgetRegistry {
                             || label.hover_color.is_some()
                             || label.hover_bg_color.is_some()
                         {
-                            // 有背景 Label 的 hover 切换必须走【全量合成】，不能用无 Overlay 的增量
-                            // 就地重绘（app.rs render_dirty_window 增量分支）：该分支把脏控件直接画在
-                            // 保留的上一帧 pixmap 上，不先用父背景清底，指望控件用不透明矩形自覆盖。但
-                            // Label 背景矩形以 self.opacity 为 alpha，半透明（<255）时盖不住旧像素；即便
-                            // 不透明，其抗锯齿外缘一圈 coverage<1、字形边缘也会探出矩形，残留旧帧。于是
-                            // 每次 hover 进入/离开都在旧背景+旧字形上再叠一层 → 逐次累积：背景越 hover
-                            // 越深、文字边缘发虚重影（叠加副作用）。置 needs_full_render 令整棵树从父背景
-                            // 重刷一帧，彻底消除叠印。clear_dirty 每次 present 后复位，属一次性触发。
-                            self.needs_full_render = true;
+                            // 有背景 Label 的 hover 切换走【局部清底 + 增量重绘】：
+                            // 增量帧先在控件盒（外扩 2px 覆盖抗锯齿/字形外缘）铺父底色，
+                            // 再自绘控件，消除半透明底/旧字形的逐次叠印，无需整帧 clear。
+                            // inherited_bg 为 None 表示祖先链无纯色底，实际透出窗口底色
+                            // （ThemeBackground）；同样走局部清底，不再把 hover 升级为整帧。
+                            let parent_bg = label.inherited_bg
+                                .unwrap_or(crate::component::widget::label::BgSource::ThemeBackground);
+                            self.request_local_clear(*id, parent_bg, (wx, wy, ww, wh));
+                            self.dirty_widgets.insert(*id);
                         }
                     }
                 }
@@ -13928,9 +13964,15 @@ impl WidgetRegistry {
                 {
                     // 项数未变不标脏：未 opt-in 脏集的视图每轮全量回灌同一份数据，
                     // 无条件 insert 会让脏集每拍非空、零脏早退形同虚设。
+                    let before = repeater.rendered_count();
                     let changed = repeater.set_items(items.to_vec());
                     if changed {
                         self.dirty_widgets.insert(widget_id);
+                        // 项数收缩时被移除的展开项不再有对应 widget 参与增量重绘；
+                        // 不整帧清底就会残留旧行像素（实机表现为点击在两张旧画面间来回切换）。
+                        if items.len() < before {
+                            self.needs_full_render = true;
+                        }
                     }
                     return true;
                 }
@@ -14495,10 +14537,23 @@ impl WidgetRegistry {
         let Ok(mut w) = ptr.lock() else { return false };
         // 两层解引用：先卸 `MutexGuard`、再卸 `Box`（`&mut *w` 只会停在 `&mut Box<dyn Widget>`）
         let inner: &mut dyn Widget = &mut **w;
+        let before_count = inner
+            .as_any()
+            .downcast_ref::<crate::component::widget::repeater::Repeater>()
+            .map(|r| r.rendered_count());
         let Some(changed) = apply(inner) else { return false };
+        let shrank = inner
+            .as_any()
+            .downcast_ref::<crate::component::widget::repeater::Repeater>()
+            .map(|r| before_count.is_some_and(|b| r.rendered_count() < b))
+            .unwrap_or(false);
         if changed {
             if host_is_scroll {
                 self.mark_dirty(host_id);
+                // 收缩后的旧行没有对应 widget 参与增量重绘，必须整帧清底防止残影/画面切换。
+                if shrank {
+                    self.needs_full_render = true;
+                }
             } else if self.host_is_overlay(host_id) {
                 self.mark_dirty_full(host_id);
             } else {

@@ -1082,9 +1082,10 @@ impl Tree {
 
     fn collect_expanded_states_from_nodes(nodes: &[InternalTreeNode], states: &mut HashMap<String, bool>) {
         for node in nodes {
-            if node.data.has_children() {
-                states.insert(node.data.key(), node.expanded);
-            }
+            // 0.1.16：不能只收集 `has_children()` 的节点。异步加载场景（如点击连接节点
+            // 后再回填库列表）下，`expanded-keys` 命中时该节点尚无子项；若此处跳过，
+            // 数据回填后新子项虽存在，节点却回到折叠态，表现为「展开意图被吞」。
+            states.insert(node.data.key(), node.expanded);
             Self::collect_expanded_states_from_nodes(&node.children, states);
         }
     }
@@ -1097,10 +1098,9 @@ impl Tree {
 
     fn restore_expanded_states_to_nodes(nodes: &mut [InternalTreeNode], old_states: &HashMap<String, bool>) {
         for node in nodes.iter_mut() {
-            if node.data.has_children()
-                && let Some(&expanded) = old_states.get(&node.data.key()) {
-                    node.expanded = expanded;
-                }
+            if let Some(&expanded) = old_states.get(&node.data.key()) {
+                node.expanded = expanded;
+            }
             Self::restore_expanded_states_to_nodes(&mut node.children, old_states);
         }
     }
@@ -3660,12 +3660,17 @@ impl Widget for Tree {
             "expanded-keys" => {
                 let spec = value.trim().to_string();
                 if self.last_expanded_keys.as_deref() != Some(spec.as_str()) {
+                    let first_empty_spec = self.last_expanded_keys.is_none() && spec.is_empty();
                     self.last_expanded_keys = Some(spec.clone());
-                    self.collapse_all();
-                    for raw in spec.split(',') {
-                        let target = raw.trim();
-                        if !target.is_empty() {
-                            self.expand_by_key(target);
+                    // 首次收到空 spec 只登记「尚无显式展开键」，不得 collapse_all()：
+                    // 首帧绑定重放若晚于用户点击，会把用户刚展开的根节点误收起。
+                    if !first_empty_spec {
+                        self.collapse_all();
+                        for raw in spec.split(',') {
+                            let target = raw.trim();
+                            if !target.is_empty() {
+                                self.expand_by_key(target);
+                            }
                         }
                     }
                 }
@@ -5304,6 +5309,48 @@ mod tests {
         assert!(tree.collect_expanded_paths().contains(&vec![0usize, 0]), "按 key 展开应命中目标节点");
         tree.set_attr("expanded-keys", "child");
         assert!(tree.collect_expanded_paths().contains(&vec![0usize]), "同值重放不得冲掉当前展开态");
+    }
+
+    /// 0.1.16 回归：节点尚无子项时被 `expanded-keys` 展开，后续数据回填补上子项不得丢展开态。
+    #[test]
+    fn expanded_leaf_keeps_expansion_when_children_arrive_on_data_refresh() {
+        use crate::component::widget::widget_trait::Widget;
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 120.0);
+        let initial: Vec<Box<dyn TreeItemData>> = vec![Box::new(TNode::with("root", vec![TNode::leaf("conn")]))];
+        tree.set_data_from_items(initial);
+        tree.set_attr("expanded-keys", "root,conn");
+        assert_eq!(tree.collect_expanded_paths(), vec![vec![0usize], vec![0usize, 0]]);
+        // 模拟异步加载完成：conn 节点从叶子变为带库列表的父节点（走模型回灌入口）
+        let refreshed: Vec<Box<dyn TreeItemData>> = vec![Box::new(TNode::with(
+            "root",
+            vec![TNode::with("conn", vec![TNode::leaf("db")])],
+        ))];
+        tree.set_data_from_items(refreshed);
+        assert!(
+            tree.collect_expanded_paths().contains(&vec![0usize, 0]),
+            "数据回填后原已展开的 conn 节点必须保持展开"
+        );
+    }
+
+    /// 0.1.16 回归：首次空 `expanded-keys` 重放不得收起用户已手动展开的节点。
+    #[test]
+    fn first_empty_expanded_keys_does_not_collapse_user_expansion() {
+        use crate::component::widget::widget_trait::Widget;
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 120.0);
+        tree.set_data(vec![TNode::with("root", vec![TNode::leaf("child")])]);
+        tree.expand_node(&[0usize]);
+        assert!(tree.collect_expanded_paths().contains(&vec![0usize]));
+        tree.set_attr("expanded-keys", "");
+        assert!(
+            tree.collect_expanded_paths().contains(&vec![0usize]),
+            "首次空 spec 仅登记状态，不得冲掉已有展开态"
+        );
+        tree.set_attr("expanded-keys", "child");
+        tree.set_attr("expanded-keys", "");
+        assert!(
+            tree.collect_expanded_paths().is_empty(),
+            "从非空 spec 切回空 spec 仍应执行 collapse_all"
+        );
     }
 
     /// advice #46：Tree 自绘 HLayout 行模板需逐行解析 `hidden: "{{field}}"`，

@@ -699,6 +699,11 @@ impl Code {
             self.text = text.to_string();
             // 文本整体重写后旧选区坐标已失意义，一并作废。
             self.clear_selection();
+            // 内容变短后旧 scroll_y / cursor_line 可能越界：若不夹回，首行会被旧偏移推出裁剪区，
+            // 表现为「绑定换了新 SQL，编辑区却一片空白」。
+            let line_count = self.text.split('\n').count().max(1);
+            self.cursor_line = self.cursor_line.min(line_count - 1);
+            self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
         }
     }
 
@@ -2258,25 +2263,19 @@ impl Widget for Code {
             "breakpoint-gutter" => {
                 self.breakpoint_gutter = matches!(value.trim(), "true" | "1" | "on");
             }
-            // 配色双路径之运行期路（工厂臂负责静态路）。色串解析失败保持原值。
-            "current-line-color" => {
-                if let Ok(c) = Color::parse(value.trim()) {
-                    self.current_line_color = c;
-                }
-            }
-            "selection-color" => {
-                if let Ok(c) = Color::parse(value.trim()) {
-                    self.selection_color = c;
-                }
-            }
-            "gutter-background-color" => {
-                if let Ok(c) = Color::parse(value.trim()) {
-                    self.gutter_bg = c;
-                }
-            }
-            "gutter-color" => {
-                if let Ok(c) = Color::parse(value.trim()) {
-                    self.gutter_fg = c;
+            // 配色双路径之运行期路（工厂臂负责静态路）。统一走 parse_color_style
+            // 支持 `var(--token)`；色串解析失败保持原值。
+            "current-line-color" | "selection-color" | "gutter-background-color" | "gutter-color" => {
+                if let Some(huiyu_gui_ui::style::color_style::ColorStyle::Color(c)) =
+                    crate::ui::gradient_util::parse_color_style(value)
+                {
+                    match attr_name {
+                        "current-line-color" => self.current_line_color = c,
+                        "selection-color" => self.selection_color = c,
+                        "gutter-background-color" => self.gutter_bg = c,
+                        "gutter-color" => self.gutter_fg = c,
+                        _ => {}
+                    }
                 }
             }
             // 建树期 create_widget 臂支持背景 / 前景 / 语法色，但运行期 set_attr 过去只覆盖
@@ -2568,10 +2567,29 @@ mod tests {
         );
         code.set_attr("background-color", "var(--surface)");
         assert_eq!(code.bg, Color::rgb(0xFF, 0xFF, 0xFF));
+        crate::ui::style_sheet::set_style_tokens(
+            [("surface".to_string(), "#FFFFFF".to_string()), ("primary-light".to_string(), "#E4F3F5".to_string())].into(),
+        );
+        code.set_attr("current-line-color", "var(--primary-light)");
+        assert_eq!(code.current_line_color, Color::rgb(0xE4, 0xF3, 0xF5));
 
         // 非法色串保持原值不覆盖。
         code.set_attr("background-color", "not-a-color");
         assert_eq!(code.bg, Color::rgb(0xFF, 0xFF, 0xFF));
+    }
+
+    /// 0.1.16 回归：换短文本后旧 scroll_y / cursor_line 必须夹回新范围，否则首行被推出可视区。
+    #[test]
+    fn set_text_clamps_stale_scroll_and_cursor() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 40.0);
+        code.set_attr("line-height", "18px");
+        code.set_text("1\n2\n3\n4\n5\n6\n7");
+        code.scroll_y = code.max_scroll();
+        code.cursor_line = 6;
+        assert!(code.scroll_y > 0.0);
+        code.set_text("SELECT * FROM t LIMIT 200;");
+        assert_eq!(code.scroll_y, 0.0, "短文本必须把旧滚动偏移压回 0");
+        assert_eq!(code.cursor_line, 0, "光标行不得停留在已不存在的行");
     }
 
     #[test]
