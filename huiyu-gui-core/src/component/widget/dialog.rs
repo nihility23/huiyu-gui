@@ -380,6 +380,7 @@ impl Dialog {
         if !self.is_visible {
             return None;
         }
+        tracing::warn!("[DIAG_DLG_CLICK] at=({mx},{my}) dlg=({},{},{},{})", self.x, self.y, self.width, self.height);
 
         self.is_pressed = true;
 
@@ -502,6 +503,14 @@ impl Dialog {
 
     /// 命中并分发内容子组件点击。返回 true 表示命中某个子件（无论是否关闭）。
     fn hit_content_child(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> bool {
+        tracing::warn!(
+            "[DIAG_DLG_IN] at=({mx},{my}) dlg=({},{},{},{}) n={} y_hits={:?}",
+            self.x, self.y, self.width, self.height, self.content_children.len(),
+            self.content_children.iter()
+                .filter(|d| self.y + d.base_y <= my && my <= self.y + d.base_y + d.h)
+                .map(|d| (d.id, d.tag.clone(), self.x + d.base_x, self.y + d.base_y, d.w, d.h, d.click_handler.clone()))
+                .collect::<Vec<_>>()
+        );
         // 先按矩形定位命中子件的索引（免锁），再只对命中者加锁分发
         let hit_idx = self.content_children.iter().position(|dc| {
             let cx = self.x + dc.base_x;
@@ -515,6 +524,15 @@ impl Dialog {
         let wp = self.content_children[idx].widget.clone();
         let handler = self.content_children[idx].click_handler.clone();
         let cid = self.content_children[idx].id;
+        tracing::warn!(
+            "[DIAG_DLG] hit id={cid} tag={} handler={handler:?} base=({},{}) size=({},{}) at=({mx},{my}) total={}",
+            self.content_children[idx].tag,
+            self.content_children[idx].base_x,
+            self.content_children[idx].base_y,
+            self.content_children[idx].w,
+            self.content_children[idx].h,
+            self.content_children.len()
+        );
         // 点击内容子件前先清除其它输入的聚焦态（同一时刻只有一个输入源）
         {
             if let Ok(w) = wp.lock() {
@@ -609,7 +627,12 @@ impl Dialog {
                     );
                     return true;
                 }
-            // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误关闭）
+            // 声明了 `@click` 的其余内容子件（含 HLayout / VLayout 容器与 Label / Image）：
+            // 与 Button 同口径派发 Click，value=handler（走 WidgetFactory 的 handler 名兜底路由）。
+            // 未声明 `@click` 者仍吞掉点击，防止误触模态遮罩关闭。
+            if let Some(h) = handler {
+                self.pending_events.push(Event::new(EventType::Click, cid).with_value(h));
+            }
             return true;
         }
         false
@@ -2731,5 +2754,57 @@ mod tests {
             .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::layout::Layout>()
                 .and_then(|l| l.border_color.clone()));
         assert_eq!(style, Some(ColorStyle::Color(Color::rgb(0x20, 0x80, 0x8D))));
+    }
+
+    /// 内容区非 Button 子件（HLayout / Label / Image）声明 `@click` 时同样派发 Click，
+    /// 未声明者仍吞掉点击不关闭模态框。
+    #[test]
+    fn content_layout_click_handler_dispatches_click() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        let mut row = Component::new("HLayout".to_string());
+        row.id = 921;
+        row.attributes.insert("height".to_string(), px(36.0));
+        row.attributes.insert(
+            "background-color".to_string(),
+            AttrValue::String("transparent".to_string()),
+        );
+        row.attributes.insert(
+            "@click".to_string(),
+            AttrValue::String("on_pick_sqlite".to_string()),
+        );
+        let mut label = Component::new("Label".to_string());
+        label.id = 922;
+        label.attributes.insert("width".to_string(), px(60.0));
+        label.attributes.insert("height".to_string(), px(20.0));
+        row.children.push(label);
+
+        let mut plain = Component::new("HLayout".to_string());
+        plain.id = 923;
+        plain.attributes.insert("height".to_string(), px(36.0));
+
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(row);
+        host.children.push(plain);
+
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.is_visible = true;
+        d.is_modal = true;
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 120.0);
+        let mut r = NoopRender;
+
+        assert!(d.handle_mouse_click(60.0, 80.0, &mut r).is_none());
+        let events = d.take_pending_events();
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click
+                && e.value.as_ref().and_then(|v| v.as_str()) == Some("on_pick_sqlite")),
+            "HLayout 声明的 @click 应派发 Click(handler)"
+        );
+        assert!(d.is_visible, "命中内容行不应关闭模态框");
+
+        assert!(d.handle_mouse_click(60.0, 130.0, &mut r).is_none());
+        assert!(d.take_pending_events().is_empty(), "未声明 @click 的内容行不应产生事件");
+        assert!(d.is_visible, "未声明 @click 的内容行仍应吞掉点击防误关");
     }
 }
