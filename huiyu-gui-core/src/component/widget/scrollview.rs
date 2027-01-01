@@ -349,6 +349,8 @@ struct CachedLayout {
     origin_x: f32,
     /// 计算布局时的容器原点 y
     origin_y: f32,
+    /// 该次布局是否预留了右侧滚动条独占列（变化时须重算布局）
+    scrollbar_reserved: bool,
     /// 每个子组件的 (x, y, width, height, component_id)
     positions: Vec<(f32, f32, f32, f32, u64)>,
 }
@@ -407,6 +409,33 @@ impl Drop for ScrollNestGuard {
     fn drop(&mut self) {
         IN_SCROLLVIEW.with(|c| c.set(self.0));
     }
+}
+
+// 宿主容器（Splitter 等）刚铺满自身面板底色、随后递归渲染子件的标志。
+// 与 `IN_SCROLLVIEW` 的区别：后者表示「祖先 ScrollView 正渲染，嵌套者一律禁 blit、
+// 走完整重绘」；本标志只禁止子 ScrollView 的「像素复用早退 / 局部重绘」——
+// 宿主白底已经擦掉其区域，若早退则只剩纯色底；而仍在滚动（pdy != 0）的子件照常
+// 走条带 blit 路径（其 scrolling 区域由渲染器压制冗余底色），保留滚动性能。
+thread_local! {
+    static HOST_COAT_REPAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII 守卫：宿主容器铺完底色、渲染子件前进入，保证 early-return / panic 也能复位。
+pub(crate) struct HostCoatRepaintGuard(bool);
+impl HostCoatRepaintGuard {
+    pub(crate) fn begin() -> Self {
+        HostCoatRepaintGuard(HOST_COAT_REPAINT.with(|c| c.replace(true)))
+    }
+}
+impl Drop for HostCoatRepaintGuard {
+    fn drop(&mut self) {
+        HOST_COAT_REPAINT.with(|c| c.set(self.0));
+    }
+}
+
+/// 当前是否处于「宿主容器刚铺底、子件不得复用旧像素」的渲染作用域内。
+pub(crate) fn host_coat_repainting() -> bool {
+    HOST_COAT_REPAINT.with(|c| c.get())
 }
 
 /// 本帧「父层刚用不透明纯色铺满内容区」的记账状态（建立见 [`ChildCoatGuard`]）。
@@ -535,6 +564,10 @@ pub struct ScrollView {
     pub scroll_offset: f32,
     /// 内容实际总高度（用于判断是否需要滚动条及计算滚动范围）
     pub content_total_height: Cell<f32>,
+    /// 仅当垂直滚动条实际可见时才预留右侧滚动条独占列；无滚动条时内容铺满整个视口宽度
+    pub scrollbar_column_reserved: Cell<bool>,
+    /// 上一帧垂直滚动条是否可见（可见性翻转时强制全量重绘，清掉旧滑块像素）
+    last_scrollbar_visible: Cell<bool>,
     /// 是否正在拖拽滚动条滑块
     pub is_thumb_dragging: bool,
     /// 滑块拖拽抓取偏移（鼠标按下处距离滑块顶部的距离）
@@ -782,6 +815,8 @@ impl ScrollView {
             x, y, width, height,
             scroll_offset: 0.0,
             content_total_height: Cell::new(0.0),
+            scrollbar_column_reserved: Cell::new(false),
+            last_scrollbar_visible: Cell::new(false),
             is_thumb_dragging: false,
             thumb_drag_grab_offset: 0.0,
             scroll_offset_x: 0.0,
@@ -983,9 +1018,14 @@ impl ScrollView {
         Some(w)
     }
 
-    /// 内容区宽度（不含最右侧滚动条独占列）
+    /// 内容区宽度：仅当垂直滚动条可见时扣除最右侧滚动条独占列，
+    /// 否则铺满整个视口宽度（右侧顶格，不留无滚动条的空白带）。
     fn inner_width(&self) -> f32 {
-        (self.width - SCROLLBAR_W).max(0.0)
+        if self.scrollbar_column_reserved.get() {
+            (self.width - SCROLLBAR_W).max(0.0)
+        } else {
+            self.width
+        }
     }
 
     /// 检查光标是否在容器范围内（含滚动条列，确保点击滚动条能响应）
@@ -1195,6 +1235,7 @@ impl ScrollView {
                     // 使 positions/命中矩形整体平移，必须重算，否则点击命中停留在旧位置。
                     || (layout.origin_x - self.x).abs() > 0.5
                     || (layout.origin_y - self.y).abs() > 0.5
+                    || layout.scrollbar_reserved != self.scrollbar_column_reserved.get()
             }
             None => true,
         };
@@ -1206,39 +1247,49 @@ impl ScrollView {
             Some(t) => t,
             None => return,
         };
-        {
-            let positions = self.calc_layout_positions(&template);
-            // 计算内容总高度 = 最底部叶子底部 - 容器顶部
+        let extent = |positions: &Vec<(f32, f32, f32, f32, u64)>| -> (f32, f32) {
+            // 内容总高度 = 最底部叶子底部 - 容器顶部；
+            // 内容总宽度 = 最右侧叶子右缘 - 容器左缘（含水平滚动判断），不含滚动偏移。
             let mut max_bottom = self.y;
-            for &(_x, y, _w, h, _id) in &positions {
-                let bottom = y + h;
-                if bottom > max_bottom {
-                    max_bottom = bottom;
-                }
-            }
-            let total = (max_bottom - self.y).max(0.0);
-            self.content_total_height.set(total);
-            // 计算内容总宽度 = 最右侧叶子右缘 - 容器左缘（用于判断是否需要横向滚动条）。
-            // 与 content_total_height 同源：均为内容空间固有 extent，不含滚动偏移。
             let mut max_right = self.x;
-            for &(x, _y, w, _h, _id) in &positions {
-                let right = x + w;
-                if right > max_right {
-                    max_right = right;
-                }
+            for &(x, y, w, h, _id) in positions {
+                max_bottom = max_bottom.max(y + h);
+                max_right = max_right.max(x + w);
             }
-            self.content_total_width.set((max_right - self.x).max(0.0));
-            *self.cached_layout.borrow_mut() = Some(CachedLayout {
-                width: self.width,
-                height: self.height,
-                origin_x: self.x,
-                origin_y: self.y,
-                positions,
-            });
-            // 布局已刷新：把命中缓存矩形同步到权威 positions，避免与绘制脱节。
-            self.sync_hit_geometry();
-            // 注：scroll_offset 的收紧在 &mut 方法（handle_scroll/handle_thumb_drag/track_click）中处理
+            ((max_bottom - self.y).max(0.0), (max_right - self.x).max(0.0))
+        };
+        // 先按全宽布局：内容未溢出时无需垂直滚动条，内容区铺满视口、右侧顶格。
+        self.scrollbar_column_reserved.set(false);
+        let mut positions = self.calc_layout_positions(&template);
+        let (mut total_h, mut total_w) = extent(&positions);
+        // 仅当内容确实纵向溢出、需要垂直滚动条时，才让出右侧滚动条独占列并重排；
+        // 若让出后反而放得下（宽度变化引起换行减少等），回退全宽，
+        // 保证 scrollbar_reserved 与 scrollbar_geometry().is_some() 严格一致。
+        if total_h > self.height && self.height > 0.0 {
+            self.scrollbar_column_reserved.set(true);
+            let narrowed = self.calc_layout_positions(&template);
+            let (nh, nw) = extent(&narrowed);
+            if nh > self.height {
+                positions = narrowed;
+                total_h = nh;
+                total_w = nw;
+            } else {
+                self.scrollbar_column_reserved.set(false);
+            }
         }
+        self.content_total_height.set(total_h);
+        self.content_total_width.set(total_w);
+        *self.cached_layout.borrow_mut() = Some(CachedLayout {
+            width: self.width,
+            height: self.height,
+            origin_x: self.x,
+            origin_y: self.y,
+            scrollbar_reserved: self.scrollbar_column_reserved.get(),
+            positions,
+        });
+        // 布局已刷新：把命中缓存矩形同步到权威 positions，避免与绘制脱节。
+        self.sync_hit_geometry();
+        // 注：scroll_offset 的收紧在 &mut 方法（handle_scroll/handle_thumb_drag/track_click）中处理
     }
 
     /// 将交互/缓存子组件的矩形 (x,y,width,height) 同步到权威布局 cached_layout.positions。
@@ -7074,6 +7125,7 @@ impl ScrollView {
         let sb_col_w = SCROLLBAR_W as u32;
 
         if let Some((sb_x, thumb_y, thumb_h, _track_h)) = self.scrollbar_geometry() {
+            self.last_scrollbar_visible.set(true);
             // 有滚动条：用容器实际底色【不透明】铺满滚动条独占列，再画轨道/滑块。
             // 关键修复：旧实现用 clear_rect 擦除该列，而 clear_rect 填充的是渲染器内建的
             // 近黑底色 rgb(30,30,35)——在浅色主题下会在滚动条位置留下一条与内容脱节的深色
@@ -7098,14 +7150,11 @@ impl ScrollView {
             render.draw_shape(Shape::Rectangle(ShapeAttr(thumb_rect,
                 DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(thumb_color))))));
         } else {
-            // 内容未溢出：不显示滚动条。此列已被 inner_width 预留（内容/背景只画到 inner_w），
-            // 若沿用 clear_rect 会把它清成透明，露出与容器不同的底色带。改为用容器同色铺满，
-            // 视觉上与内容区融为一体，不再出现独立的“滚动条区域背景”。
-            let theme = crate::theme::get_theme();
-            let bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
-            let fill = Rectangle::new(sb_col_x, self.y as i32, sb_col_w as i32, self.height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(fill,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+            // 内容未溢出：不显示滚动条，也不预留滚动条列（内容已按全宽 inner_width 顶格绘制）。
+            // 此处绝不能再铺底色覆盖右缘 10px，否则会把顶格的表格/内容抹成一条空白带。
+            // 旧滑块像素由滚动条可见性翻转时的全量重绘统一清掉。
+            self.last_scrollbar_visible.set(false);
+            let _ = (sb_col_x, sb_col_w);
         }
 
         // 底部横向滚动条（叠加式，仅在内容超宽时出现）：绘制在内容区底部、纵向滚动条之后，盖于内容之上。
@@ -7343,7 +7392,11 @@ impl Widget for ScrollView {
         // 记录当前 DPI 缩放因子，供 set_scroll_offset 把偏移吸附到物理像素网格。
         self.render_scale.set(render.get_scale_factor().max(0.01));
 
-        // 内容区宽度（不含最右侧滚动条独占列），避免清空/重绘时覆盖不该覆盖的内容
+        // 先确定本帧垂直滚动条是否可见（决定右侧是否让出独占列），
+        // 保证紧随其后的 inner_w 与最终内容布局、滚动条绘制三者同口径。
+        self.prepare_layout();
+        let sb_visible = self.scrollbar_geometry().is_some();
+        // 内容区宽度（仅Vertical滚动条可见时不含最右侧独占列），避免清空/重绘时覆盖不该覆盖的内容
         let inner_w = self.inner_width();
 
         self.ensure_content_widgets();
@@ -7400,7 +7453,8 @@ impl Widget for ScrollView {
         // 清空+全量重绘；只复绘廉价的边框与滚动条（覆盖焦点态等状态驱动视觉）。
         // 前提：上一帧画面仍完整保留（frame_reusable，整幅 clear/resize 后为 false，
         // 必须走全量路径）；嵌套内层不可早退（父可能刚清空其区域，见上）。
-        if !nested && size_ok && pdy == 0 && pdx == 0
+        if !nested && !host_coat_repainting() && size_ok && pdy == 0 && pdx == 0
+            && self.last_scrollbar_visible.get() == sb_visible
             && self.dirty_children.borrow().is_empty()
             && render.can_reuse_frame()
             && !self.needs_full_redraw.get() {
@@ -7415,7 +7469,8 @@ impl Widget for ScrollView {
         // 渲染器未上报几何时退回整数 DPI 门控。条带 blit 已固化恒开（原 HYGUI_SCROLL_BLIT 环境变量删除）。
         // `needs_full_redraw`（主题/网格/内容结构变化等）时必须走全量路径，不能只补绘条带。
         if !nested && !self.needs_full_redraw.get() && scroll_blit_enabled() && size_ok && pdy != 0
-            && pdx == 0 && dy.abs() < self.height && (geom.is_some() || int_scale) {
+            && pdx == 0 && self.last_scrollbar_visible.get() == sb_visible
+            && dy.abs() < self.height && (geom.is_some() || int_scale) {
             // 持久画布原地平移：仅顶层 ScrollView 走本路径（`!nested`）。嵌套内层不走 blit——
             // 父级滚动时会把包含内层组件的整块像素一起平移，内层再自我平移会二次搬动父级
             // 已复用的像素，且内层的内容坐标裁剪由父级路径统一处理；故嵌套一律全量重绘。
@@ -7515,7 +7570,8 @@ impl Widget for ScrollView {
         // 点击按钮/输入框聚焦/光标闪烁等小改动，若走全量路径会重新光栅化整页内容
         // （图片、表格、树等），造成明显卡顿。这里复用上一帧内容区，只重绘脏子组件。
         let dirty_children = self.dirty_children.borrow();
-        if !nested && size_ok && pdy == 0 && pdx == 0 && !dirty_children.is_empty()
+        if !nested && !host_coat_repainting() && size_ok && pdy == 0 && pdx == 0
+            && !dirty_children.is_empty()
             && !self.needs_full_redraw.get() {
             // 免 blit：持久画布上滚动偏移未变，无需任何像素搬运；脏子组件会完整
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
@@ -7979,13 +8035,53 @@ mod vlayout_layout_tests {
         let (fx, fy) = first.lock().unwrap().get_position();
         let (fw, _fh) = first.lock().unwrap().get_size();
         assert_eq!((fx, fy), (8.0, 12.0), "内容盒起点 = padding-left / padding-top");
-        // 根宽取 inner_width()（已扣右侧滚动条独占列 10px）：290 - 8 - 4 = 278
-        assert_eq!(fw, 300.0 - SCROLLBAR_W - 8.0 - 4.0, "内容盒宽 = 内容区宽 - padding-left - padding-right");
+        // 本例内容未溢出、无垂直滚动条：内容区铺满 300px，不预留滚动条列：300 - 8 - 4 = 288
+        assert_eq!(fw, 300.0 - 8.0 - 4.0, "无滚动条时内容盒宽 = 全宽 - padding-left - padding-right");
 
         let third = sv.find_widget_by_id(8103).expect("第三个 Label 应已建件");
         let (_, ty) = third.lock().unwrap().get_position();
         assert_eq!(ty, 62.0, "12 + 40 + space(10)：hidden 兄弟既不占位也不占 gap");
         assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
+    }
+
+    /// 仅当垂直滚动条实际可见时才让出右侧 SCROLLBAR_W 独占列；
+    /// 无滚动条时内容顶格铺满整个视口宽度，且内容增减切换时两态可来回翻转。
+    #[test]
+    fn scrollbar_column_reserved_only_when_vertical_scrollbar_visible() {
+        fn make_template(rows: usize) -> Component {
+            let mut root = Component::new("VLayout".to_string());
+            root.attributes.insert("width".to_string(), AttrValue::String("match_parent".to_string()));
+            root.attributes.insert("height".to_string(), AttrValue::String("wrap_content".to_string()));
+            root.attributes.insert("space".to_string(), px(0.0));
+            for i in 0..rows {
+                let mut c = Component::new("Label".to_string());
+                c.attributes.insert("height".to_string(), px(30.0));
+                c.attributes.insert("width".to_string(), AttrValue::String("match_parent".to_string()));
+                c.attributes.insert("text".to_string(), AttrValue::String(format!("row{}", i)));
+                root.children.push(c);
+            }
+            root
+        }
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 100.0);
+        // 2 行 × 30px = 60px < 100px：无滚动条，铺满 300px
+        sv.set_content_template(Some(make_template(2)));
+        sv.prepare_layout();
+        assert!(!sv.scrollbar_column_reserved.get());
+        assert_eq!(sv.inner_width(), 300.0);
+        assert_eq!(sv.content_total_height.get(), 60.0);
+
+        // 10 行 × 30px = 300px > 100px：出现垂直滚动条，让出 10px 独占列
+        sv.set_content_template(Some(make_template(10)));
+        sv.prepare_layout();
+        assert!(sv.scrollbar_column_reserved.get());
+        assert_eq!(sv.inner_width(), 300.0 - SCROLLBAR_W);
+        assert_eq!(sv.content_total_height.get(), 300.0);
+
+        // 缩回 2 行：滚动条消失，恢复顶格铺满
+        sv.set_content_template(Some(make_template(2)));
+        sv.prepare_layout();
+        assert!(!sv.scrollbar_column_reserved.get());
+        assert_eq!(sv.inner_width(), 300.0);
     }
 
     ///  金标·ScrollView：内容模板里的容器级 `gravity` 简写必须生效——竖排里窄子件

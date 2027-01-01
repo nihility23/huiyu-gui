@@ -2710,7 +2710,7 @@ impl RichEditor {
             "Ctrl+u" => { self.toggle_underline(); return true; }
             "Ctrl+k" => { self.enter_link_mode(); return true; }
             "Ctrl+z" => { self.undo(); return true; }
-            "Ctrl+y" => { self.redo(); return true; }
+            "Ctrl+y" | "Ctrl+Shift+z" => { self.redo(); return true; }
             "Ctrl+c" => { if let Some(t) = self.get_selected_text() { clipboard_put(&t); } return true; }
             "Ctrl+x" => {
                 if self.is_readonly { return false; }

@@ -2655,6 +2655,9 @@ pub fn overlay_names(attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         });
         quote! {
+            // 所有 overlay 名的编译期断言共享一个 const 块，扫描是
+            // O(名字数 × .ui 源码长度) 的合法长循环，非死循环。
+            #[allow(long_running_const_eval)]
             const _: () = {
                 #(#checks)*
             };

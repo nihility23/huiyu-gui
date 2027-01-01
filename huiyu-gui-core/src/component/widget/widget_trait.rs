@@ -2682,6 +2682,8 @@ impl WidgetRegistry {
                 if any.downcast_ref::<crate::component::widget::input::Input>().is_some()
                     || any.downcast_ref::<crate::component::widget::textarea::TextArea>().is_some()
                     || any.downcast_ref::<crate::component::widget::rich_text::RichEditor>().is_some()
+                    // Code：通用悬浮说明卡走 hover 路径（未开启时仅一次廉价 downcast）
+                    || any.downcast_ref::<crate::component::widget::code::Code>().is_some()
                     || any.downcast_ref::<crate::component::widget::slider::Slider>().is_some()
                     || any.downcast_ref::<crate::component::widget::splitter::Splitter>().is_some()
                     || any.downcast_ref::<crate::component::widget::calendar::Calendar>().is_some()
@@ -10868,6 +10870,8 @@ impl WidgetRegistry {
         });
 
         if has_modal_overlay {
+            // 模态遮挡：底层 Code 悬浮说明卡必须一并收起，避免漂在弹窗上方。
+            self.dismiss_code_hovers();
             // 模态 overlay 存在时，只更新 Dialog/Popup 的 hover 状态
             for (id, widget) in &self.widgets {
                 let mut need_dirty = false;
@@ -11040,6 +11044,8 @@ impl WidgetRegistry {
         });
 
         if mouse_in_overlay {
+            // 鼠标进入浮层：收起底层 Code 悬浮说明，防止说明卡盖在浮层之上。
+            self.dismiss_code_hovers();
             // 鼠标在 overlay 区域内，只处理 overlay 相关组件的 hover（含内部 Select）
             if let Some((select_id, widget)) = self.find_expanded_select()
                 && let Ok(mut w) = widget.lock()
@@ -11447,6 +11453,10 @@ impl WidgetRegistry {
                     if was_hovered != splitter.is_hovered || splitter.is_dragging {
                         self.dirty_widgets.insert(*id);
                     }
+                    // 通用悬浮说明下钻面板内 Code（含嵌套 Splitter），仅换词/显隐跃变才标脏宿主。
+                    if splitter.handle_content_code_hover(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                     // 回收嵌套层/面板内子件移动中冒泡的 @input（内层条拖拽走本路径）
                     events.extend(splitter.take_pending_events());
                 }
@@ -11736,6 +11746,12 @@ impl WidgetRegistry {
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
+                // 顶层 Code 的通用悬浮说明（Splitter 面板内 Code 走上面的宿主下钻臂）。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
+                    && (code.is_hover_open() || code.hover_hints_active())
+                    && code.handle_hover(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                 // 底层 Tooltip 命中：矩形内含光标即候选（多个重叠取最后遍历到的，与后声明者
                 // 绘于上层一致）。仅登记候选，实际注册/注销延到循环后做（循环持有 widgets 借用）。
                 if w.as_any().downcast_ref::<crate::component::widget::tooltip::Tooltip>().is_some() {
@@ -11818,11 +11834,41 @@ impl WidgetRegistry {
         events
     }
 
+    /// 浮层/模态遮挡时收起所有已打开的 Code 悬浮说明卡（含 Splitter 面板内 Code）。
+    fn dismiss_code_hovers(&mut self) {
+        let changed = self.widgets.iter().filter_map(|(id, wp)| {
+            let Ok(mut w) = wp.lock() else { return None };
+            let hit = if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                if code.is_hover_open() { code.close_hover(); true } else { false }
+            } else if let Some(sp) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                sp.close_content_code_hover()
+            } else {
+                false
+            };
+            hit.then_some(*id)
+        }).collect::<Vec<_>>();
+        for id in changed {
+            self.dirty_widgets.insert(id);
+        }
+    }
+
     /// 当前汇总的光标形状意图（`None` = 无组件表态）。
     ///
     /// 只读快照，供不需去重的调用方查询；事件派发路径请用 [`Self::take_cursor_change`]。
     pub fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
         self.cursor_shape
+    }
+
+    /// 按当前全部顶层件的悬停/拖拽态重算光标意图（首个表态者胜出，与 `handle_mouse_move` 同口径）。
+    fn refresh_cursor_shape(&mut self) {
+        let mut cursor = None;
+        for widget in self.widgets.values() {
+            if cursor.is_none()
+                && let Ok(w) = widget.lock() {
+                    cursor = w.cursor_shape();
+                }
+        }
+        self.cursor_shape = cursor;
     }
 
     /// 取出本轮**新变化**的光标形状：与上次已应用值相同则返 `None`（无需调 OS）。
@@ -11831,6 +11877,12 @@ impl WidgetRegistry {
     /// 加字段会波及全部后端；而每视图一个注册表，天然按窗口隔离且可变。
     /// `None` 与 `Some(Default)` 视为同一意图（都是系统默认光标）。
     pub fn take_cursor_change(&mut self) -> Option<crate::operation::cursor::CursorShape> {
+        // 按下/拖拽/抬起路径不跑 `handle_mouse_move` 的逐件悬停汇总，而分隔条等组件的
+        // 光标形状由「已算好的 hovered_bar / dragging_bar」推导（见 Splitter::cursor_shape）。
+        // 若在光标尚未经过悬停帧时直接按下起拖，或拖拽期间指针离开原悬停位置，
+        // 仅靠 move 路径的快照会漏报 col/row-resize，表现为「拖动时鼠标样式时变时不变」。
+        // 每次取变化前按当前状态重算一遍，确保三条路径同口径。
+        self.refresh_cursor_shape();
         let default = crate::operation::cursor::CursorShape::Default;
         let desired = self.cursor_shape.unwrap_or(default);
         let applied = self.cursor_applied.unwrap_or(default);
@@ -12982,8 +13034,22 @@ impl WidgetRegistry {
                     // Splitter 面板子件不进主注册表：命中 Tree / Tab 页签条等子件时按子件 id
                     // 补发通用 @doubleclick（Tree 附节点 key、Tab 附页签索引），使面板内
                     // `@doubleclick` 回调与顶层控件同口径。
-                    if let Some((cid, cptr)) = splitter.hit_content_child_widget(x, y)
-                        && let Ok(cw) = cptr.lock() {
+                    if let Some((mut cid, mut cptr)) = splitter.hit_content_child_widget(x, y) {
+                        // 嵌套 Splitter（如中栏竖直分栏）须继续下钻到最内层实际子件，
+                        // 否则双击命中内层 Splitter 本身，面板内的 ScrollView 等收不到事件。
+                        for _ in 0..8 {
+                            let deeper = {
+                                let Ok(cw) = cptr.lock() else { break };
+                                cw.as_any()
+                                    .downcast_ref::<crate::component::widget::splitter::Splitter>()
+                                    .and_then(|inner| inner.hit_content_child_widget(x, y))
+                            };
+                            match deeper {
+                                Some((icid, icptr)) => { cid = icid; cptr = icptr; }
+                                None => break,
+                            }
+                        }
+                        if let Ok(cw) = cptr.lock() {
                             if let Some(tree) = cw.as_any().downcast_ref::<crate::component::widget::tree::Tree>()
                                 && let Some((key, node_data)) = tree.node_data_at_point(x, y) {
                                     let rect = tree.inline_edit_rect_for_node(&key);
@@ -12996,10 +13062,19 @@ impl WidgetRegistry {
                                         events.push(Event::new(EventType::DoubleClick, cid)
                                             .with_item(idx, String::new())
                                             .with_inline_edit_rect(rect));
+                                    } else if let Some(sv) = cw.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                                        // ScrollView 双击派发「内容坐标」（相对内容左上，已叠加滚动偏移）：
+                                        // 面板内 Repeater 模板展开的单元格不进主注册表，宿主据此反查命中单元格。
+                                        let (sx, sy) = sv.get_position();
+                                        let cx = x - sx + sv.scroll_offset_x;
+                                        let cy = y - sy + sv.scroll_offset;
+                                        events.push(Event::new(EventType::DoubleClick, cid)
+                                            .with_value(format!("{:.1},{:.1}", cx, cy)));
                                     } else if !has_inner {
                                         events.push(Event::new(EventType::DoubleClick, cid));
                                     }
                         }
+                    }
                 }
                 // Code：双击选词并把光标精确定位到词尾（宿主作用域下页内 Code 同样经通用链命中）。
                 // 同时回报 @cursorchange（状态栏行列）与 @select（选中词），与单击/拖选同一事件口径。
@@ -17054,6 +17129,11 @@ impl WidgetRegistry {
     ) -> u64 {
         self.notification_id_counter += 1;
         let id = self.notification_id_counter;
+        // 宽度按文案估算自适应（CJK 约 1em、ASCII 约 0.62em），保持最小 340px、
+        // 上限 680px：短提示维持原尺寸，长提示不再被省略号截断。
+        let text_w = Self::estimate_notification_text_width(&title, 13.5)
+            .max(Self::estimate_notification_text_width(&message, 12.0));
+        let width = (80.0 + text_w).clamp(340.0, 680.0);
         let notification = NotificationOverlay {
             id,
             title,
@@ -17065,13 +17145,24 @@ impl WidgetRegistry {
             is_fading_out: false,
             fade_out_duration_ms: 300,
             position,
-            width: 340.0,
+            width,
             height: 60.0,
             margin: 16.0,
         };
         self.notification_entries.push(notification);
         self.needs_full_render = true;
         id
+    }
+
+    /// 估算通知文案的渲染宽度（与 `draw_notification_shape` 的字号口径一致）。
+    fn estimate_notification_text_width(text: &str, font_size: f32) -> f32 {
+        text.chars().map(|c| -> f32 {
+            if c.is_ascii() {
+                if c == ' ' { font_size * 0.32 } else { font_size * 0.62 }
+            } else {
+                font_size
+            }
+        }).sum()
     }
 
     /// 移除指定 ID 的通知
@@ -19547,8 +19638,16 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(b) = get_attr_bool(component, "code-completion") {
                 code.completion_enabled = b;
             }
+            if let Some(b) = get_attr_bool(component, "code-hover-hints") {
+                code.hover_hints_enabled = b;
+            }
             if let Some(b) = get_attr_bool(component, "breakpoint-gutter") {
                 code.breakpoint_gutter = b;
+            }
+            if let Some(b) = get_attr_bool(component, "double-click-select-line")
+                .or_else(|| get_attr_bool(component, "select-line-on-double-click"))
+            {
+                code.double_click_selects_line = b;
             }
             tracing::debug!("Created Code lang={:?} size ({}, {})", code.lang, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>)))

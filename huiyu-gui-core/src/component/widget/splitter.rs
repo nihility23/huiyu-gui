@@ -830,10 +830,14 @@ impl Splitter {
                     ta.is_dragging || ta.is_scrollbar_dragging || ta.is_resizing
                 } else if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     input.is_dragging
+                } else if let Some(code) = w.as_any().downcast_ref::<crate::component::widget::code::Code>() {
+                    code.is_dragging || code.is_scrollbar_dragging
                 } else if let Some(sl) = w.as_any().downcast_ref::<crate::component::widget::slider::Slider>() {
                     sl.is_dragging
                 } else if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
                     tree.is_scrolling()
+                } else if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.is_thumb_dragging || scroll.is_thumb_dragging_x
                 } else if let Some(s) = w.as_any().downcast_ref::<Splitter>() {
                     s.is_dragging || s.has_active_content_drag()
                 } else {
@@ -1773,6 +1777,26 @@ impl Splitter {
                 }
                 return true;
             }
+            // ScrollView：面板内子件（结果网格 / 检查器列表面板 / DDL 预览等）的滚动条
+            // 点击与滑块起拖。Path A 展平后这些 ScrollView 不进主 registry，缺此臂时
+            // 按下落到底部吞掉：滚动条既不能点也不能拖，而按下仍把宿主 Splitter 标脏
+            // 触发面板底色重铺（兄弟面板早退 ⇒ 白屏）。与顶层 registry 的 ScrollView
+            // 臂同口径调用 handle_content_click，并回收冒泡事件/浮层请求。
+            if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                if scroll.is_inside(mx, my) || scroll.is_in_scrollbar_zone(mx, my) {
+                    let empty_dnd = std::collections::HashSet::new();
+                    if let Some(handler_name) = scroll.handle_content_click(mx, my, &empty_dnd, render)
+                        && !handler_name.is_empty() {
+                            self.pending_events.push(Event::new(EventType::Click, cid).with_value(handler_name));
+                        }
+                    let bubbled = scroll.take_pending_events();
+                    self.pending_events.extend(bubbled);
+                    for req in scroll.take_pending_overlay() {
+                        self.pending_overlay.push(req);
+                    }
+                }
+                return true;
+            }
             // Label / Image 等：命中但不产生交互（吞掉点击）
             return true;
         }
@@ -1844,8 +1868,11 @@ impl Splitter {
                 return true;
             }
             if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
-                scroll.handle_wheel_x(x, y, delta_x);
-                scroll.handle_content_wheel(x, y, -delta_y);
+                // 滑块正被拖动时吞弃合成滚轮增量（门控同顶层 ScrollView 分支），防 2 倍速
+                if !scroll.is_thumb_dragging && !scroll.is_thumb_dragging_x {
+                    scroll.handle_wheel_x(x, y, delta_x);
+                    scroll.handle_content_wheel(x, y, -delta_y);
+                }
                 return true;
             }
             // S4：嵌套 Splitter——下钻其面板子件（内层自行按更细矩形命中）
@@ -1882,10 +1909,30 @@ impl Splitter {
                         ta.end_drag_selection();
                         changed = true;
                     }
+                // Code：面板内 SQL 编辑区拖选结束——复位拖拽态并冒泡 @select（携带选中文本），
+                // 使「运行选中」按钮可直接取用当前选区。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.end_scrollbar_drag() {
+                        changed = true;
+                    }
+                    if code.is_dragging {
+                        if let Some(selected_text) = code.end_drag_selection()
+                            && c.id != 0 {
+                                self.pending_events.push(Event::new(EventType::Select, c.id)
+                                    .with_value(selected_text));
+                            }
+                        changed = true;
+                    }
+                }
                 // Tree：滚动条拖拽抬起复位，避免残留 is_dragging_scrollbar 态
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>()
                     && tree.is_scrolling() {
                         tree.handle_mouse_released();
+                        changed = true;
+                    }
+                // ScrollView：竖/横滚动条滑块拖拽抬起复位（与顶层 registry 同口径）
+                if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    && scroll.handle_mouse_release(x, y) {
                         changed = true;
                     }
                 // TabControl：转发抬起到页内件（Code 扩选/滚动条滑块、页内 Splitter 条等），
@@ -1954,9 +2001,29 @@ impl Splitter {
                         ta.scroll_from_drag(my, render);
                         changed = true;
                     }
+                } else if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_scrollbar_dragging {
+                        code.scroll_from_drag(my);
+                        changed = true;
+                    } else if code.is_dragging && !code.readonly
+                        && code.update_drag_selection(mx, my, render) {
+                            changed = true;
+                        }
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     if tree.is_scrolling() {
                         tree.handle_mouse_drag(my);
+                        changed = true;
+                    }
+                } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                    let old_y = scroll.scroll_offset;
+                    let old_x = scroll.scroll_offset_x;
+                    if scroll.is_thumb_dragging {
+                        scroll.handle_thumb_drag(my);
+                    }
+                    if scroll.is_thumb_dragging_x {
+                        scroll.handle_thumb_drag_x(mx);
+                    }
+                    if old_y != scroll.scroll_offset || old_x != scroll.scroll_offset_x {
                         changed = true;
                     }
                 } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -2024,6 +2091,47 @@ impl Splitter {
                         changed = true;
                     }
                 }
+        }
+        changed
+    }
+
+    /// 悬浮说明下钻：把鼠标移动喂给面板树中「已开 `code-hover-hints` 或当前正显示悬浮卡」的
+    /// Code（含嵌套 Splitter），由 Code 自行按坐标换词/收起；返回是否有状态跃变需宿主标脏。
+    /// 默认关闭且无悬浮卡时仅做廉价 downcast 遍历、不绘制任何浮层。
+    pub fn handle_content_code_hover(&mut self, mx: f32, my: f32) -> bool {
+        let mut changed = false;
+        let ptrs = self.children.iter().map(|c| c.widget.clone())
+            .chain(self.containers.iter().map(|c| c.widget.clone()))
+            .collect::<Vec<_>>();
+        for ptr in ptrs {
+            let Ok(mut w) = ptr.lock() else { continue };
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                if code.is_hover_open() || code.hover_hints_active() {
+                    changed |= code.handle_hover(mx, my);
+                }
+            } else if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                changed |= inner.handle_content_code_hover(mx, my);
+            }
+        }
+        changed
+    }
+
+    /// 浮层遮挡时强制收起面板内所有已打开的悬浮说明卡；返回是否有可见变化。
+    pub fn close_content_code_hover(&mut self) -> bool {
+        let mut changed = false;
+        let ptrs = self.children.iter().map(|c| c.widget.clone())
+            .chain(self.containers.iter().map(|c| c.widget.clone()))
+            .collect::<Vec<_>>();
+        for ptr in ptrs {
+            let Ok(mut w) = ptr.lock() else { continue };
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                if code.is_hover_open() {
+                    code.close_hover();
+                    changed = true;
+                }
+            } else if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                changed |= inner.close_content_code_hover();
+            }
         }
         changed
     }
@@ -2484,6 +2592,13 @@ impl Splitter {
                 render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
             }
         }
+
+        // 上面已用纯色铺满全部面板底色（擦掉其中嵌套 ScrollView 上一帧的内容像素）。
+        // 在渲染容器与子件期间置位宿主铺底守卫：使兄弟面板内「本帧未滚动」的 ScrollView
+        // 不得命中「无变化早退 / 局部重绘」，必须重画内容覆盖白底，避免滚轮/悬停/拖动
+        // 某面板滚动条触发 Splitter 增量重绘时把其他面板刷成白屏；而本帧正在滚动的
+        // ScrollView 仍走条带 blit 路径（冗余底色由渲染器的滚动压制表处理）。
+        let _host_coat = crate::component::widget::scrollview::HostCoatRepaintGuard::begin();
 
         // Path A：绘制容器背景（在 panel bg 之后、bars 之前），按面板矩形裁剪。
         // 容器（VLayout/HLayout）可能有自身的 background-color，需画在面板之上。
@@ -4160,6 +4275,42 @@ mod tests {
             "应回报选中词，实得 {evs:?}");
     }
 
+    /// SplitterPanel 内 Code 鼠标拖选必须跟手扩展选区、抬起保留非空选区并冒泡 @select，
+    /// 供「运行选中」执行选中区域的 SQL。
+    #[test]
+    fn splitter_panel_code_drag_selects_text() {
+        use crate::component::widget::code::Code;
+        use huiyu_gui_graphics::render::Render;
+
+        let mut s = new_splitter();
+        s.build_children(&[comp("Code", 3561)]);
+        let wp = s.find_widget_by_id(3561).expect("Code 应作为面板子件存在");
+        let mut render = NoopRender;
+        let (x0, x1, y) = {
+            let mut g = wp.lock().unwrap();
+            let code = g.as_any_mut().downcast_mut::<Code>().unwrap();
+            code.readonly = false;
+            code.set_text("SELECT VERSION();");
+            code.render(&mut render);
+            let char_w = render.get_text_width_font("0", code.font_size, &code.font_family, false, false);
+            let digits = code.text.split('\n').count().max(1).to_string().len() as f32;
+            let gutter = if code.show_line_numbers { digits * char_w + code.font_size } else { 0.0 };
+            let (cx, cy) = code.get_position();
+            (cx + gutter + 4.0 + 1.0 * char_w, cx + gutter + 4.0 + 16.0 * char_w, cy + 10.0)
+        };
+        assert!(s.hit_content_child(x0, y, &mut render), "按下应命中 Code");
+        assert!(s.has_active_content_drag(), "Code 起拖后应登记拖拽态");
+        assert!(s.handle_content_drag(x1, y, &mut render), "拖动应扩展选区");
+        s.handle_content_mouse_release(x1, y);
+        let evs = s.take_pending_events();
+        assert!(evs.iter().any(|e| e.event_type == EventType::Select
+            && e.widget_id == 3561
+            && e.value.as_ref().and_then(|v| v.as_str()).is_some_and(|t| !t.is_empty())),
+            "抬起应冒泡非空 @select，实得 {evs:?}");
+        let sel = wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().get_selected_text();
+        assert!(sel.as_deref().is_some_and(|t| !t.is_empty()), "拖选后应保留非空选区，实得 {sel:?}");
+    }
+
     /// 0.1.16 回归：SplitterPanel 内的 Code 点击必须聚焦并登记为聚焦子件，
     /// 否则字符/按键沿 Splitter→Code 下钻链断掉（实机「不能编辑 SQL」）。
     #[test]
@@ -4186,6 +4337,40 @@ mod tests {
         assert!(s.has_focused_input(), "Splitter 必须登记 Code 为聚焦输入件以接收字符");
         assert!(s.handle_char_input('X'), "字符应能下钻到面板内 Code");
         assert!(wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.contains('X'));
+    }
+
+    /// 通用悬浮说明：Splitter 面板内 Code 开启 `code-hover-hints` 后，移动经宿主下钻命中
+    /// 注入的说明；离开矩形或关闭开关即收起。默认关闭时零浮层、不标脏。
+    #[test]
+    fn splitter_panel_code_hover_hints_drill_and_dismiss() {
+        use crate::component::widget::code::Code;
+
+        use huiyu_gui_graphics::render::Render;
+
+        let mut s = new_splitter();
+        s.build_children(&[comp("Code", 3577)]);
+        let wp = s.find_widget_by_id(3577).expect("Code 应作为面板子件存在");
+        let mut render = NoopRender;
+        let (hx, hy) = {
+            let mut g = wp.lock().unwrap();
+            let code = g.as_any_mut().downcast_mut::<Code>().unwrap();
+            code.set_attr("code-hover-hints", "true");
+            code.set_hover_hints([("devices", vec!["id INT", "name TEXT"])]);
+            code.set_text("SELECT devices FROM main");
+            code.render(&mut render);
+            let char_w = render.get_text_width_font("0", code.font_size, &code.font_family, false, false);
+            let digits = code.text.split('\n').count().max(1).to_string().len() as f32;
+            let gutter = if code.show_line_numbers { digits * char_w + code.font_size } else { 0.0 };
+            (code.x + gutter + 4.0 + 10.0 * char_w, code.y + 10.0)
+        };
+        assert!(s.handle_content_code_hover(hx, hy), "命中注入词应产生说明卡跃变");
+        assert!(wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().is_hover_open());
+        assert!(s.handle_content_code_hover(-1.0, -1.0), "移出 Code 应收起说明卡");
+        assert!(!wp.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().is_hover_open());
+
+        wp.lock().unwrap().as_any_mut().downcast_mut::<Code>().unwrap()
+            .set_attr("code-hover-hints", "false");
+        assert!(!s.handle_content_code_hover(hx, hy), "关闭开关后不应再显示");
     }
 
     /// advice #44：面板内 Select 点击应展开并冒泡 Overlay 注册/注销与 @change，

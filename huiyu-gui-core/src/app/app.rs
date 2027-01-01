@@ -3261,6 +3261,7 @@ impl Application {
                     let mut widget_events = Vec::new();
                     // 框架已自动完成的同源行重排 `(组件 id, from, to)`，需在本次抬起收尾时回写模型。
                     let mut dnd_reorder: Option<(u64, usize, usize)> = None;
+                    let mut cursor_applied = false;
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
@@ -3268,6 +3269,11 @@ impl Application {
                             let mut registry = widget_registry.lock().unwrap();
                             widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
                             dnd_reorder = registry.take_dnd_reorder();
+                            // 抬起后若无后续移动，也须把光标从 col/row-resize 恢复默认
+                            if let Some(shape) = registry.take_cursor_change() {
+                                win.set_cursor_shape(shape);
+                                cursor_applied = true;
+                            }
                         }
 
                         // 常驻层 release 双发：清除 rail 按钮在按下时置起的 pressed 态（矩形不相交，不会误命内容）。
@@ -3286,6 +3292,12 @@ impl Application {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
                                 let _ = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
+                                let rail_cursor = registry.take_cursor_change();
+                                if !cursor_applied
+                                    && let Some(shape) = rail_cursor {
+                                        win.set_cursor_shape(shape);
+                                        cursor_applied = true;
+                                    }
                                 if let Some((wid, from, to)) = registry.take_dnd_reorder() {
                                     rail_reorders.push((rail_id, wid, from, to));
                                 }
@@ -3537,7 +3549,15 @@ impl Application {
                                     // 中文输入法常占用 Ctrl+Space，组件层同时接受 Ctrl+J 备用键。
                                     "Ctrl+Space".to_string()
                                 } else {
-                                    format!("Ctrl+{}", c.to_ascii_lowercase())
+                                    let base = c.to_ascii_lowercase();
+                                    // Ctrl+Shift+<字母> 按规范组合串下发（如 "Ctrl+Shift+z" /
+                                    // "Ctrl+Shift+u"），与 @keydown 的 Shortcut::Display 同口径；
+                                    // 否则 Ctrl+Shift+Z 会被压成 "Ctrl+z" 与撤销混淆、重做无从区分。
+                                    if mods.shift {
+                                        format!("Ctrl+Shift+{base}")
+                                    } else {
+                                        format!("Ctrl+{base}")
+                                    }
                                 }
                             })
                         }

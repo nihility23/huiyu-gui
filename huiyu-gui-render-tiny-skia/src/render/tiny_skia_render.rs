@@ -265,6 +265,11 @@ pub struct TinySkiaRender {
     /// 上一帧的分相计时与慢图元榜（性能归因插桩，见 [`RasterProfile`]）。
     /// 只有 debug 日志会读它；带实例各记各的，主实例汇总。
     last_profile: Mutex<RasterProfile>,
+    /// **滚动帧图元压制表**：本帧每次 `blit_scroll` 成功时登记
+    /// `(排队前沿, blit 源区, blit 目标区)`——前沿 = blit 时刻已排队图元数。
+    /// 光栅化时跳过「索引 < 前沿 且 与任一区域相交」的图元（见 `blit_scroll` 内注释）。
+    /// 帧末光栅化完成后清空；带实例恒为空（带画布按主画布行拷贝，不重复执行 blit）。
+    scroll_blit_suppress: Mutex<Vec<(usize, (i32, i32, i32, i32), (i32, i32, i32, i32))>>,
 }
 
 /// 缓存的单行文本光栅化结果。data 为物理像素预乘 RGBA，长度 = w*h*4。
@@ -1253,6 +1258,55 @@ fn read_downscale_sharpen_k() -> i32 {
     })
 }
 
+/// 图元的**设备像素**包围盒（保守外接，含描边余量）；取不到的形态返回 `None`。
+/// 供滚动帧图元压制做相交判定——只用于「跳过多余重画」，误判最多保留一次冗余重画，
+/// 不影响正确性；因此对难于精确取界的形态（路径/扇形等）直接返回 `None` 放行。
+fn shape_device_bounds(shape: &Shape, sf: f32) -> Option<(i32, i32, i32, i32)> {
+    // 描边/抗锯齿外扩 2 设备像素，避免贴边图元因 1px 误差逃过压制。
+    const PAD: f32 = 2.0;
+    let (x, y, w, h) = match shape {
+        Shape::Rectangle(a) => (a.0.x as f32, a.0.y as f32, a.0.width as f32, a.0.height as f32),
+        Shape::EllipseA(a) => (a.0.x as f32, a.0.y as f32, a.0.width as f32, a.0.height as f32),
+        Shape::Ellipse(a) => {
+            let c = &a.0.center;
+            let ra = a.0.radius_a;
+            let rb = a.0.radius_b;
+            (c.x as f32 - ra, c.y as f32 - rb, ra * 2.0, rb * 2.0)
+        }
+        Shape::Circle(a) => {
+            let (cx, cy, r) = (a.0.center_x as f32, a.0.center_y as f32, a.0.radius);
+            (cx - r, cy - r, r * 2.0, r * 2.0)
+        }
+        Shape::Line(a) => {
+            let (p1, p2) = (&a.0.p1, &a.0.p2);
+            let lw = a.0.width;
+            (
+                (p1.x.min(p2.x) as f32) - lw,
+                (p1.y.min(p2.y) as f32) - lw,
+                ((p1.x - p2.x).abs() as f32) + lw * 2.0,
+                ((p1.y - p2.y).abs() as f32) + lw * 2.0,
+            )
+        }
+        Shape::Image(img) => (img.dst_x, img.dst_y, img.dst_w, img.dst_h),
+        _ => return None,
+    };
+    let x0 = ((x * sf) - PAD).floor() as i32;
+    let y0 = ((y * sf) - PAD).floor() as i32;
+    let x1 = (((x + w) * sf) + PAD).ceil() as i32;
+    let y1 = (((y + h) * sf) + PAD).ceil() as i32;
+    Some((x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)))
+}
+
+/// 两个物理像素矩形 `(x, y, w, h)` 是否相交（贴边相切不算相交）。
+fn rects_intersect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> bool {
+    let (ax, ay, aw, ah) = a;
+    let (bx, by, bw, bh) = b;
+    ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+}
+
 /// 把一段 RGBA8 像素重排为 softbuffer 要求的 0RGB，写入 `dst`（长度即像素数）。
 ///
 /// 为什么不再是 `chunks_exact(4).enumerate()` 那种逐字节拼法：那个循环每次迭代做
@@ -1653,6 +1707,49 @@ impl TinySkiaRender {
         }
     }
 
+    /// 当前已排队图元总数（跨图层累计，与光栅化遍历的全局序号同口径）。
+    /// `blit_scroll` 用它记录排队前沿，作为滚动帧图元压制的索引边界。
+    fn total_queued_shapes(&self) -> usize {
+        self.layers
+            .read()
+            .map(|l| l.iter().map(|ly| ly.shapes.len()).sum())
+            .unwrap_or(0)
+    }
+
+    /// 取滚动帧压制表快照；空表返回 `None`（非滚动帧的热路径零开销）。
+    fn suppress_snapshot(&self) -> Option<Vec<(usize, (i32, i32, i32, i32), (i32, i32, i32, i32))>> {
+        let guard = self.scroll_blit_suppress.lock().ok()?;
+        if guard.is_empty() {
+            None
+        } else {
+            Some(guard.clone())
+        }
+    }
+
+    /// 该全局序号的图元是否应被本帧滚动 blit 压制：序号在 blit 排队前沿之前，
+    /// 且其包围盒与 blit 的源区或目标区相交。包围盒取不到（`None`）时保守放行——
+    /// 压制只用于「跳过冗余重画」，宁可多画一次也不能误删必要落笔。
+    fn shape_suppressed(
+        table: &[(usize, (i32, i32, i32, i32), (i32, i32, i32, i32))],
+        index: usize,
+        bounds: Option<(i32, i32, i32, i32)>,
+    ) -> bool {
+        let Some(b) = bounds else {
+            return false;
+        };
+        table
+            .iter()
+            .any(|&(frontier, src, dst)| index < frontier && (rects_intersect(b, src) || rects_intersect(b, dst)))
+    }
+
+    /// 清空滚动帧压制表。帧末光栅化完成、或画布被整幅重置（clear/resize）时调用：
+    /// 压制只对「登记它的那一帧」有意义，跨帧残留会错误吞掉后续帧的合法落笔。
+    fn clear_scroll_suppress(&self) {
+        if let Ok(mut t) = self.scroll_blit_suppress.lock() {
+            t.clear();
+        }
+    }
+
     /// 把当前图层栈里的全部图元光栅化进 pixmap（z 序 = 遍历序），并清空图层。
     ///
     /// 满足条件时改走行带并行（见 [`TinySkiaRender::rasterize_bands`]），
@@ -1666,10 +1763,21 @@ impl TinySkiaRender {
         }
         let profiling = raster_profile_enabled();
         let mut prof = RasterProfile::default();
+        // 滚动帧图元压制：本帧若发生过 blit_scroll，blit 之前排队且与 blit 区域相交的
+        // 图元是冗余重画（合成结果已由 blit 携带），跳过以免盖掉平移好的像素。见 blit_scroll。
+        let suppress = self.suppress_snapshot();
         {
             if let Ok(layers) = self.layers.read() {
+                let mut gidx = 0usize;
                 for layer in layers.iter() {
                     for shape in &layer.shapes {
+                        let skip = suppress.as_ref().is_some_and(|t| {
+                            Self::shape_suppressed(t, gidx, shape_device_bounds(shape, self.scale_factor))
+                        });
+                        gidx += 1;
+                        if skip {
+                            continue;
+                        }
                         if profiling {
                             let t = Instant::now();
                             self.draw_one(shape);
@@ -1686,6 +1794,7 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+        self.clear_scroll_suppress();
         *self.last_profile.lock().unwrap() = prof;
     }
 
@@ -1962,6 +2071,7 @@ impl TinySkiaRender {
             band_pool: Mutex::new(Vec::new()),
             band_damage: Mutex::new(None),
             last_profile: Mutex::new(RasterProfile::default()),
+            scroll_blit_suppress: Mutex::new(Vec::new()),
         }
     }
 
@@ -1998,6 +2108,9 @@ impl TinySkiaRender {
         // 区间表与图元序必须一一对应；对不上（例如裁剪旋钮在第一趟之后被别的线程改档）
         // 就退回全画，绝不拿错位的区间去剔图元。
         let cull = spans.len() == shape_count;
+        // 滚动帧图元压制快照：与串行路径同一语义（见 blit_scroll 注释）。空表时 None，
+        // 各带闭包零开销。表通常 ≤ 数条目，逐带克隆可忽略。
+        let suppress = self.suppress_snapshot();
 
         // 空带（本带连一个候选图元都没有）整条跳过：不建线程、不从主画布载入、也不写回。
         // 不写回是安全的——那些行的像素本来就是主画布里的上一帧内容，正是应呈现的结果；
@@ -2068,6 +2181,7 @@ impl TinySkiaRender {
                         continue;
                     };
                     let snapshot = Arc::clone(&snapshot);
+                    let suppress_band = suppress.clone();
                     handles.push(s.spawn(move || {
                         let band = self.band_render(y0, h, pm, snapshot);
                         // 增量渲染语义：本帧的底 = 主画布现有内容（上一帧画面可能被
@@ -2095,6 +2209,13 @@ impl TinySkiaRender {
                                     }
                                 } else {
                                     gidx += 1;
+                                }
+                                // 滚动帧图元压制：blit 前沿之前且与 blit 区域相交的图元跳过
+                                // （gidx 已自增，图元的全局序号是 gidx-1，与 spans 索引同口径）。
+                                if suppress_band.as_ref().is_some_and(|t| {
+                                    Self::shape_suppressed(t, gidx - 1, shape_device_bounds(shape, self.scale_factor))
+                                }) {
+                                    continue;
                                 }
                                 drawn += 1;
                                 if profiling {
@@ -2185,6 +2306,7 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+        self.clear_scroll_suppress();
 
         // **C0** 归因单行：Roadmap §3·C0 要求「同一夹具页可直接输出 `band_drawn/total` 与
         // `text hit ratio`」，并且**成功路径也要打命中日志**（M19 教训：无日志不等于走快路）。
@@ -2498,6 +2620,7 @@ impl TinySkiaRender {
             band_pool: Mutex::new(Vec::new()),
             band_damage: Mutex::new(None),
             last_profile: Mutex::new(RasterProfile::default()),
+            scroll_blit_suppress: Mutex::new(Vec::new()),
         }
     }
 
@@ -2507,6 +2630,7 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+        self.clear_scroll_suppress();
     }
 
     /// 裁剪遮罩缓存的累计 `(命中, 未命中)` 次数（插桩）。
@@ -4571,6 +4695,8 @@ impl Render for TinySkiaRender {
             // 旧高度处，变矮则每张卡片都误建遮罩。
             self.full_h = height;
         }
+        // 画布尺寸变更 = 上一帧 blit 几何全部作废，压制表随之清空
+        self.clear_scroll_suppress();
         // 呈现面此前与渲染面恒等（未启用封顶）时跟随新尺寸，保持「out == pixmap」零回归；
         // 已显式封顶（`set_output_size` 设成更大尺寸）时不得覆盖，否则上采样路径丢失。
         if was_identity {
@@ -4605,6 +4731,8 @@ impl Render for TinySkiaRender {
         if self.band_y0.is_none() {
             self.full_h = height; // 与 resize 同因：整幅高度必须跟随窗口
         }
+        // 画布尺寸变更 = 上一帧 blit 几何全部作废，压制表随之清空
+        self.clear_scroll_suppress();
         if was_identity {
             self.output_size = (width, height);
         }
@@ -4666,6 +4794,7 @@ impl Render for TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+        self.clear_scroll_suppress();
         if let Ok(mut pixmap) = self.pixmap.write() {
             let [r, g, b, a] = self.clear_rgba;
             pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
@@ -4876,6 +5005,17 @@ impl Render for TinySkiaRender {
         // 平移会改写源区与目标区两块像素，两者都登记为脏区（取并集的保守超集）。
         self.add_damage(px, py, pw, ph);
         self.add_damage(px + pdx, py + pdy, pw, ph);
+
+        // **滚动帧图元压制**：blit 区域内的像素由「blit 平移 + ScrollView 条带补绘」全权负责。
+        // 本帧在 blit **之前**排队的图元（典型：脏祖先 Layout 的不透明背景整块重铺）z 序虽然
+        // 在滚动内容之下，但它们是冗余重画——画布上该区域的合成结果已由 blit 携带。若放行，
+        // 帧末光栅化会用旧背景盖掉刚平移好的像素，表现为「滚动后内容区成片变白」（祖先
+        // 面板底色透出）。故记录排队前沿，光栅化阶段跳过「前沿之前且与 blit 区域相交」的图元；
+        // 前沿之后排队的图元（条带补绘、装饰、滚动条）不受影响。压制表在帧末光栅化后清空。
+        let queued = self.total_queued_shapes();
+        if let Ok(mut t) = self.scroll_blit_suppress.lock() {
+            t.push((queued, (px, py, pw, ph), (px + pdx, py + pdy, pw, ph)));
+        }
 
         let mut dst = match self.pixmap.write() {
             Ok(g) => g,

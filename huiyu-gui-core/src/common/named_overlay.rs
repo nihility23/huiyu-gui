@@ -107,6 +107,9 @@ const fn is_name_key(s: &[u8], colon: usize) -> bool {
 }
 
 /// 编译期扫描 DSL 源码中是否存在 `name: "<name>"` / `ui-name: "<name>"` 声明。
+/// 扫描是 O(名字数 × 源码长度) 的合法长循环（真实 .ui 有数十 KB、多个 overlay 名），
+/// 并非死循环，故豁免 `long_running_const_eval`。
+#[allow(long_running_const_eval)]
 pub const fn overlay_name_declared(ui_src: &'static str, name: &'static str) -> bool {
     let s = ui_src.as_bytes();
     let n = name.as_bytes();

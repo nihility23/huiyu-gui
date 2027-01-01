@@ -45,6 +45,7 @@ pub enum CodeLang {
     Toml,
     Json,
     CCpp,
+    Sql,
     Plain,
 }
 
@@ -56,6 +57,7 @@ impl CodeLang {
             "toml" | "cargo" => CodeLang::Toml,
             "json" => CodeLang::Json,
             "c" | "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" => CodeLang::CCpp,
+            "sql" => CodeLang::Sql,
             _ => CodeLang::Plain,
         }
     }
@@ -80,11 +82,11 @@ impl CodeLang {
         matches!(
             s.trim().to_ascii_lowercase().as_str(),
             "rust" | "rs" | "ui" | "huiyu" | "dsl" | "toml" | "cargo" | "json" | "c" | "cpp"
-                | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "plain"
+                | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" | "sql" | "plain"
         )
     }
 
-    /// 语言键文本（对应 DSL `language` 属性取值：rust/ui/toml/json/cpp/plain）。
+    /// 语言键文本（对应 DSL `language` 属性取值：rust/ui/toml/json/cpp/sql/plain）。
     pub fn key(self) -> &'static str {
         match self {
             CodeLang::Rust => "rust",
@@ -92,6 +94,7 @@ impl CodeLang {
             CodeLang::Toml => "toml",
             CodeLang::Json => "json",
             CodeLang::CCpp => "cpp",
+            CodeLang::Sql => "sql",
             CodeLang::Plain => "plain",
         }
     }
@@ -158,7 +161,8 @@ const UI_ATTR_KEYWORDS: &[&str] = &[
     "id", "width", "height", "min-width", "min-height", "max-width", "max-height",
     "background-color", "color", "font-size", "font-family", "text", "language",
     "padding", "space", "margin", "visible", "readonly", "word-wrap",
-    "show-line-numbers", "scroll-on-set", "code-completion", "breakpoint-gutter", "layout", "orientation",
+    "show-line-numbers", "scroll-on-set", "code-completion", "code-hover-hints",
+    "breakpoint-gutter", "double-click-select-line", "layout", "orientation",
     "match_parent", "wrap_content", "drop-target", "draggable",
     "on-click", "on-input", "on-change", "on-cursorchange", "on-breakpoint", "on-select", "on-confirm",
 ];
@@ -170,15 +174,47 @@ const TOML_KEYWORDS: &[&str] = &[
     "workspace", "members", "resolver", "true", "false",
 ];
 
+/// 通用代码提示候选（框架不解释业务语义；文本用于插入，说明行可选）。
+/// 由宿主通过 [`Code::set_completion_items`] / [`Code::set_member_completion_items`] 注入。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeHintEntry {
+    /// 候选文本（接受补全时插入编辑器的词）。
+    pub text: String,
+    /// 可选说明行（补全浮层尾列展示；亦可与 [`Code::set_hover_hints`] 配合做悬浮说明）。
+    pub detail: Vec<String>,
+}
+
+impl CodeHintEntry {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into(), detail: Vec::new() }
+    }
+
+    pub fn with_detail(mut self, detail: Vec<String>) -> Self {
+        self.detail = detail;
+        self
+    }
+}
+
 /// 代码提示浮层状态（纯内存态，不序列化、不入 DSL）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionState {
     /// 触发补全时正在输入的前缀（用于接受候选时回滚替换）。
     pub prefix: String,
     /// 当前候选列表（已按相关性排序）。
-    pub items: Vec<String>,
+    pub items: Vec<CodeHintEntry>,
     /// 当前高亮候选下标。
     pub selected: usize,
+}
+
+/// 悬浮说明卡当前状态（纯内存态；仅 `code-hover-hints` 开启且注入了说明时出现）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CodeHoverState {
+    /// 命中的词（小写，用于判「是否换词」）。
+    word: String,
+    /// 命中词所在显示行（说明卡按此行定位，不依赖真实光标行）。
+    line: usize,
+    /// 说明行（按注入顺序展示）。
+    lines: Vec<String>,
 }
 
 ///  smart Home：行内首个非空白字符的列（0 基）；整行空白（含纯空行）返回 0。
@@ -367,22 +403,22 @@ pub fn tokenize(line: &str, lang: CodeLang) -> Vec<(String, TokenKind)> {
         return out;
     }
 
-    // 整行注释（rust: //；ui/toml: #）。前导空白后判定。
+    // 整行注释（rust/cpp: //；ui/toml: #；sql: -- 与 #）。前导空白后判定。
     let trimmed = line.trim_start();
     let indent = &line[..line.len() - trimmed.len()];
-    let line_comment_prefix: Option<&str> = match lang {
-        CodeLang::Rust | CodeLang::CCpp => Some("//"),
-        CodeLang::Ui | CodeLang::Toml => Some("#"),
-        CodeLang::Json | CodeLang::Plain => None,
+    let line_comment_prefixes: &[&str] = match lang {
+        CodeLang::Rust | CodeLang::CCpp => &["//"],
+        CodeLang::Ui | CodeLang::Toml => &["#"],
+        CodeLang::Sql => &["--", "#"],
+        CodeLang::Json | CodeLang::Plain => &[],
     };
-    if let Some(pfx) = line_comment_prefix
-        && trimmed.starts_with(pfx) {
-            if !indent.is_empty() {
-                out.push((indent.to_string(), TokenKind::Plain));
-            }
-            out.push((trimmed.to_string(), TokenKind::Comment));
-            return out;
+    if line_comment_prefixes.iter().any(|p| trimmed.starts_with(*p)) {
+        if !indent.is_empty() {
+            out.push((indent.to_string(), TokenKind::Plain));
         }
+        out.push((trimmed.to_string(), TokenKind::Comment));
+        return out;
+    }
 
     let b: Vec<char> = line.chars().collect();
     let n = b.len();
@@ -432,6 +468,30 @@ pub fn tokenize(line: &str, lang: CodeLang) -> Vec<(String, TokenKind)> {
             }
             out.push((s, kind));
             continue;
+        }
+        // SQL 行内注释：`--`（MySQL 要求后跟空白或行尾，且前置空白/行首）、`#`，以及单行 `/* ... */`。
+        // 字符串分支在前，故引号内的 "--" / "#" / "/*" 不会被误判为注释。
+        if lang == CodeLang::Sql {
+            let prev_blank = i == 0 || b[i - 1].is_whitespace() || b[i - 1] == ';';
+            if prev_blank
+                && ((c == '-' && i + 1 < n && b[i + 1] == '-'
+                    && (i + 2 >= n || b[i + 2].is_whitespace()))
+                    || c == '#')
+            {
+                flush_plain!(out, cur);
+                let s: String = b[i..].iter().collect();
+                out.push((s, TokenKind::Comment));
+                break;
+            }
+            if c == '/' && i + 1 < n && b[i + 1] == '*' {
+                flush_plain!(out, cur);
+                let rest: String = b[i..].iter().collect();
+                let close = rest.find("*/").map(|p| p + 2).unwrap_or(rest.len());
+                let comment = rest[..close].to_string();
+                i += comment.chars().count();
+                out.push((comment, TokenKind::Comment));
+                continue;
+            }
         }
         // 数字
         if c.is_ascii_digit() {
@@ -541,8 +601,20 @@ fn classify_word(word: &str, next: Option<char>, lang: CodeLang, _start: usize, 
                 TokenKind::Plain
             }
         }
+        // SQL 当前仅区分注释色，其余标识符保持正文色，避免改变既有编辑可读性。
+        CodeLang::Sql => TokenKind::Plain,
         CodeLang::Plain => TokenKind::Plain,
     }
+}
+
+/// 撤销/重做快照：保留编辑前全文与光标/选区，使 Ctrl+Z 回到可继续编辑的状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CodeSnapshot {
+    text: String,
+    cursor_line: usize,
+    cursor_col: usize,
+    sel_start: Option<(usize, usize)>,
+    sel_end: Option<(usize, usize)>,
 }
 
 /// Code 代码编辑器组件。
@@ -567,6 +639,9 @@ pub struct Code {
     pub readonly: bool,
     /// 是否启用代码提示 / 自动补全（DSL `code-completion: true|false`，默认开）。
     pub completion_enabled: bool,
+    /// 是否启用悬浮说明卡（DSL `code-hover-hints: true|false`，默认关）。
+    /// 仅决定「是否显示注入的说明」，框架不内置任何业务/语言说明数据。
+    pub hover_hints_enabled: bool,
     /// 纵向滚动偏移（逻辑像素）。
     pub scroll_y: f32,
     /// 等宽字体族名。
@@ -626,6 +701,9 @@ pub struct Code {
     pub breakpoint_lines: std::collections::HashSet<usize>,
     /// 是否启用行号槽点击切换断点（DSL `breakpoint-gutter: true|false`）。
     pub breakpoint_gutter: bool,
+    /// 双击选整行而非选词（DSL `double-click-select-line: true|false`，默认关，保持通用编辑器选词语义）。
+    /// 典型场景：SQL 编辑器双击某条语句整行选中后直接「运行选中」。
+    pub double_click_selects_line: bool,
     /// 最近一次行号槽点击切换的断点行（1 基），供宿主回调读取。
     pub last_breakpoint_line: Option<usize>,
     ///  残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
@@ -635,8 +713,22 @@ pub struct Code {
     /// 按行文本缓存的分词着色结果（Phase 6 性能：滚动/重绘时相同行零重分词，仅语言切换整体失效）。
     /// `Box<dyn Widget>` 仅需 `Send`（`String`/`TokenKind` 皆 `Send`），`RefCell` 承载 `&self` 渲染路径的内部可变。
     token_cache: RefCell<HashMap<String, Vec<(String, TokenKind)>>>,
+    /// 宿主注入的通用补全候选（默认空，不干预现有语言内置候选）。
+    completion_items: Vec<CodeHintEntry>,
+    /// 宿主注入的成员作用域候选（键为作用域名的小写形式，如 `db.table`；支持 `xxx.` 触发）。
+    member_hints: HashMap<String, Vec<CodeHintEntry>>,
+    /// 宿主注入的悬浮说明（词的小写形式 → 说明行）。
+    hover_hints: HashMap<String, Vec<String>>,
     /// 代码提示浮层当前状态；`None` = 未显示。
     completion: Option<CompletionState>,
+    /// 悬浮说明卡当前状态；`None` = 未显示。
+    hover: Option<CodeHoverState>,
+    /// 撤销栈（栈顶 = 最近一次编辑前的状态），上限 256 条。
+    undo_stack: Vec<CodeSnapshot>,
+    /// 重做栈（栈顶 = 最近一次被撤销的状态）。
+    redo_stack: Vec<CodeSnapshot>,
+    /// 原子编辑批处理标志：抑制「替换选区 + 插入」等复合编辑在中间 set_lines 重复入栈。
+    history_lock: bool,
 }
 
 impl Code {
@@ -654,8 +746,10 @@ impl Code {
             show_line_numbers: true,
             readonly: true,
             completion_enabled: true,
+            hover_hints_enabled: false,
             breakpoint_lines: std::collections::HashSet::new(),
             breakpoint_gutter: true,
+            double_click_selects_line: false,
             last_breakpoint_line: None,
             scroll_y: 0.0,
             font_family: "Consolas".to_string(),
@@ -690,7 +784,14 @@ impl Code {
             diagnostic_lines: std::collections::HashSet::new(),
             dnd_geom: RefCell::new(None),
             token_cache: RefCell::new(HashMap::new()),
+            completion_items: Vec::new(),
+            member_hints: HashMap::new(),
+            hover_hints: HashMap::new(),
             completion: None,
+            hover: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            history_lock: false,
         }
     }
 
@@ -699,6 +800,7 @@ impl Code {
             self.text = text.to_string();
             // 文本整体重写后旧选区坐标已失意义，一并作废。
             self.clear_selection();
+            self.close_hover();
             // 内容变短后旧 scroll_y / cursor_line 可能越界：若不夹回，首行会被旧偏移推出裁剪区，
             // 表现为「绑定换了新 SQL，编辑区却一片空白」。
             let line_count = self.text.split('\n').count().max(1);
@@ -783,6 +885,7 @@ impl Code {
     /// 滚动一帧（delta 语义：正值=向下）。供中心滚轮派发调用。
     pub fn scroll_by(&mut self, delta: f32) {
         self.scroll_y = (self.scroll_y + delta).clamp(0.0, self.max_scroll());
+        self.close_hover();
     }
 
     /// 整树重建后回注纵向滚动偏移（按当前 `max_scroll` 夹取，越界压回）。供
@@ -790,6 +893,7 @@ impl Code {
     /// 后保住 `Code` 的滚动位置，与 List/Tree/Table 的 `restore_scroll_offset` 同名同义。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
         self.scroll_y = offset.clamp(0.0, self.max_scroll());
+        self.close_hover();
     }
 
     // ===== 纵向滚动条拖拽（与 TextArea/RichEditor 同族的按下-拖动-抬起链） =====
@@ -836,6 +940,7 @@ impl Code {
             let denom = (track_h - thumb_h).max(1.0);
             let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
             self.scroll_y = ratio * max_scroll;
+            self.close_hover();
         }
     }
 
@@ -853,6 +958,7 @@ impl Code {
         self.is_focused = focused;
         if !focused {
             self.close_completion();
+            self.close_hover();
         }
     }
 
@@ -861,9 +967,166 @@ impl Code {
         self.text.split('\n').map(|s| s.to_string()).collect()
     }
 
-    /// 由行向量重组全文。
+    /// 由行向量重组全文；仅在文本确有变化时记录撤销快照。
     fn set_lines(&mut self, lines: Vec<String>) {
-        self.text = lines.join("\n");
+        let joined = lines.join("\n");
+        if joined == self.text {
+            return;
+        }
+        if !self.history_lock {
+            self.push_history();
+        }
+        self.text = joined;
+    }
+
+    /// 当前编辑状态快照（撤销/重做单位）。
+    fn snapshot(&self) -> CodeSnapshot {
+        CodeSnapshot {
+            text: self.text.clone(),
+            cursor_line: self.cursor_line,
+            cursor_col: self.cursor_col,
+            sel_start: self.sel_start,
+            sel_end: self.sel_end,
+        }
+    }
+
+    /// 把编辑前状态压入撤销栈并清空重做栈；上限 256 条防止无界增长。
+    fn push_history(&mut self) {
+        if self.history_lock {
+            return;
+        }
+        self.undo_stack.push(self.snapshot());
+        if self.undo_stack.len() > 256 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    /// 开启一次原子编辑：先记编辑前快照，期间禁止中间步骤重复入栈
+    /// （如「替换选区 + 插入新文本」应只对应一次 Ctrl+Z）。
+    fn begin_atomic_edit(&mut self) {
+        if !self.history_lock {
+            self.push_history();
+            self.history_lock = true;
+        }
+    }
+
+    fn end_atomic_edit(&mut self) {
+        self.history_lock = false;
+    }
+
+    fn restore_snapshot(&mut self, snap: CodeSnapshot) {
+        self.text = snap.text;
+        self.cursor_line = snap.cursor_line;
+        self.cursor_col = snap.cursor_col;
+        self.sel_start = snap.sel_start;
+        self.sel_end = snap.sel_end;
+        self.after_edit();
+    }
+
+    /// 撤销上一次编辑（Ctrl+Z）；返回是否发生了恢复。
+    pub fn undo(&mut self) -> bool {
+        if self.readonly {
+            return false;
+        }
+        let Some(prev) = self.undo_stack.pop() else { return false; };
+        let cur = self.snapshot();
+        self.redo_stack.push(cur);
+        self.restore_snapshot(prev);
+        true
+    }
+
+    /// 重做最近一次被撤销的编辑（Ctrl+Shift+Z）；返回是否发生了恢复。
+    pub fn redo(&mut self) -> bool {
+        if self.readonly {
+            return false;
+        }
+        let Some(next) = self.redo_stack.pop() else { return false; };
+        let cur = self.snapshot();
+        self.undo_stack.push(cur);
+        self.restore_snapshot(next);
+        true
+    }
+
+    /// 是否可撤销 / 可重做（供宿主工具栏或测试查询）。
+    pub fn can_undo(&self) -> bool { !self.undo_stack.is_empty() }
+    pub fn can_redo(&self) -> bool { !self.redo_stack.is_empty() }
+
+    /// 清空撤销/重做历史（宿主切换到另一份文档时调用，避免跨文档撤销）。
+    pub fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// 切换选中文本（或光标所在单词）的大小写：全大写转小写，否则转大写。
+    /// 有选区时替换后保留选区高亮，便于再次按键来回切换；整次操作只占一条撤销记录。
+    pub fn toggle_case(&mut self) -> bool {
+        if self.readonly {
+            return false;
+        }
+        let had_selection = self.has_nonempty_selection();
+        let (target, word_span) = if had_selection {
+            (self.get_selected_text(), None)
+        } else {
+            let Some((lo, hi, word)) = self.word_at_cursor() else { return false; };
+            (Some(word), Some((lo, hi)))
+        };
+        let Some(text) = target.filter(|s| !s.is_empty()) else { return false; };
+        let has_alpha = text.chars().any(|c| c.is_alphabetic());
+        if !has_alpha {
+            return false;
+        }
+        let converted = if text == text.to_uppercase() && text != text.to_lowercase() {
+            text.to_lowercase()
+        } else {
+            text.to_uppercase()
+        };
+        if converted == text {
+            return false;
+        }
+        let sel_anchor = self.sel_ordered().map(|(s, _)| s);
+        // 无选区时先把当前词设为选区，令 insert_str 走「替换选区」而非原地插入。
+        if let Some((lo, hi)) = word_span {
+            let cl = self.cursor_line;
+            self.sel_start = Some((cl, lo));
+            self.sel_end = Some((cl, hi));
+        }
+        self.begin_atomic_edit();
+        self.insert_str(&converted);
+        self.end_atomic_edit();
+        if had_selection
+            && let Some(s) = sel_anchor {
+                // insert_str 已清掉旧选区且把光标移到替换文本末尾；恢复选区覆盖新文本。
+                let (end_line, end_col) = (self.cursor_line, self.cursor_col);
+                self.sel_start = Some(s);
+                self.sel_end = Some((end_line, end_col));
+            } else if let Some((lo, _)) = word_span {
+                // 无选区：清掉临时选区并把光标停在替换后的词尾。
+                self.clear_selection();
+                self.cursor_col = lo + converted.chars().count();
+            }
+        self.after_edit();
+        true
+    }
+
+    /// 光标所在连续词 `(起始列, 结束列, 文本)`（字母/数字/下划线），供 Ctrl+Shift+U 无选区时使用。
+    fn word_at_cursor(&self) -> Option<(usize, usize, String)> {
+        let lines = self.owned_lines();
+        let line = lines.get(self.cursor_line)?;
+        let chars: Vec<char> = line.chars().collect();
+        let mut lo = self.cursor_col.min(chars.len());
+        let mut hi = lo;
+        while lo > 0 && Self::is_word_char(chars[lo - 1]) {
+            lo -= 1;
+        }
+        while hi < chars.len() && Self::is_word_char(chars[hi]) {
+            hi += 1;
+        }
+        if lo == hi {
+            None
+        } else {
+            Some((lo, hi, chars[lo..hi].iter().collect()))
+        }
     }
 
     /// 编辑后同步：高亮当前行 = 光标行，并滚动使光标可见。
@@ -872,6 +1135,88 @@ impl Code {
         self.current_line = self.cursor_line;
         self.ensure_cursor_visible();
         self.close_completion();
+        self.close_hover();
+    }
+
+    // ===== 通用提示注入（框架只给数据入口，不内置任何业务/语言知识） =====
+
+    /// 注入全局补全候选，注入顺序即候选优先级；传空列表即清空注入、恢复纯内置行为。
+    /// 默认不注入 ⇒ 其他项目/未开启场景与旧版完全一致。
+    pub fn set_completion_items<I: IntoIterator<Item = CodeHintEntry>>(&mut self, items: I) {
+        self.completion_items = items.into_iter().filter(|e| !e.text.is_empty()).collect();
+        self.close_completion();
+        self.close_hover();
+    }
+
+    /// 注入「作用域.成员」候选（键为作用域名，查找时不区分大小写）。
+    /// 光标前为 `db.table.` 一类作用域前缀时仅展示对应成员，不混入全局候选。
+    pub fn set_member_completion_items<I, K, V>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: IntoIterator<Item = CodeHintEntry>,
+    {
+        self.member_hints = items
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.into().to_ascii_lowercase(),
+                    v.into_iter().filter(|e| !e.text.is_empty()).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        self.close_completion();
+    }
+
+    /// 注入词 → 悬浮说明行（查找时不区分大小写）；仅 `code-hover-hints: true` 时展示。
+    pub fn set_hover_hints<I, K, V>(&mut self, hints: I)
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: IntoIterator,
+        V::Item: Into<String>,
+    {
+        self.hover_hints = hints
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.into().to_ascii_lowercase(),
+                    v.into_iter().map(Into::into).collect::<Vec<String>>(),
+                )
+            })
+            .collect();
+        self.close_hover();
+    }
+
+    /// 收起悬浮说明卡。
+    pub fn close_hover(&mut self) {
+        self.hover = None;
+    }
+
+    /// 悬浮说明卡是否可见（供测试与宿主查询）。
+    pub fn is_hover_open(&self) -> bool {
+        self.hover.is_some()
+    }
+
+    /// 悬浮说明能力是否已启用且注入了数据（宿主遍历时的快速门）。
+    pub fn hover_hints_active(&self) -> bool {
+        self.hover_hints_enabled && !self.hover_hints.is_empty()
+    }
+
+    /// 悬浮说明卡当前快照 `(词, 说明行)`（供测试与宿主查询）。
+    pub fn hover_snapshot(&self) -> Option<(String, Vec<String>)> {
+        self.hover.as_ref().map(|h| (h.word.clone(), h.lines.clone()))
+    }
+
+    /// 按鼠标位置只读取词并展示注入的悬浮说明；不改动真实光标。
+    /// 返回是否发生「显示 / 换词 / 收起」跃变（宿主据此标脏）。
+    pub fn handle_hover(&mut self, x: f32, y: f32) -> bool {
+        let next = self.hover_entry_at(x, y);
+        if next == self.hover {
+            return false;
+        }
+        self.hover = next;
+        true
     }
 
     // ===== 代码提示 / 自动补全 =====
@@ -888,7 +1233,10 @@ impl Code {
 
     /// 当前提示候选与高亮下标（只读快照，供测试与宿主查询）。
     pub fn completion_snapshot(&self) -> Option<(Vec<String>, usize)> {
-        self.completion.as_ref().map(|s| (s.items.clone(), s.selected))
+        self.completion.as_ref().map(|s| (
+            s.items.iter().map(|e| e.text.clone()).collect(),
+            s.selected,
+        ))
     }
 
     /// 当前语言对应的静态候选词表（关键字 / 属性 / 字面量）。
@@ -899,6 +1247,7 @@ impl Code {
             CodeLang::Toml => TOML_KEYWORDS,
             CodeLang::Json => JSON_KEYWORDS,
             CodeLang::CCpp => C_KEYWORDS,
+            CodeLang::Sql => &[],
             CodeLang::Plain => &[],
         }
     }
@@ -911,6 +1260,7 @@ impl Code {
             CodeLang::Toml => &[],
             CodeLang::Json => &[],
             CodeLang::CCpp => C_TYPES,
+            CodeLang::Sql => &[],
             CodeLang::Plain => &[],
         }
     }
@@ -939,32 +1289,56 @@ impl Code {
         out
     }
 
-    /// 生成候选：关键字/属性 → 当前文档标识符 → 类型，按前缀不区分大小写过滤并去重。
-    /// 结果上限 12 条，兼顾浮层展示与上下键遍历。
+    /// 生成候选文本：注入候选（按注入顺序）→ 关键字/属性 → 当前文档标识符 → 类型。
+    /// 按前缀不区分大小写过滤、去重，上限 12 条，兼顾浮层展示与上下键遍历。
     pub fn completion_candidates(&self, prefix: &str) -> Vec<String> {
+        self.completion_entries_for(None, prefix)
+            .into_iter()
+            .map(|e| e.text)
+            .collect()
+    }
+
+    /// 带说明行的通用候选生成；`scope` 为 `Some` 时仅取该作用域的成员候选。
+    fn completion_entries_for(&self, scope: Option<&str>, prefix: &str) -> Vec<CodeHintEntry> {
         let needle = prefix.to_ascii_lowercase();
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::new();
-        let mut push = |s: &str| {
+        let mut push = |s: &str, detail: &[String]| {
             // 排除正在输入的前缀自身（否则按 Enter 等于没补全）。
             if !prefix.is_empty() && s.eq_ignore_ascii_case(prefix) {
                 return;
             }
-            if !needle.is_empty() && !s.to_ascii_lowercase().starts_with(&needle) {
+            let key = s.to_ascii_lowercase();
+            if !needle.is_empty() && !key.starts_with(&needle) {
                 return;
             }
-            if seen.insert(s.to_string()) {
-                items.push(s.to_string());
+            if seen.insert(key) {
+                items.push(CodeHintEntry { text: s.to_string(), detail: detail.to_vec() });
             }
         };
+        if let Some(scope) = scope {
+            let full = scope.to_ascii_lowercase();
+            let last = full.rsplit('.').next().unwrap_or("").to_string();
+            let entries = self.member_hints.get(&full).or_else(|| self.member_hints.get(&last));
+            if let Some(entries) = entries {
+                for e in entries {
+                    push(&e.text, &e.detail);
+                }
+            }
+            items.truncate(12);
+            return items;
+        }
+        for e in &self.completion_items {
+            push(&e.text, &e.detail);
+        }
         for s in self.static_candidates() {
-            push(s);
+            push(s, &[]);
         }
         for s in self.document_identifiers() {
-            push(&s);
+            push(&s, &[]);
         }
         for s in self.type_candidates() {
-            push(s);
+            push(s, &[]);
         }
         items.truncate(12);
         items
@@ -987,17 +1361,53 @@ impl Code {
         }
     }
 
-    /// 输入字符后自动刷新提示：仅当光标正处于标识符词尾时生成候选；其余情况保持收起。
+    /// 光标前若是 `scope.` 形式，返回 `(作用域, 点号后已输入的前缀)`。
+    /// 作用域可以是带点的复合名（如 `db.table`），查找时优先全名、再回退最后一段。
+    fn current_member_scope(&self) -> Option<(String, String)> {
+        let lines = self.owned_lines();
+        let line = lines.get(self.cursor_line)?;
+        let chars: Vec<char> = line.chars().collect();
+        let col = self.cursor_col.min(chars.len());
+        let mut start = col;
+        while start > 0 && Self::is_word_char(chars[start - 1]) {
+            start -= 1;
+        }
+        if start == 0 || chars[start - 1] != '.' {
+            return None;
+        }
+        let mut scope_start = start - 1;
+        while scope_start > 0 && (Self::is_word_char(chars[scope_start - 1]) || chars[scope_start - 1] == '.') {
+            scope_start -= 1;
+        }
+        let scope: String = chars[scope_start..start - 1].iter().collect();
+        let prefix: String = chars[start..col].iter().collect();
+        if scope.is_empty() {
+            None
+        } else {
+            Some((scope, prefix))
+        }
+    }
+
+    /// 输入字符后自动刷新提示：标识符词尾或注入了成员候选时的 `xxx.` 之后生成候选。
     fn refresh_completion(&mut self) {
         self.close_completion();
+        self.close_hover();
         if !self.completion_enabled || self.readonly {
             return;
         }
-        let Some(prefix) = self.current_word_prefix() else { return };
-        if prefix.chars().all(|c| c.is_ascii_digit()) {
+        let scope_prefix = self.current_member_scope();
+        let prefix = match &scope_prefix {
+            Some((_, p)) => p.clone(),
+            None => match self.current_word_prefix() {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) {
             return;
         }
-        let items = self.completion_candidates(&prefix);
+        let scope = scope_prefix.as_ref().map(|(s, _)| s.as_str());
+        let items = self.completion_entries_for(scope, &prefix);
         if !items.is_empty() {
             self.completion = Some(CompletionState { prefix, items, selected: 0 });
         }
@@ -1008,8 +1418,10 @@ impl Code {
         if !self.completion_enabled || self.readonly {
             return false;
         }
+        self.close_hover();
+        let scope = self.current_member_scope().map(|(s, _)| s);
         let prefix = self.current_word_prefix().unwrap_or_default();
-        let items = self.completion_candidates(&prefix);
+        let items = self.completion_entries_for(scope.as_deref(), &prefix);
         if items.is_empty() {
             self.close_completion();
             return false;
@@ -1032,7 +1444,7 @@ impl Code {
     /// 接受当前高亮候选：回滚并替换正在输入的前缀，随后收起浮层。
     pub fn accept_completion(&mut self) -> bool {
         let Some((item, prefix_len)) = self.completion.as_ref()
-            .and_then(|st| st.items.get(st.selected).map(|s| (s.clone(), st.prefix.chars().count())))
+            .and_then(|st| st.items.get(st.selected).map(|e| (e.text.clone(), st.prefix.chars().count())))
         else { return false };
         self.close_completion();
         // insert_str 为「在光标处插入、保留光标后原文」，故先逐字符删掉正在输入的前缀再插入候选。
@@ -1047,6 +1459,7 @@ impl Code {
     }
 
     /// 在光标处绘制代码提示浮层（内容裁剪之外、最顶层）。空间不足时自动向上翻转。
+    /// 候选可携带一行说明（`detail[0]`），以次要灰度尾列展示。
     fn render_completion(&self, render: &mut dyn Render, lh: f32, content_x: f32) {
         let Some(st) = self.completion.as_ref() else { return };
         if st.items.is_empty() || !self.completion_enabled {
@@ -1057,9 +1470,14 @@ impl Code {
         let max_visible = 8usize;
         let visible = st.items.len().min(max_visible);
         let offset = if st.selected >= max_visible { st.selected - max_visible + 1 } else { 0 };
-        let max_text_w = st.items[offset..offset + visible].iter()
-            .map(|s| render.get_text_width_font(s, self.font_size, &self.font_family, false, false))
-            .fold(0.0_f32, f32::max);
+        let max_text_w = st.items[offset..offset + visible].iter().map(|e| {
+            let w = render.get_text_width_font(&e.text, self.font_size, &self.font_family, false, false);
+            match e.detail.first() {
+                Some(d) if !d.is_empty() => w + 12.0
+                    + render.get_text_width_font(d, self.font_size, &self.font_family, false, false),
+                _ => w,
+            }
+        }).fold(0.0_f32, f32::max);
         let popup_w = (max_text_w + 24.0).clamp(140.0, (self.width - 16.0).max(140.0));
         let popup_h = visible as f32 * row_h + 8.0;
         let anchor_y = self.y + self.cursor_line as f32 * lh - self.scroll_y;
@@ -1075,13 +1493,122 @@ impl Code {
         Self::draw_rect(render, left, top, popup_w, popup_h, Color::rgb(34, 38, 46));
         for i in 0..visible {
             let idx = offset + i;
+            let entry = &st.items[idx];
             let row_top = top + 4.0 + i as f32 * row_h;
             if idx == st.selected {
                 Self::draw_rect(render, left + 2.0, row_top, popup_w - 4.0, row_h, Color::rgb(52, 92, 142));
             }
             let baseline = row_top + (row_h - self.font_size) * 0.5;
             let color = if idx == st.selected { Color::rgb(255, 255, 255) } else { self.fg };
-            Self::draw_text(render, left + 10.0, baseline, &st.items[idx], &font, color);
+            Self::draw_text(render, left + 10.0, baseline, &entry.text, &font, color);
+            if let Some(detail) = entry.detail.first()
+                && !detail.is_empty() {
+                    let text_w = render.get_text_width_font(&entry.text, self.font_size, &self.font_family, false, false);
+                    let dx = left + 10.0 + text_w + 12.0;
+                    let avail = (left + popup_w - 8.0 - dx).max(0.0);
+                    if avail > 12.0 {
+                        let short = self.truncate_to_width(render, detail, avail);
+                        Self::draw_text(render, dx, baseline, &short, &font, Color::rgb(160, 172, 188));
+                    }
+                }
+        }
+    }
+
+    /// 只读取词查注入的悬浮说明，不改动真实光标；命中词变化时返回新的悬浮卡状态。
+    fn hover_entry_at(&self, x: f32, y: f32) -> Option<CodeHoverState> {
+        if !self.hover_hints_enabled
+            || self.hover_hints.is_empty()
+            || self.is_completion_open()
+            || self.is_dragging
+            || self.is_scrollbar_dragging
+        {
+            return None;
+        }
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        let (line, col) = self.caret_at_cached(x, y)?;
+        let lines = self.owned_lines();
+        let row = self.expand_tabs(lines.get(line)?);
+        let chars: Vec<char> = row.chars().collect();
+        let mut start = col.min(chars.len());
+        while start > 0 && Self::is_word_char(chars[start - 1]) {
+            start -= 1;
+        }
+        let mut end = start;
+        while end < chars.len() && Self::is_word_char(chars[end]) {
+            end += 1;
+        }
+        if start == end {
+            return None;
+        }
+        let word: String = chars[start..end].iter().collect();
+        let key = word.to_ascii_lowercase();
+        let detail = self.hover_hints.get(&key)?.clone();
+        if detail.is_empty() {
+            return None;
+        }
+        Some(CodeHoverState { word: key, line, lines: detail })
+    }
+
+    /// 在悬浮词所在行下方绘制注入的说明卡（内容裁剪之外；空间不足向上翻转）。
+    fn render_hover(&self, render: &mut dyn Render, lh: f32, content_x: f32) {
+        let Some(h) = self.hover.as_ref() else { return };
+        if !self.hover_hints_enabled || self.is_completion_open() {
+            return;
+        }
+        let font = Font::new(self.font_family.clone(), self.font_size);
+        let row_h = lh.max(18.0);
+        let max_w = (self.width - 32.0).max(120.0);
+        let shown: Vec<String> = h.lines.iter().take(10)
+            .map(|s| self.truncate_to_width(render, s, max_w))
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let card_w = (shown.iter()
+            .map(|s| render.get_text_width_font(s, self.font_size, &self.font_family, false, false))
+            .fold(0.0_f32, f32::max) + 20.0)
+            .clamp(140.0, (self.width - 8.0).max(140.0));
+        let card_h = shown.len() as f32 * row_h + 8.0;
+        let anchor_y = self.y + h.line as f32 * lh - self.scroll_y;
+        let mut top = anchor_y + lh;
+        if top + card_h > self.y + self.height {
+            top = (anchor_y - card_h).max(self.y + 2.0);
+        }
+        let left = (content_x + 4.0)
+            .min(self.x + self.width - card_w - 2.0)
+            .max(self.x + 2.0);
+        Self::draw_rect(render, left - 1.0, top - 1.0, card_w + 2.0, card_h + 2.0, Color::rgb(96, 120, 152));
+        Self::draw_rect(render, left, top, card_w, card_h, Color::rgb(34, 38, 46));
+        for (i, line) in shown.iter().enumerate() {
+            let row_top = top + 4.0 + i as f32 * row_h;
+            let baseline = row_top + (row_h - self.font_size) * 0.5;
+            let color = if i == 0 { self.fg } else { Color::rgb(160, 172, 188) };
+            Self::draw_text(render, left + 10.0, baseline, line, &font, color);
+        }
+    }
+
+    /// 按字体真实测宽截断单行，防止悬浮/补全说明溢出浮层。
+    fn truncate_to_width(&self, render: &mut dyn Render, s: &str, max_w: f32) -> String {
+        if s.is_empty() {
+            return String::new();
+        }
+        if render.get_text_width_font(s, self.font_size, &self.font_family, false, false) <= max_w {
+            return s.to_string();
+        }
+        let mut out = String::new();
+        for c in s.chars() {
+            let next = format!("{}{}…", out, c);
+            if render.get_text_width_font(&next, self.font_size, &self.font_family, false, false) > max_w {
+                break;
+            }
+            out.push(c);
+        }
+        if out.is_empty() {
+            "…".to_string()
+        } else {
+            format!("{}…", out)
         }
     }
 
@@ -1120,6 +1647,7 @@ impl Code {
         if self.readonly {
             return;
         }
+        self.begin_atomic_edit();
         if self.has_nonempty_selection() {
             self.delete_selection();
         }
@@ -1132,8 +1660,10 @@ impl Code {
         self.cursor_col += 1;
         self.set_lines(lines);
         self.after_edit();
+        self.end_atomic_edit();
         // 字符输入自动唤出/更新补全；非词字符（空格/标点/换行）保持收起。
-        if Self::is_word_char(c) {
+        // 例外：注入了成员候选时输入 `.` 也要立刻展示 `作用域.` 成员。
+        if Self::is_word_char(c) || (c == '.' && !self.member_hints.is_empty()) {
             self.refresh_completion();
         }
     }
@@ -1143,6 +1673,7 @@ impl Code {
         if self.readonly {
             return;
         }
+        self.begin_atomic_edit();
         if self.has_nonempty_selection() {
             self.delete_selection();
         }
@@ -1158,6 +1689,7 @@ impl Code {
         self.cursor_col = 0;
         self.set_lines(lines);
         self.after_edit();
+        self.end_atomic_edit();
     }
 
     /// 退格：先删选区；否则删光标前一个字符，或合并到上一行末尾。返回是否发生变化。
@@ -1273,9 +1805,6 @@ impl Code {
     /// 处理命名按键（Backspace/Delete/Enter/Tab/方向键/Home/End）。返回是否处理。
     /// 可打印字符经 `handle_char_input` → `insert_char` 单独到达，与此路径互斥。
     pub fn handle_key(&mut self, key: &str) -> bool {
-        if self.readonly {
-            return false;
-        }
         // 提示浮层展开时优先截获选择/确认/取消键，避免误换行或插入缩进。
         if self.completion.is_some() {
             match key {
@@ -1294,31 +1823,30 @@ impl Code {
         if key == "Ctrl+Space" || key.eq_ignore_ascii_case("Ctrl+J") {
             return self.trigger_completion();
         }
+        // 全选/复制在只读态同样可用（便于复制只读代码/日志）。
         match key {
-            "Backspace" => self.backspace(),
-            "Delete" => self.delete_forward(),
-            "Enter" => {
-                self.insert_newline();
-                true
-            }
-            "Tab" => {
-                for _ in 0..self.tab_size {
-                    self.insert_char(' ');
-                }
-                true
-            }
-            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => self.move_cursor(key),
-            // 残余：全选/复制/剪切/粘贴（与 Input 同一组合键命名，Ctrl 前缀由框架编码下发）。
             "Ctrl+a" => {
                 self.select_all();
-                true
+                return true;
             }
             "Ctrl+c" => {
-                if let Some(t) = self.get_selected_text() {
+                let t = self
+                    .get_selected_text()
+                    .unwrap_or_else(|| self.owned_lines().get(self.cursor_line).cloned().unwrap_or_default());
+                if !t.is_empty() {
                     crate::platform::clipboard_put(&t);
                 }
-                true
+                return true;
             }
+            _ => {}
+        }
+        if self.readonly {
+            return false;
+        }
+        match key {
+            "Ctrl+z" => self.undo(),
+            "Ctrl+Shift+z" | "Ctrl+y" => self.redo(),
+            "Ctrl+Shift+u" => self.toggle_case(),
             "Ctrl+x" => {
                 if let Some(t) = self.get_selected_text() {
                     crate::platform::clipboard_put(&t);
@@ -1336,6 +1864,21 @@ impl Code {
                     false
                 }
             }
+            "Backspace" => self.backspace(),
+            "Delete" => self.delete_forward(),
+            "Enter" => {
+                self.insert_newline();
+                true
+            }
+            "Tab" => {
+                self.begin_atomic_edit();
+                for _ in 0..self.tab_size {
+                    self.insert_char(' ');
+                }
+                self.end_atomic_edit();
+                true
+            }
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => self.move_cursor(key),
             _ => false,
         }
     }
@@ -1368,9 +1911,33 @@ impl Code {
         c.is_alphanumeric() || c == '_'
     }
 
+    /// 双击选整行并落光标：选区 `[行首, 行尾)`（不含换行符），光标停到行尾，返回选中文本。
+    /// 双击空行时只定位光标、清空选区。仅在 `double_click_selects_line` 为真时由双击链调用。
+    fn select_line_at_pos(&mut self, pos: (usize, usize)) -> Option<String> {
+        let lines = self.owned_lines();
+        let line = lines.get(pos.0)?;
+        let len = line.chars().count();
+        self.cursor_line = pos.0;
+        self.current_line = pos.0;
+        self.is_dragging = false;
+        if len == 0 {
+            self.cursor_col = 0;
+            self.clear_selection();
+            return None;
+        }
+        self.cursor_col = len;
+        self.sel_start = Some((pos.0, 0));
+        self.sel_end = Some((pos.0, len));
+        self.get_selected_text().filter(|s| !s.is_empty())
+    }
+
     /// 双击选词并落光标：光标停到词尾，选区 `[词首, 词尾)`，返回选中文本。
     /// 双击空白行或行尾时只把光标定位到点击处、清空选区，不误选 neighboring 词。
+    /// `double_click_selects_line` 为真时改为整行选中（SQL 编辑器等「双击一行即执行」场景）。
     fn select_word_at_pos(&mut self, pos: (usize, usize)) -> Option<String> {
+        if self.double_click_selects_line {
+            return self.select_line_at_pos(pos);
+        }
         let lines = self.owned_lines();
         let line = lines.get(pos.0)?;
         let chars: Vec<char> = line.chars().collect();
@@ -1660,10 +2227,14 @@ impl Code {
         if self.readonly || s.is_empty() {
             return;
         }
+        let filtered = s.replace('\r', "");
+        if filtered.is_empty() {
+            return;
+        }
+        self.begin_atomic_edit();
         if self.has_nonempty_selection() {
             self.delete_selection();
         }
-        let filtered = s.replace('\r', "");
         let mut lines = self.owned_lines();
         if lines.is_empty() {
             lines.push(String::new());
@@ -1692,6 +2263,7 @@ impl Code {
         self.cursor_col = end_col;
         self.set_lines(lines);
         self.after_edit();
+        self.end_atomic_edit();
     }
 
     /// 渲染期刷新等宽几何缓存（与 `set_cursor_from_click` 完全同口径：内容区 x = 组件 x + 行号槽宽）。
@@ -1872,6 +2444,15 @@ struct CodeRuntimeState {
     /// 已打开的代码提示浮层：回调后整树重建会新建 Code 实例，不回注则
     /// 手动唤出（Ctrl+Space / Ctrl+j）的候选列表瞬间消失。
     completion: Option<CompletionState>,
+    /// 宿主注入的通用提示数据与开关：整树重建后不丢（应用层也可每次刷新重注）。
+    hover_hints_enabled: bool,
+    completion_items: Vec<CodeHintEntry>,
+    member_hints: HashMap<String, Vec<CodeHintEntry>>,
+    hover_hints: HashMap<String, Vec<String>>,
+    hover: Option<CodeHoverState>,
+    /// 撤销/重做栈：回调后整树重建须一并迁移，否则每次按键后 Ctrl+Z 都会失效。
+    undo: Vec<CodeSnapshot>,
+    redo: Vec<CodeSnapshot>,
 }
 
 impl Widget for Code {
@@ -1886,6 +2467,13 @@ impl Widget for Code {
             collapsed: self.collapsed.clone(),
             breakpoints: self.breakpoint_lines.clone(),
             completion: self.completion.clone(),
+            hover_hints_enabled: self.hover_hints_enabled,
+            completion_items: self.completion_items.clone(),
+            member_hints: self.member_hints.clone(),
+            hover_hints: self.hover_hints.clone(),
+            hover: self.hover.clone(),
+            undo: self.undo_stack.clone(),
+            redo: self.redo_stack.clone(),
         }))
     }
 
@@ -1906,6 +2494,13 @@ impl Widget for Code {
         self.scroll_y = st.scroll_y.clamp(0.0, self.max_scroll());
         self.is_focused = st.focused;
         self.completion = st.completion;
+        self.hover_hints_enabled = st.hover_hints_enabled;
+        self.completion_items = st.completion_items;
+        self.member_hints = st.member_hints;
+        self.hover_hints = st.hover_hints;
+        self.hover = st.hover.filter(|h| h.line < lines.len());
+        self.undo_stack = st.undo;
+        self.redo_stack = st.redo;
     }
     // =====  残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
 
@@ -2086,10 +2681,15 @@ impl Widget for Code {
                     let line_chars = line.chars().count();
                     let col_to = if idx == e.0 { e.1 } else { line_chars };
                     if col_to > col_from {
+                        // 用真实文本测宽而非 `字符数 * char_w`：中文/全角字符约为 ASCII 两倍宽，
+                        // 否则整行选中的高亮会提前截断（光标与文字却已到行尾）。
                         let before: String = line.chars().take(col_from).collect();
+                        let upto: String = line.chars().take(col_to).collect();
                         let before_w =
                             render.get_text_width_font(&before, self.font_size, &self.font_family, false, false);
-                        let sel_w = (col_to - col_from) as f32 * char_w;
+                        let upto_w =
+                            render.get_text_width_font(&upto, self.font_size, &self.font_family, false, false);
+                        let sel_w = (upto_w - before_w).max(char_w);
                         Self::draw_rect(render, content_x + 4.0 + before_w, top, sel_w, lh, self.selection_color);
                     } else if col_to == col_from && idx != s.0 && idx != e.0 {
                         // 中间行恰为空行：整行高亮（保证选区在视觉上不“断链”）。
@@ -2127,6 +2727,14 @@ impl Widget for Code {
             && let Some((a, b)) = bracket_pair(&self.text, self.cursor_line, self.cursor_col) {
                 for (bi, bc) in [a, b] {
                     if bi < first || bi >= last {
+                        continue;
+                    }
+                    // 选区优先：被选中的括号不再叠加半透明括号匹配底色，
+                    // 否则选区内出现混色块，与整行选区底色不一致（如双击整行后光标停在 `)` 后）。
+                    if let Some((s, e)) = sel_range
+                        && (bi > s.0 || (bi == s.0 && bc >= s.1))
+                        && (bi < e.0 || (bi == e.0 && bc < e.1))
+                    {
                         continue;
                     }
                     let raw = lines.get(bi).copied().unwrap_or("");
@@ -2194,8 +2802,9 @@ impl Widget for Code {
             Self::draw_rect(render, self.x + self.width - bar_w - 1.0, thumb_y, bar_w, thumb_h, self.scrollbar_color);
         }
 
-        // 代码提示浮层：绘制在内容裁剪之外，位于最上层。
+        // 代码提示浮层与悬浮说明卡：绘制在内容裁剪之外，位于最上层（补全优先）。
         self.render_completion(render, lh, content_x);
+        self.render_hover(render, lh, content_x);
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -2260,8 +2869,18 @@ impl Widget for Code {
                     self.close_completion();
                 }
             }
+            // 悬浮说明开关：默认关；不配置或关闭时即便注入了说明数据也不绘制。
+            "code-hover-hints" | "hover-hints" => {
+                self.hover_hints_enabled = matches!(value.trim(), "true" | "1" | "on");
+                if !self.hover_hints_enabled {
+                    self.close_hover();
+                }
+            }
             "breakpoint-gutter" => {
                 self.breakpoint_gutter = matches!(value.trim(), "true" | "1" | "on");
+            }
+            "double-click-select-line" | "select-line-on-double-click" => {
+                self.double_click_selects_line = matches!(value.trim(), "true" | "1" | "on");
             }
             // 配色双路径之运行期路（工厂臂负责静态路）。统一走 parse_color_style
             // 支持 `var(--token)`；色串解析失败保持原值。
@@ -2352,6 +2971,28 @@ mod tests {
             assert_eq!(fresh.sel_end, Some((0, 1)));
             assert_eq!(fresh.scroll_y, 0.0);
         }
+    }
+
+    #[test]
+    fn sql_comments_are_tokenized_as_comment() {
+        assert_eq!(CodeLang::from_dsl("sql"), CodeLang::Sql);
+        assert_eq!(CodeLang::Sql.key(), "sql");
+
+        let toks = tokenize("-- 新建查询", CodeLang::Sql);
+        assert_eq!(toks, vec![("-- 新建查询".to_string(), TokenKind::Comment)]);
+
+        let toks = tokenize("  -- 注释;分号不切分", CodeLang::Sql);
+        assert_eq!(toks[0].1, TokenKind::Plain);
+        assert_eq!(toks[1], ("-- 注释;分号不切分".to_string(), TokenKind::Comment));
+
+        let toks = tokenize("SELECT 1; -- 行内注释", CodeLang::Sql);
+        assert!(toks.iter().any(|(t, k)| *k == TokenKind::Comment && t == "-- 行内注释"));
+        assert!(toks.iter().any(|(t, k)| *k == TokenKind::Number && t == "1"));
+
+        let toks = tokenize("SELECT 'a--b', 1 /* 块注释 */", CodeLang::Sql);
+        assert!(toks.iter().any(|(t, k)| *k == TokenKind::String && t == "'a--b'"));
+        assert!(toks.iter().any(|(t, k)| *k == TokenKind::Comment && t == "/* 块注释 */"));
+        assert!(toks.iter().any(|(t, k)| t == "SELECT" && *k == TokenKind::Plain));
     }
 
     #[test]
@@ -2448,7 +3089,7 @@ mod tests {
     fn is_known_key_matches_from_str_alias_table() {
         for key in [
             "rust", "rs", "ui", "huiyu", "dsl", "toml", "cargo", "json", "c", "cpp", "cc",
-            "cxx", "c++", "h", "hpp", "hh", "plain", "  C++  ", "JSON",
+            "cxx", "c++", "h", "hpp", "hh", "sql", "plain", "  C++  ", "JSON",
         ] {
             assert!(CodeLang::is_known_key(key), "已知别名 {key:?} 不得误报降级诊断");
         }
@@ -2693,6 +3334,32 @@ mod tests {
     }
 
     #[test]
+    fn double_click_selects_whole_line_when_enabled() {
+        let mut code = editable("-- 新建查询\nSELECT VERSION();\n\nSELECT 1;");
+        // DSL 开关默认关：保持双击选词
+        assert!(!code.double_click_selects_line);
+        code.set_attr("double-click-select-line", "true");
+        assert!(code.double_click_selects_line);
+
+        // 双击第 1 行任意位置：整行 `SELECT VERSION();` 选中，光标落行尾
+        let sel = code.select_word_at_pos((1, 3));
+        assert_eq!(sel.as_deref(), Some("SELECT VERSION();"));
+        assert_eq!(code.sel_start, Some((1, 0)));
+        assert_eq!(code.sel_end, Some((1, 17)));
+        assert_eq!((code.cursor_line, code.cursor_col), (1, 17));
+        assert!(!code.is_dragging);
+
+        // 含前导缩进与尾随空格的行同样整行选中
+        let mut indented = editable("    SELECT 1;  ");
+        indented.double_click_selects_line = true;
+        assert_eq!(indented.select_word_at_pos((0, 8)).as_deref(), Some("    SELECT 1;  "));
+
+        // 空行不产生选区
+        assert_eq!(code.select_word_at_pos((2, 0)), None);
+        assert!(!code.has_nonempty_selection());
+    }
+
+    #[test]
     fn insert_and_readonly_guard() {
         let mut code = editable("ab");
         code.insert_char('c');
@@ -2743,15 +3410,28 @@ mod tests {
     /// 空操作渲染器：仅统计矢量图元绘制次数，供 `Code::render` 走查不 panic。
     struct NoopRender {
         draws: usize,
+        rect_colors: Vec<Color>,
+        rects: Vec<(f32, f32, f32, f32, Color)>,
+        cjk_wide: bool,
     }
     impl NoopRender {
         fn new() -> Self {
-            Self { draws: 0 }
+            Self { draws: 0, rect_colors: Vec::new(), rects: Vec::new(), cjk_wide: false }
+        }
+        /// 模拟中文/全角字符为 ASCII 两倍宽的字体测宽。
+        fn with_cjk_wide() -> Self {
+            Self { cjk_wide: true, ..Self::new() }
         }
     }
     impl Render for NoopRender {
-        fn draw_shape(&mut self, _shape: Shape) {
+        fn draw_shape(&mut self, shape: Shape) {
             self.draws += 1;
+            if let Shape::Rectangle(ShapeAttr(r, attr)) = shape
+                && let Some(ColorStyle::Color(c)) = attr.fill_attr.map(|f| f.color_style)
+            {
+                self.rect_colors.push(c);
+                self.rects.push((r.x as f32, r.y as f32, r.width as f32, r.height as f32, c));
+            }
         }
         fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
         fn resize(&mut self, _width: u32, _height: u32) {}
@@ -2760,7 +3440,11 @@ mod tests {
         fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
         fn flush_shapes(&mut self) {}
         fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
-            text.chars().count() as f32 * 8.0
+            if self.cjk_wide {
+                text.chars().map(|c| if c.is_ascii() { 8.0 } else { 16.0 }).sum()
+            } else {
+                text.chars().count() as f32 * 8.0
+            }
         }
         fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
         fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
@@ -2804,6 +3488,69 @@ mod tests {
         code.render(&mut render);
         // 至少背景 + 行号槽 + 若干行文字图元。
         assert!(render.draws >= 2);
+    }
+
+    /// 选区优先于括号匹配底色：光标停在 `)` 后且整行被选中时，
+    /// 不得在选区内叠加半透明绿色括号匹配块，避免选区出现杂色不一致。
+    #[test]
+    fn bracket_match_yields_to_selection() {
+        let mut code = Code::new(0.0, 0.0, 300.0, 60.0);
+        code.readonly = false;
+        code.is_focused = true;
+        code.show_line_numbers = false;
+        code.text = "WHERE TABLE_SCHEMA = DATABASE()".to_string();
+        code.cursor_line = 0;
+        code.cursor_col = code.text.chars().count();
+        code.sel_start = Some((0, 0));
+        code.sel_end = Some((0, code.text.chars().count()));
+        let bracket_color = code.bracket_match_color;
+        let sel_color = code.selection_color;
+
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        assert!(render.rect_colors.contains(&sel_color), "选区底色应绘制");
+        assert!(
+            !render.rect_colors.contains(&bracket_color),
+            "选区内的括号不得叠加括号匹配底色"
+        );
+
+        // 无选区时括号匹配高亮仍正常生效。
+        code.clear_selection();
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        assert_eq!(
+            render.rect_colors.iter().filter(|&&c| c == bracket_color).count(),
+            2,
+            "无选区时一对括号应各画一次匹配底色"
+        );
+    }
+
+    /// 中文/全角行的整行选区必须覆盖到行尾：选区宽度按真实文本测宽，
+    /// 而非 `字符数 * ASCII 等宽字宽`（后者会把含中文的选区提前截断）。
+    #[test]
+    fn cjk_line_selection_rect_reaches_line_end() {
+        let mut code = Code::new(0.0, 0.0, 600.0, 60.0);
+        code.show_line_numbers = false;
+        code.text = "-- 当前库对象概览（双击左侧表节点可浏览前 200 行）".to_string();
+        let len = code.text.chars().count();
+        code.sel_start = Some((0, 0));
+        code.sel_end = Some((0, len));
+        let sel_color = code.selection_color;
+
+        let mut render = NoopRender::with_cjk_wide();
+        code.render(&mut render);
+        let expected_w = render.get_text_width_style(&code.text, code.font_size, false, false);
+        let sel_rect = render
+            .rects
+            .iter()
+            .find(|&&(_, _, w, _, c)| c == sel_color && w > 100.0)
+            .expect("应绘制整行选区矩形");
+        assert!(
+            (sel_rect.2 - expected_w).abs() < 1.0,
+            "选区宽度 {:.1} 应等于中文整行实测宽度 {:.1}",
+            sel_rect.2,
+            expected_w
+        );
     }
 
     // ====================  残余：文字选区与拖拽总线 ====================
@@ -3190,6 +3937,111 @@ mod tests {
             "整树重建后已打开的代码提示浮层须保留");
     }
 
+    // ====================  通用提示注入（候选 / 成员 / 悬浮说明）  ====================
+
+    #[test]
+    fn injected_completion_items_prioritize_and_dedup_case_insensitively() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Ui);
+        code.set_completion_items([
+            CodeHintEntry::new("select").with_detail(vec!["SQL keyword".into()]),
+            CodeHintEntry::new("devices"),
+            CodeHintEntry::new("TEXT"), // 与内置 "text" 大小写不敏感去重
+        ]);
+        let items = code.completion_candidates("");
+        assert_eq!(&items[..2], &["select", "devices"], "注入候选按注入顺序排前");
+        assert_eq!(items.iter().filter(|s| s.eq_ignore_ascii_case("text")).count(), 1,
+            "大小写不敏感去重，保留先出现者");
+        assert_eq!(code.completion_candidates("DE"), vec!["devices"]);
+    }
+
+    #[test]
+    fn member_scope_dot_triggers_only_member_candidates() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_language(CodeLang::Sql);
+        code.set_member_completion_items([(
+            "db.devices",
+            vec![CodeHintEntry::new("id"), CodeHintEntry::new("name"), CodeHintEntry::new("created_at")],
+        )]);
+        code.set_text("SELECT db.devices.");
+        code.cursor_line = 0;
+        code.cursor_col = "SELECT db.devices.".chars().count();
+        assert!(code.trigger_completion(), "点号后应唤出成员候选");
+        assert_eq!(code.completion_snapshot().unwrap().0, vec!["id", "name", "created_at"]);
+        code.insert_char('n');
+        assert_eq!(code.completion_snapshot().unwrap().0, vec!["name"]);
+        assert!(code.handle_key("Enter"));
+        assert_eq!(code.text, "SELECT db.devices.name");
+    }
+
+    #[test]
+    fn hover_hints_default_off_and_gated_by_dsl_switch() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.set_text("SELECT devices FROM main");
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        code.set_hover_hints([("devices", vec!["id INT", "name TEXT"])]);
+        let inside = 24.0 + 4.0 + 10.0 * 8.0; // 落在 "devices" 内
+        assert!(!code.hover_hints_active(), "默认关闭悬浮说明");
+        assert!(!code.handle_hover(inside, 10.0));
+        assert!(!code.is_hover_open());
+
+        code.set_attr("code-hover-hints", "true");
+        assert!(code.hover_hints_active());
+        assert!(code.handle_hover(inside, 10.0), "命中词应展示悬浮说明");
+        assert_eq!(code.hover_snapshot(), Some(("devices".into(), vec!["id INT".into(), "name TEXT".into()])));
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 0), "悬浮只读，不移动真实光标");
+
+        // 换到未注入说明的词应收起；再移回重新弹出；移出矩形收起。
+        let outside_word = 24.0 + 4.0 + 16.0 * 8.0;
+        assert!(code.handle_hover(outside_word, 10.0));
+        assert!(!code.is_hover_open());
+        assert!(code.handle_hover(inside, 10.0));
+        assert!(code.is_hover_open());
+        assert!(code.handle_hover(-1.0, -1.0));
+        assert!(!code.is_hover_open());
+
+        code.handle_hover(inside, 10.0);
+        code.set_attr("code-hover-hints", "false");
+        assert!(!code.is_hover_open(), "关闭开关应收起悬浮卡");
+    }
+
+    #[test]
+    fn completion_open_suppresses_hover() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_attr("code-hover-hints", "true");
+        code.set_text("SELECT devices FROM main");
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        code.set_hover_hints([("devices", vec!["id INT"])]);
+        let x = 24.0 + 4.0 + 10.0 * 8.0;
+        assert!(code.handle_hover(x, 10.0));
+        assert!(code.trigger_completion());
+        assert!(!code.is_hover_open(), "补全浮层打开时不显示悬浮卡");
+        assert!(!code.handle_hover(x, 10.0));
+    }
+
+    #[test]
+    fn injected_hints_and_hover_survive_runtime_state_rebuild() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.set_attr("code-hover-hints", "true");
+        code.set_completion_items([CodeHintEntry::new("devices")]);
+        code.set_member_completion_items([("db", vec![CodeHintEntry::new("devices")])]);
+        code.set_hover_hints([("devices", vec!["id INT"])]);
+        code.set_text("SELECT devices FROM main");
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        assert!(code.handle_hover(24.0 + 4.0 + 10.0 * 8.0, 10.0));
+        let state = code.runtime_state_snapshot(&["text".to_string()]).unwrap();
+
+        let mut fresh = Code::new(0.0, 0.0, 400.0, 200.0);
+        fresh.restore_runtime_state(state);
+        assert_eq!(fresh.completion_candidates("de"), vec!["devices"]);
+        assert_eq!(fresh.completion_entries_for(Some("db"), "de").len(), 1);
+        assert_eq!(fresh.hover_snapshot(), Some(("devices".into(), vec!["id INT".into()])));
+        assert!(fresh.hover_hints_active());
+    }
+
     #[test]
     fn breakpoint_gutter_toggles_line_without_moving_cursor() {
         let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
@@ -3216,5 +4068,123 @@ mod tests {
         let mut fresh = Code::new(0.0, 0.0, 400.0, 200.0);
         fresh.restore_runtime_state(state);
         assert!(fresh.breakpoint_lines.contains(&0) && fresh.breakpoint_lines.contains(&2));
+    }
+
+    #[test]
+    fn code_undo_redo_restores_text_and_clears_redo_on_new_edit() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_text("SELECT 1;");
+        assert!(!code.can_undo() && !code.can_redo());
+        code.insert_str("abc");
+        assert_eq!(code.text, "abcSELECT 1;");
+        assert!(code.can_undo() && !code.can_redo());
+
+        assert!(code.handle_key("Ctrl+z"));
+        assert_eq!(code.text, "SELECT 1;");
+        assert!(!code.can_undo() && code.can_redo());
+        assert!(code.handle_key("Ctrl+Shift+z"));
+        assert_eq!(code.text, "abcSELECT 1;");
+        assert!(code.can_undo() && !code.can_redo());
+
+        // 撤销后再编辑：重做栈必须清空
+        assert!(code.handle_key("Ctrl+z"));
+        code.insert_char('X');
+        assert_eq!(code.text, "XSELECT 1;");
+        assert!(!code.can_redo());
+        // 无历史时再按撤销不消费按键
+        assert!(code.handle_key("Ctrl+z"));
+        assert_eq!(code.text, "SELECT 1;");
+        assert!(!code.handle_key("Ctrl+z"));
+    }
+
+    #[test]
+    fn code_replace_selection_is_one_undo_step() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_text("SELECT VERSION();");
+        code.sel_start = Some((0, 7));
+        code.sel_end = Some((0, 14));
+        assert_eq!(code.get_selected_text().as_deref(), Some("VERSION"));
+        code.insert_str("version");
+        assert_eq!(code.text, "SELECT version();");
+        assert_eq!(code.undo_stack.len(), 1, "替换选区 + 插入应只占一条撤销记录");
+        assert!(code.handle_key("Ctrl+z"));
+        assert_eq!(code.text, "SELECT VERSION();");
+        assert_eq!(code.get_selected_text().as_deref(), Some("VERSION"), "撤销后恢复原选区");
+    }
+
+    #[test]
+    fn code_toggle_case_switches_selected_case_and_undoable() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_text("select version();");
+        code.sel_start = Some((0, 0));
+        code.sel_end = Some((0, 6));
+
+        assert!(code.handle_key("Ctrl+Shift+u"));
+        assert_eq!(code.text, "SELECT version();");
+        assert_eq!(code.get_selected_text().as_deref(), Some("SELECT"), "切换后保留选区便于再次切换");
+        assert!(code.handle_key("Ctrl+Shift+u"));
+        assert_eq!(code.text, "select version();");
+        assert_eq!(code.get_selected_text().as_deref(), Some("select"));
+        assert!(code.handle_key("Ctrl+z"));
+        assert_eq!(code.text, "SELECT version();");
+
+        // 无选区时切换光标所在单词
+        code.clear_selection();
+        code.cursor_col = 9;
+        assert!(code.handle_key("Ctrl+Shift+u"));
+        assert_eq!(code.text, "SELECT VERSION();");
+    }
+
+    #[test]
+    fn code_undo_history_survives_runtime_state_rebuild() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_text("SELECT 1;");
+        code.insert_str("-- ok\n");
+        let state = code.runtime_state_snapshot(&["text".into()]).unwrap();
+        let mut fresh = Code::new(0.0, 0.0, 400.0, 200.0);
+        fresh.readonly = false;
+        fresh.restore_runtime_state(state);
+        // 绑定文本由视图模型在整树重建后回注（模拟 `text: {{sql_text}}`）。
+        fresh.set_text("-- ok\nSELECT 1;");
+        assert!(fresh.can_undo(), "回调后整树重建须保住撤销栈");
+        assert!(fresh.handle_key("Ctrl+z"));
+        assert_eq!(fresh.text, "SELECT 1;");
+        assert!(fresh.handle_key("Ctrl+Shift+z"));
+        assert_eq!(fresh.text, "-- ok\nSELECT 1;");
+    }
+
+    #[test]
+    fn code_copy_paste_shortcuts_use_clipboard() {
+        struct MemClip(std::sync::Mutex<String>);
+        impl crate::platform::ClipboardOps for MemClip {
+            fn get_text(&self) -> Option<String> {
+                let s = self.0.lock().unwrap().clone();
+                (!s.is_empty()).then_some(s)
+            }
+            fn put_text(&self, text: &str) {
+                *self.0.lock().unwrap() = text.to_string();
+            }
+        }
+        crate::platform::set_clipboard_ops(std::sync::Arc::new(MemClip(std::sync::Mutex::new(String::new()))));
+
+        let mut code = Code::new(0.0, 0.0, 400.0, 200.0);
+        code.readonly = false;
+        code.set_text("SELECT VERSION();");
+        code.sel_start = Some((0, 7));
+        code.sel_end = Some((0, 14));
+        assert!(code.handle_key("Ctrl+c"));
+        assert_eq!(crate::platform::clipboard_get().as_deref(), Some("VERSION"));
+
+        code.clear_selection();
+        code.cursor_line = 0;
+        code.cursor_col = 17;
+        assert!(code.handle_key("Ctrl+v"));
+        assert_eq!(code.text, "SELECT VERSION();VERSION");
+        assert!(code.handle_key("Ctrl+z"));
+        assert_eq!(code.text, "SELECT VERSION();");
     }
 }
