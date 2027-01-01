@@ -1549,6 +1549,23 @@ fn find_tag_walk(components: &[Component], id: u64) -> Option<String> {
     None
 }
 
+/// 在源组件树里按 id 查 `@click` 处理器名（供通用点击链为声明了 `@click` 的
+/// 非内置可点击件——如 HLayout/Layout/Label/Image——补派事件）。
+fn find_click_handler_walk(components: &[Component], id: u64) -> Option<String> {
+    for c in components {
+        if c.id == id {
+            if let Some(AttrValue::String(h)) = c.attributes.get("@click") {
+                return Some(h.clone());
+            }
+            return None;
+        }
+        if let Some(h) = find_click_handler_walk(&c.children, id) {
+            return Some(h);
+        }
+    }
+    None
+}
+
 /// 在源组件树里按 id 查找「根 → 目标」的组件路径（供 P1-6 落点语义定位容器）。
 fn find_component_path(components: &[Component], id: u64) -> Option<Vec<&Component>> {
     for c in components {
@@ -1648,6 +1665,11 @@ impl WidgetRegistry {
     /// 按 id 在源树快照里查 tag。
     pub fn find_tag_in_focus_source(&self, id: u64) -> Option<String> {
         find_tag_walk(&self.focus_source, id)
+    }
+
+    /// 按 id 查 DSL 源树声明的 `@click` 处理器名（含浮层宿主内容子件）。
+    pub fn find_click_handler_in_source(&self, id: u64) -> Option<String> {
+        find_click_handler_walk(&self.focus_source, id)
     }
 
     /// 当前焦点件是否为「合法吃 Tab 缩进」的文本编辑器（Code/TextArea/RichEditor）。
@@ -8075,6 +8097,13 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
                         }
+                    } else if let Some(handler) = self.find_click_handler_in_source(*id) {
+                        // 通用 `@click` 收口：浮层宿主（Dialog/Drawer/FloatLayout）的内容子件被
+                        // 临时主表化后走本链，不再走宿主的 hit_content_child；声明了 `@click` 的
+                        // Layout/Label/Image 等非内置可点击件 is_interactive()=false，若此处不补
+                        // 派发，业务回调会静默丢失（新建连接对话框 SQLite 行点击失效即此因）。
+                        self.dirty_widgets.insert(*id);
+                        events.push(Event::new(EventType::Click, *id).with_value(handler));
                     }
                 }
             }
@@ -26920,6 +26949,39 @@ mod host_scope_content_tests {
         assert!(!read::<Button, _>(&base, |b| b.is_pressed), "背后的基础层按钮不得被带动");
         assert!(reg.host_scope.is_none(), "派发结束必须退出作用域");
         assert!(!reg.widgets.contains_key(&31), "子件不得残留在真实主表里");
+    }
+
+    /// 声明 `@click` 的布局容器（HLayout/Layout）作为 Dialog 内容子件时，
+    /// 进入宿主作用域后由通用链按 DSL 源树补派 Click（携带 handler 名）。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn dialog_child_layout_with_click_handler_dispatches_click() {
+        use crate::component::widget::layout::{Layout, LayoutType};
+        let mut reg = WidgetRegistry::new();
+        let mut dlg = Dialog::new(200.0, 150.0, 400.0, 300.0, "新建连接");
+        let row = ptr(Layout::new(LayoutType::HLayout, 220.0, 250.0, 160.0, 36.0));
+        push_dialog_child(&mut dlg, row.clone(), 31, "HLayout", 220.0, 250.0, 160.0, 36.0);
+        mount_dialog(&mut reg, 30, dlg);
+
+        let mut root = Component::new("Dialog".to_string());
+        root.id = 30;
+        let mut row_comp = Component::new("HLayout".to_string());
+        row_comp.id = 31;
+        row_comp.attributes.insert("@click".to_string(), AttrValue::String("on_pick_sqlite".to_string()));
+        root.children.push(row_comp);
+        reg.set_focus_source(&[root]);
+
+        assert_eq!(reg.scope_host_at(300.0, 270.0, true), Some(30));
+        assert_eq!(reg.find_click_handler_in_source(31).as_deref(), Some("on_pick_sqlite"));
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(300.0, 270.0, &mut render);
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click
+                && e.widget_id == 31
+                && matches!(&e.value, Some(huiyu_gui_common::Value::String(s)) if s == "on_pick_sqlite")),
+            "Dialog 内容子件 HLayout 的 @click 应由通用链派发，实得: {:?}",
+            brief(&events)
+        );
     }
 
     /// （+ 4）：Dialog 内容子件里的 List 抬起提交不再走主表旁路。

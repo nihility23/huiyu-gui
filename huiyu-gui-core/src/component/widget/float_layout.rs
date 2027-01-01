@@ -388,7 +388,11 @@ impl FloatLayout {
                     );
                     return true;
                 }
-            // Label / Image 等：命中内容区但不产生交互（吞掉点击，防止误拖拽）
+            // 声明了 `@click` 的其余内容子件（含 HLayout / VLayout 容器与 Label / Image）：
+            // 与 Dialog/Drawer 同口径派发 Click，value=handler；未声明者仍吞掉点击防止误拖拽。
+            if let Some(h) = handler {
+                self.pending_events.push(Event::new(EventType::Click, cid).with_value(h));
+            }
             return true;
         }
         false

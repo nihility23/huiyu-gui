@@ -1460,6 +1460,31 @@ impl Code {
 
     /// 在光标处绘制代码提示浮层（内容裁剪之外、最顶层）。空间不足时自动向上翻转。
     /// 候选可携带一行说明（`detail[0]`），以次要灰度尾列展示。
+    /// 补全 / 悬浮说明浮层配色：按当前 Code 背景明暗自适应，浅色主题下不再出现
+    /// 「深色底 + 深色字」的不可读组合；框架不绑定任何业务语义或固定主题名。
+    fn popup_palette(&self) -> (Color, Color, Color, Color, Color, Color) {
+        let lum = (self.bg.red as f32 * 0.299 + self.bg.green as f32 * 0.587 + self.bg.blue as f32 * 0.114) / 255.0;
+        if lum >= 0.5 {
+            (
+                Color::rgb(203, 213, 225), // border
+                Color::rgb(255, 255, 255), // bg
+                Color::rgb(219, 234, 254), // selected bg
+                self.fg,                   // fg
+                Color::rgb(100, 116, 139), // muted
+                self.fg,                   // selected fg
+            )
+        } else {
+            (
+                Color::rgb(96, 120, 152),
+                Color::rgb(34, 38, 46),
+                Color::rgb(52, 92, 142),
+                self.fg,
+                Color::rgb(160, 172, 188),
+                Color::rgb(255, 255, 255),
+            )
+        }
+    }
+
     fn render_completion(&self, render: &mut dyn Render, lh: f32, content_x: f32) {
         let Some(st) = self.completion.as_ref() else { return };
         if st.items.is_empty() || !self.completion_enabled {
@@ -1488,18 +1513,19 @@ impl Code {
         let left = (content_x + 4.0)
             .min(self.x + self.width - popup_w - 2.0)
             .max(self.x + 2.0);
-        // 1px 边框 + 深色底，避免与护眼主题编辑区融在一起。
-        Self::draw_rect(render, left - 1.0, top - 1.0, popup_w + 2.0, popup_h + 2.0, Color::rgb(96, 120, 152));
-        Self::draw_rect(render, left, top, popup_w, popup_h, Color::rgb(34, 38, 46));
+        // 1px 边框 + 与编辑区明暗一致的浮层底，避免浅色主题「深底深字」不可读。
+        let (border, bg, sel_bg, fg, muted, sel_fg) = self.popup_palette();
+        Self::draw_rect(render, left - 1.0, top - 1.0, popup_w + 2.0, popup_h + 2.0, border);
+        Self::draw_rect(render, left, top, popup_w, popup_h, bg);
         for i in 0..visible {
             let idx = offset + i;
             let entry = &st.items[idx];
             let row_top = top + 4.0 + i as f32 * row_h;
             if idx == st.selected {
-                Self::draw_rect(render, left + 2.0, row_top, popup_w - 4.0, row_h, Color::rgb(52, 92, 142));
+                Self::draw_rect(render, left + 2.0, row_top, popup_w - 4.0, row_h, sel_bg);
             }
             let baseline = row_top + (row_h - self.font_size) * 0.5;
-            let color = if idx == st.selected { Color::rgb(255, 255, 255) } else { self.fg };
+            let color = if idx == st.selected { sel_fg } else { fg };
             Self::draw_text(render, left + 10.0, baseline, &entry.text, &font, color);
             if let Some(detail) = entry.detail.first()
                 && !detail.is_empty() {
@@ -1508,7 +1534,7 @@ impl Code {
                     let avail = (left + popup_w - 8.0 - dx).max(0.0);
                     if avail > 12.0 {
                         let short = self.truncate_to_width(render, detail, avail);
-                        Self::draw_text(render, dx, baseline, &short, &font, Color::rgb(160, 172, 188));
+                        Self::draw_text(render, dx, baseline, &short, &font, muted);
                     }
                 }
         }
@@ -1558,9 +1584,20 @@ impl Code {
             return;
         }
         let font = Font::new(self.font_family.clone(), self.font_size);
-        let row_h = lh.max(18.0);
+        // 悬浮说明用比代码行更紧凑的行距，给有限的编辑区腾出更多可读列信息。
+        let row_h = (self.font_size + 5.0).max(14.0);
         let max_w = (self.width - 32.0).max(120.0);
-        let shown: Vec<String> = h.lines.iter().take(10)
+        let anchor_y = self.y + h.line as f32 * lh - self.scroll_y;
+        let below = anchor_y + lh;
+        let bottom = self.y + self.height - 2.0;
+        // 优先放悬浮行下方；下方不足则向上翻转，并按可用高度裁行数，避免卡片被编辑区裁切。
+        let (top, avail) = if bottom - below >= 100.0 || bottom - below >= anchor_y - self.y {
+            (below, bottom - below)
+        } else {
+            (self.y + 2.0, (anchor_y - self.y - 2.0).max(0.0))
+        };
+        let max_lines = ((avail - 8.0) / row_h).floor().clamp(1.0, 10.0) as usize;
+        let shown: Vec<String> = h.lines.iter().take(max_lines)
             .map(|s| self.truncate_to_width(render, s, max_w))
             .collect();
         if shown.is_empty() {
@@ -1571,20 +1608,17 @@ impl Code {
             .fold(0.0_f32, f32::max) + 20.0)
             .clamp(140.0, (self.width - 8.0).max(140.0));
         let card_h = shown.len() as f32 * row_h + 8.0;
-        let anchor_y = self.y + h.line as f32 * lh - self.scroll_y;
-        let mut top = anchor_y + lh;
-        if top + card_h > self.y + self.height {
-            top = (anchor_y - card_h).max(self.y + 2.0);
-        }
+        let top = top.min(bottom - card_h).max(self.y + 2.0);
         let left = (content_x + 4.0)
             .min(self.x + self.width - card_w - 2.0)
             .max(self.x + 2.0);
-        Self::draw_rect(render, left - 1.0, top - 1.0, card_w + 2.0, card_h + 2.0, Color::rgb(96, 120, 152));
-        Self::draw_rect(render, left, top, card_w, card_h, Color::rgb(34, 38, 46));
+        let (border, bg, _sel_bg, fg, muted, _sel_fg) = self.popup_palette();
+        Self::draw_rect(render, left - 1.0, top - 1.0, card_w + 2.0, card_h + 2.0, border);
+        Self::draw_rect(render, left, top, card_w, card_h, bg);
         for (i, line) in shown.iter().enumerate() {
             let row_top = top + 4.0 + i as f32 * row_h;
             let baseline = row_top + (row_h - self.font_size) * 0.5;
-            let color = if i == 0 { self.fg } else { Color::rgb(160, 172, 188) };
+            let color = if i == 0 { fg } else { muted };
             Self::draw_text(render, left + 10.0, baseline, line, &font, color);
         }
     }

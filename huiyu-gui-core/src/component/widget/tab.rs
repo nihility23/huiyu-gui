@@ -4685,6 +4685,14 @@ impl TabControl {
                         }
                         return Some(String::new());
                     }
+                    // 声明 `@click` 的非内置可点击页内子件（HLayout/Label/Image 等）：
+                    // 与顶层通用链、ScrollView 内容区同口径，按 child id 冒泡 Click。
+                    if *cid != 0
+                        && let Some(h) = self.find_click_handler_for_cid(*cid) {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Click, *cid).with_value(h));
+                            return Some(String::new());
+                        }
                 }
             }
         }
@@ -4790,6 +4798,22 @@ impl TabControl {
         }
         }
         out
+    }
+
+    /// 在主/副两栏当前选中页的 `cached_widgets` 中按 template_id 取 `@click` handler
+    /// （供页内非内置可点击件 HLayout/Label/Image 的通用兜底派发）。
+    fn find_click_handler_for_cid(&self, cid: u64) -> Option<String> {
+        for pane in [TabPane::Main, TabPane::Split] {
+            let pages = self.pane_pages(pane).borrow();
+            let Some(page) = pages.get(self.pane_index(pane)) else {
+                continue;
+            };
+            if let Some(cw) = page.cached_widgets.iter().find(|cw| cw.template_id == cid)
+                && let Some(h) = cw.click_handler.clone() {
+                    return Some(h);
+                }
+        }
+        None
     }
 
     ///  在主/副两栏当前选中页的 `cached_widgets` 中按几何匹配 Button，取其 `@click` handler。

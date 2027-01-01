@@ -3901,6 +3901,22 @@ impl ScrollView {
                     }
                     return Some(String::new());
                 }
+                // 声明 `@click` 的非内置可点击内容子件（HLayout/Label/Image 等）：
+                // 与顶层通用链同口径，按 template_id 冒泡 Click（value=handler 名）。
+                let tid = self.template_id_of(&widget_ptr);
+                if tid != 0 {
+                    let handler = self.cached_widgets.borrow().iter()
+                        .find(|cw| cw.template_id == tid)
+                        .and_then(|cw| cw.click_handler.clone());
+                    if let Some(h) = handler {
+                        self.mark_child_dirty(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
+                                .with_value(h),
+                        );
+                        return Some(String::new());
+                    }
+                }
             }
         None
     }

@@ -1469,11 +1469,7 @@ impl WidgetFactory {
         } else {
             None
         };
-        let handler_name = Self::resolve_handler_name(
-            event.child_handler.clone(),
-            routed,
-            value_handler,
-        )?;
+        let handler_name = Self::resolve_handler_name(event.child_handler.clone(), routed, value_handler)?;
         let view_ref = view_info.get_view_ref()?;
         Some((handler_name, view_ref))
     }

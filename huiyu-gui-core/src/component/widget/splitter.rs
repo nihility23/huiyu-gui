@@ -1797,7 +1797,11 @@ impl Splitter {
                 }
                 return true;
             }
-            // Label / Image 等：命中但不产生交互（吞掉点击）
+            // 声明了 `@click` 的其余面板子件（HLayout / Label / Image 等）：
+            // 与顶层通用链、Dialog/Drawer 同口径派发 Click，value=handler。
+            if let Some(h) = handler {
+                self.pending_events.push(Event::new(EventType::Click, cid).with_value(h));
+            }
             return true;
         }
         false

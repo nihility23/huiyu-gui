@@ -380,8 +380,6 @@ impl Dialog {
         if !self.is_visible {
             return None;
         }
-        tracing::warn!("[DIAG_DLG_CLICK] at=({mx},{my}) dlg=({},{},{},{})", self.x, self.y, self.width, self.height);
-
         self.is_pressed = true;
 
         // 检查关闭按钮区域（右上角 X，标题栏 chrome；`closable: false` 时禁用，放行给标题栏拖拽）
@@ -503,14 +501,6 @@ impl Dialog {
 
     /// 命中并分发内容子组件点击。返回 true 表示命中某个子件（无论是否关闭）。
     fn hit_content_child(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> bool {
-        tracing::warn!(
-            "[DIAG_DLG_IN] at=({mx},{my}) dlg=({},{},{},{}) n={} y_hits={:?}",
-            self.x, self.y, self.width, self.height, self.content_children.len(),
-            self.content_children.iter()
-                .filter(|d| self.y + d.base_y <= my && my <= self.y + d.base_y + d.h)
-                .map(|d| (d.id, d.tag.clone(), self.x + d.base_x, self.y + d.base_y, d.w, d.h, d.click_handler.clone()))
-                .collect::<Vec<_>>()
-        );
         // 先按矩形定位命中子件的索引（免锁），再只对命中者加锁分发
         let hit_idx = self.content_children.iter().position(|dc| {
             let cx = self.x + dc.base_x;
@@ -524,15 +514,6 @@ impl Dialog {
         let wp = self.content_children[idx].widget.clone();
         let handler = self.content_children[idx].click_handler.clone();
         let cid = self.content_children[idx].id;
-        tracing::warn!(
-            "[DIAG_DLG] hit id={cid} tag={} handler={handler:?} base=({},{}) size=({},{}) at=({mx},{my}) total={}",
-            self.content_children[idx].tag,
-            self.content_children[idx].base_x,
-            self.content_children[idx].base_y,
-            self.content_children[idx].w,
-            self.content_children[idx].h,
-            self.content_children.len()
-        );
         // 点击内容子件前先清除其它输入的聚焦态（同一时刻只有一个输入源）
         {
             if let Ok(w) = wp.lock() {
