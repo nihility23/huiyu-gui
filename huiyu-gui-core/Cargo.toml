@@ -8,6 +8,9 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
+# 阶段0瘦身：测试源码外迁至 core_tests/（原位 #[cfg(test)] include! 引用），
+# 不进入发布包；本地 cargo test 仍以原模块作用域运行全量断言。
+exclude = ["core_tests/**"]
 description = {workspace = true}
 readme = {workspace = true}
 keywords = {workspace = true}
