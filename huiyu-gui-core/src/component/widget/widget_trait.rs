@@ -13050,8 +13050,12 @@ impl WidgetRegistry {
                     let (wx, wy) = code.get_position();
                     let (ww, wh) = code.get_size();
                     if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
-                        // 只读代码视图纵向滚动：delta_y 正值=向上 → scroll_y 减小（内部已钳制 [0, max]）
-                        code.scroll_by(-delta_y);
+                        // 悬浮说明卡打开且指针在卡内、内容溢出时：滚轮滚卡片内容，
+                        // 不转发给编辑器（scroll_by 会收起悬浮卡）。
+                        if !code.hover_wheel_scroll(x, y, -delta_y) {
+                            // 只读代码视图纵向滚动：delta_y 正值=向上 → scroll_y 减小（内部已钳制 [0, max]）
+                            code.scroll_by(-delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }

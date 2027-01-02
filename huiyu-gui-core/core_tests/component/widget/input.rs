@@ -392,8 +392,9 @@ mod tests {
 
         let mut probe = CaretOrderProbe::new();
         inp.render(&mut probe);
-        // 文本原点 x = 10 + padding_left 6 + border 1 = 17，前缀 "A" 宽 8 ⇒ 光标 x = 25。
-        assert_eq!(probe.caret_rect, Some((25, 11, 2, 20)), "亮相位应画 2px 光标于正确字符间隙");
+        // 文本原点 x = 10 + padding_left 6 + border 1 = 17，前缀 "A" 宽 8 ⇒ 光标 x = 25；
+        // 竖直按字号居中：默认高 32 / 字号 12 ⇒ 光标 y = 5 + (32 - 14)/2 = 14、高 14。
+        assert_eq!(probe.caret_rect, Some((25, 14, 2, 14)), "亮相位应画 2px 光标于正确字符间隙");
         assert!(probe.caret_pos.unwrap() < probe.first_text_pos.unwrap(),
             "光标须在文本下层，不得覆盖字母像素");
 
@@ -526,5 +527,43 @@ mod edit_guard_tests {
         assert!(inp.editing, "同值早退不得把编辑闩抹掉");
         inp.set_attr("value", "李四");
         assert_eq!(inp.text, typed, "同值早退之后，陈旧值的覆盖照样该被拦住");
+    }
+
+    /// 紧凑输入框（20px 高 / 11px 字号）的光标按字号居中，不再被默认 6/6 内边距压成 8px：
+    /// 光标高度 ≥ 字号，上下余量对称，并与文本绘制 `text_y = (height - font_size)/2` 同中心。
+    #[test]
+    fn caret_vertical_bounds_centers_on_text_for_compact_input() {
+        let inp = Input {
+            x: 0.0,
+            y: 100.0,
+            width: 46.0,
+            height: 20.0,
+            font_size: 11.0,
+            ..Default::default()
+        };
+        let (y, h) = inp.caret_vertical_bounds();
+        assert!(h >= inp.font_size, "光标高度不得小于字号，实得 {h}");
+        assert!((y + h / 2.0 - (inp.y + inp.height / 2.0)).abs() < 0.01);
+        assert_eq!((y, h), (103.5, 13.0));
+        assert!(y >= inp.y && y + h <= inp.y + inp.height);
+
+        // 常规高度（26px）同样按字号居中，与旧口径 (6, 14) 接近、零回归
+        let normal = Input { height: 26.0, font_size: 11.0, ..inp };
+        assert_eq!(normal.caret_vertical_bounds(), (106.5, 13.0));
+    }
+
+    /// 文本原点与光标原点共同采用 `border_width.unwrap_or(1.0)`，
+    /// 自定义边框宽度时点击命中与绘制起点仍逐字一致。
+    #[test]
+    fn caret_text_origin_respects_border_width() {
+        let inp = Input {
+            x: 10.0,
+            y: 0.0,
+            width: 100.0,
+            height: 26.0,
+            border_width: Some(2.0),
+            ..Default::default()
+        };
+        assert_eq!(inp.dnd_text_origin_x(), 10.0 + inp.padding_left + 2.0);
     }
 }

@@ -1928,9 +1928,12 @@ impl Splitter {
                 return true;
             }
             if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                // 滑块正被拖拽时吞弃合成滚轮增量（门控同 Tree/TextArea），防 2 倍速
-                if !code.is_scrollbar_dragging {
-                    code.scroll_by(-delta_y);
+                // 悬浮说明卡打开且指针在卡内、内容溢出时优先滚卡片（scroll_by 会收起悬浮卡）。
+                if !code.hover_wheel_scroll(x, y, -delta_y) {
+                    // 滑块正被拖拽时吞弃合成滚轮增量（门控同 Tree/TextArea），防 2 倍速
+                    if !code.is_scrollbar_dragging {
+                        code.scroll_by(-delta_y);
+                    }
                 }
                 return true;
             }

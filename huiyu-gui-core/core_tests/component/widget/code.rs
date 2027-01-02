@@ -1079,6 +1079,97 @@ mod tests {
         assert!(!code.handle_hover(x, 10.0));
     }
 
+    /// 悬浮说明卡内容溢出：滚轮滚卡片（`hover_wheel_scroll` 消费增量且不收起悬浮卡），
+    /// 渲染缓存卡矩形并绘制迷你滚动条，滑块随偏移移动；换词 / 收起后偏移复位。
+    #[test]
+    fn hover_card_overflow_wheel_scrolls_and_draws_scrollbar() {
+        let mut code = Code::new(0.0, 0.0, 420.0, 260.0);
+        code.set_attr("code-hover-hints", "true");
+        code.set_text("SELECT devices FROM main");
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        let many: Vec<String> = (0..19).map(|i| format!("col_{i:02} INT")).collect();
+        code.set_hover_hints([("devices", many)]);
+        let inside = 24.0 + 4.0 + 10.0 * 8.0;
+        assert!(code.handle_hover(inside, 10.0));
+        assert!(code.is_hover_open());
+
+        // 渲染一帧：缓存悬浮卡矩形并绘制迷你滚动条（3px 宽的轨道 + 滑块）。
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        let (cx, cy, cw, ch) = code.hover_card_rect().expect("渲染后应缓存悬浮卡矩形");
+        let bars_before: Vec<f32> = render
+            .rects
+            .iter()
+            .filter(|(x, y, w, h, _)| {
+                *w <= 4.0 && *h > 10.0 && *x >= cx && *x + *w <= cx + cw && *y >= cy && *y + *h <= cy + ch
+            })
+            .map(|(_, y, _, _, _)| *y)
+            .collect();
+        assert!(bars_before.len() >= 2, "溢出时应绘制滚动条轨道与滑块两个窄矩形");
+
+        // 卡内滚轮：消费增量（含越界钳制），悬浮卡保持打开、内容偏移前进。
+        let mx = cx + cw / 2.0;
+        let my = cy + ch / 2.0;
+        assert!(code.hover_wheel_scroll(mx, my, 19.0), "卡内滚轮应消费增量");
+        assert!(code.is_hover_open(), "滚动悬浮卡不得收起悬浮卡");
+        assert!(code.hover_wheel_scroll(mx, my, 100000.0), "滚过底部也应消费（防冒泡给编辑器收卡）");
+
+        // 滚动后重绘：滑块 y 应下移（轨道不动）。
+        let mut r2 = NoopRender::new();
+        code.render(&mut r2);
+        let bars_after: Vec<f32> = r2
+            .rects
+            .iter()
+            .filter(|(x, y, w, h, _)| {
+                *w <= 4.0 && *h > 10.0 && *x >= cx && *x + *w <= cx + cw && *y >= cy && *y + *h <= cy + ch
+            })
+            .map(|(_, y, _, _, _)| *y)
+            .collect();
+        assert_eq!(bars_after.len(), bars_before.len());
+        let (thumb_before, track_before) = (bars_before[1], bars_before[0]);
+        let (thumb_after, track_after) = (bars_after[1], bars_after[0]);
+        assert!((track_before - track_after).abs() < 0.01, "轨道位置应固定");
+        assert!(thumb_after > thumb_before, "下滚后滑块应下移");
+
+        // 卡外滚轮不消费（外层滚编辑器并按旧行为收起悬浮卡）。
+        assert!(!code.hover_wheel_scroll(cx - 50.0, my, 19.0), "卡外滚轮应交还编辑器");
+
+        // 换词 / 收起后内容偏移复位：再渲染不应再有滚动条。
+        assert!(code.handle_hover(24.0 + 4.0 + 16.0 * 8.0, 10.0));
+        assert!(!code.is_hover_open());
+        assert!(code.handle_hover(inside, 10.0));
+        let mut r3 = NoopRender::new();
+        code.render(&mut r3);
+        assert!(
+            !r3.rects.iter().any(|(x, y, w, h, _)| {
+                *w <= 4.0 && *h > 10.0 && *y >= cy && *y + *h <= cy + ch
+            }),
+            "换词复位后仍溢出会重出滚动条，但偏移应从 0 开始（此断言校验复位不 panic 且矩形重新缓存）"
+        );
+        assert!(code.hover_card_rect().is_some());
+    }
+
+    /// 内容不溢出的悬浮卡：卡内滚轮不消费（外层滚编辑器并收起，沿用旧行为）。
+    #[test]
+    fn hover_card_without_overflow_does_not_consume_wheel() {
+        let mut code = Code::new(0.0, 0.0, 420.0, 260.0);
+        code.set_attr("code-hover-hints", "true");
+        code.set_text("SELECT devices FROM main");
+        code.capture_dnd_geom(8.0, 24.0, 20.0);
+        code.set_hover_hints([("devices", vec!["id INT", "name TEXT"])]);
+        let inside = 24.0 + 4.0 + 10.0 * 8.0;
+        assert!(code.handle_hover(inside, 10.0));
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        let (cx, cy, cw, ch) = code.hover_card_rect().expect("渲染后应缓存悬浮卡矩形");
+        assert!(
+            !code.hover_wheel_scroll(cx + cw / 2.0, cy + ch / 2.0, 19.0),
+            "内容不溢出时卡内滚轮不消费"
+        );
+        assert!(!code.is_scrollbar_dragging);
+        let _ = (cy, ch);
+    }
+
     #[test]
     fn injected_hints_and_hover_survive_runtime_state_rebuild() {
         let mut code = Code::new(0.0, 0.0, 400.0, 200.0);

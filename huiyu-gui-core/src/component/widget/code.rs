@@ -723,6 +723,12 @@ pub struct Code {
     completion: Option<CompletionState>,
     /// 悬浮说明卡当前状态；`None` = 未显示。
     hover: Option<CodeHoverState>,
+    /// 悬浮说明卡内容滚动偏移（逻辑像素，正值=内容上移）。仅在说明行数超出
+    /// 卡片可视行数（滚轮滚动卡片）时可非零；换词 / 收起时复位 0。
+    hover_scroll: f32,
+    /// 渲染期缓存的悬浮卡屏幕矩形 `(x, y, w, h)`，供滚轮命中判定（用 `Cell`：
+    /// 渲染路径只有 `&self`）。未显示或未渲染时为 `None`。
+    hover_card_rect: std::cell::Cell<Option<(f32, f32, f32, f32)>>,
     /// 撤销栈（栈顶 = 最近一次编辑前的状态），上限 256 条。
     undo_stack: Vec<CodeSnapshot>,
     /// 重做栈（栈顶 = 最近一次被撤销的状态）。
@@ -789,6 +795,8 @@ impl Code {
             hover_hints: HashMap::new(),
             completion: None,
             hover: None,
+            hover_scroll: 0.0,
+            hover_card_rect: std::cell::Cell::new(None),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             history_lock: false,
@@ -1188,9 +1196,11 @@ impl Code {
         self.close_hover();
     }
 
-    /// 收起悬浮说明卡。
+    /// 收起悬浮说明卡（同步复位卡片内容滚动偏移与缓存矩形）。
     pub fn close_hover(&mut self) {
         self.hover = None;
+        self.hover_scroll = 0.0;
+        self.hover_card_rect.set(None);
     }
 
     /// 悬浮说明卡是否可见（供测试与宿主查询）。
@@ -1208,6 +1218,12 @@ impl Code {
         self.hover.as_ref().map(|h| (h.word.clone(), h.lines.clone()))
     }
 
+    /// 悬浮说明卡最近一次渲染的屏幕矩形 `(x, y, w, h)`（供宿主叠加层命中判定；
+    /// 未显示或尚未渲染时为 `None`）。
+    pub fn hover_card_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.hover_card_rect.get()
+    }
+
     /// 按鼠标位置只读取词并展示注入的悬浮说明；不改动真实光标。
     /// 返回是否发生「显示 / 换词 / 收起」跃变（宿主据此标脏）。
     pub fn handle_hover(&mut self, x: f32, y: f32) -> bool {
@@ -1216,6 +1232,33 @@ impl Code {
             return false;
         }
         self.hover = next;
+        // 换词 / 收起跃变时复位卡片内容滚动偏移：新卡从顶部展示。
+        self.hover_scroll = 0.0;
+        true
+    }
+
+    /// 悬浮说明卡行高（与 [`Self::render_hover`] 同口径：字号 +5，下限 14）。
+    fn hover_row_h(&self) -> f32 {
+        (self.font_size + 5.0).max(14.0)
+    }
+
+    /// 滚轮滚动悬浮说明卡：指针在卡内且说明行数超出可视行数时**消费**增量（恒返回
+    /// `true`，含滚到边界后——避免冒泡给编辑器 `scroll_by` 把悬浮卡收掉），外层不得
+    /// 再转发编辑器滚动。`delta` 语义与 [`Self::scroll_by`] 一致：正值 = 内容向上滚。
+    pub fn hover_wheel_scroll(&mut self, x: f32, y: f32, delta: f32) -> bool {
+        let Some(h) = self.hover.as_ref() else { return false };
+        let Some((cx, cy, cw, ch)) = self.hover_card_rect.get() else { return false };
+        if x < cx || x > cx + cw || y < cy || y > cy + ch {
+            return false;
+        }
+        let row_h = self.hover_row_h();
+        let list_h = ch - 8.0;
+        let content_h = h.lines.len() as f32 * row_h;
+        if content_h <= list_h + 0.5 {
+            return false;
+        }
+        let max_off = (content_h - list_h).max(0.0);
+        self.hover_scroll = (self.hover_scroll + delta).clamp(0.0, max_off);
         true
     }
 
@@ -1578,26 +1621,37 @@ impl Code {
     }
 
     /// 在悬浮词所在行下方绘制注入的说明卡（内容裁剪之外；空间不足向上翻转）。
+    /// 说明行数超出可视行数时卡片定高并绘制迷你滚动条，滚轮经
+    /// [`Self::hover_wheel_scroll`] 滚动内容（`hover_scroll` 偏移）。
     fn render_hover(&self, render: &mut dyn Render, lh: f32, content_x: f32) {
+        self.hover_card_rect.set(None);
         let Some(h) = self.hover.as_ref() else { return };
         if !self.hover_hints_enabled || self.is_completion_open() {
             return;
         }
         let font = Font::new(self.font_family.clone(), self.font_size);
         // 悬浮说明用比代码行更紧凑的行距，给有限的编辑区腾出更多可读列信息。
-        let row_h = (self.font_size + 5.0).max(14.0);
+        let row_h = self.hover_row_h();
         let max_w = (self.width - 32.0).max(120.0);
         let anchor_y = self.y + h.line as f32 * lh - self.scroll_y;
         let below = anchor_y + lh;
         let bottom = self.y + self.height - 2.0;
-        // 优先放悬浮行下方；下方不足则向上翻转，并按可用高度裁行数，避免卡片被编辑区裁切。
+        // 优先放悬浮行下方；下方不足则向上翻转，并按可用高度裁可视行数，避免卡片被编辑区裁切。
         let (top, avail) = if bottom - below >= 100.0 || bottom - below >= anchor_y - self.y {
             (below, bottom - below)
         } else {
             (self.y + 2.0, (anchor_y - self.y - 2.0).max(0.0))
         };
         let max_lines = ((avail - 8.0) / row_h).floor().clamp(1.0, 10.0) as usize;
-        let shown: Vec<String> = h.lines.iter().take(max_lines)
+        // 内容溢出：卡片定高为可视行数（滚轮滚动内容，高度不随偏移抖动），右侧留滚动条车道。
+        let overflow = h.lines.len() > max_lines;
+        let bar_lane = if overflow { 8.0 } else { 0.0 };
+        let start = if overflow {
+            ((self.hover_scroll / row_h).floor() as usize).min(h.lines.len() - 1)
+        } else {
+            0
+        };
+        let shown: Vec<String> = h.lines.iter().skip(start).take(max_lines)
             .map(|s| self.truncate_to_width(render, s, max_w))
             .collect();
         if shown.is_empty() {
@@ -1605,9 +1659,13 @@ impl Code {
         }
         let card_w = (shown.iter()
             .map(|s| render.get_text_width_font(s, self.font_size, &self.font_family, false, false))
-            .fold(0.0_f32, f32::max) + 20.0)
+            .fold(0.0_f32, f32::max) + 20.0 + bar_lane)
             .clamp(140.0, (self.width - 8.0).max(140.0));
-        let card_h = shown.len() as f32 * row_h + 8.0;
+        let card_h = if overflow {
+            max_lines as f32 * row_h + 8.0
+        } else {
+            shown.len() as f32 * row_h + 8.0
+        };
         let top = top.min(bottom - card_h).max(self.y + 2.0);
         let left = (content_x + 4.0)
             .min(self.x + self.width - card_w - 2.0)
@@ -1621,6 +1679,19 @@ impl Code {
             let color = if i == 0 { fg } else { muted };
             Self::draw_text(render, left + 10.0, baseline, line, &font, color);
         }
+        if overflow {
+            // 迷你滚动条：轨道贴卡右内缘，滑块按可视/内容行数比例落位（最低 16px）。
+            let content_h = h.lines.len() as f32 * row_h;
+            let list_h = card_h - 8.0;
+            let track_x = left + card_w - 6.0;
+            let track_y = top + 4.0;
+            let thumb_h = (list_h * list_h / content_h).clamp(16.0, list_h);
+            let t = if content_h > list_h { self.hover_scroll / (content_h - list_h) } else { 0.0 };
+            let thumb_y = track_y + (list_h - thumb_h) * t.clamp(0.0, 1.0);
+            Self::draw_rect(render, track_x, track_y, 3.0, list_h, border);
+            Self::draw_rect(render, track_x, thumb_y, 3.0, thumb_h, muted);
+        }
+        self.hover_card_rect.set(Some((left, top, card_w, card_h)));
     }
 
     /// 按字体真实测宽截断单行，防止悬浮/补全说明溢出浮层。

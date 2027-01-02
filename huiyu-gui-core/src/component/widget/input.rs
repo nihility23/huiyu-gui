@@ -585,7 +585,7 @@ impl Input {
     }
 
     pub fn update_scroll_offset(&mut self, render: &dyn huiyu_gui_graphics::render::Render) {
-        let border_width = 1.0f32;
+        let border_width = self.border_width.unwrap_or(1.0);
         let visible_width = self.width - self.padding_left - self.padding_right - 2.0 * border_width;
         
         if visible_width <= 0.0 {
@@ -715,13 +715,27 @@ impl Input {
         true
     }
 
+    /// 光标 / 选区竖直几何：与文本绘制 `text_y = y + (height - font_size) / 2`
+    /// 同源，按字号上下各留 1px 并在控件内垂直居中。
+    ///
+    /// 旧口径直接用 `padding_top/bottom`（默认各 6px）裁高度：26/28px 的常规输入框尚可，
+    /// 但 20px 高的紧凑输入框（如「每页条数」）光标只剩 8px，且比数字字形上缘偏高，
+    /// 视觉上像光标位置错位。改为按字号居中后，所有高度的输入框光标均与文字对齐。
+    pub fn caret_vertical_bounds(&self) -> (f32, f32) {
+        let h = (self.font_size + 2.0)
+            .min((self.height - 2.0).max(1.0))
+            .max(1.0);
+        let y = self.y + (self.height - h) / 2.0;
+        (y, h)
+    }
+
     /// 返回当前光标（含 IME 合成串右缘）在**窗口逻辑坐标**下的矩形
     /// `(x, y, w, h)`，供上报 OS 输入法候选窗定位（`set_ime_cursor_area`）。
     ///
     /// 几何口径与 [`Input::render_cursor`] 逐字一致——同一处光标的绘制位即候选窗锚点：
     /// 文本原点减去横向滚动，加上光标前缀宽，再叠上正在组字的 preedit 宽（候选窗应贴在合成串之后）。
     pub fn ime_cursor_area(&self, render: &dyn huiyu_gui_graphics::render::Render) -> (f32, f32, f32, f32) {
-        let border_width = 1.0f32;
+        let border_width = self.border_width.unwrap_or(1.0);
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         let mut cursor_x = if self.text.is_empty() {
             text_x
@@ -731,13 +745,12 @@ impl Input {
         if let Some(ref preedit) = self.ime_preedit {
             cursor_x += render.get_text_width(preedit, self.font_size);
         }
-        let y = self.y + self.padding_top;
-        let h = (self.height - self.padding_top - self.padding_bottom).max(1.0);
+        let (y, h) = self.caret_vertical_bounds();
         (cursor_x, y, 2.0, h)
     }
 
     pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
-        let border_width = 1.0f32;
+        let border_width = self.border_width.unwrap_or(1.0);
         let text_start_x = self.x + self.padding_left + border_width;
         let relative_x = click_x - text_start_x + self.scroll_offset;
         
@@ -894,7 +907,7 @@ impl Input {
     /// 文本原点屏幕绝对 x（含当前横向滚动）——与 `set_cursor_from_click` 同一几何口径
     /// （边框按固定 1.0 计，保持与既有点击定位/光标绘制一致）。
     fn dnd_text_origin_x(&self) -> f32 {
-        self.x + self.padding_left + 1.0 - self.scroll_offset
+        self.x + self.padding_left + self.border_width.unwrap_or(1.0) - self.scroll_offset
     }
 
     /// 用缓存把屏幕 x 反算成光标 char 索引（最近边界归属）；缓存未就绪返回 `None`。
@@ -934,11 +947,12 @@ impl Input {
         let origin = self.dnd_text_origin_x();
         let at = |i: usize| origin + cache.get(i).copied().unwrap_or_else(|| cache.last().copied().unwrap_or(0.0));
         let (x1, x2) = (at(mn), at(mx));
+        let (y, h) = self.caret_vertical_bounds();
         Some((
             x1.min(x2),
-            self.y + self.padding_top,
+            y,
             (x2 - x1).max(1.0),
-            (self.height - self.padding_top - self.padding_bottom).max(1.0),
+            h,
         ))
     }
 
@@ -1350,11 +1364,12 @@ impl Input {
             let before_width = render.get_text_width(&before_selection, self.font_size);
             let selection_width = render.get_text_width(&selection_text, self.font_size);
             
+            let (caret_y, caret_h) = self.caret_vertical_bounds();
             let sel_rect = Rectangle {
                 x: (text_x + before_width) as i32,
-                y: (self.y + self.padding_top) as i32,
+                y: caret_y as i32,
                 width: selection_width as i32,
-                height: (self.height - self.padding_top - self.padding_bottom) as i32,
+                height: caret_h as i32,
                 radius: None,
             };
             let sel_draw_attr = DrawAttr {
@@ -1614,7 +1629,7 @@ impl Input {
             return;
         }
 
-        let border_width = 1.0f32;
+        let border_width = self.border_width.unwrap_or(1.0);
         let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
         
         let mut cursor_x = if self.text.is_empty() {
@@ -1628,11 +1643,12 @@ impl Input {
             cursor_x += render.get_text_width(preedit, self.font_size);
         }
         
+        let (caret_y, caret_h) = self.caret_vertical_bounds();
         let cursor_rect = Rectangle {
             x: cursor_x as i32,
-            y: (self.y + self.padding_top) as i32,
+            y: caret_y as i32,
             width: 2,
-            height: (self.height - self.padding_top - self.padding_bottom) as i32,
+            height: caret_h as i32,
             radius: None,
         };
         
