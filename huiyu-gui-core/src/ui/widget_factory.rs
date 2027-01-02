@@ -478,8 +478,11 @@ pub struct ViewInfo {
     pub view_name: String,
     /// UI 布局名称
     pub ui_name: String,
-    /// 解析后的组件树
+    /// 解析后的组件树（运行期会被布局绑定 / Repeater 展开逐轮烘值）
     pub components: Vec<Component>,
+    /// 视图首次解析时的原始组件树（未经布局绑定与 Repeater 烘值）。
+    /// 供浮层宿主（Dialog 等）在显式打开时重建内容子件，避免把上一轮展开的字面值带入新一轮。
+    pub original_components: Vec<Component>,
     /// 布局计算结果列表
     pub layout_results: Vec<LayoutResult>,
     /// 组件注册表
@@ -620,10 +623,17 @@ pub struct ViewInfo {
 impl ViewInfo {
     /// 创建新的视图信息（基础版本）
     pub fn new(id: ViewId, view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, widget_registry: Arc<Mutex<WidgetRegistry>>) -> Self {
+        // 此刻的 `components` 已过构建期结构性 pass、尚未被 Repeater 展开或布局绑定烘值：
+        // 正是 Dialog 显式打开时重建内容子件所需的原始 DSL 模板。
+        // 同步把其中的 Dialog 宿主按主注册表 id 登记到 registry，复用弹框时不会带入上一轮字面值。
+        if let Ok(mut reg) = widget_registry.try_lock() {
+            reg.set_original_components(&components);
+        }
         Self {
             id,
             view_name,
             ui_name,
+            original_components: components.clone(),
             components,
             layout_results,
             widget_registry,
@@ -830,6 +840,7 @@ impl Clone for ViewInfo {
             id: self.id,
             view_name: self.view_name.clone(),
             ui_name: self.ui_name.clone(),
+            original_components: self.original_components.clone(),
             components: self.components.clone(),
             layout_results: self.layout_results.clone(),
             widget_registry: self.widget_registry.clone(),

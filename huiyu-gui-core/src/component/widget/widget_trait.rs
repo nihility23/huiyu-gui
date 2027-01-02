@@ -1268,6 +1268,11 @@ pub struct WidgetRegistry {
     /// 结合主注册表实际建件情况现算焦点链，故 Tab 每次按键都拿到最新链（重建件后自动反映）。
     /// 只作源树只读快照、不参与渲染/命中，不改既有 widget 生命周期。
     focus_source: Vec<Component>,
+    /// 视图首次解析时（未经 Repeater 展开 / 布局绑定烘值）的 Dialog 宿主模板列表。
+    /// 由 `ViewInfo::new` 在建件完成后登记；显式显示弹框前按 DSL `id` / `name` 反查主注册表
+    /// widget id 并刷新 `Dialog::content_host`，避免复用同一弹框时残留上一轮烘入的字面值。
+    /// 不随 `clear()` 清空。
+    original_dialog_templates: Vec<Component>,
     ///  **中心焦点指针**：当前拥有键盘焦点的 widget id（`None`=无）。
     /// 与逐件 `is_focused` 取并集：文本件仍需自身 `is_focused` 才能编辑，本指针则统一驱动
     /// Tab 遍历起点、通用焦点环绘制与浮层焦点归还。写入点：Tab 遍历、[`Self::clear_base_layer_focus_and_hover`]
@@ -2101,6 +2106,7 @@ impl WidgetRegistry {
             stop_propagation_config: HashMap::new(),
             badge_mark_widget_ids: RefCell::new(Vec::new()),
             focus_source: Vec::new(),
+            original_dialog_templates: Vec::new(),
             focused_id: None,
             focus_from_keyboard: false,
             modal_stack: Vec::new(),
@@ -2133,6 +2139,22 @@ impl WidgetRegistry {
         self.state_base_values = c.host_base;
         // 剪掉不再声明状态的宿主之上一激活态（仍声明者保留）。
         self.active_state.retain(|host, _| self.visual_states.contains_key(host));
+    }
+
+    /// 登记视图首次解析时（未经 Repeater 展开 / 布局绑定烘值）的原始组件树中的 Dialog 宿主，
+    /// 供显式显示弹框前刷新 `Dialog::content_host`。只摘 Dialog，避免全树双份常驻。
+    pub(crate) fn set_original_components(&mut self, original: &[Component]) {
+        fn walk(nodes: &[Component], out: &mut Vec<Component>) {
+            for c in nodes {
+                if c.tag == "Dialog" {
+                    out.push(c.clone());
+                }
+                walk(&c.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(original, &mut out);
+        self.original_dialog_templates = out;
     }
 
     /// 动态片段（`update_region`）局部装载后的状态声明合并。
@@ -11486,6 +11508,11 @@ impl WidgetRegistry {
                     if splitter.handle_content_code_hover(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
+                    // 通用单元格 Tooltip 下钻面板内 Table（含嵌套 Splitter）：
+                    // 悬停行/列或截断文本浮层跃变时标脏宿主重绘。
+                    if splitter.handle_content_table_hover(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                     // 回收嵌套层/面板内子件移动中冒泡的 @input（内层条拖拽走本路径）
                     events.extend(splitter.take_pending_events());
                 }
@@ -12147,8 +12174,6 @@ impl WidgetRegistry {
     }
 
     fn handle_key_event_inner(&mut self, key: &str, mods: crate::event::KeyMods) -> Vec<Event> {
-        
-        
         let mut events = Vec::new();
 
         // =====  模态焦点域协调：按键入口先按各浮层当前 is_visible 对齐模态栈 =====
@@ -13037,6 +13062,15 @@ impl WidgetRegistry {
                     if x >= table.x && x <= table.x + table.width && y >= table.y && y <= table.y + table.height {
                         table.handle_mouse_dbclick(x, y);
                         self.dirty_widgets.insert(*id);
+                        // 通用 `@doubleclick`：表头带报 `-1,col`，数据行报 `row,col`；
+                        // Table 自身进入内联编辑时不派发，避免宿主重复处理。可编辑提交仍由
+                        // 下方 `take_last_committed` → `@change` 承接。
+                        if !table.is_editing()
+                            && let Some((row, col)) = table.hit_cell_at(x, y) {
+                                let row_s = row.map(|r| r.to_string()).unwrap_or_else(|| "-1".into());
+                                events.push(Event::new(EventType::DoubleClick, *id)
+                                    .with_value(format!("{row_s},{col}")));
+                            }
                     }
                     if let Some((row, field, value)) = table.take_last_committed() {
                         events.push(Event::new(EventType::Change, *id)
@@ -16526,8 +16560,36 @@ impl WidgetRegistry {
         false
     }
 
+    /// 显式显示 Dialog 前按最新模板重建内容子件，再注册 Overlay。
+    /// 仅用于真正「打开弹框」的入口；整树重建后的 `apply_runtime_states` 走
+    /// `show_host_create_overlay`，不经过本方法，故不会覆盖刚重放的模型绑定值。
+    fn rebuild_dialog_content_for_show(&mut self, id: u64) {
+        use huiyu_gui_ui::tree::tokenizer::AttrValue;
+        // 找未烘值的原始 Dialog 模板：DSL `id:` 走 dsl_index，只有 `name:` 时按名反查。
+        // 不可直接拿 `ViewInfo.components` / `content_host`，那两处可能已被 Repeater 展开
+        // 或布局绑定烘成上一轮字面值（表现为复用弹框时输入框残留上次输入）。
+        let template = self.original_dialog_templates.iter().find(|c| {
+            if let Some(AttrValue::String(dsl_id)) = c.attributes.get("id") {
+                self.dsl_index.get(dsl_id).copied() == Some(id)
+            } else if let Some(AttrValue::String(name)) = c.attributes.get("name") {
+                self.find_dialog_id_by_name(name) == Some(id)
+            } else {
+                false
+            }
+        }).cloned();
+        if let Some(widget) = self.widgets.get(&id)
+            && let Ok(mut w) = widget.lock()
+                && let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
+                    if let Some(host) = &template {
+                        dialog.set_content_template(host);
+                    }
+                    dialog.rebuild_content();
+                }
+    }
+
     /// 显示 Dialog（注册 Overlay）
     pub fn show_dialog(&mut self, id: u64) {
+        self.rebuild_dialog_content_for_show(id);
         let mut overlay_entry = None;
         if let Some(widget) = self.widgets.get(&id)
             && let Ok(mut w) = widget.lock()
@@ -16580,6 +16642,7 @@ impl WidgetRegistry {
     /// 类型不匹配（id 不是浮层宿主）时静默 no-op。供 `{{visible}}` 绑定拦截臂按统一口径代发，
     /// 不再逐类型枚举（原先只认 FloatLayout/SpeedDial，Dialog 写了就是假口径）。
     pub fn show_overlay_host(&mut self, id: u64) {
+        self.rebuild_dialog_content_for_show(id);
         let mut entry = None;
         if let Some(widget) = self.widgets.get(&id)
             && let Ok(mut w) = widget.lock() {
@@ -20988,6 +21051,19 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 );
             }
 
+            // 行拖开关：`row-draggable: false` 仅保留表头列拖换序 / 列宽拖拽，
+            // 不让数据行拖出「整行宽度的快照幽灵」盖住其他面板（默认 true，零回归）。
+            // 与 `selectable` 同口径覆盖 Bool / Number / String 三种 DSL 字面量。
+            match component.attributes.get("row-draggable") {
+                Some(AttrValue::Bool(b)) => table.row_draggable = *b,
+                Some(AttrValue::Number(n, _)) => table.row_draggable = *n != 0.0,
+                Some(AttrValue::String(s)) => {
+                    let t = s.trim().to_ascii_lowercase();
+                    table.row_draggable = !matches!(t.as_str(), "false" | "0" | "off" | "no");
+                }
+                _ => {}
+            }
+
             // 单元格合并：`span-method: "注册名"`，名字对应 register_table_span_method 登记的纯函数
             if let Some(name) = get_attr_string(component, "span-method") {
                 table.span_method = Some(name);
@@ -21463,12 +21539,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、内置按钮（若有）之上，
             // 左右各留 PAD。子件由 Dialog 内部手动布局、持有并在 Overlay 内渲染（不进主注册表）。
             {
-                const PAD: f32 = 20.0;
-                let cx = layout.x + PAD;
-                let cy = layout.y + dialog.title_bar_height;
-                let cw = (layout.width - 2.0 * PAD).max(0.0);
-                let reserved_bottom = if dialog.show_buttons { dialog.button_area_height } else { PAD };
-                let ch = (layout.height - dialog.title_bar_height - reserved_bottom).max(0.0);
+                let (cx, cy, cw, ch) = dialog.content_area_rect();
                 if !component.children.is_empty() {
                     dialog.build_content_children(component, cx, cy, cw, ch);
                 }
@@ -25930,6 +26001,31 @@ mod drag_ghost_snapshot_tests {
         let g = plain.drag_ghost.as_ref().expect("无渲染器也应建幽灵");
         assert!(g.snapshot.is_none(), "无渲染器时不该有快照（退卡片）");
         assert!(g.size().0 > 0.0 && g.size().1 > 0.0, "卡片形态仍须有可见面积");
+    }
+
+    /// 结果表在「列右缘调宽热区」起拖时不得退化为整块 Table 快照幽灵
+    ///（实测该幽灵会把整张结果表放大叠在左栏与操作栏上）；表头本体列序拖拽不受影响。
+    #[test]
+    fn draggable_table_resize_hotzone_does_not_build_whole_table_ghost() {
+        use crate::component::widget::table::{Table, TableColumn};
+        let mut reg = WidgetRegistry::new();
+        reg.set_window_size(400.0, 300.0);
+        let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.push_column(TableColumn::new("name", "NAME", 100.0));
+        t.push_column(TableColumn::new("kind", "KIND", 100.0));
+        t.set_data(vec!["devices".to_string(), "readings".to_string()]);
+        reg.insert(9, Arc::new(Mutex::new(Box::new(t) as Box<dyn Widget>)));
+        reg.set_drag_caps(9, true, true);
+        let render = red_frame();
+
+        reg.drag_begin_at_with_render(100.0, 10.0, &render);
+        assert!(reg.drag_ghost.is_none(), "调宽热区不应产生整表快照幽灵");
+        assert_eq!(reg.drag_source(), None, "调宽热区不应进入待拖");
+
+        reg.drag_begin_at_with_render(50.0, 10.0, &render);
+        assert!(reg.drag_ghost.is_some(), "表头本体仍应正常起列序拖拽");
     }
 
     /// 影像是否真的随光标落到新位置：先把源抠成快照，再把光标挪到别处，
@@ -31142,5 +31238,60 @@ mod advice_63_tests {
             Some(BgSource::Explicit(c)) if c.red == 0x16 && c.green == 0x1c && c.blue == 0x28),
             "多层宿主内的 Label 继承底色应同步为暗色板");
         crate::ui::style_sheet::set_style_tokens(StyleTokens::new());
+    }
+
+    /// 复用同一 Dialog 时，显式打开必须按「未烘值原始模板」重建内容子件：
+    /// 不能拿 `ViewInfo.components` / 上一轮 `content_host` 里已被 Repeater 展开烘入的字面值，
+    /// 否则「新增行 → 填值 → 取消 → 编辑行 → 取消 → 新增行」会残留上一轮输入框内容。
+    #[test]
+    fn show_dialog_rebuilds_from_original_unbaked_template() {
+        use crate::component::widget::dialog::Dialog;
+        use crate::component::widget::input::Input;
+        fn px(v: f32) -> AttrValue { AttrValue::Number(v, Some("px".into())) }
+
+        // 原始 DSL 模板：Input 的 value 仍为 {{value}} 插值
+        let mut input = Component::new("Input".to_string());
+        input.id = 9202;
+        input.attributes.insert("value".to_string(), AttrValue::Interpolation("value".to_string()));
+        input.attributes.insert("height".to_string(), px(34.0));
+        let mut original = Component::new("Dialog".to_string());
+        original.attributes.insert("id".to_string(), AttrValue::String("row_dialog".to_string()));
+        original.children.push(input);
+
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 340.0, "行数据");
+        let (cx, cy, cw, ch) = d.content_area_rect();
+        d.build_content_children(&original, cx, cy, cw, ch);
+        d.show();
+
+        // 模拟上一轮 Repeater 展开把 {{value}} 烘成字面值的宿主
+        let mut baked = original.clone();
+        baked.children[0].attributes.insert("value".to_string(), AttrValue::String("D-001".to_string()));
+        d.hide();
+        d.build_content_children(&baked, cx, cy, cw, ch);
+        d.hide();
+        let input_text = |d: &Dialog| -> Option<String> {
+            let w = d.find_widget_by_id(9202)?;
+            let w = w.lock().unwrap();
+            w.as_any().downcast_ref::<Input>().map(|i| i.text.clone())
+        };
+        assert_eq!(input_text(&d).as_deref(), Some("D-001"), "前提：已烘值宿主带入上一轮输入");
+
+        let mut reg = WidgetRegistry::new();
+        reg.set_original_components(std::slice::from_ref(&original));
+        reg.register_dsl_id("row_dialog", 9201);
+        reg.insert(9201, Arc::new(Mutex::new(Box::new(d) as Box<dyn Widget>)));
+        reg.show_dialog(9201);
+
+        let w = reg.get(9201).unwrap();
+        let w = w.lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dialog>().unwrap();
+        assert!(d.is_visible);
+        let host_val = match d.content_host.as_ref().unwrap().children[0].attributes.get("value") {
+            Some(AttrValue::Interpolation(f)) => f.as_str(),
+            other => panic!("应按原始未烘值模板重建，实得 {other:?}"),
+        };
+        assert_eq!(host_val, "value");
+        assert_ne!(input_text(d).as_deref(), Some("D-001"),
+            "重建后的 Input 不得残留上一轮烘入的 D-001；插值属性在显式显示后由绑定重放推入当前模型值");
     }
 }

@@ -1727,19 +1727,38 @@ impl TinySkiaRender {
     }
 
     /// 该全局序号的图元是否应被本帧滚动 blit 压制：序号在 blit 排队前沿之前，
-    /// 且其包围盒与 blit 的源区或目标区相交。包围盒取不到（`None`）时保守放行——
-    /// 压制只用于「跳过冗余重画」，宁可多画一次也不能误删必要落笔。
+    /// 且与 blit 的源区或目标区相交。
+    ///
+    /// 有精确包围盒（矩形/圆/线/图片等）时按二维矩形相交判定；文本图元没有通用包围盒，
+    /// 改用 [`Self::shape_device_y_span`] 给出的**精确物理行区间**判定纵向相交、水平方向
+    /// 保守放行（宁可多压一次也不能漏掉必要落笔）。
+    ///
+    /// 为什么文本必须与背景对称压制：滚动帧里祖先面板的旧不透明背景矩形被压制后，
+    /// 若滚动区之外的文本（工具栏/代码区）仍被放行，就会在持久画布上反复与上一帧的
+    /// 抗锯齿字形做 source-over 合成，边缘逐帧变深、肉眼可见「文字一直变粗」。
+    /// 文本与背景同口径跳过，滚动区内容由 blit + 条带补绘全权负责，彻底消除叠加。
     fn shape_suppressed(
         table: &[(usize, (i32, i32, i32, i32), (i32, i32, i32, i32))],
         index: usize,
         bounds: Option<(i32, i32, i32, i32)>,
+        y_span: Option<(i32, i32)>,
     ) -> bool {
-        let Some(b) = bounds else {
+        if let Some(b) = bounds {
+            return table
+                .iter()
+                .any(|&(frontier, src, dst)| index < frontier && (rects_intersect(b, src) || rects_intersect(b, dst)));
+        }
+        let Some((lo, hi)) = y_span else {
             return false;
         };
+        // (i32::MIN, i32::MAX) 表示行区间不可判定：保守放行，绝不误压。
+        if lo == i32::MIN && hi == i32::MAX {
+            return false;
+        }
+        let span_hits = |(_, ry, _, rh): (i32, i32, i32, i32)| lo < ry.saturating_add(rh) && ry < hi;
         table
             .iter()
-            .any(|&(frontier, src, dst)| index < frontier && (rects_intersect(b, src) || rects_intersect(b, dst)))
+            .any(|&(frontier, src, dst)| index < frontier && (span_hits(src) || span_hits(dst)))
     }
 
     /// 清空滚动帧压制表。帧末光栅化完成、或画布被整幅重置（clear/resize）时调用：
@@ -1771,8 +1790,15 @@ impl TinySkiaRender {
                 let mut gidx = 0usize;
                 for layer in layers.iter() {
                     for shape in &layer.shapes {
+                        let bounds = shape_device_bounds(shape, self.scale_factor);
+                        let y_span = if suppress.is_some() && bounds.is_none() {
+                            let cache = self.text_bitmap_cache.lock().unwrap();
+                            Some(self.shape_device_y_span(shape, &cache, self.scale_factor))
+                        } else {
+                            None
+                        };
                         let skip = suppress.as_ref().is_some_and(|t| {
-                            Self::shape_suppressed(t, gidx, shape_device_bounds(shape, self.scale_factor))
+                            Self::shape_suppressed(t, gidx, bounds, y_span)
                         });
                         gidx += 1;
                         if skip {
@@ -2212,9 +2238,23 @@ impl TinySkiaRender {
                                 }
                                 // 滚动帧图元压制：blit 前沿之前且与 blit 区域相交的图元跳过
                                 // （gidx 已自增，图元的全局序号是 gidx-1，与 spans 索引同口径）。
-                                if suppress_band.as_ref().is_some_and(|t| {
-                                    Self::shape_suppressed(t, gidx - 1, shape_device_bounds(shape, self.scale_factor))
-                                }) {
+                                // 文本图元取第一趟已算好的精确行区间 spans[gidx-1]，与背景
+                                // 矩形同口径压制，杜绝滚动后静态文字反复叠加变粗。
+                                let suppress = suppress_band.as_ref().is_some_and(|t| {
+                                    let bounds = shape_device_bounds(shape, self.scale_factor);
+                                    let y_span = if bounds.is_none() {
+                                        if cull {
+                                            spans.get(gidx - 1).copied()
+                                        } else {
+                                            let cache = self.text_bitmap_cache.lock().unwrap();
+                                            Some(self.shape_device_y_span(shape, &cache, self.scale_factor))
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    Self::shape_suppressed(t, gidx - 1, bounds, y_span)
+                                });
+                                if suppress {
                                     continue;
                                 }
                                 drawn += 1;
@@ -3957,7 +3997,6 @@ impl TinySkiaRender {
     /// 但对文本与烘焙了变换的形状返回 `None`；这里再乘缩放因子并向外取整、各补 1px，
     /// 吸收 `as i32` 截断与 tiny-skia 自身的 AA 扩边。裁剪窗只会**缩小**实际落笔范围，
     /// 故不参与判定。
-    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn shape_device_y_span(
         &self,
         shape: &Shape,
@@ -8775,5 +8814,25 @@ mod overlay_bg_resize_tests {
         r.resize_preserving(64, 48);
         assert!(!r.has_saved_background(), "resize_preserving 必须丢弃旧区域快照");
         r.restore_background();
+    }
+
+    /// 滚动帧图元压制：文本没有二维包围盒，必须按精确物理行区间与背景对称压制，
+    /// 否则持久画布上反复 source-over 抗锯齿字形会让静态文字逐帧变粗。
+    #[test]
+    fn scroll_suppress_applies_to_text_y_span_like_background_rect() {
+        let table = vec![
+            (10usize, (0, 40, 100, 40), (0, 36, 100, 40)),
+        ];
+        // 与 blit 行区间相交的文本：压制
+        assert!(TinySkiaRender::shape_suppressed(&table, 3, None, Some((36, 56))));
+        // 位于 blit 行区间之上的文本（工具栏/代码区）：不得误压
+        assert!(!TinySkiaRender::shape_suppressed(&table, 3, None, Some((10, 30))));
+        // 前沿之后的图元（条带补绘）：不得误压
+        assert!(!TinySkiaRender::shape_suppressed(&table, 10, None, Some((36, 56))));
+        // 行区间不可判定：保守放行
+        assert!(!TinySkiaRender::shape_suppressed(&table, 3, None, Some((i32::MIN, i32::MAX))));
+        // 背景矩形仍按二维相交判定
+        assert!(TinySkiaRender::shape_suppressed(&table, 3, Some((0, 40, 100, 20)), None));
+        assert!(!TinySkiaRender::shape_suppressed(&table, 3, Some((0, 0, 100, 20)), None));
     }
 }

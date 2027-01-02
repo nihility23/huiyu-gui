@@ -140,6 +140,10 @@ pub struct Splitter {
     /// Path A：布局容器（只画背景、不参与命中）
     #[bind(skip)]
     pub containers: Vec<ContainerWidget>,
+    /// 面板子件中声明了 `draggable` / `drop-target` 的 DnD 能力位 `(id, draggable, drop_target)`。
+    /// 汇总嵌套 Splitter 子项，供拖拽总线 `host_dnd_child_caps` 坐标命中（表头拖拽换列序等）。
+    #[bind(skip)]
+    pub content_dnd_caps: Vec<(u64, bool, bool)>,
     /// 当前聚焦的文本子件（Input/TextArea 打字/按键转发目标）
     #[bind(skip)]
     focused_child: Option<WidgetPtr>,
@@ -222,6 +226,7 @@ impl Splitter {
             panel_roots: Vec::new(),
             panel_hosts: Vec::new(),
             containers: Vec::new(),
+            content_dnd_caps: Vec::new(),
             focused_child: None,
             pending_events: Vec::new(),
             pending_overlay: Vec::new(),
@@ -741,6 +746,22 @@ impl Splitter {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
+            // §86 第1项同口径：面板子件不进主注册表，需把 DnD 能力位报给拖拽总线，
+            // 否则 Table 的 `draggable: true`（表头拖列换序）无法在坐标命中阶段被找到。
+            let truthy = |k: &str| match c.attributes.get(k) {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
+                _ => false,
+            };
+            let dr = truthy("draggable");
+            let dt = dr || truthy("drop-target");
+            if dr || dt {
+                self.content_dnd_caps.push((c.id, dr, dt));
+            }
+            // 嵌套 Splitter 内层子件的 DnD 能力一并向上合并（建内层时已递归完成）。
+            if let Ok(inner) = widget.lock() {
+                self.content_dnd_caps.extend_from_slice(inner.host_dnd_child_caps());
+            }
             self.children.push(SplitterChild {
                 widget,
                 id: c.id,
@@ -836,6 +857,8 @@ impl Splitter {
                     sl.is_dragging
                 } else if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
                     tree.is_scrolling()
+                } else if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+                    table.is_scrollbar_dragging() || table.is_text_pressing()
                 } else if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.is_thumb_dragging || scroll.is_thumb_dragging_x
                 } else if let Some(s) = w.as_any().downcast_ref::<Splitter>() {
@@ -1512,12 +1535,30 @@ impl Splitter {
                     }
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>()
                     && let Some(sel) = code.select_word_at_cached(mx, my) {
-                        return vec![
-                            Event::new(EventType::CursorChange, cid)
-                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)),
-                            Event::new(EventType::Select, cid).with_value(sel),
-                        ];
+                    return vec![
+                        Event::new(EventType::CursorChange, cid)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)),
+                        Event::new(EventType::Select, cid).with_value(sel),
+                    ];
+                }
+                // Table：与顶层 registry 的通用 @doubleclick 同口径（表头 `-1,col` / 数据 `row,col`），
+                // 供业务层双击复制列名/单元格或进入原地编辑；编辑提交以 @change 上抛。
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    let mut evs = Vec::new();
+                    table.handle_mouse_dbclick(mx, my);
+                    if !table.is_editing()
+                        && let Some((row, col)) = table.hit_cell_at(mx, my) {
+                            let row_s = row.map(|r| r.to_string()).unwrap_or_else(|| "-1".into());
+                            evs.push(Event::new(EventType::DoubleClick, cid)
+                                .with_value(format!("{row_s},{col}")));
+                        }
+                    if let Some((row, field, value)) = table.take_last_committed() {
+                        evs.push(Event::new(EventType::Change, cid)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
                     }
+                    return evs;
+                }
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     let evs = inner.handle_content_dbclick(mx, my);
                     if !evs.is_empty() {
@@ -1777,6 +1818,41 @@ impl Splitter {
                 }
                 return true;
             }
+            // Table：面板内结果集（列宽拖拽热区、表头排序/选中、滚动条、单元格编辑）。
+            // Path A 展平后 Table 不进主 registry，缺此臂时按下落到底部被吞，
+            // 列宽拖拽与滚动条拖动均无法起拖。与顶层 registry 的 Table 臂同口径。
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                if table.is_editing() {
+                    table.commit_edit();
+                }
+                if let Some(click_info) = table.handle_mouse_pressed(mx, my) {
+                    let data_str = click_info.key.clone();
+                    let cloned_any = table.get_selected_cloned_any();
+                    let mut event = Event::new(EventType::Click, cid)
+                        .with_item(click_info.row_index, data_str.clone());
+                    if let Some(any) = cloned_any {
+                        event = event.with_item_any(any);
+                    }
+                    self.pending_events.push(event);
+                    if let Some(ref handler) = click_info.child_handler {
+                        let cloned_any2 = table.get_selected_cloned_any();
+                        let mut child_event = Event::new(EventType::Click, cid)
+                            .with_item(click_info.row_index, data_str)
+                            .with_value(handler.clone())
+                            .with_child_handler(handler.clone());
+                        if let Some(any) = cloned_any2 {
+                            child_event = child_event.with_item_any(any);
+                        }
+                        self.pending_events.push(child_event);
+                    }
+                }
+                if let Some((row, field, value)) = table.take_last_committed() {
+                    self.pending_events.push(Event::new(EventType::Change, cid)
+                        .with_item(row, format!("{}={}", field, value))
+                        .with_value(value));
+                }
+                return true;
+            }
             // ScrollView：面板内子件（结果网格 / 检查器列表面板 / DDL 预览等）的滚动条
             // 点击与滑块起拖。Path A 展平后这些 ScrollView 不进主 registry，缺此臂时
             // 按下落到底部吞掉：滚动条既不能点也不能拖，而按下仍把宿主 Splitter 标脏
@@ -1928,6 +2004,20 @@ impl Splitter {
                         changed = true;
                     }
                 }
+                // Table：列宽/滚动条/文本划选抬起复位，回收单元格编辑提交的 @change
+                if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    let was_dragging = table.is_scrollbar_dragging() || table.is_text_pressing();
+                    table.handle_mouse_released();
+                    if was_dragging {
+                        changed = true;
+                    }
+                    if let Some((row, field, value)) = table.take_last_committed() {
+                        self.pending_events.push(Event::new(EventType::Change, c.id)
+                            .with_item(row, format!("{}={}", field, value))
+                            .with_value(value));
+                        changed = true;
+                    }
+                }
                 // Tree：滚动条拖拽抬起复位，避免残留 is_dragging_scrollbar 态
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>()
                     && tree.is_scrolling() {
@@ -2016,6 +2106,12 @@ impl Splitter {
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     if tree.is_scrolling() {
                         tree.handle_mouse_drag(my);
+                        changed = true;
+                    }
+                } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                    // 列宽拖拽 / 滚动条拖动 / 文本划选续传（与顶层 registry 同口径）
+                    if (table.is_scrollbar_dragging() || table.is_text_pressing())
+                        && table.handle_mouse_drag(mx, my) {
                         changed = true;
                     }
                 } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
@@ -2115,6 +2211,25 @@ impl Splitter {
                 }
             } else if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                 changed |= inner.handle_content_code_hover(mx, my);
+            }
+        }
+        changed
+    }
+
+    /// 悬浮提示下钻：把鼠标移动喂给面板树中的 `Table`（含嵌套 Splitter），
+    /// 由 Table 自行更新悬停行/列与「超长截断单元格/表头」Tooltip 状态。
+    /// 仅状态跃变时返回 true，供宿主标脏重绘；无 Table 时仅做廉价 downcast 遍历。
+    pub fn handle_content_table_hover(&mut self, mx: f32, my: f32) -> bool {
+        let mut changed = false;
+        let ptrs = self.children.iter().map(|c| c.widget.clone())
+            .chain(self.containers.iter().map(|c| c.widget.clone()))
+            .collect::<Vec<_>>();
+        for ptr in ptrs {
+            let Ok(mut w) = ptr.lock() else { continue };
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                changed |= table.handle_mouse_move_changed(mx, my);
+            } else if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                changed |= inner.handle_content_table_hover(mx, my);
             }
         }
         changed
@@ -2931,6 +3046,10 @@ impl Widget for Splitter {
     /// 按 id 取面板子件，供拖拽总线寻址 Splitter 面板内声明了
     /// `draggable`/`drop-target` 的组件。面板子件由 `relayout` 直接安置在**窗口坐标**
     /// （无滚动），故折算量恒为 `(0,0)`；面板内再套 ScrollView/Tab 时沿祖先链累加其偏移。
+    fn host_dnd_child_caps(&self) -> &[(u64, bool, bool)] {
+        &self.content_dnd_caps
+    }
+
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
         if let Some(child) = self.children.iter().find(|c| c.id == id) {
             return Some((child.widget.clone(), (0.0, 0.0)));
@@ -4525,5 +4644,55 @@ mod tests {
         let rects = s.handle_content_mouse_release(80.0, 38.0);
         assert_eq!(rects, vec![(20.0, 20.0, 120.0, 36.0)], "仅复位了按下态的子件盒应入脏区");
         assert!(s.handle_content_mouse_release(80.0, 38.0).is_empty(), "重复抬起无状态变化，不应再落脏");
+    }
+
+    /// 面板内 Table 的 Tooltip/列宽拖拽/表头换序需宿主下钻与 DnD 能力上报闭环。
+    #[test]
+    fn panel_table_hover_resize_and_dnd_caps_drill_through_splitter() {
+        use crate::component::widget::table::{Table, TableColumn};
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut tc = Component::new("Table".to_string());
+        tc.id = 8801;
+        tc.attributes.insert("id".to_string(), AttrValue::String("ctl_result_table".to_string()));
+        tc.attributes.insert("draggable".to_string(), AttrValue::Bool(true));
+        tc.attributes.insert("column-resizable".to_string(), AttrValue::Bool(true));
+        let mut s = new_splitter();
+        s.build_children(&[tc]);
+        assert!(
+            s.content_dnd_caps.contains(&(8801, true, true)),
+            "面板内 Table 应上报 draggable 与自身落点能力（表头换序 DnD 坐标命中）"
+        );
+        let ptr = s.find_widget_by_id(8801).expect("Table 应可达");
+        {
+            let mut g = ptr.lock().unwrap();
+            let t = g.as_any_mut().downcast_mut::<Table>().unwrap();
+            t.set_position(0.0, 0.0);
+            t.set_size(300.0, 200.0);
+            t.set_header_height(30.0);
+            t.set_columns(vec![TableColumn::new("value", "value", 100.0)]);
+            t.set_data(vec![1i32]);
+        }
+        // hover 下钻：进入数据行应使 Table 悬停态变化，供 Tooltip 自绘
+        assert!(s.handle_content_table_hover(20.0, 45.0), "面板内 Table hover 应被下钻");
+        assert!(!s.handle_content_table_hover(20.0, 45.0), "同一悬停格不应重复标脏");
+        // 列右缘按下进入调宽拖拽态，活动拖拽判定应覆盖 Table
+        let mut render = NoopRender;
+        assert!(s.hit_content_child(100.0, 15.0, &mut render), "表头列右缘应命中面板内 Table");
+        assert!(s.has_active_content_drag(), "Table 列宽拖拽应计入宿主活动拖拽");
+        assert!(s.handle_content_drag(160.0, 15.0, &mut render), "列宽拖拽应随鼠标移动续传");
+        let width = ptr.lock().unwrap()
+            .as_any().downcast_ref::<Table>().unwrap().columns()[0].width;
+        assert!((width - 160.0).abs() < 1.0, "列宽应随拖拽增长，实得 {width}");
+        let rects = s.handle_content_mouse_release(160.0, 15.0);
+        assert!(!rects.is_empty(), "抬起复位应登记脏区");
+        assert!(!s.has_active_content_drag(), "抬起后不得残留拖拽态");
+        // 通用双击：面板内 Table 须回报 row,col，供业务层复制/编辑
+        let dbl = s.handle_content_dbclick(20.0, 45.0);
+        assert!(
+            dbl.iter().any(|e| e.event_type == EventType::DoubleClick
+                && e.value.as_ref().is_some_and(|v| v.to_string() == "0,0")),
+            "面板内 Table 双击应回报 0,0，实得 {dbl:?}"
+        );
     }
 }

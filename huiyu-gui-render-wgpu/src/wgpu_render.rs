@@ -481,6 +481,42 @@ type TextWidthCacheKey = (String, u32, bool, bool, Option<String>);
 type TextLayoutCacheKey = (String, String, u32, u16, String, u32, Option<u32>);
 /// 文本排版缓存值：字形条目 `(CacheKey, x, y)` 列表。
 type TextLayoutCacheValue = Arc<Vec<(CacheKey, i32, i32)>>;
+/// 一条滚动 blit 压制记录：`(命令流前沿, 源区, 目标区)`，均为物理像素 `(x,y,w,h)`。
+type ScrollSuppressEntry = (usize, (i32, i32, i32, i32), (i32, i32, i32, i32));
+
+/// 两个物理像素矩形是否相交（贴边相切不算相交）。
+fn scroll_rects_intersect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
+/// 判断一条命令是否应被滚动帧压制：序号在 blit 前沿之前，且
+/// - 图元/图像命令按二维 scissor 与 blit 源/目标区相交判定；
+/// - 文本命令按精确物理行区间判定纵向相交（水平方向保守放行，与 tiny-skia 同口径，
+///   避免静态文字反复 source-over 抗锯齿字形而逐帧变粗）。
+fn scroll_cmd_suppressed(table: &[ScrollSuppressEntry], index: usize, cmd: &StreamCmd) -> bool {
+    let sc = match cmd {
+        StreamCmd::Shape(d) => d.scissor,
+        StreamCmd::Image(d) => d.scissor,
+        StreamCmd::Text(d) => d.scissor,
+    };
+    let is_text = matches!(cmd, StreamCmd::Text(_));
+    table.iter().any(|&(frontier, src, dst)| {
+        if index >= frontier {
+            return false;
+        }
+        if !is_text {
+            let b = (sc.0 as i32, sc.1 as i32, sc.2 as i32, sc.3 as i32);
+            return scroll_rects_intersect(b, src) || scroll_rects_intersect(b, dst);
+        }
+        let lo = sc.1 as i32;
+        let hi = (sc.1 + sc.3) as i32;
+        let span_hits = |(_, ry, _, rh): (i32, i32, i32, i32)| lo < ry.saturating_add(rh) && ry < hi;
+        span_hits(src) || span_hits(dst)
+    })
+}
 pub struct WgpuRender {
     ctx: GpuContext,
     width: u32,
@@ -616,6 +652,10 @@ pub struct WgpuRender {
     /// 本帧累积脏区（物理像素 (x,y,w,h)），由 emit/queue_image/draw_text 的 scissor 登记，
     /// `take_present_damage` 末尾取出并清空。
     damage: Vec<(i32, i32, i32, i32)>,
+    /// `(命令流前沿, blit 源区, blit 目标区)` —— 前沿 = blit 时刻 `cmds.len()`。
+    /// 落帧时跳过「索引 < 前沿 且与 blit 源/目标区相交」的命令，防止祖先底色重铺盖掉
+    /// 已平移的像素（对齐 tiny-skia / vello-cpu 滚动帧压制）。
+    scroll_blit_suppress: Vec<ScrollSuppressEntry>,
 
     // —— 裁剪栈（累积的逻辑求交结果，整幅时为 None）——
     clip_stack: Vec<(f32, f32, f32, f32)>,
@@ -854,6 +894,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             composite_bind_group: None,
             copy_sampler,
             background_slots: Vec::new(),
+            scroll_blit_suppress: Vec::new(),
             scratch_texture: None,
             text_bgl,
             text_pipeline,
@@ -1242,17 +1283,33 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         Some((x0, y0, x1 - x0, y1 - y0))
     }
 
-    /// 矩形 → 多边形顶点（逻辑坐标，顺时针）。圆角用 8 段/角逼近圆弧。
-    fn rect_polygon(rect: &Rectangle) -> Vec<[f32; 2]> {
-        let x = rect.x as f32;
-        let y = rect.y as f32;
-        let w = rect.width as f32;
-        let h = rect.height as f32;
+    /// 与 tiny-skia `inset_rect_for_stroke` 同口径：带描边矩形路径内缩 `stroke_width / 2`，
+    /// 圆角半径同步减去内缩量，使居中描边外缘恰好落在原矩形边界（advice #64）。
+    fn inset_rect_for_stroke(rect: &Rectangle, stroke_width: f32) -> (f32, f32, f32, f32, [f32; 4]) {
+        let (x, y) = (rect.x as f32, rect.y as f32);
+        let (w, h) = (rect.width as f32, rect.height as f32);
         let r = rect.radius.unwrap_or_default();
-        let mut tl = r.top_left.to_f32();
-        let mut tr = r.top_right.to_f32();
-        let mut br = r.bottom_right.to_f32();
-        let mut bl = r.bottom_left.to_f32();
+        let radii = [
+            r.top_left.to_f32(),
+            r.top_right.to_f32(),
+            r.bottom_right.to_f32(),
+            r.bottom_left.to_f32(),
+        ];
+        if stroke_width <= 0.0 {
+            return (x, y, w, h, radii);
+        }
+        let inset = (stroke_width * 0.5).min(w * 0.5).min(h * 0.5);
+        (
+            x + inset,
+            y + inset,
+            (w - inset * 2.0).max(0.0),
+            (h - inset * 2.0).max(0.0),
+            radii.map(|r| (r - inset).max(0.0)),
+        )
+    }
+
+    fn rect_polygon_f32(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) -> Vec<[f32; 2]> {
+        let [mut tl, mut tr, mut br, mut bl] = radii;
         // 半径不得超过相邻边（与 tiny-skia 一致的钳制：按各边可用长度分摊）。
         let maxh = w / 2.0;
         let maxv = h / 2.0;
@@ -1336,9 +1393,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             rect.width as f32,
             rect.height as f32,
         );
-        let pts = Self::rect_polygon(rect);
+        let stroke_width = attr
+            .stroke_attr
+            .as_ref()
+            .map(|s| s.line_width as f32)
+            .unwrap_or(0.0);
+        let (px, py, pw, ph, radii) = Self::inset_rect_for_stroke(rect, stroke_width);
+        let pts = Self::rect_polygon_f32(px, py, pw, ph, radii);
         let path = build_closed(&pts);
         let clip = self.clip_for(attr);
+        // 渐变仍按原始矩形包围盒求端点，仅几何路径内缩（与 tiny-skia 同口径）。
         self.paint_path(&path, bbox, attr, false, clip);
     }
 
@@ -1653,7 +1717,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     /// ② 合成趟把 resolve 1:1 src-over 绘进**持久 framebuffer**（首趟 `Clear` 铺底色、后续 `Load` 叠加）。
     /// framebuffer 是真源画布：`copy_texture_to_texture`（save/restore/滚动/resize）与 present 均作用其上。
     fn render_pass(&mut self) {
-        if self.batch_enabled { coalesce_commands(&mut self.cmds, &self.uniforms); }
+        // 滚动帧图元压制：取出并清空压制表（只对紧随其后的这一批命令生效）。
+        // 有压制表时关闭合批，避免「被压制的冗余命令」与「保留命令」合并成一个 draw 无法拆分。
+        let suppress = std::mem::take(&mut self.scroll_blit_suppress);
+        if self.batch_enabled && suppress.is_empty() {
+            coalesce_commands(&mut self.cmds, &self.uniforms);
+        }
+        let cmds: Vec<StreamCmd> = if suppress.is_empty() {
+            std::mem::take(&mut self.cmds)
+        } else {
+            std::mem::take(&mut self.cmds)
+                .into_iter()
+                .enumerate()
+                .filter(|(i, cmd)| !scroll_cmd_suppressed(&suppress, *i, cmd))
+                .map(|(_, cmd)| cmd)
+                .collect()
+        };
         // —— M101·G0 分相插桩：本批 = 一次落帧（两条 pass + 一次 submit）——
         // 门关时 `perf_now` 返回 None ⇒ 不触碰时钟、也不出日志（口径见 `gpu_perf` 模块头）。
         let perf_on = gpu_perf::perf_enabled();
@@ -1695,11 +1774,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 ..Default::default()
             });
 
-            if !self.cmds.is_empty() {
+            if !cmds.is_empty() {
                 // G0 取证：一次遍历数出三类命令各多少条 draw（顺带替掉原来的三趟 `iter().any`，
                 // 命令流长时这是净收益）。`draws_text` 逐字形一条，正是 G1 合批要压下的那个数。
                 let (mut n_shape, mut n_image, mut n_text) = (0u32, 0u32, 0u32);
-                for c in &self.cmds {
+                for c in &cmds {
                     match c {
                         StreamCmd::Shape(_) => n_shape += 1,
                         StreamCmd::Image(_) => n_image += 1,
@@ -1811,7 +1890,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 // 按提交顺序逐条切管线：图元走 shape、图像走纹理管线（各自 vbo/ibo 重绑 slot0）。
                 // 顶点/索引/Uniform 已写进持久缓冲，本趟不再产生任何 GPU 资源分配。
                 let stride = shape_stride.unwrap_or(0);
-                for cmd in &self.cmds {
+                for cmd in &cmds {
                     match cmd {
                         StreamCmd::Shape(d) => {
                             pass.set_pipeline(&self.pipeline);
@@ -1910,6 +1989,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // ⚠ 顺序是复用池能生效的前提：先撤掉命令流对纹理的最后引用，下面两条回收才拿得到
         // 「唯一所有权」（`Arc::strong_count == 1`），否则 `recycle_texture` 会全部拒收、
         // 退化成每帧新建（表现为 M101·G5 的验收计数照涨）。
+        // 命令流已在 render_pass 开头整体取走（含滚动帧压制过滤）；必须先放下局部 cmds
+        // 对 `Arc<ImageEntry>` 的引用，下面两条回收才能拿到唯一所有权并进复用池。
+        drop(cmds);
         self.cmds.clear();
         self.batch_bounds = None;
         let dropped = std::mem::take(&mut self.transient_images);
@@ -2481,6 +2563,9 @@ impl Render for WgpuRender {
         self.width = width;
         self.height = height;
         self.recreate_targets();
+        // 旧尺寸的浮层背景快照纹理与新 framebuffer 不同步，一并丢弃（对齐 tiny-skia resize）。
+        self.clear_saved_background();
+        self.scroll_blit_suppress.clear();
         // 尺寸变化：画面重建，本帧必须整幅重画；buffer 被重建、旧像素不可复用。
         self.rendered = false;
         self.pending = false;
@@ -2514,6 +2599,9 @@ impl Render for WgpuRender {
         // 取旧 framebuffer（连同其视图）作为 copy 源，随后重建尺寸相关目标。
         let old_fb = std::mem::replace(&mut self.framebuffer_texture, dummy_texture(&self.ctx.device));
         self.recreate_targets();
+        // 与 resize 同因：旧尺寸的背景快照与滚动压制几何均作废。
+        self.clear_saved_background();
+        self.scroll_blit_suppress.clear();
         // 重建后 framebuffer 内容未定义：先整帧铺底色（清底 + 空合成），再把旧画面拷回原位。
         self.rendered = false;
         self.pending = false;
@@ -2584,6 +2672,7 @@ impl Render for WgpuRender {
         self.text_indices.clear();
         self.transient_images.clear();
         self.clip_stack.clear();
+        self.scroll_blit_suppress.clear();
         // G0：上一批未落帧的分相登记一并作废（本帧从空累加器开始，读数不会跨帧串味）。
         self.perf.reset();
     }
@@ -2724,6 +2813,13 @@ impl Render for WgpuRender {
         // 平移改写源/目标两块像素，二者都登记脏区（取并集的保守超集）。
         self.add_damage(px, py, pw, ph);
         self.add_damage(px + pdx, py + pdy, pw, ph);
+
+        // 与 tiny-skia / vello-cpu 同口径：记录命令流前沿，落帧时压制「前沿之前且与
+        // blit 源/目标区相交」的冗余命令（典型是祖先面板底色整块重铺），并强制落帧一次
+        // 以免被压制的命令跨越 blit 边界留到下一帧。
+        let frontier = self.cmds.len();
+        self.scroll_blit_suppress.push((frontier, (px, py, pw, ph), (px + pdx, py + pdy, pw, ph)));
+        self.pending = true;
 
         // 目标区 T = R ∩ (R 平移 pd)；源区 S = T 反向平移 pd。越界裁到画布内。
         let (tx1, ty1) = (px.max(px + pdx), py.max(py + pdy));
@@ -2915,6 +3011,20 @@ impl Render for WgpuRender {
 
     fn restore_background(&mut self) {
         self.flush_shapes();
+        if self.background_slots.is_empty() { return; }
+        // 窗口 resize 期间可能残留旧尺寸的槽位：按 (x+w, y+h) 校验是否仍落在当前 framebuffer 内，
+        // 越界则丢弃并整幅重画，避免 `copy_texture_to_texture` 触发 wgpu 校验失败。
+        let slots = std::mem::take(&mut self.background_slots);
+        let mut stale = false;
+        let valid: Vec<_> = slots.into_iter().filter(|((x, y, w, h), _)| {
+            let ok = *w > 0 && *h > 0
+                && x.saturating_add(*w) <= self.width
+                && y.saturating_add(*h) <= self.height;
+            if !ok { stale = true; }
+            ok
+        }).collect();
+        self.background_slots = valid;
+        if stale { self.full_damage = true; }
         if self.background_slots.is_empty() { return; }
         let t = gpu_perf::perf_now(gpu_perf::perf_enabled());
         let mut encoder = self.ctx.device.create_command_encoder(&Default::default());
@@ -3323,6 +3433,52 @@ mod readback_tests {
         data
     }
 
+    /// advice #64：与 tiny-skia 同口径，带描边矩形的几何路径内缩半线宽、圆角同步减去内缩量。
+    #[test]
+    fn stroked_round_rect_insets_path_by_half_stroke_width() {
+        let rect = Rectangle::new_with_radius(10, 20, 100, 40, Radius::new_with_same(Unit::Px(6)));
+        assert_eq!(
+            WgpuRender::inset_rect_for_stroke(&rect, 2.0),
+            (11.0, 21.0, 98.0, 38.0, [5.0, 5.0, 5.0, 5.0])
+        );
+        let (x, _, w, _, _) = WgpuRender::inset_rect_for_stroke(&rect, 1.0);
+        assert_eq!((x, w), (10.5, 99.0));
+        assert_eq!(
+            WgpuRender::inset_rect_for_stroke(&rect, 0.0),
+            (10.0, 20.0, 100.0, 40.0, [6.0, 6.0, 6.0, 6.0])
+        );
+    }
+
+    /// 与 tiny-skia 同口径：文本命令按精确物理行区间与背景对称压制，前沿之后不可误压。
+    #[test]
+    fn scroll_suppress_applies_to_text_y_span_like_background_rect() {
+        let table = vec![(10usize, (0, 40, 100, 40), (0, 36, 100, 40))];
+        let text = |y: u32| StreamCmd::Text(TextCmd { first_index: 0, index_count: 6, scissor: (0, y, 100, 20) });
+        let shape = |y: u32| StreamCmd::Shape(DrawCmd { first_index: 0, index_count: 6, slot: 0, scissor: (0, y, 100, 20) });
+        assert!(super::scroll_cmd_suppressed(&table, 3, &text(36)));
+        assert!(!super::scroll_cmd_suppressed(&table, 3, &text(10)));
+        assert!(!super::scroll_cmd_suppressed(&table, 10, &text(36)));
+        assert!(super::scroll_cmd_suppressed(&table, 3, &shape(40)));
+        assert!(!super::scroll_cmd_suppressed(&table, 3, &shape(0)));
+    }
+
+    /// 窗口 resize / resize_preserving 必须丢弃旧尺寸背景快照槽，避免 restore 越界 copy。
+    #[test]
+    fn resize_discards_stale_saved_background_slots() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let mut render = WgpuRender::with_context(ctx, 64, 32);
+        render.save_background();
+        assert!(render.has_saved_background());
+        render.resize(64, 48);
+        assert!(!render.has_saved_background(), "resize 必须丢弃旧槽");
+        render.restore_background();
+
+        render.save_background_regions(&[(0.0, 0.0, 16.0, 16.0)]);
+        render.resize_preserving(48, 32);
+        assert!(!render.has_saved_background(), "resize_preserving 必须丢弃旧槽");
+        render.restore_background();
+    }
+
     /// 取 (x,y) 像素的 (r,g,b)（Bgra8Unorm：byte0=B、byte2=R）。
     fn px_rgb(data: &[u8], bpr: u32, x: u32, y: u32) -> (u8, u8, u8) {
         let i = (y * bpr + x * 4) as usize;
@@ -3693,6 +3849,34 @@ mod readback_tests {
         assert!(r > 170 && b < 90, "下移后 (50,70) 应红，实得 ({r},_,{b})");
         let (r, _g, b) = px_rgb(&data, bpr, 50, 50);
         assert!(r < 90 && b < 90, "原红区移走后 (50,50) 应黑，实得 ({r},_,{b})");
+    }
+
+    /// 滚动帧图元压制：blit 前排队的祖先不透明背景不得盖掉平移后的内容，
+    /// blit 后补绘的顶部条带须正常落盘（对齐 tiny-skia / vello-cpu）。
+    #[test]
+    fn blit_scroll_suppresses_pre_blit_background_and_keeps_post_blit_strip() {
+        let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
+        let (w, h) = (100u32, 100u32);
+        let bpr = (w * 4).next_multiple_of(256);
+        let mut render = WgpuRender::with_context(ctx.clone(), w, h);
+        render.set_scale_factor(1.0);
+        render.set_clear_color(0, 0, 0, 255);
+        render.draw_shape(filled_rect(4, 4, 16, 8, ColorStyle::Color(Color::rgb(255, 255, 0))));
+        let _ = render.frame_texture();
+        let _ = render.take_present_damage();
+        assert!(render.can_reuse_frame());
+
+        // 第二帧：先排整块黑色祖先背景，再 blit 下移 8px，最后补绘顶部红条带。
+        render.draw_shape(filled_rect(0, 0, 100, 100, ColorStyle::Color(Color::rgb(0, 0, 0))));
+        assert!(render.blit_scroll(0, 0, 100, 100, 0.0, 8.0));
+        render.draw_shape(filled_rect(4, 0, 16, 4, ColorStyle::Color(Color::rgb(255, 0, 0))));
+        let src = render.frame_texture();
+        let data = readback(&ctx, &src, w, h);
+
+        let (r, g, b) = px_rgb(&data, bpr, 8, 14);
+        assert!(r > 170 && g > 170 && b < 90, "平移后的黄色内容不得被 blit 前排队背景盖掉，实得 ({r},{g},{b})");
+        let (r, g, b) = px_rgb(&data, bpr, 8, 2);
+        assert!(r > 170 && g < 90 && b < 90, "blit 后补绘的红条带必须保留，实得 ({r},{g},{b})");
     }
 
     ///  resize_preserving：放大宽度到 200，旧画面重叠区原位保留、新暴露右条带为底色。

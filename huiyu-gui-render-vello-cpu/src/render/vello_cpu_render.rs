@@ -282,6 +282,17 @@ struct PendingScene {
     bottom: i32,
 }
 
+/// 一条滚动 blit 压制记录：`(排队前沿, 源区, 目标区)`，均为物理像素矩形 `(x,y,w,h)`。
+type ScrollSuppressEntry = (usize, (i32, i32, i32, i32), (i32, i32, i32, i32));
+
+/// 两个物理像素矩形是否相交（贴边相切不算相交）。
+fn scroll_rects_intersect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
+
 /// 待绘制批：`(图元与屏幕偏移, 顶行, 底行, 页面构成)`。
 type PendingDrawBatch = (Vec<(PendingDraw, (i32, i32))>, i32, i32, PageMix);
 impl PendingScene {
@@ -368,6 +379,10 @@ pub struct VelloCpuRender {
     scene: Mutex<SceneState>,
     /// 待编码图元队列：绘制期只登记脏区，编码与光栅化留到提交期（见 `flush_scene`）
     pending: Mutex<PendingScene>,
+    /// `(排队前沿, blit 源区, blit 目标区)` —— 前沿 = blit 时刻 `pending.draws.len()`。
+    /// 提交期跳过「索引 < 前沿 且与 blit 源/目标区相交」的冗余图元（见 `blit_scroll`），
+    /// 防止祖先面板底色重铺盖掉已平移的像素；帧末 flush / 画布重置时清空。
+    scroll_blit_suppress: Mutex<Vec<ScrollSuppressEntry>>,
     /// 裁剪栈，存逻辑像素 `(x, y, w, h)`；生效裁剪是各层交集
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
     /// （`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——图元一经
@@ -536,6 +551,7 @@ impl VelloCpuRender {
             clip_stack: RwLock::new(Vec::new()),
             alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
             pending: Mutex::new(PendingScene::new()),
+            scroll_blit_suppress: Mutex::new(Vec::new()),
             saved_background: Mutex::new(None),
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
@@ -576,6 +592,11 @@ impl VelloCpuRender {
     /// 整帧重绘（靶面覆盖整幅）时若开了 `hy-par-raster`，改走 [`Self::flush_scene_bands`]
     /// 按水平行带并行；增量帧始终串行——切带的前提是每条带的行切片本身就是最终画面的一段。
     fn flush_scene(&self) {
+        // 滚动帧图元压制：本帧若发生过 blit_scroll，blit 之前排队且与 blit 区域相交的
+        // 图元是冗余重画（合成结果已由 blit 携带），跳过以免盖掉平移好的像素。
+        // 压制表只对紧随其后的这一批图元生效，取出后立即清空（含提前返回路径）。
+        let suppress = self.suppress_snapshot();
+        self.clear_scroll_suppress();
         // 页面构成只喂给行带并行的页面适配：feature 关掉时它没人消费。
         #[allow(unused_variables)]
         let (draws, top, bottom, mix) = match self.pending.lock() {
@@ -604,7 +625,7 @@ impl VelloCpuRender {
         // 像素、只是换成多个线程争这块内存，固定成本净增、收益为零。
         #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
         if top <= 0 && bottom >= i32::from(pixmap.height()) {
-            if self.flush_scene_bands(&draws, mix, pixmap) {
+            if self.flush_scene_bands(&draws, mix, pixmap, suppress.as_deref()) {
                 return;
             }
         }
@@ -612,7 +633,21 @@ impl VelloCpuRender {
         // 以 pixmap 实际高度为准：场景尺寸在构造时已被 `clamp_scene_size` 收过。
         let (top, bottom) = band_rows(top, bottom, u32::from(pixmap.height()));
         let dy = -f64::from(top);
-        self.encode_batch(ctx, resources, draws.iter().map(|(draw, _)| draw), dy);
+        let keep = |i: usize, draw: &PendingDraw, rows: (i32, i32)| {
+            let bounds = self.pending_draw_bounds(draw);
+            let y_span = if bounds.is_none() { Some(rows) } else { None };
+            !suppress.as_ref().is_some_and(|t| {
+                Self::draw_suppressed(t, i, bounds, y_span)
+            })
+        };
+        self.encode_batch(
+            ctx,
+            resources,
+            draws.iter().enumerate()
+                .filter(|(i, (draw, rows))| keep(*i, draw, *rows))
+                .map(|(_, (draw, _))| draw),
+            dy,
+        );
         ctx.flush();
         ctx.render_with(
             band_target(pixmap, top, bottom),
@@ -641,6 +676,7 @@ impl VelloCpuRender {
         draws: &[(PendingDraw, (i32, i32))],
         mix: PageMix,
         pixmap: &mut Pixmap,
+        suppress: Option<&[ScrollSuppressEntry]>,
     ) -> bool {
         if !self.par_raster_requested() {
             return false;
@@ -703,8 +739,14 @@ impl VelloCpuRender {
                 let BandWorker { ctx, resources } = worker;
                 // 带外图元即便编码也会被 vello 按靶面高度裁掉，白跑一遍路径构建；
                 // 上下各放宽一个余量，与脏区记账的取整误差对齐。
-                let keep = move |(_, rows): &&(PendingDraw, (i32, i32))| {
+                // 同时按滚动帧压制表跳过 blit 前排队且与 blit 区域相交的冗余图元。
+                let keep = move |i: usize, draw: &PendingDraw, rows: (i32, i32)| {
+                    let bounds = self.pending_draw_bounds(draw);
+                    let y_span = if bounds.is_none() { Some(rows) } else { None };
                     rows.1 + margin > lo && rows.0 - margin < hi
+                        && !suppress.is_some_and(|t| {
+                            Self::draw_suppressed(t, i, bounds, y_span)
+                        })
                 };
                 let dy = -f64::from(lo);
                 s.spawn(move || {
@@ -712,7 +754,9 @@ impl VelloCpuRender {
                     self.encode_batch(
                         ctx,
                         resources,
-                        draws.iter().filter(keep).map(|(draw, _)| draw),
+                        draws.iter().enumerate()
+                            .filter(|(i, (draw, rows))| keep(*i, draw, *rows))
+                            .map(|(_, (draw, _))| draw),
                         dy,
                     );
                     ctx.flush();
@@ -839,6 +883,97 @@ impl VelloCpuRender {
             Ok(mut p) => p.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+        self.clear_scroll_suppress();
+    }
+
+    /// 取滚动帧压制表快照；空表返回 `None`（非滚动帧热路径零开销）。
+    fn suppress_snapshot(&self) -> Option<Vec<ScrollSuppressEntry>> {
+        let guard = self.scroll_blit_suppress.lock().ok()?;
+        if guard.is_empty() {
+            None
+        } else {
+            Some(guard.clone())
+        }
+    }
+
+    fn clear_scroll_suppress(&self) {
+        if let Ok(mut t) = self.scroll_blit_suppress.lock() {
+            t.clear();
+        }
+    }
+
+    /// 计算一条待编码指令的物理像素包围盒（用于滚动帧压制判定）。
+    ///
+    /// 与 `queue_path`/`queue_image` 的脏区口径同源（含描边外扩与 1px AA 余量）；
+    /// `PendingDraw::Text` 恒返回 `None`，改由排队时的精确物理行区间 `rows` 判定纵向相交
+    /// （与 tiny-skia `shape_device_bounds` 对文本的处理一致，保证文本与背景对称压制）。
+    fn pending_draw_bounds(&self, draw: &PendingDraw) -> Option<(i32, i32, i32, i32)> {
+        match draw {
+            PendingDraw::Path { path, attr, .. } => {
+                let bounds = path.bounding_box();
+                let (bx, by, bw, bh) = match attr.transform {
+                    Some(u) => {
+                        let (x1, y1, x2, y2) = u.map_rect(
+                            bounds.x0 as f32,
+                            bounds.y0 as f32,
+                            bounds.width() as f32,
+                            bounds.height() as f32,
+                        );
+                        (x1, y1, x2 - x1, y2 - y1)
+                    }
+                    None => (
+                        bounds.x0 as f32,
+                        bounds.y0 as f32,
+                        bounds.width() as f32,
+                        bounds.height() as f32,
+                    ),
+                };
+                let pad = attr
+                    .stroke_attr
+                    .as_ref()
+                    .map(|s| s.line_width as f32)
+                    .unwrap_or(0.0)
+                    * attr.transform.map(|u| u.max_scale()).unwrap_or(1.0)
+                    + 1.0;
+                let clip = attr
+                    .clip_mask
+                    .as_ref()
+                    .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+                self.damage_rect_logical(bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0, clip)
+            }
+            PendingDraw::Text { .. } => None,
+            PendingDraw::Image { img, .. } => {
+                let clip = img
+                    .clip
+                    .as_ref()
+                    .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+                self.damage_rect_logical(img.dst_x, img.dst_y, img.dst_w, img.dst_h, clip)
+            }
+        }
+    }
+
+    /// 该序号的图元是否应被本帧滚动 blit 压制：序号在 blit 排队前沿之前，
+    /// 有二维包围盒时按矩形相交判定；文本图元（`bounds = None`）改用精确物理行区间
+    /// `y_span` 判定纵向相交（水平方向保守放行，不可判定时保守放行），与 tiny-skia 同口径。
+    fn draw_suppressed(
+        table: &[ScrollSuppressEntry],
+        index: usize,
+        bounds: Option<(i32, i32, i32, i32)>,
+        y_span: Option<(i32, i32)>,
+    ) -> bool {
+        if let Some(b) = bounds {
+            return table.iter().any(|&(frontier, src, dst)| {
+                index < frontier && (scroll_rects_intersect(b, src) || scroll_rects_intersect(b, dst))
+            });
+        }
+        let Some((lo, hi)) = y_span else { return false };
+        if lo == i32::MIN && hi == i32::MAX {
+            return false;
+        }
+        let span_hits = |(_, ry, _, rh): (i32, i32, i32, i32)| lo < ry.saturating_add(rh) && ry < hi;
+        table.iter().any(|&(frontier, src, dst)| {
+            index < frontier && (span_hits(src) || span_hits(dst))
+        })
     }
 
     /// 当前 pixmap 的物理像素尺寸。
@@ -1044,7 +1179,13 @@ impl VelloCpuRender {
                 if a.width <= 0 || a.height <= 0 {
                     return;
                 }
-                self.queue_path(path::rectangle_path(&a), attr, false);
+                // 与 tiny-skia 同口径：描边矩形路径内缩半线宽，外缘对齐原矩形边界（advice #64）。
+                let stroke_width = attr
+                    .stroke_attr
+                    .as_ref()
+                    .map(|s| s.line_width as f32)
+                    .unwrap_or(0.0);
+                self.queue_path(path::stroked_rectangle_path(&a, stroke_width), attr, false);
             }
             Shape::Circle(ShapeAttr(a, attr)) => {
                 self.queue_path(path::circle_path(&a), attr, false)
@@ -2009,6 +2150,8 @@ impl Render for VelloCpuRender {
         }
         // 旧队列里的图元属于上一种尺寸，不能再落盘。
         self.clear_pending();
+        // 旧尺寸的浮层背景快照与画布步幅不再兼容，一并丢弃（对齐 tiny-skia resize）。
+        self.clear_saved_background();
         // 画面已重建：上一帧像素不可复用，本帧必须整幅提交。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
@@ -2065,6 +2208,8 @@ impl Render for VelloCpuRender {
             guard.pixmap = next;
         }
         self.clear_pending();
+        // 与 resize 同因：旧尺寸浮层背景快照不可再回贴。
+        self.clear_saved_background();
         // 像素虽仍有效（旧内容 + 底色），但缓冲已重建，保守标记不可复用，待本帧提交后恢复。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
@@ -2167,6 +2312,17 @@ impl Render for VelloCpuRender {
         // 平移改写源区与目标区两块像素，两者都登记为脏区（取并集的保守超集）。
         self.add_damage(px, py, pw, ph);
         self.add_damage(px + pdx, py + pdy, pw, ph);
+
+        // 与 tiny-skia 同口径：记录 blit 时刻的排队前沿，帧末提交期跳过「前沿之前且
+        // 与 blit 源/目标区相交」的冗余图元（典型是脏祖先面板底色整块重铺），否则会把
+        // 刚平移好的像素盖成白屏；前沿之后的条带补绘/装饰/滚动条不受影响。
+        let queued = match self.pending.lock() {
+            Ok(p) => p.draws.len(),
+            Err(poisoned) => poisoned.into_inner().draws.len(),
+        };
+        if let Ok(mut t) = self.scroll_blit_suppress.lock() {
+            t.push((queued, (px, py, pw, ph), (px + pdx, py + pdy, pw, ph)));
+        }
 
         let mut guard = match self.scene.lock() {
             Ok(g) => g,
@@ -2455,11 +2611,14 @@ impl Render for VelloCpuRender {
         let Some(bg) = saved.as_ref() else {
             return;
         };
-        // 尺寸变更后旧快照长度对不上，此时只还原重叠前缀，其余保持现状。
-        let dst = guard.pixmap.data_as_u8_slice_mut();
-        let n = dst.len().min(bg.len());
-        if n > 0 {
-            dst[..n].copy_from_slice(&bg[..n]);
+        // 尺寸变更后旧快照长度与画布步幅不再一致：若按连续前缀强贴会把旧行错铺到新画布
+        // （甚至长度不等 panic）。此时整幅铺主题底色，由随后的 full_damage 全帧重画
+        // （与 tiny-skia restore_background 同口径）。
+        if bg.len() == guard.pixmap.data_as_u8_slice().len() {
+            guard.pixmap.data_as_u8_slice_mut().copy_from_slice(bg.as_slice());
+        } else {
+            let rgba = self.clear_rgba;
+            self.fill_pixmap(&mut guard, rgba);
         }
         drop(saved);
         drop(guard);
@@ -3258,5 +3417,82 @@ mod tests {
         r.render_to_buffer(&mut buf);
         let lit = buf.iter().filter(|&&p| ((p >> 16) & 0xff) > 100).count();
         assert!(lit > 20, "斜体文本应画出可见像素，实得 {lit}");
+    }
+
+    /// advice #64：与 tiny-skia 同口径，描边矩形路径内缩半线宽，使居中描边外缘对齐原矩形。
+    #[test]
+    fn stroked_round_rect_insets_path_by_half_stroke_width() {
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+
+        let rect = Rectangle::new_with_radius(10, 20, 100, 40, Radius::new_with_same(Unit::Px(6)));
+        let bb = crate::render::path::stroked_rectangle_path(&rect, 2.0).bounding_box();
+        assert!((bb.x0 - 11.0).abs() < 1e-4 && (bb.y0 - 21.0).abs() < 1e-4);
+        assert!((bb.x1 - 109.0).abs() < 1e-4 && (bb.y1 - 59.0).abs() < 1e-4);
+        // 1px 描边半像素内缩保留 f32 精度，取整后左右仍对称。
+        let bb1 = crate::render::path::stroked_rectangle_path(&rect, 1.0).bounding_box();
+        assert!((bb1.x0 - 10.5).abs() < 1e-4 && (bb1.x1 - 109.5).abs() < 1e-4);
+        // 无描边时路径与原矩形一致。
+        let bb0 = crate::render::path::stroked_rectangle_path(&rect, 0.0).bounding_box();
+        assert!((bb0.x0 - 10.0).abs() < 1e-4 && (bb0.x1 - 110.0).abs() < 1e-4);
+    }
+
+    /// 窗口 resize 时浮层背景快照必须失效：旧尺寸字节缓冲按连续前缀回贴会错行甚至 panic。
+    #[test]
+    fn resize_discards_stale_saved_background_and_restore_is_safe() {
+        let mut r = renderer();
+        r.save_background();
+        assert!(r.has_saved_background());
+        r.resize(W, H + 16);
+        assert!(!r.has_saved_background(), "resize 必须丢弃旧尺寸快照");
+        r.restore_background();
+
+        // 防御性校验：旧尺寸快照绕过 resize 残留时，restore 铺底色而非错行回贴。
+        *r.saved_background.lock().unwrap() = Some(vec![0u8; (W as usize) * (H as usize) * 4]);
+        r.restore_background();
+    }
+
+    #[test]
+    fn resize_preserving_discards_stale_saved_background() {
+        let mut r = renderer();
+        r.save_background();
+        assert!(r.has_saved_background());
+        r.resize_preserving(W + 16, H);
+        assert!(!r.has_saved_background(), "resize_preserving 必须丢弃旧快照");
+        r.restore_background();
+    }
+
+    /// 滚动帧图元压制：blit 之前排队的祖先不透明背景若被放行，会用旧背景盖掉刚平移好的
+    /// 内容像素（真机「滚动后内容区成片变白」）；blit 之后排队的条带补绘则必须保留。
+    #[test]
+    fn scroll_blit_suppresses_pre_blit_background_and_keeps_post_blit_strip() {
+        let mut r = renderer();
+        let mut buf = buffer(W, H);
+        let yellow = Color::rgb(255, 255, 0);
+        r.draw_shape(rect_shape(4, 4, 16, 8, yellow));
+        r.render_to_buffer(&mut buf);
+        assert_rgb(&buf, W, 8, 6, [255, 255, 0], "滚动前内容");
+
+        // 第二帧：先排一整块不透明背景（脏祖先重铺），再滚动，再补绘顶部条带。
+        r.draw_shape(rect_shape(0, 0, W as i32, H as i32, Color::rgb(0, 0, 0)));
+        assert!(r.blit_scroll(0, 0, W, H, 0.0, 8.0));
+        r.draw_shape(rect_shape(4, 0, 16, 4, Color::rgb(255, 0, 0)));
+        r.render_to_buffer(&mut buf);
+
+        assert_rgb(&buf, W, 8, 14, [255, 255, 0], "平移后的内容不得被 blit 前排队背景盖掉");
+        assert_rgb(&buf, W, 8, 2, [255, 0, 0], "blit 后补绘的顶部条带必须保留");
+    }
+
+    /// 与 tiny-skia 同口径：文本没有二维包围盒，按精确物理行区间与背景对称压制，
+    /// 否则滚动后工具栏/代码区静态文字反复 source-over 会逐渐变粗。
+    #[test]
+    fn scroll_suppress_applies_to_text_y_span_like_background_rect() {
+        let table = vec![(10usize, (0, 40, 100, 40), (0, 36, 100, 40))];
+        assert!(VelloCpuRender::draw_suppressed(&table, 3, None, Some((36, 56))));
+        assert!(!VelloCpuRender::draw_suppressed(&table, 3, None, Some((10, 30))));
+        assert!(!VelloCpuRender::draw_suppressed(&table, 10, None, Some((36, 56))));
+        assert!(!VelloCpuRender::draw_suppressed(&table, 3, None, Some((i32::MIN, i32::MAX))));
+        assert!(VelloCpuRender::draw_suppressed(&table, 3, Some((0, 40, 100, 20)), None));
+        assert!(!VelloCpuRender::draw_suppressed(&table, 3, Some((0, 0, 100, 20)), None));
     }
 }

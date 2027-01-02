@@ -91,24 +91,6 @@ pub(crate) fn rounded_rect_path(args: RoundedRectPathArgs) -> BezPath {
     pb
 }
 
-/// 矩形（含可选圆角）路径。
-pub(crate) fn rectangle_path(rect: &Rectangle) -> BezPath {
-    let (x, y) = (rect.x as f64, rect.y as f64);
-    let (w, h) = (rect.width as f64, rect.height as f64);
-    match rect.radius {
-        Some(r) if !r.is_zero() => rounded_rect_path(RoundedRectPathArgs { x, y, w, h, tl: r.top_left.to_f32() as f64, tr: r.top_right.to_f32() as f64, br: r.bottom_right.to_f32() as f64, bl: r.bottom_left.to_f32() as f64 }),
-        _ => {
-            let mut pb = BezPath::new();
-            pb.move_to(Point::new(x, y));
-            pb.line_to(Point::new(x + w, y));
-            pb.line_to(Point::new(x + w, y + h));
-            pb.line_to(Point::new(x, y + h));
-            pb.close_path();
-            pb
-        }
-    }
-}
-
 /// 圆路径。
 pub(crate) fn circle_path(circle: &Circle) -> BezPath {
     KurboCircle::new(
@@ -116,6 +98,59 @@ pub(crate) fn circle_path(circle: &Circle) -> BezPath {
         circle.radius.max(0.0) as f64,
     )
     .to_path(CURVE_TOLERANCE)
+}
+
+/// 带描边矩形的路径：与 tiny-skia `inset_rect_for_stroke` 同口径，把路径向内缩
+/// `stroke_width / 2` 并同步减去圆角半径，让居中描边的外缘恰好落在原矩形边界上
+/// （贴 ScrollView 视口一侧时不会被裁掉半线宽，见 advice #64）。
+/// 保留 f32 中间精度，1px 描边的半像素内缩在高 DPI 下也能上下/左右对称。
+pub(crate) fn stroked_rectangle_path(rect: &Rectangle, stroke_width: f32) -> BezPath {
+    let (x, y) = (rect.x as f32, rect.y as f32);
+    let (w, h) = (rect.width as f32, rect.height as f32);
+    let (tl, tr, br, bl) = rect.radius.map(|r| {
+        (
+            r.top_left.to_f32(),
+            r.top_right.to_f32(),
+            r.bottom_right.to_f32(),
+            r.bottom_left.to_f32(),
+        )
+    }).unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let (px, py, pw, ph, tl, tr, br, bl) = if stroke_width <= 0.0 {
+        (x, y, w, h, tl, tr, br, bl)
+    } else {
+        let inset = (stroke_width * 0.5).min(w * 0.5).min(h * 0.5);
+        let clamp = |r: f32| (r - inset).max(0.0);
+        (
+            x + inset,
+            y + inset,
+            (w - inset * 2.0).max(0.0),
+            (h - inset * 2.0).max(0.0),
+            clamp(tl),
+            clamp(tr),
+            clamp(br),
+            clamp(bl),
+        )
+    };
+    if (tl, tr, br, bl) == (0.0, 0.0, 0.0, 0.0) {
+        let mut pb = BezPath::new();
+        pb.move_to(Point::new(px as f64, py as f64));
+        pb.line_to(Point::new((px + pw) as f64, py as f64));
+        pb.line_to(Point::new((px + pw) as f64, (py + ph) as f64));
+        pb.line_to(Point::new(px as f64, (py + ph) as f64));
+        pb.close_path();
+        pb
+    } else {
+        rounded_rect_path(RoundedRectPathArgs {
+            x: px as f64,
+            y: py as f64,
+            w: pw as f64,
+            h: ph as f64,
+            tl: tl as f64,
+            tr: tr as f64,
+            br: br as f64,
+            bl: bl as f64,
+        })
+    }
 }
 
 /// 椭圆路径（中心 + 两半轴）。

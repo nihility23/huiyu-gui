@@ -207,6 +207,13 @@ pub struct Dialog {
     pub content_bg_map: std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
     pub content_rect: (f32, f32, f32, f32),
+    /// 内容宿主模板：Dialog 内容子件由宿主自持，不进主注册表、也不参与整树重建的
+    /// Repeater 增量门。显式打开时由 registry 以「未经 Repeater 展开 / 布局绑定烘值的
+    /// 原始 DSL 子树」经 [`Self::set_content_template`] 刷新后再 [`Self::rebuild_content`]，
+    /// 避免复用同一弹框时残留上一轮的标题、提示、表单行集与输入框字面值。
+    /// 整树重建恢复可见宿主时仅调 `show()`，不重建，以保住刚重放的 `{{}}` 绑定值。
+    /// 程序式 `content_children.push` 的用法无模板，`rebuild_content()` 早退不重建。
+    pub(crate) content_host: Option<Component>,
     /// Overlay 源 id（事件打标签用，= Dialog 的 component.id）
     pub dialog_id: u64,
     /// 当前聚焦的内容子组件（Input/TextArea 打字/按键转发目标）
@@ -261,6 +268,7 @@ impl Dialog {
             content_dnd_caps: Vec::new(),
             content_bg_map: std::collections::HashMap::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
+            content_host: None,
             dialog_id: 0,
             focused_child: None,
             pending_events: Vec::new(),
@@ -278,7 +286,41 @@ impl Dialog {
         // 上一轮的关闭来源不再带入本轮（@close value 以本轮实际关闭路径为准）
         self.close_reason.clear();
         // 显示时按当前对话框原点重排内容子组件绝对坐标（首次布局或上次隐藏后坐标复位）
+        // ⚠ 此处**不**重建内容子件：整树重建收尾会先重放 `{{}}` 绑定、再经
+        // `apply_runtime_states` 恢复可见宿主并调本方法；若在此重建会把刚推入的模型值清回 DSL 初值。
+        // 显式显示路径（show_dialog / show_overlay_host）在调用本方法前由 registry 触发 `rebuild_content()`。
         self.position_children();
+    }
+
+    /// 由当前面板矩形推导内容区绝对矩形 `(cx, cy, cw, ch)`。
+    /// 建树期与 `show()` 重录共用同一算式，避免运行期 `height: {{...}}px` 变更后
+    /// 沿用旧内容高度导致底部字段压到按钮带。
+    pub fn content_area_rect(&self) -> (f32, f32, f32, f32) {
+        const PAD: f32 = 20.0;
+        let cx = self.x + PAD;
+        let cy = self.y + self.title_bar_height;
+        let cw = (self.width - 2.0 * PAD).max(0.0);
+        let reserved_bottom = if self.show_buttons { self.button_area_height } else { PAD };
+        let ch = (self.height - self.title_bar_height - reserved_bottom).max(0.0);
+        (cx, cy, cw, ch)
+    }
+
+    /// 显示前按最新模板重建自定义内容子件（保留各子件的 component id，故主表的
+    /// `attr_bindings` 仍指向新实例；随后回调收尾会把当前模型值推入）。
+    /// 程序式构造（无 `content_host`）早退，保持既有行为。
+    /// 由工厂在显式显示前以「未经 Repeater 烘值的原始 DSL 子树」刷新模板：
+    /// `build_content_children` 拿到的组件树可能已被 `expand_repeaters_in` 烘成上一轮字面值，
+    /// 直接拿它重录会把上一轮表单输入值带进新一轮。只读模板、不动当前子件。
+    pub(crate) fn set_content_template(&mut self, host: &Component) {
+        self.content_host = Some(host.clone());
+    }
+
+    pub(crate) fn rebuild_content(&mut self) {
+        let Some(host) = self.content_host.clone() else { return; };
+        self.focused_child = None;
+        self.pending_events.clear();
+        let (cx, cy, cw, ch) = self.content_area_rect();
+        self.build_content_children(&host, cx, cy, cw, ch);
     }
 
     pub fn hide(&mut self) {
@@ -953,6 +995,8 @@ impl Dialog {
     /// 「`Dialog { Label; Label; gravity: center }`」这类声明会再次沦为静默无效——
     /// 正是 G1b 要消灭的缺陷类。单子容器那条路径不受影响，容器级声明仍取容器自己。
     pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
+        // 记下含运行期最新绑定值的宿主模板，供 `show()` 每次重录内容子件
+        self.content_host = Some(host.clone());
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
@@ -2787,5 +2831,67 @@ mod tests {
         assert!(d.handle_mouse_click(60.0, 130.0, &mut r).is_none());
         assert!(d.take_pending_events().is_empty(), "未声明 @click 的内容行不应产生事件");
         assert!(d.is_visible, "未声明 @click 的内容行仍应吞掉点击防误关");
+    }
+
+    /// 同一个 Dialog 复用时，显式显示入口（registry 调用 `rebuild_content()` + `show()`）
+    /// 必须按最新模板重建内容子件：标题、提示与表单行数都随本轮模型变化，不得残留上一轮的输入/列集。
+    /// 同时校验：① 仅 `show()` 不重建（整树重建恢复可见宿主时须保住刚重放的绑定值）；
+    /// ② 运行期 `height` 变更后内容区按当前面板高度重算。
+    #[test]
+    fn show_rebuilds_content_children_from_latest_template() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn label(id: u64, text: &str) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("height".to_string(), px(30.0));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        }
+        let label_text = |d: &Dialog, id: u64| -> Option<String> {
+            let w = d.find_widget_by_id(id)?;
+            let w = w.lock().unwrap();
+            w.as_any().downcast_ref::<crate::component::widget::label::Label>()
+                .map(|l| l.text.clone())
+        };
+
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 420.0, "行数据编辑");
+        let first = d.content_area_rect();
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(label(931, "新增行 · devices"));
+        host.children.push(label(932, "留空表示使用列默认值"));
+        d.build_content_children(&host, first.0, first.1, first.2, first.3);
+        d.show();
+        assert_eq!(label_text(&d, 931).as_deref(), Some("新增行 · devices"));
+        assert_eq!(d.content_children.len(), 2);
+        // 模拟上一轮残留的输入焦点与未消费事件，重开时须清零
+        d.focused_child = Some(d.content_children[0].widget.clone());
+        d.pending_events.push(Event::new(EventType::Input, 931));
+        d.hide();
+
+        // 应用侧把标题/提示/列集改为编辑态（少一列主键），并调小 dialog 高度
+        d.set_size(400.0, 340.0);
+        let mut host2 = Component::new("Dialog".to_string());
+        host2.children.push(label(931, "编辑行 · devices 第 1 行"));
+        host2.children.push(label(932, "仅提交修改过的列"));
+        host2.children.push(label(933, "name"));
+        d.build_content_children(&host2, first.0, first.1, first.2, first.3);
+        // 模拟整树重建后的绑定重放：推入当前模型文本，再调 show() 恢复可见宿主
+        d.set_inner_widget_attr(931, "text", "编辑行 · devices 第 1 行");
+        d.show();
+        assert_eq!(label_text(&d, 931).as_deref(), Some("编辑行 · devices 第 1 行"),
+            "仅 show() 不得重建，否则整树重建重放的绑定会被清回 DSL 初值");
+
+        // 模拟显式打开（新增→取消→编辑）：按最新模板重建 + show()
+        d.rebuild_content();
+        d.show();
+        assert_eq!(label_text(&d, 931).as_deref(), Some("编辑行 · devices 第 1 行"));
+        assert_eq!(label_text(&d, 932).as_deref(), Some("仅提交修改过的列"));
+        assert_eq!(d.content_children.len(), 3, "表单行数应随最新模板变化，不残留上一轮列集");
+        assert!(d.focused_child.is_none(), "重开时须清除旧输入焦点");
+        assert!(d.take_pending_events().is_empty(), "重开时须丢弃上一轮未消费事件");
+        let expect_h = (340.0 - d.title_bar_height - d.button_area_height).max(0.0);
+        assert!((d.content_rect.3 - expect_h).abs() < 0.5, "内容区高度应跟随当前面板高度");
     }
 }

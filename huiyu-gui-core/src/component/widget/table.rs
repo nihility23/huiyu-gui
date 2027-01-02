@@ -1018,6 +1018,9 @@ pub struct Table {
     ///  表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
     /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
     drag_col_source: Cell<Option<usize>>,
+    /// 是否允许从数据行起拖（`row-draggable: false` 关闭行拖，仅保留表头列拖换序 / 列宽拖拽）。
+    /// 默认 `true` 保持既有 Table 拖拽行为零回归。
+    pub row_draggable: bool,
 
     ///  后半分组列真实下标（`None`=未分组）。行拖到可滚组列表头 → 按该列分组；
     /// 再拖到同列表头 → 解除分组。列改序时该下标随排序列同步位移。
@@ -1038,6 +1041,9 @@ pub struct Table {
 
     /// 是否允许拖拽表头列右缘调整列宽（DSL `column-resizable: false` 关闭）。
     pub columns_resizable: bool,
+    /// 运行期是否改过列集/列宽/列序（命令式 `set_columns` 或用户拖拽）。
+    /// 用于整树重建快照认定：静态 DSL 列不交载荷，动态列与拖拽结果须跨重建保留。
+    columns_modified: Cell<bool>,
     /// 正在拖拽列宽的列下标 / 起拖屏幕 x / 起拖时列宽。`Some` 即「列宽拖拽中」，
     /// 并入 [`is_scrollbar_dragging`](Table::is_scrollbar_dragging) 以复用宿主的拖拽转发与抬起复位。
     resize_col: Option<usize>,
@@ -1149,6 +1155,7 @@ impl Table {
             icon_cache: RefCell::new(HashMap::new()),
             icon_scaled_cache: RefCell::new(HashMap::new()),
             drag_col_source: Cell::new(None),
+            row_draggable: true,
             group_column: None,
             groups: Vec::new(),
             collapsed_groups: HashSet::new(),
@@ -1157,6 +1164,7 @@ impl Table {
             row_style: None,
             row_style_cache: RefCell::new(None),
             columns_resizable: true,
+            columns_modified: Cell::new(false),
             resize_col: None,
             resize_start_x: 0.0,
             resize_start_width: 0.0,
@@ -1451,6 +1459,7 @@ impl Table {
         for (slot, item) in group.iter().zip(items) {
             self.columns[*slot] = item;
         }
+        self.columns_modified.set(true);
         // 以列下标携带的状态（排序列/选中列/编辑列/悬停列/分组列）映射到新下标，仅当它指向可滚组时。
         for idx in [
             &mut self.sort_column,
@@ -1620,6 +1629,19 @@ impl Table {
         self.columns.push(col);
     }
 
+    /// 当前列定义（只读切片；供运行期按 `field` 反查列序与宽度）。
+    pub fn columns(&self) -> &[TableColumn] {
+        &self.columns
+    }
+
+    /// 运行期整体替换列集（适用于 SQL 结果集等列数/列名由数据决定的动态表格）。
+    /// 列宽/列序的后续拖拽结果会随 [`TableRuntimeState`] 跨整树重建保留。
+    pub fn set_columns(&mut self, columns: Vec<TableColumn>) {
+        self.columns = columns;
+        self.columns_modified.set(true);
+        self.scroll_offset_x = self.scroll_offset_x.min(self.max_scroll_x());
+    }
+
     /// 当前列数。
     pub fn column_count(&self) -> usize {
         self.columns.len()
@@ -1637,6 +1659,7 @@ impl Table {
         let changed = (w - c.width).abs() >= 0.01;
         c.width = w;
         if changed {
+            self.columns_modified.set(true);
             self.scroll_offset_x = self.scroll_offset_x.min(self.max_scroll_x());
         }
         changed
@@ -3681,6 +3704,20 @@ impl Table {
         }
     }
 
+    /// 命中测试屏幕坐标落在哪个单元格：`(数据行下标, 真实列下标)`；
+    /// 表头带返回 `(None, 列下标)`，框外返回 `None`。供宿主派发 `@doubleclick` 等通用回调。
+    pub fn hit_cell_at(&self, mx: f32, my: f32) -> Option<(Option<usize>, usize)> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+        let col = self.hit_col(mx)?;
+        if my <= self.y + self.header_height {
+            return Some((None, col));
+        }
+        let row = self.y_to_slot(my).and_then(|slot| self.slot_to_data(slot))?;
+        Some((Some(row), col))
+    }
+
     /// 命中测试屏幕 x 落在哪一列：左锁带 → 右锁带 → 可滚带（仅取中部视口内
     /// 可见部分）。无锁定列时可滚带即整内容区，与旧的逐列累加循环等价。
     fn hit_col(&self, mx: f32) -> Option<usize> {
@@ -4480,6 +4517,7 @@ impl Table {
             let target = self.columns[ci].clamp_width(self.resize_start_width + (mx - self.resize_start_x));
             if (target - self.columns[ci].width).abs() >= 0.5 {
                 self.columns[ci].width = target;
+                self.columns_modified.set(true);
                 let max = self.max_scroll_x();
                 self.scroll_offset_x = self.scroll_offset_x.min(max);
                 return true;
@@ -5678,6 +5716,9 @@ pub struct TableRuntimeState {
     /// 重新扁平化，故搬扁平可见行会把子行重复计入顶层）；普通表搬可见行 `data`。
     /// `None` = 行集归模型所有（重建路径已从 view_ref 重读推下）或本就为空，不搬。
     pub rows: Option<Vec<Box<dyn TableItemData>>>,
+    /// 运行期列集（命令式 `set_columns` 或用户拖拽列宽/列序）。静态 DSL 列为 `None`；
+    /// 动态列（如 SQL 结果集）在整树重建后须按此还原列名、宽度与列序。
+    pub columns: Option<Vec<TableColumn>>,
     /// 排序列下标 + 方向（重建后需重新施加，否则行序与其余按下标存的态对不上）
     pub sort: Option<(usize, bool)>,
     /// 分组列下标（拖行到表头产生，`None`=未分组）
@@ -5696,6 +5737,7 @@ impl TableRuntimeState {
     /// 全无态时不交载荷：绝大多数表一生不被排序/分组/勾选，没必要多一次回注与标脏。
     fn is_idle(&self) -> bool {
         self.rows.is_none()
+            && self.columns.is_none()
             && self.sort.is_none()
             && self.group_column.is_none()
             && self.selected_key.is_none()
@@ -5805,6 +5847,11 @@ impl Widget for Table {
             } else {
                 None
             },
+            columns: if self.columns_modified.get() && !self.columns.is_empty() {
+                Some(self.columns.clone())
+            } else {
+                None
+            },
             sort: self
                 .sort_column
                 .filter(|_| unbound("sort-column"))
@@ -5851,6 +5898,13 @@ impl Widget for Table {
     ) {
         let Ok(st) = state.downcast::<TableRuntimeState>() else { return };
         let st = *st;
+        // ⓪' 动态列先落地：重建出的新实例没有 DSL Column 子节点，列集全靠快照还原；
+        //     随后行集/排序/分组按列下标查找才不会错位，拖拽过的列宽与列序也不丢。
+        if let Some(columns) = st.columns {
+            self.columns = columns;
+            self.columns_modified.set(true);
+            self.scroll_offset_x = self.scroll_offset_x.min(self.max_scroll_x());
+        }
         // ⓪  行集先落地：后面每一步（排序 / 按 key 找回勾选与选中）都要以「有行的 data」
         //    为坐标系，空表回注等于全部落空。仅在新实例**仍无行**时回灌：本钩子跑在数据 RE-SYNC
         //    与 `{{}}` 绑定重放**之后**，绑定表此刻已由模型推下新行，不得用重建前的旧行盖掉。
@@ -5911,6 +5965,13 @@ impl Widget for Table {
     }
 
     // =====  A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
+    /// 表内按下必须落到具体可拖项（表头列 / 数据行）才起拖：
+    /// 列右缘调宽热区、滚动条、表头空白处一概不得退化为「整块 Table 快照幽灵」
+    ///（那会把整张表放大叠在左栏与操作栏上）。与文本控件同一条 `dnd_requires_item_source` 门。
+    fn dnd_requires_item_source(&self) -> bool {
+        true
+    }
+
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         // 每次起拖评估先复位列拖标志，避免上一次残留（与 Tab drag_from_split 同法）。
         self.drag_col_source.set(None);
@@ -5931,7 +5992,7 @@ impl Widget for Table {
                 }
             return None;
         }
-        if self.row_height <= 0.0 {
+        if !self.row_draggable || self.row_height <= 0.0 {
             return None;
         }
         // 后半：分组视图下行拖源仍按**数据行号**报出（随负载/回写语义不变），
@@ -6287,6 +6348,10 @@ impl Widget for Table {
             }
             "elide" => {
                 self.elide = value.trim().to_string();
+            }
+            "row-draggable" => {
+                let t = value.trim();
+                self.row_draggable = !matches!(t, "false" | "0" | "off" | "no");
             }
             // 换肤重放经 `set_widget_attr` 下发伪类运行期键（见 style::PSEUDO_STYLE_PROPS），
             // 不接这两臂会让表的 hover/clicked 底色停在首次建件时的旧皮肤色。
@@ -7148,6 +7213,33 @@ mod tests {
         assert!(!fixed.is_scrollbar_dragging());
     }
 
+    /// 调宽热区/空白区不得退化为「整块 Table 快照幽灵」；`row-draggable: false` 关行拖、
+    /// 保留表头列拖换序（结果集只需要列宽拖拽 + 列头换序 + Tooltip）。
+    #[test]
+    fn drag_item_requires_column_header_when_row_drag_disabled() {
+        use crate::component::widget::widget_trait::Widget;
+        let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.push_column(TableColumn::new("name", "NAME", 100.0));
+        t.push_column(TableColumn::new("kind", "KIND", 100.0));
+        t.set_data(vec!["devices".to_string(), "readings".to_string()]);
+        assert!(Widget::dnd_requires_item_source(&t), "Table 内按下必须有具体可拖项");
+
+        // 列右缘调宽热区：应拒绝起拖，避免退回整表快照幽灵
+        assert!(Widget::hit_drag_item(&t, 100.0, 10.0).is_none());
+        // 表头本体：列序拖拽照常
+        assert!(Widget::hit_drag_item(&t, 50.0, 10.0).is_some());
+        // 默认仍允许行拖（其它项目零回归）
+        assert!(Widget::hit_drag_item(&t, 50.0, 35.0).is_some());
+
+        t.set_attr("row-draggable", "false");
+        assert!(!t.row_draggable);
+        assert!(Widget::hit_drag_item(&t, 50.0, 35.0).is_none(), "行拖关闭后数据区不起拖");
+        assert!(Widget::hit_drag_item(&t, 50.0, 10.0).is_some(), "列头换序仍保留");
+        assert!(Widget::hit_drag_item(&t, 100.0, 10.0).is_none(), "调宽热区仍不起拖");
+    }
+
     // ===== 多级表头 =====
 
     #[test]
@@ -7625,6 +7717,31 @@ mod tests {
 
     fn visible(t: &Table) -> Vec<String> {
         t.row_slots.iter().filter_map(|slot| match slot { RowSlot::Data(i) => Some(t.data[*i].display_value()), _ => None }).collect()
+    }
+
+    /// 动态列集（SQL 结果集等）：命令式替换列、拖拽列宽与列序后跨整树重建必须原样保留。
+    #[test]
+    fn runtime_columns_and_widths_survive_rebuild() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 30.0;
+        t.row_height = 30.0;
+        t.set_columns(vec![
+            TableColumn::new("__c0", "id", 120.0),
+            TableColumn::new("__c1", "name", 260.0),
+        ]);
+        t.set_data(vec!["1".to_string(), "2".to_string()]);
+        assert!(t.set_column_width(0, 180.0));
+        assert!(t.reorder_column_group(1, 0));
+        assert_eq!(t.columns().iter().map(|c| c.field.as_str()).collect::<Vec<_>>(), vec!["__c1", "__c0"]);
+
+        let st = t.runtime_state_snapshot(&[]).expect("动态列+行集应交载荷");
+        let mut fresh = Table::new(0.0, 0.0, 400.0, 200.0);
+        fresh.header_height = 30.0;
+        fresh.row_height = 30.0;
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.columns().iter().map(|c| c.field.as_str()).collect::<Vec<_>>(), vec!["__c1", "__c0"]);
+        assert_eq!(fresh.column_widths(), vec![260.0, 180.0]);
+        assert_eq!(fresh.data.len(), 2);
     }
 
     /// 排序后的行序与按 key 存活的勾选/选中：下标本身不入库，否则重建后与
