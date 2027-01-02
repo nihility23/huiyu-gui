@@ -53,7 +53,7 @@
 > 降级实现上提 core `platform.rs`；真 OS 托盘 / Toast 在「不引 FFI、纯 Rust」已拍板约束下明确不做，
 > M36 整章结清归档至 [完成归档](RoadmapFinished.md#m36)，本条从在册去除。
 
-## 0.1.13 待续（自 0.1.12 顺延；本轮修复已入工作区，详见 [0.1.13 发布总结](../release/发布总结-0.1.13.md)）
+## 0.1.13 待续（自 0.1.12 顺延；本轮修复已入工作区，详见 [0.1.13 发布总结](../release/V-0-1/发布总结-0.1.13.md)）
 
 - **advice #39：Tab header 装饰性 Label 的尺寸与空文本语义**（来源：`huiyu-api-tool` 真机联调反馈；优先级：高）
   - 缺口：`TabItemLayout` 中显式 `text: ""` 的装饰节点（dirty 圆点 / 计数 pill）被回退成页标题，且节点自身的 `height` / `border-radius` / `h-align` / `v-align` 未作用于背景盒，导致拉成整条页签高的竖条并压字。
