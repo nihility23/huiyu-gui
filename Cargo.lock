@@ -3316,47 +3316,6 @@ version = "0.2.0"
 dependencies = [
  "ctor",
  "huiyu-gui-core",
- "huiyu-gui-widgets-container",
- "huiyu-gui-widgets-data",
- "huiyu-gui-widgets-media",
- "huiyu-gui-widgets-text",
-]
-
-[[package]]
-name = "huiyu-gui-widgets-container"
-version = "0.2.0"
-dependencies = [
- "huiyu-gui-core",
- "huiyu-gui-graphics",
- "huiyu-gui-ui",
- "tracing",
-]
-
-[[package]]
-name = "huiyu-gui-widgets-data"
-version = "0.2.0"
-dependencies = [
- "huiyu-gui-core",
- "huiyu-gui-graphics",
- "huiyu-gui-ui",
- "tracing",
-]
-
-[[package]]
-name = "huiyu-gui-widgets-media"
-version = "0.2.0"
-dependencies = [
- "huiyu-gui-core",
- "huiyu-gui-graphics",
- "huiyu-gui-ui",
- "tracing",
-]
-
-[[package]]
-name = "huiyu-gui-widgets-text"
-version = "0.2.0"
-dependencies = [
- "huiyu-gui-core",
  "huiyu-gui-graphics",
  "huiyu-gui-ui",
  "qrcode",

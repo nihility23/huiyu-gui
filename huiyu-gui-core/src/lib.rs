@@ -52,18 +52,18 @@ pub mod catalog;
 pub use huiyu_gui_render_wgpu::render3d;
 
 // 阶段2：cargo test --lib 将 core 编为独立 harness，与 dev-dependency 装配层链接的 core rlib
-// 拥有不同的 WIDGET_CONSTRUCTORS 静态表。故仅在 test cfg 下把四域包源码直接编入本 crate，
-// 让域包 register_widget_factory 写入与 create_widget 查询完全相同的构造表（零发布影响）。
+// 拥有不同的 WIDGET_CONSTRUCTORS 静态表。故仅在 test cfg 下把四个域模块源码直接编入本 crate，
+// 让域模块 register_widget_factory 写入与 create_widget 查询完全相同的构造表（零发布影响）。
 #[cfg(test)]
 mod test_domain_widgets {
-    #![allow(dead_code)] // 域包源码作为独立 crate 时 pub 常量对外可见，编入私有测试模块时按需允许未用
-    #[path = "../../../huiyu-gui-widgets-data/src/lib.rs"]
+    #![allow(dead_code)] // 域源码作为独立 crate 时 pub 常量对外可见，编入私有测试模块时按需允许未用
+    #[path = "../../../huiyu-gui-widgets/src/data.rs"]
     pub mod data;
-    #[path = "../../../huiyu-gui-widgets-container/src/lib.rs"]
+    #[path = "../../../huiyu-gui-widgets/src/container.rs"]
     pub mod container;
-    #[path = "../../../huiyu-gui-widgets-text/src/lib.rs"]
+    #[path = "../../../huiyu-gui-widgets/src/text.rs"]
     pub mod text;
-    #[path = "../../../huiyu-gui-widgets-media/src/lib.rs"]
+    #[path = "../../../huiyu-gui-widgets/src/media.rs"]
     pub mod media;
 
     pub fn register_all() {

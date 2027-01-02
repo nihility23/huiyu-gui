@@ -1097,7 +1097,9 @@ pub struct OverlayHostState {
 pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
     dirty_widgets: HashSet<u64>,
-    /// `{{}}` 绑定重放去重记忆表：`(widget_id, attr_name) → 上次下发的值字符串`。
+    /// `{{}}` 绑定重放去重记忆表：`widget_id → (attr_name → 上次下发的值字符串)`。
+    /// 两级表让热路径查询（`is_binding_value_unchanged` / `set_widget_attr` / `current_attr_str`）
+    /// 用 `&str` 直接命中，省掉每查询一次 `(u64, String)` 复合键的堆分配。
     /// 每次事件回调后 `apply_attr_bindings` 会把全部绑定整体重放一遍（含设计器保活帧 tick
     /// 每帧一次）。原先仅 Label 的 text 有「值不变不标脏」守卫，其余组件（Button/Icon/…）
     /// 的任意绑定即使值没变也会 `dirty_widgets.insert` → 脏集合每帧恒非空 → `render_dirty_window`
@@ -1105,7 +1107,7 @@ pub struct WidgetRegistry {
     /// `w.set_attr` 照常调用（幂等、无副作用），只在**值与上次不同**时才登记脏。
     /// 安全性：整树重建后 `build_widgets_for_view_sync` 无条件 `request_full_render()` 兜底，
     /// 即便记忆表陈旧也有一帧全屏重绘刷净，不会残留未更新像素。
-    attr_value_memo: HashMap<(u64, String), String>,
+    attr_value_memo: HashMap<u64, HashMap<String, String>>,
     /// 内部件几何变更在释放 widget 锁后统一回写组件树并重排宿主。
     pending_layout_attrs: HashMap<(u64, String), String>,
     reverse_bindings: HashMap<u64, String>,
@@ -1168,6 +1170,12 @@ pub struct WidgetRegistry {
     /// 对 Image/Divider 等无鼠标逻辑的组件纯属浪费；这里只缓存实现了 hover/点击逻辑的类型，
     /// 把每次鼠标移动的遍历与 downcast 开销从 O(全部widget) 降到 O(可交互widget)。
     mouse_ids: RefCell<Option<Vec<u64>>>,
+    /// 表单绑定值回写源缓存：`(主注册表绑定控件 id, 宿主控件 id)`。
+    /// `get_input_bindings` 原本每轮回写都遍历全部 widgets 并对每个做多类型 downcast，
+    /// 还逐宿主探测 4 类浮层/面板。这里将「可能贡献绑定值的控件位置」缓存为两份短表：
+    /// 主表按 `reverse_bindings` + 控件类型筛选；宿主表缓存 Dialog/Drawer/FloatLayout/Splitter
+    /// 的 id，其内部子件仍实时读取 `inner_widget_entries()`，避免内容重建时缓存过期。
+    binding_source_cache: RefCell<Option<(Vec<u64>, Vec<u64>)>>,
     /// 表单字段映射：field_widget_id -> form_item_widget_id（用于失焦/变更自动校验）
     form_fields: HashMap<u64, u64>,
     /// 所有 FormItem 的 widget id（保持声明顺序，供整体校验/重置遍历）
@@ -2075,6 +2083,7 @@ impl WidgetRegistry {
             pending_overlay_reregister: HashSet::new(),
             overlay_inner_sources: HashMap::new(),
             mouse_ids: RefCell::new(None),
+            binding_source_cache: RefCell::new(None),
             form_fields: HashMap::new(),
             form_item_ids: Vec::new(),
             form_initial_values: HashMap::new(),
@@ -2184,7 +2193,7 @@ impl WidgetRegistry {
     /// 未命中回落构建期捕获的基态字面量 `state_base_values[host][attr]`（`create_widget` 不走
     /// `set_widget_attr`、故未下发过的属性 memo 为空，必须靠基态兜底）。
     fn current_attr_str(&self, host: u64, attr: &str) -> Option<String> {
-        if let Some(v) = self.attr_value_memo.get(&(host, attr.to_string())) {
+        if let Some(v) = self.attr_value_memo.get(&host).and_then(|m| m.get(attr)) {
             return Some(v.clone());
         }
         self.state_base_values
@@ -2385,6 +2394,7 @@ impl WidgetRegistry {
 
     pub fn set_reverse_bindings(&mut self, bindings: HashMap<u64, String>) {
         self.reverse_bindings = bindings;
+        *self.binding_source_cache.borrow_mut() = None;
     }
 
     /// 追加/合并一批反向绑定（widget_id -> 字段名），用于局部子树重建时
@@ -2393,6 +2403,7 @@ impl WidgetRegistry {
         for (k, v) in extra {
             self.reverse_bindings.insert(k, v);
         }
+        *self.binding_source_cache.borrow_mut() = None;
     }
 
     /// 移除某组件集合相关的反向/脏/overlay 记录（用于局部子树销毁）。
@@ -2407,7 +2418,7 @@ impl WidgetRegistry {
             self.overlay_inner_sources.remove(id);
         }
         // 绑定去重记忆表：随组件销毁剔除，避免残留 (id,attr) 无界增长。
-        self.attr_value_memo.retain(|(wid, _), _| !ids.contains(wid));
+        self.attr_value_memo.retain(|wid, _| !ids.contains(wid));
         // id 索引同理：局部子树重建（update_region）会先 drop 旧件再建新件。
         self.dsl_index.retain(|_, wid| !ids.contains(wid));
         // 主树徽标收集表：剪掉本次销毁的徽标 id，避免 update_region 局部重建后残留旧标记
@@ -2614,8 +2625,9 @@ impl WidgetRegistry {
             }
         }
         self.widgets.insert(id, widget);
-        // 组件集合变化，鼠标处理缓存失效（下次 handle_mouse_move 重建）
+        // 组件集合变化，鼠标处理与绑定源缓存失效（下次按需重建）
         *self.mouse_ids.borrow_mut() = None;
+        *self.binding_source_cache.borrow_mut() = None;
     }
 
     /// 建件期声明式 `focused: true` 的聚焦收口：清旧焦点并令新件成为当前焦点。
@@ -2677,6 +2689,7 @@ impl WidgetRegistry {
             self.overlay_changed = true;
         }
         self.mouse_ids = RefCell::new(None);
+        self.binding_source_cache = RefCell::new(None);
         self.mouse_area_hover = None;
         self.base_tooltip_hover = None;
         self.dragging_widget_id = None;
@@ -2771,6 +2784,38 @@ impl WidgetRegistry {
         }
         *self.mouse_ids.borrow_mut() = Some(ids.clone());
         ids
+    }
+
+    /// 取（懒构建）绑定值回写源：`(主绑定控件 id, 宿主控件 id)`。
+    /// 只扫描一次全树并在 `insert` / `set_reverse_bindings` / `extend_reverse_bindings` / `clear`
+    /// 时失效，把每轮 `get_input_bindings` 的 O(全部 widget × 多类型 downcast) 降为 O(绑定控件 + 宿主)。
+    fn binding_sources(&self) -> (Vec<u64>, Vec<u64>) {
+        if let Some(cached) = self.binding_source_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let mut main_ids = Vec::new();
+        let mut host_ids = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                let any = w.as_any();
+                if self.reverse_bindings.contains_key(id)
+                    && (any.downcast_ref::<crate::component::widget::input::Input>().is_some()
+                        || any.downcast_ref::<crate::component::widget::textarea::TextArea>().is_some()
+                        || any.downcast_ref::<crate::component::widget::select::Select>().is_some())
+                {
+                    main_ids.push(*id);
+                } else if any.downcast_ref::<crate::component::widget::dialog::Dialog>().is_some()
+                    || any.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
+                    || any.downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
+                    || any.downcast_ref::<crate::component::widget::splitter::Splitter>().is_some()
+                {
+                    host_ids.push(*id);
+                }
+            }
+        }
+        let result = (main_ids, host_ids);
+        *self.binding_source_cache.borrow_mut() = Some(result.clone());
+        result
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -2874,7 +2919,7 @@ impl WidgetRegistry {
                                 _ => {}
                             }
                         }
-                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                    self.attr_value_memo.entry(id).or_default().insert(name.to_string(), value.to_string());
                     geometry_touched = true;
                 }
                 "visible" => {
@@ -2882,12 +2927,12 @@ impl WidgetRegistry {
                     // 浮层宿主 / 自带 visible 字段的组件走既有通道（同步显隐与 Overlay 注册）。
                     self.set_widget_attr(id, "visible", value);
                     self.set_widget_hidden(id, !target);
-                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                    self.attr_value_memo.entry(id).or_default().insert(name.to_string(), value.to_string());
                 }
                 "opacity" => {
                     // 复用既有透明度作用域通道（写 ALPHA_OWN 并置全帧）。
                     self.set_widget_attr(id, "opacity", value);
-                    self.attr_value_memo.insert((id, name.to_string()), value.to_string());
+                    self.attr_value_memo.entry(id).or_default().insert(name.to_string(), value.to_string());
                 }
                 _ => {}
             }
@@ -2937,7 +2982,8 @@ impl WidgetRegistry {
     /// `false`，即「每次都算真下发」——与它们的实际行为一致。
     pub fn is_binding_value_unchanged(&self, id: u64, attr_name: &str, value: &str) -> bool {
         self.attr_value_memo
-            .get(&(id, attr_name.to_string()))
+            .get(&id)
+            .and_then(|m| m.get(attr_name))
             .map(|prev| prev == value)
             .unwrap_or(false)
     }
@@ -3187,14 +3233,17 @@ impl WidgetRegistry {
             // 「值未变不标脏」沿用 attr_value_memo 同款去重：本函数会在每次事件回调后被整体重放，
             // 不去重会让绑定重放逐帧触发 needs_full_render（编辑器视图实测卡死那类事故）。
             if attr_name == "opacity" {
-                let memo_key = (id, attr_name.to_string());
                 let unchanged = self
                     .attr_value_memo
-                    .get(&memo_key)
+                    .get(&id)
+                    .and_then(|m| m.get(attr_name))
                     .map(|prev| prev == value)
                     .unwrap_or(false);
                 if !unchanged {
-                    self.attr_value_memo.insert(memo_key, value.to_string());
+                    self.attr_value_memo
+                        .entry(id)
+                        .or_default()
+                        .insert(attr_name.to_string(), value.to_string());
                     if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(value) {
                         set_widget_alpha_own(id, alpha);
                         self.dirty_widgets.insert(id);
@@ -3239,10 +3288,10 @@ impl WidgetRegistry {
                 // 泛化「值不变不标脏」到所有组件所有属性（详见 attr_value_memo 字段注释）：
                 // 与上次下发的值逐字相同 → 像素沿用上一帧即可，本帧不登记脏，避免绑定重放把
                 // 未变组件塞进脏集合导致 render_dirty_window 空短路失效、每帧强制 present。
-                let memo_key = (id, attr_name.to_string());
                 let attr_unchanged = self
                     .attr_value_memo
-                    .get(&memo_key)
+                    .get(&id)
+                    .and_then(|m| m.get(attr_name))
                     .map(|prev| prev == value)
                     .unwrap_or(false);
                 // Badge 的标记是浮在包裹内容之上的覆盖层：增量帧既画不出被标记遮住的
@@ -3275,7 +3324,10 @@ impl WidgetRegistry {
                             | "height"
                     );
                 set_widget_attr_with_common(&mut **w, attr_name, value);
-                self.attr_value_memo.insert(memo_key, value.to_string());
+                self.attr_value_memo
+                    .entry(id)
+                    .or_default()
+                    .insert(attr_name.to_string(), value.to_string());
                 if !attr_unchanged {
                     self.dirty_widgets.insert(id);
                 }
@@ -3371,13 +3423,16 @@ impl WidgetRegistry {
             if self.locate_inner_widget(id).is_none() {
                 return false;
             }
-            let memo_key = (id, attr_name.to_string());
             let changed = self
                 .attr_value_memo
-                .get(&memo_key)
+                .get(&id)
+                .and_then(|m| m.get(attr_name))
                 .map(|prev| prev != value)
                 .unwrap_or(true);
-            self.attr_value_memo.insert(memo_key, value.to_string());
+            self.attr_value_memo
+                .entry(id)
+                .or_default()
+                .insert(attr_name.to_string(), value.to_string());
             if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(value) {
                 set_widget_alpha_own(id, alpha);
             }
@@ -3397,13 +3452,16 @@ impl WidgetRegistry {
         // 关键安全点：页内交互控件（Tree/Tab/Table…）自身在顶层 widgets 中注册，其点击/展开
         // 后的重绘由 `handle_mouse_click` 里各自的 `dirty_widgets.insert + needs_full_render`
         // 独立触发（见 Tree 分支），**不依赖**本处的重放标脏；故本处按值去重不会让展开结果画不出来。
-        let inner_memo_key = (id, attr_name.to_string());
         let inner_changed = self
             .attr_value_memo
-            .get(&inner_memo_key)
+            .get(&id)
+            .and_then(|m| m.get(attr_name))
             .map(|prev| prev != value)
             .unwrap_or(true);
-        self.attr_value_memo.insert(inner_memo_key, value.to_string());
+        self.attr_value_memo
+            .entry(id)
+            .or_default()
+            .insert(attr_name.to_string(), value.to_string());
         // 先取内件几何快照：下方遍历会持有宿主 widget 的 MutexGuard，
         // 此时再递归 locate_inner_widget 会回锁同一把宿主锁而自死锁。
         let inner_rect = if inner_changed {
@@ -5345,7 +5403,7 @@ impl WidgetRegistry {
                         if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(&val_str) {
                             set_widget_alpha_own(tid, alpha);
                         }
-                        self.attr_value_memo.insert((tid, tattr), val_str);
+                        self.attr_value_memo.entry(tid).or_default().insert(tattr.to_string(), val_str);
                         self.dirty_widgets.insert(tid);
                         self.needs_full_render = true;
                         has_anim = true;
@@ -5360,7 +5418,7 @@ impl WidgetRegistry {
                         if let Ok(mut w) = wptr.lock() {
                             w.set_attr(&tattr, &val_str);
                         }
-                        self.attr_value_memo.insert((tid, tattr), val_str);
+                        self.attr_value_memo.entry(tid).or_default().insert(tattr.to_string(), val_str);
                         self.dirty_widgets.insert(tid);
                         has_anim = true;
                     }
@@ -5380,7 +5438,7 @@ impl WidgetRegistry {
                     // 选正确刷新方式（Overlay 重注册 / 整帧 / 标脏）。
                     // ⚠ 刻意不走 `set_widget_attr`：它开头的 V4 隐式拦截会让「补间写回」再起一条补间
                     // ⇒ 补间自增殖（每帧新增一条）。
-                    self.attr_value_memo.insert((tid, tattr), val_str);
+                    self.attr_value_memo.entry(tid).or_default().insert(tattr.to_string(), val_str);
                     has_anim = true;
                     if finished {
                         self.active_tweens.remove(idx);
@@ -13645,10 +13703,12 @@ impl WidgetRegistry {
     /// [`sync_bindings_to_view`]: crate::ui::widget_factory::WidgetFactory::sync_bindings_to_view
     pub fn get_input_bindings(&self) -> Vec<(String, String)> {
         let mut result = Vec::new();
-        for (id, widget) in &self.widgets {
+        let (main_ids, host_ids) = self.binding_sources();
+        for id in main_ids {
+            let Some(widget) = self.widgets.get(&id) else { continue };
             if let Ok(w) = widget.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                    if let Some(field_name) = self.reverse_bindings.get(id)
+                    if let Some(field_name) = self.reverse_bindings.get(&id)
                         && input.editing {
                             result.push((field_name.clone(), input.model_value_with_preedit()));
                         }
@@ -13659,7 +13719,7 @@ impl WidgetRegistry {
                     // TextArea 与 Input 同为文本输入控件，需参与 widget→model 双向回写：
                     // 否则在其内部选中删除/退格/打字后，绑定的 model 字段（如 text: {{content}}）
                     // 不会被同步更新。回写后 sync_bindings_to_view 会 set_field 写回模型。
-                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                    if let Some(field_name) = self.reverse_bindings.get(&id) {
                         result.push((field_name.clone(), textarea.text.clone()));
                     }
                 } else if let Some(select) = w
@@ -13669,15 +13729,17 @@ impl WidgetRegistry {
                     // Select 纳入双向绑定模型侧回写（与 Input/TextArea 同口径）：
                     // 选中项变更后把值写回 `value: {{field}}` 绑定的模型字段。
                     // 单选回写选中项值；多选回写逗号拼接（与 set_attr 的 value 拆分互逆）。
-                    if let Some(field_name) = self.reverse_bindings.get(id) {
+                    if let Some(field_name) = self.reverse_bindings.get(&id) {
                         result.push((field_name.clone(), select.get_selected_value_string()));
                     }
                 }
             }
         }
-        // Dialog 内容子组件不进主 widgets，但其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定
-        // 同样需 widget→model 回写（否则对话框内表单输入不会同步回模型字段）。
-        for widget in self.widgets.values() {
+        // Dialog 等内容子组件不进主 widgets，但其 Input/TextArea/CheckBox/Switch 的 {{}} 绑定
+        // 同样需 widget→model 回写（否则浮层内表单输入不会同步回模型字段）。
+        // 宿主子件实时读取 inner_widget_entries()，不受 binding_sources 缓存时效影响。
+        for hid in host_ids {
+            let Some(widget) = self.widgets.get(&hid) else { continue };
             if let Ok(w) = widget.lock() {
                 if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
                     for (cid, cw) in dialog.inner_widget_entries() {
@@ -18746,7 +18808,7 @@ mod label_text_incr_leg_tests {
         knob.set(true);
         let id = 790_004_u64;
         let (mut reg, _) = registry_with_painted_label(id);
-        reg.attr_value_memo.insert((id, "text".to_string()), "短文本".to_string());
+        reg.attr_value_memo.entry(id).or_default().insert("text".to_string(), "短文本".to_string());
         reg.needs_full_render = false;
         reg.dirty_widgets.clear();
 

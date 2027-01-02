@@ -11,11 +11,11 @@ repository = { workspace = true }
 
 [dependencies]
 huiyu-gui-core = { workspace = true }
-huiyu-gui-widgets-data = { workspace = true }
-huiyu-gui-widgets-container = { workspace = true }
-huiyu-gui-widgets-text = { workspace = true }
-huiyu-gui-widgets-media = { workspace = true }
+huiyu-gui-ui = { workspace = true }
+huiyu-gui-graphics = { workspace = true }
+tracing = { workspace = true }
+qrcode = { workspace = true }
 ctor = { workspace = true }
 
 [features]
-3d = ["huiyu-gui-widgets-media/3d"]
+3d = ["huiyu-gui-core/3d"]

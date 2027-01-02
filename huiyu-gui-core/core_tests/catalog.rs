@@ -5,12 +5,12 @@ mod tests {
 
     /// 底座工厂源码（注册表接缝与公共属性 helper）——阶段2后不再含内置 match 臂。
     const FACTORY_SRC: &str = include_str!("../src/component/widget/widget_trait.rs");
-    /// 阶段2：按控件域外迁的四个构造工厂源码（权威 tag/attr 源）。
+    /// 阶段2：按控件域外迁的四个构造工厂模块源码（权威 tag/attr 源）。
     const DOMAIN_SOURCES: &[&str] = &[
-        include_str!("../../huiyu-gui-widgets-data/src/lib.rs"),
-        include_str!("../../huiyu-gui-widgets-container/src/lib.rs"),
-        include_str!("../../huiyu-gui-widgets-text/src/lib.rs"),
-        include_str!("../../huiyu-gui-widgets-media/src/lib.rs"),
+        include_str!("../../huiyu-gui-widgets/src/data.rs"),
+        include_str!("../../huiyu-gui-widgets/src/container.rs"),
+        include_str!("../../huiyu-gui-widgets/src/text.rs"),
+        include_str!("../../huiyu-gui-widgets/src/media.rs"),
     ];
     /// 滚动容器源码——M106·X1 后它兼任 ScrollView 部分属性的**唯一消费点**（见门禁③ 的委托表）。
     const SCROLLVIEW_SRC: &str = include_str!("../src/component/widget/scrollview.rs");

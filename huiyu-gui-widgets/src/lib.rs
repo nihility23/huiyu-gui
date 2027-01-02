@@ -1,21 +1,22 @@
-//! `huiyu-gui-widgets`：内置控件工厂的装配层。
+//! `huiyu-gui-widgets`：内置控件工厂的唯一装配包。
 //!
-//! 阶段 2 按控件域把 `huiyu-gui-core` 的 `create_widget_inner` 拆出为四个独立包：
+//! 阶段 2 按控件域把 `huiyu-gui-core` 的 `create_widget_inner` 拆出为四个域模块：
 //! - [`data`]：列表 / 表格 / 树 / 网格 / 数据选择器
 //! - [`container`]：布局 / 容器 / 弹层 / 导航
 //! - [`text`]：文本 / 表单输入 / 交互反馈
 //! - [`media`]：媒体 / 画布 / 动画 / 3D
 //!
-//! 各域包只依赖 core 的公开 API，通过阶段 1 的 `register_widget_factory` 接缝登记构造函数；
-//! core 不再静态引用域包，依赖图保持单向无环：
-//! `core ← widgets-{data,container,text,media} ← widgets ← huiyu-gui`。
+//! 各域模块只依赖 core 的公开 API，通过阶段 1 的 `register_widget_factory` 接缝登记构造函数；
+//! core 不再静态引用域模块，依赖图保持单向无环：`core ← widgets ← huiyu-gui`。
+//! 路线 1 将四个域包 + 装配层收敛为单一发布包，保留模块命名空间与注册接缝，
+//! 避免多个空壳 crate 带来的发版与版本同步成本，后续如需深度下沉可随时再拆。
 //!
 //! 注册幂等：重复调用 [`register_all`] 只会覆盖同一批内置 tag 的构造函数。
 
-pub use huiyu_gui_widgets_container as container;
-pub use huiyu_gui_widgets_data as data;
-pub use huiyu_gui_widgets_media as media;
-pub use huiyu_gui_widgets_text as text;
+pub mod container;
+pub mod data;
+pub mod media;
+pub mod text;
 
 use huiyu_gui_core::component::widget::widget_trait::{
     registered_widget_factory_tags, widget_factory_for, WidgetConstructor,

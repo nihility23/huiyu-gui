@@ -4328,7 +4328,8 @@ mod inner_tween_gap_a_tests {
         assert!(reg.active_tweens.is_empty(), "duration=0 ⇒ 首帧即完成并移除");
         assert_eq!(
             reg.attr_value_memo
-                .get(&(21, "height".to_string()))
+                .get(&21)
+                .and_then(|m| m.get("height"))
                 .map(|s| s.as_str()),
             Some("200"),
             "终值必须固化进 memo：否则下一轮绑定重放会把像素打回旧值"
@@ -4458,7 +4459,7 @@ mod opacity_runtime_legs_tests {
     }
 
     fn memo(reg: &WidgetRegistry, id: u64) -> Option<String> {
-        reg.attr_value_memo.get(&(id, "opacity".to_string())).cloned()
+        reg.attr_value_memo.get(&id).and_then(|m| m.get("opacity")).cloned()
     }
 
     /// 挂一个抽屉内容子件（形态同 `inner_tween_gap_a_tests`：内层件**不进**主注册表）。
@@ -6250,6 +6251,46 @@ mod select_binding_tests {
             "多选 Select 应回写逗号拼接值，实际={:?}",
             bindings
         );
+    }
+
+    /// 登记式绑定源缓存的失效闭环：首次取表建缓存后，增量绑定 / 新控件 / 整表替换 / 清空
+    /// 都必须让下一次 `get_input_bindings` 看到最新结果，不得返回陈旧快照。
+    #[test]
+    fn binding_source_cache_invalidates_on_all_mutations() {
+        let mut reg = WidgetRegistry::new();
+        let mut sel = Select::new(0.0, 0.0, 120.0, 32.0);
+        sel.set_options(vec![SelectOption::new("A", "a")]);
+        sel.select_by_value("a");
+        reg.widgets.insert(9101, ptr(sel));
+
+        let mut rev = std::collections::HashMap::new();
+        rev.insert(9101u64, "qtype".to_string());
+        reg.set_reverse_bindings(rev);
+        let first = reg.get_input_bindings();
+        assert!(first.iter().any(|(f, v)| f == "qtype" && v == "a"));
+
+        // extend_reverse_bindings + insert 新增绑定源
+        let mut ta = crate::component::widget::textarea::TextArea::new();
+        ta.text = "hello".to_string();
+        reg.widgets.insert(9102, ptr(ta));
+        let mut extra = std::collections::HashMap::new();
+        extra.insert(9102u64, "content".to_string());
+        reg.extend_reverse_bindings(extra);
+        let second = reg.get_input_bindings();
+        assert!(second.iter().any(|(f, v)| f == "qtype" && v == "a"));
+        assert!(second.iter().any(|(f, v)| f == "content" && v == "hello"));
+
+        // set_reverse_bindings 整表替换
+        let mut replaced = std::collections::HashMap::new();
+        replaced.insert(9101u64, "subject".to_string());
+        reg.set_reverse_bindings(replaced);
+        let third = reg.get_input_bindings();
+        assert_eq!(third.len(), 1);
+        assert!(third.iter().any(|(f, v)| f == "subject" && v == "a"));
+
+        // clear 清空
+        reg.clear();
+        assert!(reg.get_input_bindings().is_empty());
     }
 }
 /// C3 通用钩子的注册表层单测：hint 存在 ⇒ `render_dirty_widgets` 夹 clip 并登记脏区；

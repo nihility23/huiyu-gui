@@ -17,10 +17,6 @@ members = [
     "huiyu-gui-platform-web",
     "huiyu-gui-platform-ios",
     "huiyu-gui-build",
-    "huiyu-gui-widgets-data",
-    "huiyu-gui-widgets-container",
-    "huiyu-gui-widgets-text",
-    "huiyu-gui-widgets-media",
     "huiyu-gui-widgets",
     "huiyu-gui-media",
     "huiyu-gui-operation"
@@ -86,10 +82,6 @@ huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0
 huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.2.0" }
 huiyu-gui-platform-web = { path = "huiyu-gui-platform-web", version = "0.2.0" }
 huiyu-gui-platform-ios = { path = "huiyu-gui-platform-ios", version = "0.2.0" }
-huiyu-gui-widgets-data = { path = "huiyu-gui-widgets-data", version = "0.2.0" }
-huiyu-gui-widgets-container = { path = "huiyu-gui-widgets-container", version = "0.2.0" }
-huiyu-gui-widgets-text = { path = "huiyu-gui-widgets-text", version = "0.2.0" }
-huiyu-gui-widgets-media = { path = "huiyu-gui-widgets-media", version = "0.2.0" }
 huiyu-gui-widgets = { path = "huiyu-gui-widgets", version = "0.2.0" }
 huiyu-gui-media = { path = "huiyu-gui-media", version = "0.2.0" }
 huiyu-gui-operation = { path = "huiyu-gui-operation", version = "0.2.0" }
