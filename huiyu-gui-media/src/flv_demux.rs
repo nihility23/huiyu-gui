@@ -201,4 +201,4 @@ fn parse_audio_tag(
 }
 
 #[cfg(test)]
-include!("../../core_tests/media/flv_demux.rs");
+include!("../../huiyu-gui-core/core_tests/media/flv_demux.rs");

@@ -55,9 +55,11 @@ pub fn register_custom_widget(name: &str, factory: CustomWidgetFactory) -> bool 
         tracing::warn!("register_custom_widget 拒绝空名称注册");
         return false;
     }
-    if crate::ui::component_registry::is_builtin_tag(name) {
+    if crate::ui::component_registry::is_builtin_tag(name)
+        || crate::component::widget::widget_trait::widget_factory_for(name).is_some()
+    {
         tracing::warn!(
-            "'{}' 为内置组件 tag/别名或保留结构标签（Menu/SplitterPanel 等父容器消费子标签），拒绝覆盖注册（D3 内置优先，不改任何 match 臂）",
+            "'{}' 已由内置目录或域包构造工厂占用，拒绝覆盖注册（单表收口：域包内置 > B 通道用户扩展）",
             name
         );
         return false;

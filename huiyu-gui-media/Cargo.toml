@@ -1,0 +1,12 @@
+[package]
+name = "huiyu-gui-media"
+version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+description = { workspace = true }
+readme = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+
+# 纯 Rust 媒体容器解封装器（MP4/MKV/FLV），零外部依赖，与 ui/event 平级。

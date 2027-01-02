@@ -30,13 +30,17 @@ pub use ctor;
 pub use tracing;
 pub mod window;
 pub mod common;
-pub mod operation;
+/// 交互能力 trait（focusable/hoverable/clickable/cursor/touchable）已外迁至
+/// `huiyu-gui-operation`，此处重导出保持 `crate::operation::…` 旧路径兼容。
+pub use huiyu_gui_operation as operation;
 pub mod app;
 pub mod event;
 pub mod component;
 pub mod ui;
-/// 媒体容器解封装器（MP4/MKV/FLV，纯 Rust）：视频引擎与 AAC 音频解码共用，与 `ui`/`event` 平级。
-pub mod media;
+/// 媒体容器解封装器（MP4/MKV/FLV，纯 Rust）：已外迁至 `huiyu-gui-media`，此处重导出保持
+/// `crate::media::…` 路径兼容；仅在 `video` 或 `sys-audio` 开启时对 core 有消费方。
+#[cfg(any(feature = "video", feature = "sys-audio"))]
+pub use huiyu_gui_media as media;
 pub mod theme;
 pub mod platform;
 ///  组件元数据注册表（catalog）：工具箱/属性面板派生元数据 + 一致性门禁。
@@ -46,4 +50,27 @@ pub mod catalog;
 // 此处重导出保持 `crate::render3d::…` 旧路径可用（Scene3D 组件 / GpuPresent 接线点）。
 #[cfg(feature = "3d")]
 pub use huiyu_gui_render_wgpu::render3d;
+
+// 阶段2：cargo test --lib 将 core 编为独立 harness，与 dev-dependency 装配层链接的 core rlib
+// 拥有不同的 WIDGET_CONSTRUCTORS 静态表。故仅在 test cfg 下把四域包源码直接编入本 crate，
+// 让域包 register_widget_factory 写入与 create_widget 查询完全相同的构造表（零发布影响）。
+#[cfg(test)]
+mod test_domain_widgets {
+    #![allow(dead_code)] // 域包源码作为独立 crate 时 pub 常量对外可见，编入私有测试模块时按需允许未用
+    #[path = "../../../huiyu-gui-widgets-data/src/lib.rs"]
+    pub mod data;
+    #[path = "../../../huiyu-gui-widgets-container/src/lib.rs"]
+    pub mod container;
+    #[path = "../../../huiyu-gui-widgets-text/src/lib.rs"]
+    pub mod text;
+    #[path = "../../../huiyu-gui-widgets-media/src/lib.rs"]
+    pub mod media;
+
+    pub fn register_all() {
+        data::register();
+        container::register();
+        text::register();
+        media::register();
+    }
+}
 

@@ -3,35 +3,39 @@ mod tests {
     use super::*;
     use crate::event::EventType;
 
-    /// 工厂源码（create_widget 所在文件）——权威 tag/attr 源。
+    /// 底座工厂源码（注册表接缝与公共属性 helper）——阶段2后不再含内置 match 臂。
     const FACTORY_SRC: &str = include_str!("../src/component/widget/widget_trait.rs");
+    /// 阶段2：按控件域外迁的四个构造工厂源码（权威 tag/attr 源）。
+    const DOMAIN_SOURCES: &[&str] = &[
+        include_str!("../../huiyu-gui-widgets-data/src/lib.rs"),
+        include_str!("../../huiyu-gui-widgets-container/src/lib.rs"),
+        include_str!("../../huiyu-gui-widgets-text/src/lib.rs"),
+        include_str!("../../huiyu-gui-widgets-media/src/lib.rs"),
+    ];
     /// 滚动容器源码——M106·X1 后它兼任 ScrollView 部分属性的**唯一消费点**（见门禁③ 的委托表）。
     const SCROLLVIEW_SRC: &str = include_str!("../src/component/widget/scrollview.rs");
     /// Tree 控件源码——可绑定展开态等属性在 `Tree::set_attr` 消费（绑定重放路径）。
     const TREE_SRC: &str = include_str!("../src/component/widget/tree.rs");
 
+    /// 工厂 tag 字面量合并源（底座 + 四域包），供「catalog 登记的 tag 必可构造」门禁使用。
+    fn factory_all_sources() -> String {
+        let mut s = String::from(FACTORY_SRC);
+        for src in DOMAIN_SOURCES {
+            s.push('\n');
+            s.push_str(src);
+        }
+        s
+    }
+
     fn factory_arm_tags() -> Vec<String> {
-        // 抽取 create_widget_inner 的 8 空格缩进 match 臂首 tag（`"Tag" =>` / `"Tag" | ...`）。
+        // 阶段2：权威 tag 源为四域包的 register_widget_factory("Tag", construct_x)。
         let mut tags = Vec::new();
-        let mut in_fn = false;
-        for line in FACTORY_SRC.lines() {
-            if line.starts_with("pub fn create_widget(") {
-                in_fn = true;
-                continue;
-            }
-            if !in_fn {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("        ")
-                && let Some(after_q) = rest.strip_prefix('"')
-                    && let Some(end) = after_q.find('"') {
-                        let name = &after_q[..end];
-                        if name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
-                            tags.push(name.to_string());
-                        }
+        for src in DOMAIN_SOURCES {
+            for line in src.lines() {
+                if let Some(rest) = line.trim().strip_prefix("register_widget_factory(\"")
+                    && let Some(end) = rest.find('"') {
+                        tags.push(rest[..end].to_string());
                     }
-            if line.starts_with('}') {
-                break; // create_widget_inner 结束
             }
         }
         tags
@@ -70,10 +74,11 @@ mod tests {
     /// 门禁②：catalog 每个 tag 确为工厂可构造（源码含 `"Tag"` 字面量）。
     #[test]
     fn every_catalog_tag_is_constructible() {
+        let all = factory_all_sources();
         let mut ghost = Vec::new();
         for (tag, _) in ATTRS {
             let needle = format!("\"{}\"", tag);
-            if !FACTORY_SRC.contains(&needle) {
+            if !all.contains(&needle) {
                 ghost.push(*tag);
             }
         }
@@ -91,8 +96,67 @@ mod tests {
     /// Pagination 的 `h-align` 决定内部页码条整体靠左/靠右，不是父容器给它的定位。
     const WIDGET_LOCAL_ALIGN: &[(&str, &str)] = &[("Pagination", "h-align")];
 
+    /// 阶段2：四域包按 `register_widget_factory("Tag", construct_fn)` 登记，
+    /// 属性字面量收在各自构造函数与 core 的公共 helper 中，跨包合并后与原单文件口径等价。
+    fn split_factory_attr_literals() -> std::collections::HashMap<String, HashSet<String>> {
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Refs { literals: HashSet<String>, calls: HashSet<String> }
+        impl<'ast> Visit<'ast> for Refs {
+            fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+                self.literals.insert(lit.value());
+            }
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(path) = &*call.func
+                    && path.path.segments.len() == 1 {
+                        self.calls.insert(path.path.segments[0].ident.to_string());
+                    }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+        let mut sources = vec![FACTORY_SRC];
+        sources.extend_from_slice(DOMAIN_SOURCES);
+        let files: Vec<syn::File> = sources.iter()
+            .map(|s| syn::parse_file(s).expect("工厂必须是有效 Rust"))
+            .collect();
+        let funcs: std::collections::HashMap<String, &syn::Block> = files.iter()
+            .flat_map(|f| f.items.iter())
+            .filter_map(|item| match item {
+                syn::Item::Fn(f) => Some((f.sig.ident.to_string(), &*f.block)),
+                _ => None,
+            })
+            .collect();
+        let mut out = std::collections::HashMap::new();
+        for src in DOMAIN_SOURCES {
+            for line in src.lines() {
+                let t = line.trim();
+                let Some(rest) = t.strip_prefix("register_widget_factory(\"") else { continue };
+                let Some(end) = rest.find('"') else { continue };
+                let tag = rest[..end].to_string();
+                let Some(after) = rest[end + 1..].strip_prefix(", ") else { continue };
+                let fname = after.trim_end_matches(");").trim();
+                let block = funcs.get(fname)
+                    .unwrap_or_else(|| panic!("域包登记函数 {fname} 不存在"));
+                let mut refs = Refs::default();
+                refs.visit_block(block);
+                let mut visited = HashSet::new();
+                while let Some(call) = refs.calls.iter().next().cloned() {
+                    refs.calls.remove(&call);
+                    if call.starts_with("create_widget") || !visited.insert(call.clone()) { continue; }
+                    if let Some(helper) = funcs.get(&call) { refs.visit_block(helper); }
+                }
+                out.insert(tag, refs.literals);
+            }
+        }
+        out
+    }
+
     /// 只收当前 tag 的工厂臂与它实际调用的本文件辅助函数；注释和其它臂不算消费点。
+    /// 传入底座 `FACTORY_SRC` 时自动合并四域包的构造字面量（阶段2）。
     fn factory_attr_literals(src: &str) -> std::collections::HashMap<String, HashSet<String>> {
+        if src == FACTORY_SRC {
+            return split_factory_attr_literals();
+        }
         use syn::visit::Visit;
         #[derive(Default)]
         struct Refs { literals: HashSet<String>, calls: HashSet<String> }
@@ -245,7 +309,7 @@ mod tests {
     /// 「单一出口」重新变成两份词表。
     #[test]
     fn layout_engine_consumed_exceptions_are_still_needed() {
-        let factory_non_test = strip_test_modules(FACTORY_SRC);
+        let factory_non_test = strip_test_modules(&factory_all_sources());
         // 逐 tag 分辨：只有工厂里出现「未被登记为同名不同义」的消费点才算陈旧。
         // 否则 Pagination 这类控件自身的 `h-align`（内部页码条对齐）会被误判成
         // 把布局引擎的父容器定位属性又解析了一遍。
@@ -560,9 +624,9 @@ mod tests {
     }
 
     /// 三处权威消费面的非测试源码拼接体（工厂臂 / 布局 / 构建期）。
-    fn universal_attr_scan_set() -> [String; 3] {
-        [
-            strip_test_modules(FACTORY_SRC),
+    fn universal_attr_scan_set() -> Vec<String> {
+        vec![
+            strip_test_modules(&factory_all_sources()),
             strip_test_modules(LOCATE_SRC),
             strip_test_modules(BUILD_SRC),
         ]

@@ -33,6 +33,10 @@ huiyu-gui-render-wgpu = { workspace = true, optional = true }
 huiyu-gui-render-vello-cpu = { workspace = true, optional = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
+# 阶段3：媒体容器解封装器外迁为独立无依赖包，core 重导出保持 crate::media 路径兼容。
+huiyu-gui-media = { workspace = true }
+# 阶段3：交互操作 trait 外迁为独立无依赖包，core 重导出保持 crate::operation 路径兼容。
+huiyu-gui-operation = { workspace = true }
 # 注：`wgpu`/`pollster` 已随呈现层（GpuPresent）与建窗工厂外迁至 render-wgpu，core 去 wgpu 化：
 # 开 `render-wgpu` 时 core 仅通过 render-wgpu 的公开 API（泛型 rwh 窗口/ SurfaceTarget 参数）装配。
 tokio = { workspace = true }
@@ -144,6 +148,8 @@ objc2-quartz-core = "0.3"
 
 [dev-dependencies]
 syn = { workspace = true, features = ["visit"] }
+# 阶段2：core 单测经 src/lib.rs::test_domain_widgets 直接编入四域包源码，
+# 避免 dev-dependency 环引发 core 双实例（两张独立 WIDGET_CONSTRUCTORS 表）。
 
 [features]
 # 默认只开「桌面平台底座 + 无重依赖的系统能力」；采集/播放类重能力（camera/audio/video）

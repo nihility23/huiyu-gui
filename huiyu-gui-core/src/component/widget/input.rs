@@ -1008,7 +1008,7 @@ impl Input {
     }
 
     /// 以数值写回文本（光标置末尾、清选区）。
-    pub(crate) fn set_text_number(&mut self, v: f64) {
+    pub fn set_text_number(&mut self, v: f64) {
         self.text = self.format_number(v);
         self.cursor = self.text.chars().count();
         self.selection_start = None;

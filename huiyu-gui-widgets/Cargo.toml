@@ -1,0 +1,21 @@
+[package]
+name = "huiyu-gui-widgets"
+version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+description = { workspace = true }
+readme = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+huiyu-gui-core = { workspace = true }
+huiyu-gui-widgets-data = { workspace = true }
+huiyu-gui-widgets-container = { workspace = true }
+huiyu-gui-widgets-text = { workspace = true }
+huiyu-gui-widgets-media = { workspace = true }
+ctor = { workspace = true }
+
+[features]
+3d = ["huiyu-gui-widgets-media/3d"]

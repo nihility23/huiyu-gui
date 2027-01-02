@@ -22,6 +22,8 @@ pub use huiyu_gui_render_tiny_skia;
 #[cfg(feature = "vello-cpu")]
 pub use huiyu_gui_render_vello_cpu;
 pub use huiyu_gui_ui;
+/// 内置控件工厂装配层（`widgets::register_all()` / `widgets::verify_registered()`）。
+pub use huiyu_gui_widgets as widgets;
 
 // 平台 backend 成员（事件循环接缝）按对应 feature 转接：应用侧经门面即可拿到
 // `run()`/`start()` 入口。各成员内部已按 target 短路，非匹配目标下为空壳。
@@ -154,6 +156,7 @@ macro_rules! app_main {
             ) {
                 std::process::exit(0);
             }
+            $crate::widgets::register_all();
             let application = $crate::core::app::app::Application::new();
             $($configure(&mut *application);)?
             // 启动视图：`--hy-start-view=<ui_name>`（框架保留位）可覆盖编译期声明，
@@ -181,7 +184,8 @@ macro_rules! app_main {
                 // 宿主页预取表包一层：Web 的字体不再内嵌（省掉 wasm 里约 19MB），
                 // 改由 index.html 在 init() 前 fetch；必须紧跟在内嵌表装配之后。
                 $crate::platform_web::install_prefetched_assets();
-                let application = $crate::core::app::app::Application::new();
+                $crate::widgets::register_all();
+            let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
                 $crate::platform_web::start();
@@ -197,7 +201,8 @@ macro_rules! app_main {
             pub fn android_main(app: $crate::android_activity::AndroidApp) {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
                 $crate::__huiyu_install_embedded_assets_if_any();
-                let application = $crate::core::app::app::Application::new();
+                $crate::widgets::register_all();
+            let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
                 $crate::platform_android::run(app);
@@ -215,7 +220,8 @@ macro_rules! app_main {
             pub extern "C" fn huiyu_ios_main() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
                 $crate::__huiyu_install_embedded_assets_if_any();
-                let application = $crate::core::app::app::Application::new();
+                $crate::widgets::register_all();
+            let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
                 $crate::platform_ios::run();

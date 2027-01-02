@@ -102,6 +102,8 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "name", "placement", "size", "split", "trigger"]),
     pair("FileDialog", &["filters", "mode", "offset-x", "offset-y", "position", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "resizable", "focused", "id", "min-height", "min-width", "name", "offset-x", "offset-y", "padding", "padding-left", "padding-right", "padding-top", "padding-bottom", "position", "visible"]),
+    // Form 是纯布局容器（construct_form 返回 None，无属性消费），仍需登记以保持工厂 tag 全覆盖。
+    pair("Form", &[]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),
     pair("FrameAnimation", &["running"]),
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
@@ -137,6 +139,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "text-position", "track-color", "value"]),
     pair("ProgressDialog", &["max", "message", "min", "offset-x", "offset-y", "position", "progress", "title"]),
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
+    pair("Pagination", &["h-align"]),
     pair("QrCode", &["background-color", "color", "data", "level", "quiet-zone", "text", "value"]),
     pair("Radio", &["border-color", "direction", "font-size", "item-height", "radio-size", "spacing"]),
     pair("Repeater", &["data", "id", "model"]),

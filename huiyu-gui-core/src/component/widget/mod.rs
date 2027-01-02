@@ -29,7 +29,7 @@ pub mod drawer;
 pub mod float_layout;
 // 自绘容器的模板布局公共口径（padding-* / space / hidden 过滤），
 // 供 List/Tree/Table/Tab/ScrollView/Dialog/Drawer/FloatLayout/Splitter 复用。
-pub(crate) mod layout_util;
+pub mod layout_util;
 pub mod list;
 // 网格视图：模型驱动的二维单元流，与 List 共用数据 trait 与虚拟化基座
 // （`visible_cell_range`）——一万张卡片只遍历屏幕上那两三行。

@@ -865,7 +865,7 @@ impl ScrollView {
     /// 折算单位，而 `WidgetFactory::get_attr_float` 不会，两处各取一次就足以让两腿的 `space` 差一个倍率。
     /// ⚠ `Component::new` 每次分配新 id，故该 wrapper **自身**恒不参与内层复用（它无运行期态，重建
     /// 无副作用；行件才是复用要保的对象）。
-    pub(crate) fn wrap_content_template(host: &Component) -> Component {
+    pub fn wrap_content_template(host: &Component) -> Component {
         let space = crate::component::widget::widget_trait::get_attr_float(host, "space").unwrap_or(0.0);
         let mut vlayout = Component::new("VLayout".to_string());
         vlayout.children = host.children.clone();

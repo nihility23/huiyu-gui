@@ -127,7 +127,7 @@ pub(crate) fn is_hidden(c: &Component) -> bool {
 }
 
 /// 四边内边距 `(left, top, right, bottom)`，与主引擎 `locate.rs::get_padding` 同源。
-pub(crate) fn padding(c: &Component) -> (f32, f32, f32, f32) {
+pub fn padding(c: &Component) -> (f32, f32, f32, f32) {
     get_padding(c)
 }
 

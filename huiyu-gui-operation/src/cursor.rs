@@ -19,7 +19,7 @@ pub enum CursorShape {
     Pointer,
     /// 文本 I-beam。
     Text,
-    /// 左右调整：竖直分隔条（ [`SplitDirection::Horizontal`](crate::component::widget::splitter::SplitDirection)
+    /// 左右调整：竖直分隔条（`huiyu-gui-core` 的 `SplitDirection::Horizontal`）
     /// 布局下的条、Tab 左右分栏的条）。
     ColResize,
     /// 上下调整：水平分隔条（垂直布局下的条、Tab 上下分栏的条）。

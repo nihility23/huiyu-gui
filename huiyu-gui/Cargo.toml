@@ -28,6 +28,7 @@ huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
 # vello_cpu 纯 CPU 光栅后端（门面 feature `vello-cpu` 开启，与 tiny-skia 并列、互斥可选）。
 huiyu-gui-render-vello-cpu = { workspace = true, optional = true }
 huiyu-gui-ui = { workspace = true }
+huiyu-gui-widgets = { workspace = true }
 
 # 三平台 backend 成员（事件循环接缝）作为 optional 依赖，由下方平台 feature 择一开启。
 # 采用 feature 方案而非 target 块，避免 target 与 feature 双重门控；各成员内部已按
@@ -151,7 +152,7 @@ preview = ["huiyu-gui-core/preview"]
 # 3D 渲染能力（Scene3D 组件留 core + render3d PBR 子系统/视口收集器/3D 合成均属 render-wgpu crate）：
 # 开启后**自动开启 render-wgpu**（3D 合成在 GpuPresent 内采样 WgpuRender 帧纹理完成）；
 # 不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
-3d = ["huiyu-gui-core/3d"]
+3d = ["huiyu-gui-core/3d", "huiyu-gui-widgets/3d"]
 # Html 组件系统 WebView（默认关闭）：桌面/iOS 经 wry 真嵌，Android 经 JNI 直嵌 android.webkit.WebView
 # （Java 桥 HuiyuWebview，需壳工程模板同步），Web 用 iframe；关闭时各端兜底占位。
 # `?` 语义：仅当对应平台 backend 依赖已被平台 feature 启用时才转发其 sys-webview，
